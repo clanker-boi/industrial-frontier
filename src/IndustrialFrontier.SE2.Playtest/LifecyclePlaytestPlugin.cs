@@ -83,6 +83,7 @@ public sealed class LifecyclePlaytestPlugin : IPlugin, IDisposable
     private FieldInfo? transitionFlag;
     private PropertyInfo? transitionFlagIsSet;
     private readonly StorageInspection?[] inspections = new StorageInspection?[2];
+    private readonly StorageInspection?[] productionInspections = new StorageInspection?[2];
     private readonly int[] inspectionAttempts = new int[2];
     private readonly bool[] inspectionAccepted = new bool[2];
     private int inspectionPending;
@@ -316,7 +317,7 @@ public sealed class LifecyclePlaytestPlugin : IPlugin, IDisposable
     // DEV-002a: read-only storage inspection per loaded world, on the retail GameServer session's
     // own scene thread (StorageInspector). Content worlds stream grids in after load, so with
     // RequireStorage the inspection repeats every 2 s (up to 60 s) until the selector matches.
-    // Returns true once an accepted result is recorded.
+    // Returns true only after the driver and any opted-in production probe have completed.
     private bool InspectionReady(GameCoreScene scene, Session server, int index)
     {
         if (Volatile.Read(ref inspectionPending) != 0) return false;
@@ -331,7 +332,7 @@ public sealed class LifecyclePlaytestPlugin : IPlugin, IDisposable
                     inspectionAccepted[index] = true;
                     Record(index == 0 ? "firstInspectionAccepted" : "secondInspectionAccepted");
                 }
-                return true;
+                return ProductionInspectionReady(server, index);
             }
             if (PhaseAge >= TimeSpan.FromSeconds(60))
                 throw new InvalidOperationException("No storage block selected.");
@@ -351,6 +352,32 @@ public sealed class LifecyclePlaytestPlugin : IPlugin, IDisposable
             Volatile.Write(ref inspectionPending, 0);
         });
         return false;
+    }
+
+    // Five engine probes are NOT guaranteed to run within nine wall-clock seconds during streaming.
+    // Observe the production plugin's actual completion; never trigger it on the driver's behalf.
+    private bool ProductionInspectionReady(Session server, int index)
+    {
+        if (configuration.StorageBlock is null) return true; // Production is deliberately off.
+        var result = LifecyclePlugin.GetCompletedStorageInspection(server);
+        if (result is null)
+        {
+            if (PhaseAge >= TimeSpan.FromSeconds(60))
+            {
+                Record(index == 0 ? "firstProductionInspectionWaitTimedOut" : "secondProductionInspectionWaitTimedOut");
+                throw new TimeoutException("Production inspection did not complete in the bounded wait.");
+            }
+            return false;
+        }
+        if (productionInspections[index] is null)
+        {
+            productionInspections[index] = result;
+            Record(index == 0 ? "firstProductionInspectionCompleted" : "secondProductionInspectionCompleted");
+        }
+        if (result.Failure is not null || !result.OnServerSceneThread ||
+            (configuration.RequireStorage && result.Selected is null))
+            throw new InvalidOperationException("Production inspection failed or did not select the required target.");
+        return true;
     }
 
     // Observation only. Retail content worlds are placed procedurally per load (grid world positions
@@ -428,7 +455,7 @@ public sealed class LifecyclePlaytestPlugin : IPlugin, IDisposable
 
     private TimeSpan PhaseAge => elapsed.Elapsed - phaseStarted;
 
-    // Leaves room for the project plugin's own inspection (5 probes after attach) before leaving.
+    // A minimum settle interval only; ProductionInspectionReady supplies the actual completion gate.
     private static readonly TimeSpan ReturnAfter = TimeSpan.FromSeconds(9);
 
     private void ChangePhase(Phase next, string eventName)
@@ -513,6 +540,7 @@ public sealed class LifecyclePlaytestPlugin : IPlugin, IDisposable
             inspectionsMatch = Volatile.Read(ref inspectionsMatch) switch { 1 => (bool?)true, 0 => false, _ => null },
             inspectionAttempts = inspectionAttempts.ToArray(),
             inspections = inspections.ToArray(),
+            productionInspections = productionInspections.ToArray(),
             events = events.ToArray()
         };
         var temporary = configuration.ResultPath + ".tmp";
