@@ -17,6 +17,11 @@ try {
         '--logger', 'trx;LogFileName=se2-contract.trx', '--results-directory', 'TestResults')
     Invoke-DotNet -Arguments @('run', '--project', 'src/IndustrialFrontier.Workbench', '-c', 'Release', '--no-build', '--no-restore', '--', '--demo')
     if ($Publish) {
+        # A repeated publish must not retain symbols from an older Release policy.
+        if (Test-Path -LiteralPath 'artifacts/workbench') {
+            Get-ChildItem -LiteralPath 'artifacts/workbench' -File -Filter 'IndustrialFrontier.*.pdb' |
+                ForEach-Object { Remove-Item -LiteralPath $_.FullName }
+        }
         Invoke-DotNet -Arguments @('publish', 'src/IndustrialFrontier.Workbench', '-c', 'Release', '--no-restore', '-o', 'artifacts/workbench')
         Invoke-DotNet -Arguments @('artifacts/workbench/IndustrialFrontier.Workbench.dll', '--demo')
         foreach ($file in Get-ChildItem -LiteralPath 'artifacts/workbench' -File) {
