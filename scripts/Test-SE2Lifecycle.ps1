@@ -7,8 +7,9 @@
 # With a plugin loaded, each attached server session also gets one read-only storage inspection
 # (DEV-002a) on its own scene thread. -Content picks the shipped content world. -StorageBlock
 # selects by block definition name (or an exact candidate key). -RequireStorage fails the run
-# unless the driver selects a block in both loads. Identity and contents across the reload are
-# recorded only: content worlds are re-placed and encounter loot re-rolled on every fresh load.
+# unless the driver selects a block in both loads. A name selector only records identity and
+# contents across the reload (most content grids are re-placed and encounter loot re-rolled on
+# every fresh load); an exact key must select the same block with the same saved contents.
 param(
     [string]$Game2Dir = $env:SE2_GAME2_DIR,
     [string]$SteamDir,
@@ -347,6 +348,10 @@ $expectedMenus = $(if ($Transition -eq 'Menu') { 2 } else { 0 })
 if (-not $baseOk -or -not $driverResult.completed -or -not $driverResult.disposed -or $driverResult.failureType -or
     -not $driverInspectionsOk -or $inspectionsDone -lt 1 -or
     ($RequireStorage -and @($driverInspections | Where-Object { $_.selected }).Count -ne 2) -or
+    # An exact key names one block: it must be found again after the reload, and its saved
+    # (non-loot) contents must be identical.
+    ($RequireStorage -and $StorageBlock.Contains('/') -and ($driverResult.identityMatch -ne $true -or
+        ($selectedLoot -eq 0 -and $driverResult.inspectionsMatch -ne $true))) -or
     $counts.clientAttached -ne 2 -or $counts.clientDetached -ne 2 -or
     $counts.serverAttached -ne 2 -or $counts.serverDetached -ne 2 -or
     $menuBegins -ne $expectedMenus -or $menuEnds -ne $expectedMenus -or $menuAborts -ne 0) {
