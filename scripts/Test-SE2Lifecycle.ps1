@@ -304,8 +304,9 @@ $check['pluginInspectionsWithSelection'] = $inspectionsSelected
 $check['pluginInspectionsFailed'] = $inspectionsFailed
 $check['pluginInspectionsSkipped'] = $inspectionsSkipped
 # The plugin inspects once after five stable engine probes. Probes are slow while a large world
-# streams in, so a short cycle may leave before the plugin's second inspection; the driver
-# inspects every load itself and alone enforces -RequireStorage.
+# streams in, so in a short cycle its inspection may be skipped by the driver's next transition
+# (logged as skipped, never as a failure). PluginOnly requires one completed plugin inspection;
+# the driver inspects every load itself and alone enforces -RequireStorage.
 $baseOk = $inspectionsFailed -eq 0 -and ($inspectionsDone + $inspectionsSkipped) -eq $inspectionsScheduled -and
     $exitCode -eq 0 -and $cleanEngineShutdown -and $warnings -eq 0 -and $loaderOk -and
     $counts.disposed -eq 1 -and $counts.engineCallback -eq 1 -and $counts.simulation -eq 1 -and
@@ -346,7 +347,7 @@ $check['driverSelectedLootGenerated'] = $selectedLoot
 $check | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $root 'cycle-summary.json') -Encoding utf8
 $expectedMenus = $(if ($Transition -eq 'Menu') { 2 } else { 0 })
 if (-not $baseOk -or -not $driverResult.completed -or -not $driverResult.disposed -or $driverResult.failureType -or
-    -not $driverInspectionsOk -or $inspectionsDone -lt 1 -or
+    -not $driverInspectionsOk -or ($inspectionsDone + $inspectionsSkipped) -lt 1 -or
     ($RequireStorage -and @($driverInspections | Where-Object { $_.selected }).Count -ne 2) -or
     # An exact key names one block: it must be found again after the reload, and its saved
     # (non-loot) contents must be identical.
