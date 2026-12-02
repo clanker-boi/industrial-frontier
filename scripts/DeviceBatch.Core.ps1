@@ -24,6 +24,17 @@ function Get-DeviceIdentityText {
     return ($identity | ConvertTo-Json -Depth 16 -Compress)
 }
 
+# Pure check of an already captured native command result. Callers must capture the whole
+# output first: piping a native command into Select-Object -First stops it early, leaving
+# $LASTEXITCODE -1 on Windows PowerShell 5.1 and unset (a StrictMode error) on PowerShell 7.
+function Get-DeviceNativeFirstLine {
+    param([AllowNull()][object[]]$Output, [int]$ExitCode, [string]$What = 'native command')
+    if ($ExitCode -ne 0) { throw "$What failed (exit $ExitCode)." }
+    $lines = @($Output | Where-Object { $null -ne $_ } | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
+    if ($lines.Count -eq 0) { throw "$What returned no output." }
+    return $lines[0]
+}
+
 function Get-DeviceWindowDirectory {
     param([string]$RepositoryRoot, [string]$GameRoot, [string]$BatchId)
     if ($BatchId -cnotmatch '^[0-9a-f]{32}$') { throw 'Invalid batch ID.' }
