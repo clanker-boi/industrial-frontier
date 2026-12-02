@@ -1,6 +1,6 @@
 # SE2 integration — R00 prototype
 
-Status: compiled against retail 4.0.0.3169 (Steam 26536832). An isolated hidden test went load -> main menu -> reload -> main menu -> exit with the plugin attached and then disposed, exiting with code 0. A plugin-free launch also loaded and exited cleanly. Authority is not verified. See [evidence, reproduction and unsupported paths](VALIDATION.md). DEV-002a: read-only storage inspection on the server scene thread observed in an isolated SurvivalNOFTUE cycle; save/reload persistence, ownership and authority unverified.
+Status: compiled against retail 4.0.0.3169 (Steam 26536832). An isolated hidden test went load -> main menu -> reload -> main menu -> exit with the plugin attached and then disposed, exiting with code 0. A plugin-free launch also loaded and exited cleanly. Authority is not verified. See [evidence, reproduction and unsupported paths](VALIDATION.md). DEV-002a: read-only storage inspection on the server scene thread observed in an isolated SurvivalNOFTUE cycle; positional identity, position and contents matched across a disposable save, its reload and a second process (retail has no persistent entity ID); ownership and authority unverified.
 
 ## Evidence and choices
 

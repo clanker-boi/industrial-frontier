@@ -41,7 +41,7 @@ foreach ($name in Get-SE2AssemblyNames) {
     Copy-Item -LiteralPath $assembly -Destination (Join-Path $game2 ($name + '.dll'))
 }
 'Synthetic unmanaged DLL placeholder' | Set-Content -LiteralPath (Join-Path $game2 'VRage.Fixture.Native.dll')
-Assert-True (@(Get-SE2ManagedAssemblies -Game2Dir $game2).Count -eq 8) 'Native DLL must be excluded from API indexing.'
+Assert-True (@(Get-SE2ManagedAssemblies -Game2Dir $game2).Count -eq 9) 'Native DLL must be excluded from API indexing.'
 '{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}' |
     Set-Content -LiteralPath (Join-Path $game2 'SpaceEngineers2.runtimeconfig.json')
 
@@ -52,7 +52,7 @@ Assert-True ((Resolve-SE2Installation -Game2Dir $game).Game2Dir -eq $game2) 'Roo
 Assert-True ((Resolve-SE2Installation -Game2Dir ($game2 + [IO.Path]::DirectorySeparatorChar)).Game2Dir -eq $game2) 'Trailing separator failed.'
 Assert-Throws { Resolve-SE2Installation -Game2Dir $fixture } 'steamapps/common'
 $report = Get-SE2BuildInfo -Installation $found
-Assert-True ($report.assemblies.Count -eq 8) 'Expected all eight assembly metadata records.'
+Assert-True ($report.assemblies.Count -eq 9) 'Expected all nine assembly metadata records.'
 Assert-True ($report.runtime.tfm -eq 'net9.0') 'Expected installed runtime TFM.'
 $json = $report | ConvertTo-Json -Depth 12
 Assert-True (-not $json.Contains($fixture) -and -not $json.Contains($fixture.Replace('\', '\\'))) 'Report leaked local paths.'
@@ -89,7 +89,7 @@ Assert-True ($summary.counts.engineCallback -eq 1 -and $summary.counts.clientDet
 Assert-True ($summary.counts.probeFailure -eq 1) 'Error evidence was lost.'
 Assert-True (-not $summaryJson.Contains('PRIVATE-PATH-OR-CONTENT')) 'Summary leaked exception content.'
 Assert-True ($summary.acceptance -eq 'requires-manual-review') 'Summary must not certify runtime behavior.'
-Assert-True ($summary.events.Count -eq 8) 'Expected ordered lifecycle events.'
+Assert-True ($summary.events.Count -eq 9) 'Expected ordered lifecycle events.'
 Assert-True ($summary.events[0].event -eq 'constructed' -and $summary.events[7].event -eq 'disposed') 'Event chronology was lost.'
 $gameLog = Join-Path $fixture 'SpaceEngineers2_261201_070000_000_123.log'
 @(

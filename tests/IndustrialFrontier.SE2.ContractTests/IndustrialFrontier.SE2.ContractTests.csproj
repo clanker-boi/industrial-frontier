@@ -9,9 +9,11 @@
     <PackageReference Include="xunit" Version="2.9.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5"><PrivateAssets>all</PrivateAssets></PackageReference>
     <ProjectReference Include="../../src/IndustrialFrontier.Core/IndustrialFrontier.Core.csproj" />
-    <!-- Compile the actual plugin source with hand-written test doubles. Never deploy this assembly. -->
+    <!-- Actual sources with original doubles; NEVER deploy this test assembly. -->
     <Compile Include="../../src/IndustrialFrontier.SE2.Plugin/LifecyclePlugin.cs" Link="LifecyclePlugin.cs" />
     <Compile Include="../../src/IndustrialFrontier.SE2.Plugin/StorageInspector.cs" Link="StorageInspector.cs" />
     <Compile Include="../../src/IndustrialFrontier.SE2.Plugin/StorageSnapshot.cs" Link="StorageSnapshot.cs" />
+    <Compile Include="../../src/IndustrialFrontier.SE2.Playtest/LifecyclePlaytestPlugin.cs" Link="LifecyclePlaytestPlugin.cs" />
+    <Compile Include="../../src/IndustrialFrontier.SE2.Playtest/DisposableSave.cs" Link="DisposableSave.cs" />
   </ItemGroup>
 </Project>

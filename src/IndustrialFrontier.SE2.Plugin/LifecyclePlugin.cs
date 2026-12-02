@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using IndustrialFrontier.Core;
 using Keen.Game2.Game.SessionComponents;
 using Keen.Game2.Simulation.RuntimeSystems.CoreScenes;
@@ -25,7 +26,35 @@ public sealed class LifecyclePlugin : IPlugin, IDisposable
     private int serverStableProbes;
     private long inspectionGeneration;
     private readonly string? storageFilter;
+    private StorageCompletion? storageCompletion;
     internal const int InspectionSettleProbes = 5;
+
+    // Process-local diagnostic handoff to the separately loaded test driver. Weak keys do not
+    // keep old game sessions alive. No game entity is read by this completion accessor.
+    private static readonly ConditionalWeakTable<Session, StorageCompletion> Completions = new();
+    private static readonly object CompletionGate = new();
+    private sealed class StorageCompletion
+    {
+        private StorageInspection? result;
+        private int invalidated;
+        public void Invalidate() => Interlocked.Exchange(ref invalidated, 1);
+        public void Complete(StorageInspection value) => Volatile.Write(ref result, value);
+        public StorageInspection? Read()
+        {
+            var snapshot = Volatile.Read(ref result);
+            return Volatile.Read(ref invalidated) == 0 ? snapshot : null;
+        }
+    }
+
+    /// <summary>
+    /// Null means no current completed PRODUCTION observation, never success. The test driver's
+    /// own StorageInspector.Schedule calls cannot satisfy this gate. This is not authority.
+    /// </summary>
+    public static StorageInspection? GetCompletedStorageInspection(Session server)
+    {
+        ArgumentNullException.ThrowIfNull(server);
+        return Completions.TryGetValue(server, out var completion) ? completion.Read() : null;
+    }
 
     public LifecyclePlugin(PluginHost host)
         : this(CreateFileLogger(), startTimer: true, Environment.GetEnvironmentVariable("IF_R00_STORAGE_BLOCK")) { }
@@ -104,6 +133,8 @@ public sealed class LifecyclePlugin : IPlugin, IDisposable
         if (serverChanged)
         {
             Interlocked.Increment(ref inspectionGeneration);
+            Volatile.Read(ref storageCompletion)?.Invalidate();
+            Volatile.Write(ref storageCompletion, null);
             inspectedServer = null;
             Log(server is null ? "Server candidate detached." : "Server candidate attached (authority not verified).");
         }
@@ -125,12 +156,21 @@ public sealed class LifecyclePlugin : IPlugin, IDisposable
             bool IsCurrent() => Volatile.Read(ref disposed) == 0 &&
                 Volatile.Read(ref inspectionGeneration) == generation &&
                 ReferenceEquals(Volatile.Read(ref lastServer), server);
+            var completion = new StorageCompletion();
+            Volatile.Write(ref storageCompletion, completion);
+            lock (CompletionGate)
+            {
+                Completions.Remove(server);
+                Completions.Add(server, completion);
+            }
             Log("Storage inspection scheduled on the server scene.");
             StorageInspector.Schedule(server, storageFilter == "*" ? null : storageFilter, result =>
             {
                 if (!IsCurrent()) return;
                 Log(result.Failure == StorageInspector.SessionUnloading
                     ? "Storage inspection skipped: session unloading." : result.Summary());
+                // Publish only after its real log has completed, and only for the current generation.
+                if (IsCurrent()) completion.Complete(result);
             }, IsCurrent);
         }
     }
@@ -164,6 +204,7 @@ public sealed class LifecyclePlugin : IPlugin, IDisposable
     {
         if (Interlocked.Exchange(ref disposed, 1) != 0) return;
         Interlocked.Increment(ref inspectionGeneration);
+        Volatile.Read(ref storageCompletion)?.Invalidate();
         timer?.Dispose();
         Log("Plugin disposed.");
     }

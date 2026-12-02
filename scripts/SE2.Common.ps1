@@ -83,7 +83,7 @@ function Resolve-SE2Installation {
 
 function Get-SE2AssemblyNames {
     return @('VRage.Library', 'VRage.Core', 'VRage.DCS', 'VRage.Core.Game',
-        'VRage.Game', 'Game2.Simulation', 'Game2.Game', 'Game2.Client')
+        'VRage.Game', 'VRage.Multiplayer', 'Game2.Simulation', 'Game2.Game', 'Game2.Client')
 }
 
 function Get-SE2ManagedAssemblies {
@@ -163,4 +163,3 @@ function Get-SE2StagePath {
     if (Test-Path -LiteralPath $stage) { throw 'Stage directory must be new.' }
     return $stage
 }
-
