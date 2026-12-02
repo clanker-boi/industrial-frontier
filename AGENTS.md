@@ -11,7 +11,9 @@ and a focused PR when local Codex is working concurrently.
 ChatGPT writes for this project must use the authorized collaborator
 `2clanker2furious`, not `pgardner-sensorops` or another SensorOps/work identity.
 Recheck the authenticated publisher and commit attribution before writes.
-Local Codex may use the explicitly authorized project-owner identity. Never
+Local Codex may use the explicitly authorized project-owner identity. Local
+Claude Code publishes as collaborator `PrestonGardner5081` per the user's
+instruction, using repo-local git config only. Never
 request or commit tokens, passwords or SSH private keys to work around access.
 
 Before ending a session or exhausting context, update docs/STATUS.md with actual

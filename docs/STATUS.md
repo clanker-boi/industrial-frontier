@@ -4,6 +4,58 @@ Last checkpoint: December 1, 2026 America/New_York (December 2 UTC).
 This is a working checkpoint, not a substitute for current GitHub evidence.
 The changes below are committed on PR #11, **not merged into main**.
 
+## Local checkpoint - December 2 UTC: unattended lifecycle passed
+
+Local Claude Code publishes as `PrestonGardner5081` per the user's explicit
+instruction (collaborator with push access; repo-local git config only).
+Never `pgardner-sensorops`.
+
+Commits on dev/r00-environment-validation (PR #10):
+
+- f463be2: Release builds emit no PDBs; Test-Headless.ps1 removes stale
+  project PDBs. Fixes hosted run 46795714959, where the Linux-published Core
+  PDB embedded the checkout path. Verify-Workbench.ps1/CI need no PDBs.
+- 7e254e8: guarded unattended EmptyWorld lifecycle driver
+  (src/IndustrialFrontier.SE2.Playtest, excluded from solution/CI) and
+  scripts/Test-SE2Lifecycle.ps1. Codex's reported "build exit 1" was not a
+  build failure (a trailing Get-Process for an absent PID set the exit code).
+
+Local tests (Windows PowerShell 5.1; PowerShell 7 not installed): clean
+Test-Headless.ps1 -Publish passed (10 core, 6 contract tests, demo, published
+DLL; no PDB or checkout path in artifacts/workbench); Test-DevelopmentScripts
+passed; retail driver compile 0 warnings/errors (Steam build 26536832,
+assemblies 4.0.0.3169).
+
+Unattended runs (hidden, isolated -appData, no other SE2 process running,
+user authorized autonomous runs):
+
+| Run | Result | Observed cause |
+| --- | --- | --- |
+| 1 (coordinator, 227d2744) | FAIL: full cycle completed, exit -1, plugin not disposed | Driver reload passed `PlayMission = false`, switching the content world to mission editing; vanilla logged a missing-localization warning ("Mode: Editing"). The Release DiagnosticReporter throws on any logged warning inside VRageCore.Dispose, which runs before GameApp disposes plugins, then restarted the game as a crash-report sender (`-forceEnableCrashReporting`, no -appData; it found no report and exited -1). Not a Steam relaunch. |
+| 2 (d7c9e42f) | Script FAIL, game clean | After leaving PlayMission unset and adding `-forceDisableCrashReporting`: exit 0, plugin disposed, no warnings. The script wrongly required a "Terminating with exit code" line, which only the Terminate path logs. |
+| 3 (06484743), dirty tree | PASS | Same as run 4. |
+| 4 (25ce3f1a), clean 7e254e8 | **PASS** | Owned PID only; exit 0; runtime .NET 9.0.22; no Steam init failure/relaunch, report sender or foreign process; plugin and driver disposed. |
+
+Run 4 ordered events (UTC 2026-12-02): plugin constructed 02:57:08.388,
+engine callback/simulation 02:57:11.08, client+server attached 02:57:22.486,
+detached 02:57:28.381, reattached 02:57:33.436, detached 02:57:39.379, driver
+exit request 02:57:43.563, driver disposed 02:57:44.427, plugin disposed
+02:57:44.428; engine logged its final disposal line. Counts: attach/detach
+2/2 each for client and server, disposed 1, dispatch/probe failures 0.
+Project DLL SHA-256 prefixes: Plugin 73CA92EB5741, Core 3300331657BA,
+Playtest 00CA3377DC14.
+
+Still not verified: menu/UI state between loads, an ordinary launch without
+the plugin, authority and inventory. DEV-001's lifecycle portion now has
+real-engine evidence; review issue #1's remaining criteria before closing.
+Vanilla note: the user's own ordinary session also ended through the
+FirstLogMessageException report path, so warning-triggered exit reports are
+not caused by this project.
+
+Next task: confirm PR #10 CI for these commits, then verify an ordinary
+launch without the plugin and decide whether DEV-001 can close. Rerun with
+`scripts/Test-SE2Lifecycle.ps1 -DotNet .local/dotnet/dotnet.exe -Run -TimeoutSeconds 300`.
+
 ## Local Codex checkpoint - retail investigation
 
 This section supersedes the older local-machine snapshot below. The user asked
@@ -90,7 +142,7 @@ explicitly authorized project-owner login clanker-boi.
 - Target game is **Space Engineers 2**, not SE1. Develop small demonstrable increments. Current release is R00 integration workbench; R01 is not playable in-game.
 - Use GitHub-hosted Windows/Linux automation. Local Codex on the owner's Windows PC handles installed-game investigation and on-demand playtests. Do not attach that PC as an unrestricted public-repository self-hosted runner.
 - This conversation is temporary. Preserve decisions, active branches, actual test evidence, blockers and next actions in the repository, not only in chat.
-- ChatGPT's authorized GitHub publisher is `2clanker2furious`, a collaborator on `clanker-boi/industrial-frontier`. Never use `pgardner-sensorops` or another SensorOps/work identity. Check both authenticated publisher and commit attribution before writes. Local Codex may use the explicitly authorized project-owner account.
+- ChatGPT's authorized GitHub publisher is `2clanker2furious`, a collaborator on `clanker-boi/industrial-frontier`. Never use `pgardner-sensorops` or another SensorOps/work identity. Check both authenticated publisher and commit attribution before writes. Local Codex may use the explicitly authorized project-owner account. Local Claude Code publishes as `PrestonGardner5081` per the user's instruction.
 - No game assemblies, raw decompilation, credentials, private paths, personal saves or raw game logs in GitHub. Publish reviewed, sanitized evidence only.
 
 ## Branches and division of work
