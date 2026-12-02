@@ -103,6 +103,38 @@ reversible mutation, world-bound state and physical trade remain unverified.
 DEV-002 as a whole and R00 are incomplete. Content reload is not a save/reload
 persistence test; rounded coordinates are not durable entity identifiers.
 
+## Local evidence - saved-world identity (draft PR, pending cloud review)
+
+Local agent (PrestonGardner5081), branch dev/r00-dev002a-save-identity: main
+20c0e0e plus the PR #14 branch's later save/load work, merged as 9dd55ba. It
+is offered as a draft PR for the cloud owner to review and integrate. It does
+not execute the LM-002 packet; that remains pending for 7ce4fcd.
+
+- Retail 4.0.0.3169 has no persistent grid/block identifier: object builders
+  carry none, save references are fresh per-save integers, `Entity.DEntity` is
+  a runtime `index:version` handle (changed on every load) and mission IDs
+  exist only on mission-tagged entities. The selected crate's components
+  (recorded per inspection) include no identifier component. The positional
+  key therefore stays the identity; runtime handles are observations only.
+- Test-only `DisposableSave` (Playtest assembly) calls
+  `SaveSessionComponent.ISaveShortcut.SaveGameImplementation("IF-R00-<runId>")`
+  on the server scene thread, the game's own server-side save entry, then
+  `DoesSaveExistImplementation`. The controller also requires the container in
+  the private appData and the game's "Finished save ...: Success" log line.
+- Clean 9dd55ba, isolated hidden runs, exit 0, 0 warnings:
+  Save a9415d4e (`@loot`; encounter-loot Crate100 on `grid[189@7182,-14671,-274692]`,
+  7 stacks, mass 32; save `Success` in 4.6 s) -> process B LoadSave 78af5014
+  started with `-start:` on a copy of that save: key, definitions, millimetre
+  position `7182.114,-14670.906,-274692.179`, orientation, mass and every stack
+  matched in all snapshots; handles 411:1 -> 853:1 -> 3008:1. A fresh content
+  reload (4c5edda0, `@loot`) re-placed grids and re-rolled loot, so it matched
+  nothing, as expected. The same results were seen earlier on the pre-merge branch
+  (329b05e, 94e1304), including the fixed station crate.
+- Still unverified: ownership/authority (the block carries a
+  `BlockPermissionsComponent`, not yet read), dedicated/multiplayer servers,
+  identity for grids that move (the key embeds world position), restore
+  strategy and the server-side mutation API. DEV-002b stays blocked on those.
+
 ## Exact next task
 
 Local packet: docs/development/LAST-MILE-DEV002A.md, prepared executable revision
