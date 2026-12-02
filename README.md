@@ -2,24 +2,21 @@
 
 A modular industrial, economic and strategic gameplay expansion for Space Engineers 2. Explore, engineer, manufacture and compete in a persistent universe.
 
-**Status:** R00 integration workbench. DEV-001 has reported retail lifecycle, menu-cycle and plugin-free-launch evidence. The read-only storage baseline has observed retail quantities; the latest opt-in/bounded safety revision still requires its pinned last-mile checks. Ownership, saved-world identity, physical mutation and trading remain unverified. This is not a released gameplay mod.
+**Status:** R00 integration workbench, not a released gameplay mod. DEV-001 lifecycle and EDGE-003 read-only inventory plus disposable save/reload subchecks have reported retail evidence. Physical mutation, authorized command routing and world-bound project accounts are still unverified. Headless markets and recovery tests simulate cargo; they are not native trading.
 
-**Resuming development?** Start with [AGENTS.md](AGENTS.md) and [the living progress checkpoint](docs/STATUS.md), then refresh the linked PRs and CI results. [The workflow](docs/development/WORKFLOW.md) assigns implementation, CI and integration to ChatGPT; PC agents perform bounded installed-game checks only.
+**Resuming development?** Read [AGENTS.md](AGENTS.md) and [docs/STATUS.md](docs/STATUS.md), then refresh current PRs and CI. Cloud owns design, implementation, tests and integration; PC agents provide bounded installed-game facts and prepared observations.
 
 [![Build and test](https://github.com/clanker-boi/industrial-frontier/actions/workflows/ci.yml/badge.svg)](https://github.com/clanker-boi/industrial-frontier/actions/workflows/ci.yml)
 
-## Current development candidate
+## Latest integration
 
-The verified headless two-market preview and disk-backed recovery lab are on main
-(PRs #18/#20). They simulate inventories; neither is physical SE2 trading.
-The integrated native candidate is **PR #22 / chatgpt/r00-device-candidate**.
-Use [the pinned edge handoff](docs/development/EDGE-HANDOFF.md) on that branch for
-one compile-once, seven-case validation window; do not mix the old native PR heads.
-Exact retail compilation/runtime and permission gates remain separate from CI.
+PRs #23/#22 integrated the launcher corrections and combined native read/save/batch source on main. [EDGE-003 results](docs/integration/EDGE-003-RESULT.md) report all seven cases passing at clean 8a2f0de on game 4.0.0.3169 / Steam 26536832. The earlier 07c0602 preflight was blocked; do not rerun its archived packet or assemble old component branches.
+
+The headless two-market preview and disk-backed recovery lab are also on main. PR #24 handles separate file-publication failures without changing native source. [ADR-005](docs/architecture/ADR-005-CHECKPOINT-COUPLING.md) explains the next checkpoint/permission proof. It is a design direction, not an implemented game persistence hook. [The only new local packet](docs/development/BRIDGE-FACTS-004.md) is cached metadata inspection, not a game run or feature assignment.
 
 ## Getting started
 
-Install the .NET 10 SDK. No game installation or proprietary binaries are required for the headless workbench.
+Use the .NET 10 SDK. No game installation or proprietary binaries are required for the headless tools.
 
 ```sh
 dotnet restore IndustrialFrontier.slnx
@@ -28,46 +25,30 @@ dotnet test IndustrialFrontier.slnx -c Release --no-build --no-restore
 dotnet run --project src/IndustrialFrontier.Workbench -- --demo
 dotnet run --project src/IndustrialFrontier.Workbench -- --frontier-demo
 dotnet run --project src/IndustrialFrontier.Workbench -- --frontier
-dotnet run --project src/IndustrialFrontier.Workbench
 ```
 
-The interactive workbench supports `status`, `sell <units>`, `advance <ticks>`, `save <path>`, `load <path>`, and `quit`. All cargo and credits in this tool are simulated. Complete schema-1 saves remain supported; incomplete saves are rejected without replacing the live session.
+Without a mode argument, the original workbench supports `status`, `sell <units>`, `advance <ticks>`, `save <path>`, `load <path>` and `quit`. Complete legacy schema-1 saves remain supported; invalid loads do not replace the live session.
 
-The two-market `--frontier` mode adds buying, simulated hauling, demand and receipts.
-The file-backed `--recovery` lab exercises interruption and conservative replay;
-see [its commands and limitations](docs/mechanics/RECOVERY-WORKBENCH.md).
+The `--frontier` mode adds two finite markets, buying, simulated hauling, demand and receipts. See [market preview](docs/mechanics/MKT-PREVIEW.md). The file-backed `--recovery` lab exercises interrupted transactions across processes; see [commands and limits](docs/mechanics/RECOVERY-WORKBENCH.md) and [file-publication behavior](docs/development/RECOVERY-PUBLICATION.md).
 
-## Try a downloaded build
+## Downloaded builds and tests
 
-Download the workbench artifact for your OS from a successful Actions run and extract the complete ZIP. With the .NET 10 runtime installed, run `dotnet IndustrialFrontier.Workbench.dll` from that directory. The package includes instructions, source-provenance metadata and a PowerShell 7 regression verifier. See [download and verification instructions](docs/integration/WORKBENCH-ARTIFACT.md).
+Download the full workbench artifact for your OS from a successful Actions run. With the .NET 10 runtime installed, run `dotnet IndustrialFrontier.Workbench.dll` in the extracted directory. Keep all runtime files together. [Package instructions](docs/integration/WORKBENCH-ARTIFACT.md) describe the three verifiers and revision metadata.
 
-CI verifies the actual uploaded/downloaded package on fresh Windows/Linux runners without checking out or rebuilding source. Both the build and artifact-verification jobs must pass. This is still a headless developer tool, not an installable game mod.
+CI builds/tests on Windows and Linux, then verifies the actual downloaded package on fresh runners without source checkout or rebuilding. Both build and artifact jobs must pass. Source-contract tests compile actual plugin/playtest code against original doubles, not game DLLs; those test binaries must never be deployed.
 
-## Retail SE2 integration (experimental)
+Developers can run `scripts/Test-Headless.ps1 -Publish` and the eight `tests/scripts/` suites listed in AGENTS.md. PowerShell 7 is checked on Windows/Linux and PowerShell 5.1 on Windows. These are hosted checks, not certification of retail ABI or write authority.
 
-See [the Windows build and playtest guide](docs/integration/SE2.md). The separate .NET 9 plugin project builds only against your local retail Steam installation; use `scripts/Build-SE2.ps1`. Hosted CI remains game-independent and tests the real plugin source against test doubles. See [hosted-only CI](docs/integration/HOSTED-CI.md) for limitations and routes to a retail build.
+## Experimental retail integration
 
-Storage inspection is **off by default** in the production plugin. Explicit `IF_R00_STORAGE_BLOCK` configuration opts in; the test-only Cycle driver separately requests diagnostic snapshots. Rounded coordinate keys are not persistent IDs. Read [the storage-inspection contract](docs/mechanics/DEV-002a.md) and [the grouped edge packet](docs/development/EDGE-HANDOFF.md) before testing. Do not interrupt an existing game or use a valued save.
+[SE2 integration](docs/integration/SE2.md) describes the separate .NET 9 plugin built against the owner's installed game. `scripts/Build-SE2.ps1` stages only project DLLs. Storage inspection is **off by default**; explicit `IF_R00_STORAGE_BLOCK` opts in. The playtest driver is not a normal plugin distribution.
 
-## Documentation
+The compile-once device runner and isolated Save/reload tools remain available for future approved exact revisions. Do not interrupt an existing game, use valued saves, pass AllowExistingInstances as a workaround or publish game files. [The handoff entry point](docs/development/EDGE-HANDOFF.md) now records completed EDGE-003 work rather than dispatching another run.
 
-Repeat the headless workflow with `scripts/Test-Headless.ps1 -Publish`; pass `-DotNet` for an isolated SDK executable. The workflow also runs development-script, package, lifecycle-evidence, clean-shutdown and child-environment policy fixtures from `tests/scripts/`. They use synthetic data, not an installed game.
+## Documentation and layout
 
-See [recorded retail evidence and limitations](docs/integration/VALIDATION.md). Historical observations validate their named revisions, not later source changes.
+- [Design](DESIGN.md), [architecture](ARCHITECTURE.md), [checkpoint-coupling direction](docs/architecture/ADR-005-CHECKPOINT-COUPLING.md).
+- [R00 gates](docs/releases/R00.md), [historical validation](docs/integration/VALIDATION.md), [reviewed EDGE-003 evidence](docs/integration/EDGE-003-RESULT.md).
+- [Contribution guide](CONTRIBUTING.md), [cloud/PC workflow](docs/development/WORKFLOW.md), [current checkpoint](docs/STATUS.md).
 
-- [Top-level design](DESIGN.md) and [technical architecture](ARCHITECTURE.md)
-- [Storage-inspection contract](docs/mechanics/DEV-002a.md) and [first market mechanic](docs/mechanics/MKT-001.md)
-- [Release roadmap](docs/releases/README.md) and [R00 acceptance gates](docs/releases/R00.md)
-- [Development workflow](CONTRIBUTING.md), [division of work](docs/development/WORKFLOW.md), and [current checkpoint](docs/STATUS.md)
-
-## Repository layout
-
-- `src/IndustrialFrontier.Core`: deterministic, engine-independent simulation.
-- `src/IndustrialFrontier.SE2`: game adapter contracts.
-- `src/IndustrialFrontier.SE2.Plugin`: experimental lifecycle and opt-in read-only storage probe; excluded from the headless solution.
-- `src/IndustrialFrontier.SE2.Playtest`: isolated retail-only test driver, never a normal plugin deployment.
-- `src/IndustrialFrontier.Workbench`: interactive headless playtest host.
-- `tests/IndustrialFrontier.Core.Tests`: automated invariants and persistence tests.
-- `tests/IndustrialFrontier.SE2.ContractTests`: actual plugin source compiled against test-only doubles; not deployable.
-
-GitHub Actions builds and tests on Windows and Linux, and publishes the headless workbench and test results. No game binaries are distributed.
+`Core` owns deterministic simulation; `SE2` is the adapter-contract boundary; `SE2.Plugin` owns experimental native probes; `SE2.Playtest` is test-only retail tooling; `Workbench` hosts simulated gameplay and file recovery. Core.Tests and SE2.ContractTests cover their respective invariants. No game binaries are distributed.

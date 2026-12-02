@@ -21,13 +21,14 @@ native questions into one version-pinned candidate and one report. Pure gameplay
 state validation and recovery tests must not wait for unrelated native acceptance.
 A release gate is not a ban on implementing later engine-independent mechanics.
 
-The active combined candidate is PR #22 / chatgpt/r00-device-candidate. Read
-docs/development/EDGE-HANDOFF.md for the pinned code SHA, hosted evidence and
-seven-case device packet. It incorporates #16/#21 save guards and #17/#19 read/
-batch work with their histories; do not merge the old branches over it. #18 and
-#20 are already on main as simulated gameplay/recovery tools. Check current
-STATUS/CI and retain any in-flight local results. Never repeat a failed test
-without reviewed source or an explicit diagnostic reason.
+**EDGE-003 is completed and reviewed**, with all seven cases reported passing at
+clean 8a2f0de after user-authorized launcher fixes. PRs #23/#22 are integrated on
+main. Read [the result](docs/integration/EDGE-003-RESULT.md), not the archived
+07c0602 packet, for actual evidence. Do not rerun completed cases or rediscover the
+five returned API fact rows just because source was merged or notes changed.
+PR #24 follows up on headless file-publication failures; native source is untouched.
+The next native direction is [ADR-005](docs/architecture/ADR-005-CHECKPOINT-COUPLING.md).
+No executable EDGE-004 packet is dispatched yet. Check STATUS and live PR state.
 
 ## Account and concurrency safety
 
@@ -52,13 +53,15 @@ Run scripts/Test-Headless.ps1 -Publish (optionally -DotNet <isolated executable>
 Run the tests/scripts suites: Test-DevelopmentScripts, Test-WorkbenchPackage,
 Test-LifecycleEvidence, Test-CleanShutdownEvidence, Test-PlaytestPolicy,
 Test-DeviceBatch, Test-SaveGuard and Test-PreparedBuild. Hosted CI covers
-PowerShell 7 on Windows/Linux and PowerShell 5.1 on Windows. No retail game or self-hosted runner is needed.
+PowerShell 7 on Windows/Linux and PowerShell 5.1 on Windows. No retail game or
+self-hosted runner is needed.
 
 Fresh hosted consumers execute the downloaded workbench without source checkout
-or rebuilding. Preserve those checks and the explicit runtime allowlist. Never
-ship proprietary references, PDBs or contract-test binaries. PR #18 adds a
-separate --frontier mode and verifier without reinterpreting legacy R00 saves.
-Do not confuse a headless gameplay preview with a physical-game acceptance pass.
+or rebuilding. Preserve all three verifiers (legacy, two-market and recovery),
+the explicit runtime allowlist, and exact revision metadata. Never ship proprietary
+references, PDBs or contract-test binaries. The --frontier/--recovery modes are
+simulated gameplay/failure tools, not physical-game acceptance. File-publication
+retries must not become retries of unknown inventory or domain operations.
 
 ## Device execution
 
@@ -71,24 +74,33 @@ Compile once and reuse only hash-verified project DLLs. The v2 profile includes
 disposable Save/reload and a second-process copied-save load; no inventory writes.
 Admission budgeting is not a hard process kill timer or an execution-time promise.
 
-Use the existing Find-SE2/Get-SE2Environment/Build-SE2 helpers and physical paths
+Use existing Find-SE2/Get-SE2Environment/Build-SE2 helpers and physical paths
 without links/junctions. Native Playtest is separate from normal distribution.
 Do not close, focus, drive, inject into or alter the user's running game or saves.
 No routine AllowExistingInstances. No persistent Steam/PATH changes, new tool
 installs or self-hosted runner unless explicitly authorized for that purpose.
+The user-authorized portable PS7.7.0 installation used by EDGE-003 is existing
+local tooling, not permission to install further tools in future sessions.
 
 Use the existing official toolkit/indexer as a lead; confirm actual signatures
 against installed assemblies. Do not modify toolkit registrations or source as
-a side effect. Raw decompilation remains local. Batch the bounded bridge fact
-questions in DEVICE-WINDOWS rather than requesting one PC visit per unknown API.
+a side effect. Raw decompilation remains local. Group remaining registration/
+snapshot/caller questions instead of asking for one PC visit per unknown API.
 
 ## Boundaries and claims
 
 Core has no VRAGE, reflection hooks, native UI/networking, game-thread access or
 wall-clock dependency. Game-specific code stays in the native adapter/playtest.
 Engine-queue dispatch is not server-scene synchronization; synchronization is not
-ownership or write authority. Coordinate/native handles are not persistent IDs.
-Unknown permissions disable physical mutation, not pure simulation development.
+ownership or write authority. Coordinate/native handles and save slot names are
+not persistent world/asset IDs. Unknown permissions disable physical mutation,
+not pure simulation development.
+
+The inspected native inventory surface has no demonstrated durable operation
+witness matching the fake recovery port. Do not wire that port to retail mutation
+without a verified replacement contract. A sidecar journal or equal quantities
+cannot prove which physical operation ran. Project checkpoint coupling and trusted
+command admission remain unimplemented proof obligations in ADR-005.
 
 Record real source/build/runtime identities and observed process/lifecycle data.
 Normal disposal can lack a Terminate log line; use actual process exit plus final

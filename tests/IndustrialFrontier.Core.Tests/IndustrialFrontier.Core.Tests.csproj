@@ -9,5 +9,6 @@
     <ProjectReference Include="../../src/IndustrialFrontier.Core/IndustrialFrontier.Core.csproj" />
     <!-- Test the actual host I/O source without adding I/O to Core or referencing the game. -->
     <Compile Include="../../src/IndustrialFrontier.Workbench/RecoveryWorkbench.cs" Link="RecoveryWorkbench.cs" />
+    <Compile Include="../../src/IndustrialFrontier.Workbench/LabFilePromotion.cs" Link="LabFilePromotion.cs" />
   </ItemGroup>
 </Project>
