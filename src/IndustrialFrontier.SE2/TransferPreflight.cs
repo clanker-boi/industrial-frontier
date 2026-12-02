@@ -83,11 +83,12 @@ public static class TransferPreflight
                 return Refuse(TransferRefusal.UnrepresentableQuantity);
             if (source.Units < amount) return Refuse(TransferRefusal.InsufficientSource);
             var movedMass = checked(amount * item.UnitMass.Value);
-            // decimal multiplication can round tiny products to zero. Require exact reversibility.
-            if (movedMass <= 0 || movedMass / amount != item.UnitMass.Value)
+            if (movedMass <= 0 || !ExactTransferArithmetic.Product(amount, item.UnitMass.Value, movedMass))
                 return Refuse(TransferRefusal.ArithmeticFailure);
             if (source.Mass < movedMass) return Refuse(TransferRefusal.InvalidObservation);
             if (movedMass > destination.MassLimit - destination.Mass) return Refuse(TransferRefusal.InsufficientMass);
+            if (destination.Units + amount > MaxQuantity || !ExactDeltas(source, destination, amount, movedMass))
+                return Refuse(TransferRefusal.ArithmeticFailure);
             if (!destination.SlotLimitKnown) return Refuse(TransferRefusal.UnknownSlotLimit);
             // Require a spare slot even when a merge appears possible: the reported native path
             // can hit ItemCount==StackMax only AFTER debiting the source. Relax only after proof.
@@ -97,6 +98,12 @@ public static class TransferPreflight
         }
         catch (OverflowException) { return Refuse(TransferRefusal.ArithmeticFailure); }
     }
+
+    private static bool ExactDeltas(TransferInventoryRead source, TransferInventoryRead destination, decimal amount, decimal mass) =>
+        ExactTransferArithmetic.Sum(source.Units, -amount, source.Units - amount) &&
+        ExactTransferArithmetic.Sum(destination.Units, amount, destination.Units + amount) &&
+        ExactTransferArithmetic.Sum(source.Mass, -mass, source.Mass - mass) &&
+        ExactTransferArithmetic.Sum(destination.Mass, mass, destination.Mass + mass);
 
     public static TransferOutcomeReport InspectReturn(TransferExpectation? before, bool completedNormally,
         decimal? returnedAmount, TransferInventoryRead? sourceAfter, TransferInventoryRead? destinationAfter)
@@ -124,6 +131,7 @@ public static class TransferPreflight
                 return new(TransferObservedOutcome.NoDeltaObserved, "ZeroReturnAndNoSelectedDeltaObserved");
             if (returnedAmount == 0) return Unknown("ZeroReturnWithInventoryChange");
             if (returnedAmount != before.Amount) return Unknown("PartialOrUnexpectedReturn");
+            if (!ExactDeltas(before.Source, before.Destination, before.Amount, before.MovedMass)) return Unknown("ArithmeticFailure");
             if (sourceAfter.Units != before.Source.Units - before.Amount || destinationAfter.Units != before.Destination.Units + before.Amount ||
                 sourceAfter.Mass != before.Source.Mass - before.MovedMass || destinationAfter.Mass != before.Destination.Mass + before.MovedMass)
                 return Unknown("ReturnedAmountDisagreesWithReadback");
