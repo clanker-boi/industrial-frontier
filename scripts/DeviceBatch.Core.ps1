@@ -11,7 +11,7 @@ function New-DeviceCaseResult {
 
 function Get-DeviceIdentityText {
     param([Parameter(Mandatory)][string]$Commit, [Parameter(Mandatory)]$Environment)
-    # capturedUtc is evidence metadata, NOT identity: including it would defeat every resume.
+    # capturedUtc is evidence metadata, NOT identity. Exact source identifies this policy revision.
     $identity = [ordered]@{
         sourceCommit=$Commit; planVersion='device-window-v1'; appId=$Environment.appId
         steamBuildId=$Environment.steamBuildId; runtime=$Environment.runtime
@@ -32,7 +32,6 @@ function Get-DeviceWindowDirectory {
     if ($root -eq $game -or $root.StartsWith($game + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
         throw 'Batch data cannot be inside the game installation.'
     }
-    # The caller checks physical ancestors and fresh-vs-resume existence separately.
     return $root
 }
 
@@ -56,47 +55,86 @@ function Invoke-DeviceBatchPlan {
         }
         $ids[$case.Id] = $true
     }
-    $prior = @{}
+    # Keep all prior records, not just the already-visited prefix of the resumed plan.
+    # Otherwise a checkpoint early in resume could erase later completed case evidence.
+    $current = @{}
     foreach ($record in $Previous) {
-        if (-not $ids.ContainsKey($record.Id) -or $prior.ContainsKey($record.Id) -or
-            $record.Status -cnotin @('Passed','Failed','Blocked','Deferred','Aborted')) { throw 'Invalid previous batch result.' }
-        $prior[$record.Id] = $record
+        if (-not $ids.ContainsKey($record.Id) -or $current.ContainsKey($record.Id) -or
+            $record.Status -cnotin @('Passed','Failed','Blocked','Deferred','Aborted','InProgress') -or
+            $record.SafetyFailure -isnot [bool] -or
+            ($record.Status -eq 'Passed' -and $record.SafetyFailure)) { throw 'Invalid previous batch result.' }
+        $current[$record.Id] = $record
     }
-    $results = New-Object 'Collections.Generic.List[object]'
-    $done = @{}
-    $aborted = @($Previous | Where-Object { $_.SafetyFailure -or $_.Status -eq 'Aborted' }).Count -gt 0
     foreach ($case in $Cases) {
-        if ($prior.ContainsKey($case.Id) -and $prior[$case.Id].Status -in @('Passed','Failed')) {
-            $record = $prior[$case.Id]
+        if ($current.ContainsKey($case.Id) -and $current[$case.Id].Status -eq 'Passed') {
+            foreach ($dependency in @($case.DependsOn)) {
+                if (-not $current.ContainsKey($dependency) -or $current[$dependency].Status -ne 'Passed') {
+                    throw 'A passed case requires passed dependency evidence.'
+                }
+            }
+        }
+    }
+    $write = {
+        $rows = @($Cases | Where-Object { $current.ContainsKey($_.Id) } | ForEach-Object { $current[$_.Id] })
+        # Persistence failure must propagate. Do not run a case without a successful pre-checkpoint.
+        & $Checkpoint $rows
+    }
+    $aborted = @($Previous | Where-Object {
+        $_.SafetyFailure -or $_.Status -in @('Aborted','InProgress')
+    }).Count -gt 0
+    $done = @{}
+    foreach ($case in $Cases) {
+        $prior = if ($current.ContainsKey($case.Id)) { $current[$case.Id] } else { $null }
+        if ($null -ne $prior -and $prior.Status -in @('Passed','Failed','Aborted')) {
+            $record = $prior
         } else {
             $outcome = $null
-            if ($aborted) { $outcome = New-DeviceCaseResult Aborted 'SafetyStop' $true }
+            if ($null -ne $prior -and $prior.Status -eq 'InProgress') {
+                $outcome = New-DeviceCaseResult Aborted 'InterruptedCaseRequiresReview' $true $prior.Evidence
+            } elseif ($aborted) { $outcome = New-DeviceCaseResult Aborted 'SafetyStop' $true }
             elseif (@($case.DependsOn | Where-Object { $done[$_].Status -ne 'Passed' }).Count) {
                 $outcome = New-DeviceCaseResult Blocked 'DependencyNotPassed'
-            } elseif ((& $ElapsedSeconds) + $case.ReserveSeconds -gt $BudgetSeconds) {
-                $outcome = New-DeviceCaseResult Deferred 'WindowBudget'
             } else {
+                $mayExecute = $false
                 try {
-                    $permission = & $CanStart $case
-                    if ($permission -isnot [bool]) { throw 'CanStart must return one Boolean.' }
-                    if (-not $permission) { $outcome = New-DeviceCaseResult Blocked 'PreconditionNotMet' }
-                    else { $outcome = & $Execute $case }
-                    if ($null -eq $outcome -or $outcome -is [array] -or
-                        $outcome.Status -cnotin @('Passed','Failed','Blocked','Deferred','Aborted') -or
-                        $outcome.SafetyFailure -isnot [bool]) { throw 'Invalid executor result.' }
-                } catch {
-                    $outcome = New-DeviceCaseResult Aborted 'UnclassifiedExecutorFailure' $true
+                    $elapsed = & $ElapsedSeconds
+                    if ($elapsed -isnot [ValueType] -or $elapsed -is [bool] -or
+                        [double]::IsNaN([double]$elapsed) -or [double]::IsInfinity([double]$elapsed) -or
+                        [double]$elapsed -lt 0) { throw 'Invalid elapsed time.' }
+                    if ([double]$elapsed + $case.ReserveSeconds -gt $BudgetSeconds) {
+                        $outcome = New-DeviceCaseResult Deferred 'WindowBudget'
+                    } else {
+                        $permission = & $CanStart $case
+                        if ($permission -isnot [bool]) { throw 'CanStart must return one Boolean.' }
+                        if (-not $permission) { $outcome = New-DeviceCaseResult Blocked 'PreconditionNotMet' }
+                        else { $mayExecute = $true }
+                    }
+                } catch { $outcome = New-DeviceCaseResult Aborted 'UnclassifiedExecutorFailure' $true }
+                if ($mayExecute) {
+                    $current[$case.Id] = [pscustomobject]@{
+                        Id=$case.Id; Status='InProgress'; Reason='ExecutionStarted'; SafetyFailure=$false; Evidence=$null
+                    }
+                    & $write
+                    try {
+                        $outcome = & $Execute $case
+                        if ($null -eq $outcome -or $outcome -is [array] -or
+                            $outcome.Status -cnotin @('Passed','Failed','Blocked','Deferred','Aborted') -or
+                            $outcome.SafetyFailure -isnot [bool] -or
+                            ($outcome.Status -eq 'Passed' -and $outcome.SafetyFailure)) {
+                            throw 'Invalid executor result.'
+                        }
+                    } catch { $outcome = New-DeviceCaseResult Aborted 'UnclassifiedExecutorFailure' $true }
                 }
             }
             if ($outcome.SafetyFailure -or $outcome.Status -eq 'Aborted') { $aborted = $true }
             $record = [pscustomobject]@{
-                Id = $case.Id; Status = $outcome.Status; Reason = $outcome.Reason
-                SafetyFailure = [bool]$outcome.SafetyFailure; Evidence = $outcome.Evidence
+                Id=$case.Id; Status=$outcome.Status; Reason=$outcome.Reason
+                SafetyFailure=[bool]$outcome.SafetyFailure; Evidence=$outcome.Evidence
             }
         }
-        $results.Add($record)
+        $current[$case.Id] = $record
         $done[$case.Id] = $record
-        & $Checkpoint @($results.ToArray())
+        & $write
     }
-    return ,$results.ToArray()
+    return ,@($Cases | ForEach-Object { $current[$_.Id] })
 }

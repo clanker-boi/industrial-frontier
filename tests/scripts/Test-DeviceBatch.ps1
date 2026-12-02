@@ -16,7 +16,7 @@ $execute = {
 }
 $result = Invoke-DeviceBatchPlan $cases $execute { $true } { 0 } $checkpoint 100
 Assert-Batch (($context.Invoked -join ',') -ceq 'compile,targeted,save,load') 'Ordinary failure blocked unrelated work.'
-Assert-Batch ($result[1].Status -ceq 'Failed' -and $result[3].Status -ceq 'Passed' -and $context.Checkpoints -eq 4) 'Results not independently recorded.'
+Assert-Batch ($result[1].Status -ceq 'Failed' -and $result[3].Status -ceq 'Passed' -and $context.Checkpoints -eq 8) 'Pre/post checkpoints missing.'
 Write-Host 'PASS: ordinary failure retains evidence and independent scenarios continue.'
 
 $context.Invoked.Clear()
@@ -38,6 +38,52 @@ $context.Invoked.Clear()
 $finished = Invoke-DeviceBatchPlan $cases $execute { $true } { 0 } $checkpoint 100 -Previous $small
 Assert-Batch ($context.Invoked.Count -eq 4) 'Deferred cases cannot resume in a later window.'
 Write-Host 'PASS: budget deferral and resume preserve completed outcomes without automatic retries.'
+
+# An interruption leaves the durable InProgress row, not an absent case eligible for retry.
+$context.Invoked.Clear()
+$partial = @($result[0], [pscustomobject]@{ Id='targeted'; Status='InProgress'; Reason='ExecutionStarted'; SafetyFailure=$false; Evidence=$null })
+$interrupted = Invoke-DeviceBatchPlan $cases $execute { $true } { 0 } $checkpoint 100 -Previous $partial
+Assert-Batch ($context.Invoked.Count -eq 0) 'An interrupted case was silently rerun.'
+Assert-Batch ($interrupted[1].Reason -ceq 'InterruptedCaseRequiresReview' -and $interrupted[2].Status -ceq 'Aborted') 'Interruption did not stop the window.'
+$again = Invoke-DeviceBatchPlan $cases $execute { $true } { 0 } $checkpoint 100 -Previous $interrupted
+Assert-Batch ($again[1].Reason -ceq 'InterruptedCaseRequiresReview') 'Resume erased the original interruption reason.'
+
+# Failure to write the pre-execution checkpoint forbids the side effect entirely.
+$context.Invoked.Clear(); $threw=$false
+try { $null=Invoke-DeviceBatchPlan $cases $execute { $true } { 0 } { throw 'Checkpoint unavailable' } 100 } catch { $threw=$true }
+Assert-Batch ($threw -and $context.Invoked.Count -eq 0) 'Execution happened without a durable pre-checkpoint.'
+
+# Simulate losing the process before the final checkpoint. The last stored row stays InProgress.
+$disk = [pscustomobject]@{ Writes=0; Rows=@() }
+$persist = {
+    param($rows)
+    $disk.Writes++
+    if ($disk.Writes -eq 2) { throw 'Simulated final checkpoint failure' }
+    $disk.Rows=@($rows | ConvertTo-Json -Depth 10 | ConvertFrom-Json)
+}
+$context.Invoked.Clear(); $threw=$false
+try { $null=Invoke-DeviceBatchPlan $cases $execute { $true } { 0 } $persist 100 } catch { $threw=$true }
+Assert-Batch ($threw -and $context.Invoked.Count -eq 1 -and $disk.Rows[0].Status -ceq 'InProgress') 'Unknown execution outcome was lost.'
+$context.Invoked.Clear()
+$afterCrash=Invoke-DeviceBatchPlan $cases $execute { $true } { 0 } $checkpoint 100 -Previous $disk.Rows
+Assert-Batch ($context.Invoked.Count -eq 0 -and $afterCrash[0].Status -ceq 'Aborted') 'Crash recovery automatically repeated an effect.'
+
+# Resume checkpoints must retain successful independent cases later in the plan.
+$independent=@((Case early), (Case later))
+$prior=@([pscustomobject]@{ Id='early'; Status='Deferred'; Reason='WindowBudget'; SafetyFailure=$false; Evidence=$null },
+    [pscustomobject]@{ Id='later'; Status='Passed'; Reason='AlreadyDone'; SafetyFailure=$false; Evidence=@{ retained=42 } })
+$retainsTail={ param($rows) Assert-Batch (@($rows | Where-Object { $_.Id -eq 'later' -and $_.Status -eq 'Passed' }).Count -eq 1) 'Resume erased later evidence.' }
+$null=Invoke-DeviceBatchPlan $independent { New-DeviceCaseResult Passed 'Synthetic' } { $true } { 0 } $retainsTail 100 -Previous $prior
+Write-Host 'PASS: in-flight checkpoints prevent silent retries, persistence failures stop execution, and resume preserves the full evidence set.'
+
+$badPrior=@([pscustomobject]@{ Id='load'; Status='Passed'; Reason='Invalid'; SafetyFailure=$false; Evidence=$null })
+$threw=$false
+try { $null=Invoke-DeviceBatchPlan $cases $execute { $true } { 0 } $checkpoint 100 -Previous $badPrior } catch { $threw=$true }
+Assert-Batch $threw 'A passed case without passed dependencies was trusted.'
+$invalidPass=Invoke-DeviceBatchPlan $cases { New-DeviceCaseResult Passed 'UnsafePass' $true } { $true } { 0 } $checkpoint 100
+Assert-Batch ($invalidPass[0].Status -ceq 'Aborted') 'Contradictory safety evidence was accepted as Passed.'
+$badClock=Invoke-DeviceBatchPlan $cases $execute { $true } { [double]::NaN } $checkpoint 100
+Assert-Batch ($badClock[0].Status -ceq 'Aborted') 'Invalid admission clock was accepted.'
 
 $preconditions = Invoke-DeviceBatchPlan @((Case offline), (Case game)) { param($case) New-DeviceCaseResult Passed 'Synthetic' } `
     { param($case) $case.Id -ne 'game' } { 0 } $checkpoint 100
