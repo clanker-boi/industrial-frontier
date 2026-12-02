@@ -26,6 +26,10 @@ See [the Windows build and playtest guide](docs/integration/SE2.md). The separat
 
 ## Documentation
 
+Repeat the headless workflow with scripts/Test-Headless.ps1 -Publish; pass -DotNet for an isolated SDK executable. This also executes the published DLL. Run tests/scripts/Test-DevelopmentScripts.ps1 afterward for synthetic discovery, staging and diagnostic checks.
+
+See [current evidence, blockers and the exact next playtest](docs/integration/VALIDATION.md).
+
 - [Top-level design](DESIGN.md)
 - [Technical architecture](ARCHITECTURE.md)
 - [Mechanic specification template](docs/mechanics/TEMPLATE.md)

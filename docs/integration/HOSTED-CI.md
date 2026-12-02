@@ -8,6 +8,8 @@ GitHub-hosted Windows and Linux runners build the headless solution and compile 
 
 Test doubles intentionally do not reproduce actual assembly identities, ABI, engine timing, native dependencies or game behavior. The contract test DLL is not a plugin. Never deploy it. The only downloadable CI build is the standalone workbench. Retail plugin and integration evidence remain separate R00 gates.
 
+CI invokes scripts/Test-Headless.ps1 -Publish and executes the actual published workbench DLL. It checks Steam discovery, assembly metadata, stage-path safety and diagnostic summaries against an original synthetic Steam layout using project-owned DLLs. Windows checks PowerShell 5.1 as well as PowerShell 7; Linux checks PowerShell 7. Fixtures never launch a retail executable and are not uploaded.
+
 ## Real retail compilation on hosted infrastructure
 
 Keen's [EULA section 9A](https://2.spaceengineersgame.com/eula/) permits original plugins compiled against a lawful local installation, but not uploading or redistributing the game installation or assemblies. Do not put game files in this repository, private packages, caches, Actions artifacts, or the chat. A separately authorized SDK or reference package would remove this obstacle.

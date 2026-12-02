@@ -1,56 +1,74 @@
 <#
-Build the read-only R00 prototype against a legitimate local retail Steam installation.
-By default only builds and stages our own DLLs. -Launch starts SE2 with the staged plugin.
+Build against a local retail game. Compilation checks public API signatures,
+not runtime behavior. Never stage into the game installation.
 #>
 param(
     [string]$Game2Dir = $env:SE2_GAME2_DIR,
+    [string]$SteamDir,
     [string]$StageDir,
-    [string]$ToolkitDir = (Join-Path $env:USERPROFILE 'prototype-engineers-skill'),
+    [string]$ToolkitDir,
+    [string]$DotNet = 'dotnet',
+    [switch]$IndexApi,
     [switch]$Launch
 )
-$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'SE2.Common.ps1')
 $repo = Split-Path $PSScriptRoot -Parent
-if (-not $Game2Dir) {
-    $finder = Join-Path $ToolkitDir 'prototype-engineers/scripts/find-game.ps1'
-    if (-not (Test-Path $finder)) {
-        throw 'Supply -Game2Dir pointing to your installed Game2 directory, or install the official PrototypeEngineers toolkit and specify -ToolkitDir.'
-    }
-    $line = & powershell -NoProfile -File $finder | Select-Object -First 1
-    if ($LASTEXITCODE -ne 0 -or $line -notmatch '^Steam\|') { throw "Steam discovery failed: $line" }
-    $Game2Dir = ($line -split '\|')[1]
+if ($Launch -and $env:OS -ne 'Windows_NT') { throw 'Retail SE2 launch requires Windows.' }
+if ($Launch -and (Get-Process SpaceEngineers2 -ErrorAction SilentlyContinue)) {
+    throw 'Close Space Engineers 2 normally before launching another instance.'
 }
-$Game2Dir = (Resolve-Path -LiteralPath $Game2Dir).Path
-$exe = Join-Path $Game2Dir 'SpaceEngineers2.exe'
-$simulation = Join-Path $Game2Dir 'Game2.Simulation.dll'
-if (-not (Test-Path $exe) -or -not (Test-Path $simulation)) { throw 'Expected retail Game2 folder with executable and Game2.Simulation.dll.' }
-if ($Launch -and (Get-Process SpaceEngineers2 -ErrorAction SilentlyContinue)) { throw 'Close Space Engineers 2 before launching another instance.' }
-$version = (Get-Item $simulation).VersionInfo.FileVersion
-Write-Host "Game build: $version"
-$stage = if ($StageDir) { [IO.Path]::GetFullPath($StageDir) } else { Join-Path $repo ('artifacts/se2/' + [Guid]::NewGuid().ToString('N')) }
-if (Test-Path $stage) { throw 'Stage directory must be new, to prevent stale or unintended artifact contents.' }
+$installation = Resolve-SE2Installation -Game2Dir $Game2Dir -SteamDir $SteamDir
+$Game2Dir = $installation.Game2Dir
+if (-not $StageDir) { $StageDir = Join-Path $repo ('artifacts/se2/' + [Guid]::NewGuid().ToString('N')) }
+$stage = Get-SE2StagePath -StageDir $StageDir -GameRoot $installation.GameRoot
+$manifest = Get-SE2BuildInfo -Installation $installation
+if ($manifest.runtime.tfm -ne 'net9.0') {
+    throw 'Installed runtime differs from plugin target net9.0. Inspect the runtime and API before changing the project.'
+}
+if ($IndexApi) {
+    if (-not $ToolkitDir) {
+        $ToolkitDir = Join-Path ([Environment]::GetFolderPath('UserProfile')) 'prototype-engineers-skill'
+    }
+    $api = Join-Path $ToolkitDir 'prototype-engineers/scripts/api-search.ps1'
+    if (-not (Test-Path -LiteralPath $api -PathType Leaf)) { throw 'Obtain Keen toolkit first; see docs/integration/SE2.md.' }
+    # Toolkit scripts use exit. A child shell prevents them terminating this build.
+    $shell = (Get-Process -Id $PID).Path
+    & $shell -NoProfile -ExecutionPolicy Bypass -File $api -Game2Dir $Game2Dir -Type 'IPlugin$|PluginHost$|GameCoreScene$|WorldSessionComponent$'
+    if ($LASTEXITCODE -ne 0) { throw 'API indexing failed.' }
+}
 $build = Join-Path $stage 'build'
 $deploy = Join-Path $stage 'deploy'
+New-Item -ItemType Directory -Path $stage | Out-Null
+$infoPath = Join-Path $stage 'build-info.json'
+$manifest | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $infoPath -Encoding utf8
 $project = Join-Path $repo 'src/IndustrialFrontier.SE2.Plugin/IndustrialFrontier.SE2.Plugin.csproj'
 Push-Location $repo
 try {
-    & dotnet build $project -c Release "-p:Game2Dir=$Game2Dir" -o $build
-    if ($LASTEXITCODE -ne 0) { throw 'Plugin compilation failed. Record the game version and compiler errors in issue #1.' }
+    & $DotNet build $project -c Release "-p:Game2Dir=$Game2Dir" -o $build --no-incremental
+    if ($LASTEXITCODE -ne 0) { throw 'Retail compilation failed. Inspect installed signatures and record compiler errors in issue #1.' }
+    $manifest['retailCompile'] = 'passed'
+    $manifest['sdk'] = (& $DotNet --version)
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot record build SDK.' }
+} catch {
+    $manifest['retailCompile'] = 'failed'
+    $manifest | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $infoPath -Encoding utf8
+    throw
 } finally { Pop-Location }
-New-Item -ItemType Directory -Force $deploy | Out-Null
-# Explicit allowlist; do not copy game or third-party DLLs.
-foreach ($name in @('IndustrialFrontier.SE2.Plugin.dll', 'IndustrialFrontier.Core.dll')) {
+New-Item -ItemType Directory -Path $deploy | Out-Null
+# Explicit allowlist; no game DLLs, test doubles, PDBs, or third-party binaries.
+$files = @('IndustrialFrontier.SE2.Plugin.dll', 'IndustrialFrontier.Core.dll')
+foreach ($name in $files) {
     Copy-Item -LiteralPath (Join-Path $build $name) -Destination $deploy
 }
+$manifest['files'] = @($files | ForEach-Object {
+    [ordered]@{ name = $_; sha256 = (Get-FileHash -LiteralPath (Join-Path $deploy $_) -Algorithm SHA256).Hash }
+})
+$manifest | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $infoPath -Encoding utf8
 $plugin = Join-Path $deploy 'IndustrialFrontier.SE2.Plugin.dll'
-$manifest = [ordered]@{
-    gameFileVersion = $version
-    gameSimulationSha256 = (Get-FileHash -LiteralPath $simulation -Algorithm SHA256).Hash
-    files = @(Get-ChildItem -LiteralPath $deploy -File | Sort-Object Name | ForEach-Object { [ordered]@{ name = $_.Name; sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash } })
-}
-$manifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $deploy 'build-info.json') -Encoding utf8
+Write-Host "Steam build: $($installation.SteamBuildId); runtime: $($manifest.runtime.tfm)"
+Write-Host "Build report: $infoPath"
 Write-Host "Staged plugin: $plugin"
-Write-Host "Log directory: $env:APPDATA\SpaceEngineers2\IndustrialFrontier"
-Write-Host "Launch option: -plugins:`"$plugin`""
+Write-Host ('Launch argument (quote the entire argument): "-plugins:' + $plugin + '"')
 if ($Launch) {
-    Start-Process -FilePath $exe -WorkingDirectory $Game2Dir -ArgumentList "`"-plugins:$plugin`""
+    Start-Process -FilePath (Join-Path $Game2Dir 'SpaceEngineers2.exe') -WorkingDirectory $Game2Dir -ArgumentList ('"-plugins:' + $plugin + '"')
 }

@@ -27,18 +27,16 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
-      - name: Restore
-        run: dotnet restore IndustrialFrontier.slnx
-      - name: Build
-        run: dotnet build IndustrialFrontier.slnx -c Release --no-restore
-      - name: Simulation tests
-        run: dotnet test tests/IndustrialFrontier.Core.Tests -c Release --no-build --no-restore --logger "trx;LogFileName=core.trx" --results-directory TestResults
-      - name: Plugin source contract tests (not retail game)
-        run: dotnet test tests/IndustrialFrontier.SE2.ContractTests -c Release --no-build --no-restore --logger "trx;LogFileName=se2-contract.trx" --results-directory TestResults
-      - name: Smoke test
-        run: dotnet run --project src/IndustrialFrontier.Workbench -c Release --no-build --no-restore -- --demo
-      - name: Publish workbench
-        run: dotnet publish src/IndustrialFrontier.Workbench -c Release --no-restore -o artifacts/workbench
+      - name: Headless build, tests, smoke and published artifact execution
+        shell: pwsh
+        run: ./scripts/Test-Headless.ps1 -Publish
+      - name: Development script checks (synthetic game layout)
+        shell: pwsh
+        run: ./tests/scripts/Test-DevelopmentScripts.ps1
+      - name: Windows PowerShell 5.1 script checks
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./tests/scripts/Test-DevelopmentScripts.ps1
       - name: Upload workbench
         uses: actions/upload-artifact@v4
         with:
