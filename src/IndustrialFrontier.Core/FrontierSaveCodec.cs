@@ -31,7 +31,8 @@ public static class FrontierSaveCodec
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("Kind", out var kind) ||
                 kind.ValueKind != JsonValueKind.String || kind.GetString() != Kind ||
-                !root.TryGetProperty("Version", out var version) || !version.TryGetInt32(out var number) || number != 1)
+                !root.TryGetProperty("Version", out var version) || version.ValueKind != JsonValueKind.Number ||
+                !version.TryGetInt32(out var number) || number != 1)
                 throw new InvalidDataException("Unsupported frontier save format.");
             RejectDuplicateProperties(root);
             var envelope = JsonSerializer.Deserialize<Envelope>(json, Options)

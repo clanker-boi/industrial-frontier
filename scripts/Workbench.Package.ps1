@@ -44,7 +44,6 @@ function Export-WorkbenchPackage {
             throw "Required runtime file is missing: $name"
         }
     }
-    # Fail closed on unexpected content, including game/test DLLs and directories.
     foreach ($item in Get-ChildItem -LiteralPath $source -Force) {
         if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
             $item.Name -cnotin ($runtimeNames + $symbols)) {
@@ -53,7 +52,7 @@ function Export-WorkbenchPackage {
     }
     if (Test-Path -LiteralPath $output) {
         if (-not (Test-Path -LiteralPath $output -PathType Container)) { throw 'Package destination is not a directory.' }
-        $oldNames = $runtimeNames + $symbols + @('README.md', 'Verify-Workbench.ps1', 'build-info.json')
+        $oldNames = $runtimeNames + $symbols + @('README.md', 'Verify-Workbench.ps1', 'Verify-FrontierWorkbench.ps1', 'build-info.json')
         foreach ($item in Get-ChildItem -LiteralPath $output -Force) {
             if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.Name -cnotin $oldNames) {
                 throw 'Existing package has unknown content; refusing to remove it.'
@@ -77,9 +76,7 @@ function Export-WorkbenchPackage {
         }
     }
     $parent = Split-Path $output -Parent
-    if (-not (Test-Path -LiteralPath $parent -PathType Container)) {
-        New-Item -ItemType Directory -Path $parent -Force | Out-Null
-    }
+    if (-not (Test-Path -LiteralPath $parent -PathType Container)) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
     $stage = Join-Path $parent ('.workbench-stage-' + [Guid]::NewGuid().ToString('N'))
     $backup = Join-Path $parent ('.workbench-backup-' + [Guid]::NewGuid().ToString('N'))
     $replaced = $false
@@ -92,14 +89,11 @@ function Export-WorkbenchPackage {
         if (Test-Path -LiteralPath $output) { Move-Item -LiteralPath $output -Destination $backup }
         try { Move-Item -LiteralPath $stage -Destination $output; $replaced = $true }
         catch {
-            if ((Test-Path -LiteralPath $backup) -and -not (Test-Path -LiteralPath $output)) {
-                Move-Item -LiteralPath $backup -Destination $output
-            }
+            if ((Test-Path -LiteralPath $backup) -and -not (Test-Path -LiteralPath $output)) { Move-Item -LiteralPath $backup -Destination $output }
             throw
         }
     } finally {
         if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
-        # If promotion fails, preserve any backup not restored, rather than delete it.
         if ($replaced -and (Test-Path -LiteralPath $backup)) { Remove-Item -LiteralPath $backup -Recurse -Force }
     }
 }

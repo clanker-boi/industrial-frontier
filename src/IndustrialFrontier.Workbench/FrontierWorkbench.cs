@@ -9,11 +9,8 @@ internal static class FrontierWorkbench
     public static int Run(bool demo)
     {
         var state = FrontierState.Fixture();
-        void Status()
-        {
-            Console.WriteLine(FormattableString.Invariant(
-                $"FRONTIER Tick {state.Tick} | At {state.Location} | Cargo {state.Cargo}/{state.CargoCapacity} | Credits {state.Credits:F2} | Consumed {state.Consumed} | Receipts {state.Receipts.Length}"));
-        }
+        void Status() => Console.WriteLine(FormattableString.Invariant(
+            $"FRONTIER Tick {state.Tick} | At {state.Location} | Cargo {state.Cargo}/{state.CargoCapacity} | Credits {state.Credits:F2} | Consumed {state.Consumed} | Receipts {state.Receipts.Length}"));
         void Markets()
         {
             foreach (var station in state.Stations)
@@ -93,12 +90,11 @@ internal static class FrontierWorkbench
                     case "save" when argument.Length > 0:
                         Save(argument, state); Console.WriteLine("Saved frontier preview."); break;
                     case "load" when argument.Length > 0:
-                        // Decode and validate completely before replacing the live state.
                         state = FrontierSaveCodec.Decode(File.ReadAllText(argument), state.WorldId); Status(); break;
                     default: Console.WriteLine("Unknown command or invalid arguments."); break;
                 }
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or
+            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or
                 FormatException or OverflowException or System.Text.Json.JsonException)
             { Console.WriteLine("REJECTED: " + ex.Message); }
         }

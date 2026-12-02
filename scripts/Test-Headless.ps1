@@ -17,14 +17,15 @@ try {
     Invoke-DotNet -Arguments @('test', 'tests/IndustrialFrontier.SE2.ContractTests', '-c', 'Release', '--no-build', '--no-restore',
         '--logger', 'trx;LogFileName=se2-contract.trx', '--results-directory', 'TestResults')
     Invoke-DotNet -Arguments @('run', '--project', 'src/IndustrialFrontier.Workbench', '-c', 'Release', '--no-build', '--no-restore', '--', '--demo')
+    Invoke-DotNet -Arguments @('run', '--project', 'src/IndustrialFrontier.Workbench', '-c', 'Release', '--no-build', '--no-restore', '--', '--frontier-demo')
     if ($Publish) {
-        # Unique raw output prevents an old build or accidental DLL from entering a package.
         $raw = Join-Path $repo ('artifacts/workbench-raw-' + [Guid]::NewGuid().ToString('N'))
         Assert-WorkbenchPhysicalPath $raw
         try {
             Invoke-DotNet -Arguments @('publish', 'src/IndustrialFrontier.Workbench', '-c', 'Release', '--no-restore', '-o', $raw)
             Export-WorkbenchPackage -PublishDir $raw -OutputDir (Join-Path $repo 'artifacts/workbench') -RepositoryRoot $repo
             Invoke-DotNet -Arguments @('artifacts/workbench/IndustrialFrontier.Workbench.dll', '--demo')
+            Invoke-DotNet -Arguments @('artifacts/workbench/IndustrialFrontier.Workbench.dll', '--frontier-demo')
         } finally {
             if (Test-Path -LiteralPath $raw) { Remove-Item -LiteralPath $raw -Recurse -Force }
         }
