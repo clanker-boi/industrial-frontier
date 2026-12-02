@@ -97,6 +97,16 @@ public sealed class StorageIdentityTests
     }
 
     [Fact]
+    public void TheLootSelectorPicksTheFirstNonEmptyEncounterLootInventory()
+    {
+        var empty = Candidate(loot: true) with { Items = [] };
+        var loot = Candidate(loot: true, gridPosition: "1.000,2.000,3.000") with { GridKey = "grid[9@1,2,3]" };
+        var ordered = StorageSelection.Order([Candidate(), empty, loot]);
+        Assert.Same(loot, StorageSelection.Select(ordered, StorageSelection.LootSelector));
+        Assert.Null(StorageSelection.Select(StorageSelection.Order([Candidate(), empty]), StorageSelection.LootSelector));
+    }
+
+    [Fact]
     public void InspectionRecordsPrecisePositionRuntimeHandlesAndSelectedComponentTypes()
     {
         var block = new CubeBlockComponent

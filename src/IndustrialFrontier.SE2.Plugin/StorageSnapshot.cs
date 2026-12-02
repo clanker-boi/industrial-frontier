@@ -75,10 +75,15 @@ public static class StorageSelection
             .ThenBy(c => c.InventorySlot)
             .ToArray();
 
-    // Selector: null/empty = first ordered candidate; containing '/' = exact candidate Key;
-    // otherwise the first ordered candidate whose block definition name contains it.
+    // Selects state that a fresh content load re-rolls: the first non-empty encounter-loot inventory.
+    public const string LootSelector = "@loot";
+
+    // Selector: null/empty = first ordered candidate; "@loot" = first non-empty loot inventory;
+    // containing '/' = exact candidate Key; otherwise the first ordered candidate whose block
+    // definition name contains it.
     public static StorageCandidate? Select(IReadOnlyList<StorageCandidate> ordered, string? selector) =>
         string.IsNullOrEmpty(selector) ? ordered.FirstOrDefault()
+        : selector == LootSelector ? ordered.FirstOrDefault(c => c.LootGenerated && c.Items.Count > 0)
         : selector.Contains('/') ? ordered.FirstOrDefault(c => string.Equals(c.Key, selector, StringComparison.Ordinal))
         : ordered.FirstOrDefault(c => c.BlockDefinitionName.Contains(selector, StringComparison.OrdinalIgnoreCase));
 

@@ -6,7 +6,8 @@
 #   PluginOnly project plugin without the driver: load, ordinary window close, plugin disposal.
 # With a plugin loaded, each attached server session also gets one read-only storage inspection
 # (DEV-002a) on its own scene thread. -Content picks the shipped content world. -StorageBlock
-# selects by block definition name (or an exact candidate key). -RequireStorage fails the run
+# selects by block definition name, an exact candidate key, or @loot (the first non-empty
+# encounter-loot inventory, state a fresh content load re-rolls). -RequireStorage fails the run
 # unless the driver selects a block in both loads. A name selector only records identity and
 # contents across the reload (most content grids are re-placed and encounter loot re-rolled on
 # every fresh load); an exact key must select the same block with the same saved contents.
