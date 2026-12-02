@@ -2,21 +2,32 @@
 
 A modular industrial, economic and strategic gameplay expansion for Space Engineers 2. Explore, engineer, manufacture and compete in a persistent universe.
 
-**Status:** R00 integration workbench, not a released gameplay mod. DEV-001 lifecycle and EDGE-003 read-only inventory plus disposable save/reload subchecks have reported retail evidence. Physical mutation, authorized command routing and world-bound project accounts are still unverified. Headless markets and recovery tests simulate cargo; they are not native trading.
+**Status:** R00 integration workbench, not a released gameplay mod. DEV-001 lifecycle and EDGE-003 read-only inventory plus disposable save/reload subchecks have reported retail evidence. Physical mutation, authorized command routing and world-bound project accounts remain unverified. Headless markets, First Claim and recovery simulate gameplay; they are not native trading or ownership.
 
-**Resuming development?** Read [AGENTS.md](AGENTS.md) and [docs/STATUS.md](docs/STATUS.md), then refresh current PRs and CI. Cloud owns design, implementation, tests and integration; PC agents provide bounded installed-game facts and prepared observations.
+**Resuming development?** Read [AGENTS.md](AGENTS.md) and [docs/STATUS.md](docs/STATUS.md), then refresh current PRs/CI. Cloud owns design, implementation, tests and integration; PC agents provide bounded installed-game facts and prepared observations.
 
 [![Build and test](https://github.com/clanker-boi/industrial-frontier/actions/workflows/ci.yml/badge.svg)](https://github.com/clanker-boi/industrial-frontier/actions/workflows/ci.yml)
 
-## Latest integration
+## Play the First Claim preview
 
-PRs #23/#22 integrated the launcher corrections and combined native read/save/batch source on main. [EDGE-003 results](docs/integration/EDGE-003-RESULT.md) report all seven cases passing at clean 8a2f0de on game 4.0.0.3169 / Steam 26536832. The earlier 07c0602 preflight was blocked; do not rerun its archived packet or assemble old component branches.
+The [First Claim scenario](docs/mechanics/TERR-001-PREVIEW.md) adds a finite rich deposit, a slower public fallback and a rival funded from real simulated resources. Survey and secure the ridge early, negotiate access after the rival wins, or take the safe route. Mine, haul and sell using the existing markets; save/reload retains claim progress and decisions. No game installation is needed.
 
-The headless two-market preview and disk-backed recovery lab are also on main. PR #24 handles separate file-publication failures without changing native source. [ADR-005](docs/architecture/ADR-005-CHECKPOINT-COUPLING.md) explains the next checkpoint/permission proof. It is a design direction, not an implemented game persistence hook. [The only new local packet](docs/development/BRIDGE-FACTS-004.md) is cached metadata inspection, not a game run or feature assignment.
+```sh
+dotnet run --project src/IndustrialFrontier.Workbench -- --claims-demo
+dotnet run --project src/IndustrialFrontier.Workbench -- --claims
+```
 
-## Getting started
+The demo exercises all three paths. Native survey markers, mining and claim beacons are not implemented by this preview. This tests the designed decision before spending a device window on it.
 
-Use the .NET 10 SDK. No game installation or proprietary binaries are required for the headless tools.
+## Native progress and boundaries
+
+PRs #23/#22 integrated launcher corrections and combined native read/save/batch source. [EDGE-003](docs/integration/EDGE-003-RESULT.md) reports seven cases passing at clean 8a2f0de on game4.0.0.3169/Steam26536832. The earlier 07c0602 preflight was blocked; do not repeat its archived packet.
+
+PR #24's workbench-only file-publication fix is integrated. [ADR-005](docs/architecture/ADR-005-CHECKPOINT-COUPLING.md) records the next checkpoint/permission proof, not an implemented game hook. The [BRIDGE-FACTS-004 report](https://github.com/clanker-boi/industrial-frontier/issues/2#issuecomment-7359924195) has now returned static metadata findings, including a debit-before-stack-failure transfer path. A bool named allowPartial is not an atomicity guarantee. Cloud follow-up is PR #26; no additional device run is requested.
+
+## Build and existing workbench modes
+
+Use the .NET 10 SDK; no proprietary binaries are required for headless tools.
 
 ```sh
 dotnet restore IndustrialFrontier.slnx
@@ -27,28 +38,24 @@ dotnet run --project src/IndustrialFrontier.Workbench -- --frontier-demo
 dotnet run --project src/IndustrialFrontier.Workbench -- --frontier
 ```
 
-Without a mode argument, the original workbench supports `status`, `sell <units>`, `advance <ticks>`, `save <path>`, `load <path>` and `quit`. Complete legacy schema-1 saves remain supported; invalid loads do not replace the live session.
-
-The `--frontier` mode adds two finite markets, buying, simulated hauling, demand and receipts. See [market preview](docs/mechanics/MKT-PREVIEW.md). The file-backed `--recovery` lab exercises interrupted transactions across processes; see [commands and limits](docs/mechanics/RECOVERY-WORKBENCH.md) and [file-publication behavior](docs/development/RECOVERY-PUBLICATION.md).
+Without a mode, original commands remain status, sell, advance, save, load and quit. Complete legacy schema-1 saves remain supported. [Market preview](docs/mechanics/MKT-PREVIEW.md) documents --frontier; [recovery workbench](docs/mechanics/RECOVERY-WORKBENCH.md) and [publication policy](docs/development/RECOVERY-PUBLICATION.md) document --recovery. Each mode keeps its own format; invalid loads do not replace live state.
 
 ## Downloaded builds and tests
 
-Download the full workbench artifact for your OS from a successful Actions run. With the .NET 10 runtime installed, run `dotnet IndustrialFrontier.Workbench.dll` in the extracted directory. Keep all runtime files together. [Package instructions](docs/integration/WORKBENCH-ARTIFACT.md) describe the three verifiers and revision metadata.
+Download the complete OS-specific workbench artifact from a passing Actions run. With .NET 10 runtime, run `dotnet IndustrialFrontier.Workbench.dll --claims` in the extracted directory. [Package instructions](docs/integration/WORKBENCH-ARTIFACT.md) describe all four verifiers and exact-revision metadata.
 
-CI builds/tests on Windows and Linux, then verifies the actual downloaded package on fresh runners without source checkout or rebuilding. Both build and artifact jobs must pass. Source-contract tests compile actual plugin/playtest code against original doubles, not game DLLs; those test binaries must never be deployed.
+CI builds/tests Windows/Linux, then executes downloaded packages on fresh runners without checkout/rebuild. Both build and artifact jobs must pass. Source-contract tests compile actual native sources against original doubles; they are not retail ABI evidence or deployable plugins. The adapter-contract tests have no engine dependency.
 
-Developers can run `scripts/Test-Headless.ps1 -Publish` and the eight `tests/scripts/` suites listed in AGENTS.md. PowerShell 7 is checked on Windows/Linux and PowerShell 5.1 on Windows. These are hosted checks, not certification of retail ABI or write authority.
+`scripts/Test-Headless.ps1 -Publish` runs the three interactive-mode demos. The eight tests/scripts suites in AGENTS.md run on Windows/Linux PowerShell7 and Windows PowerShell5.1. Package regression tests keep unknown files, game DLLs, PDBs and test binaries out of distribution.
 
 ## Experimental retail integration
 
-[SE2 integration](docs/integration/SE2.md) describes the separate .NET 9 plugin built against the owner's installed game. `scripts/Build-SE2.ps1` stages only project DLLs. Storage inspection is **off by default**; explicit `IF_R00_STORAGE_BLOCK` opts in. The playtest driver is not a normal plugin distribution.
+[SE2 integration](docs/integration/SE2.md) describes the separate .NET9 plugin built against the owner's installed references. Build-SE2 stages project DLLs only. Storage inspection is off by default; IF_R00_STORAGE_BLOCK explicitly opts in. Playtest is not normal distribution.
 
-The compile-once device runner and isolated Save/reload tools remain available for future approved exact revisions. Do not interrupt an existing game, use valued saves, pass AllowExistingInstances as a workaround or publish game files. [The handoff entry point](docs/development/EDGE-HANDOFF.md) now records completed EDGE-003 work rather than dispatching another run.
+Do not interrupt a running game, use valued saves or pass AllowExistingInstances as a workaround. The [edge handoff](docs/development/EDGE-HANDOFF.md) records completed work; new runs need a specific reviewed packet. No inventory writes or project-state save hook has been enabled.
 
 ## Documentation and layout
 
-- [Design](DESIGN.md), [architecture](ARCHITECTURE.md), [checkpoint-coupling direction](docs/architecture/ADR-005-CHECKPOINT-COUPLING.md).
-- [R00 gates](docs/releases/R00.md), [historical validation](docs/integration/VALIDATION.md), [reviewed EDGE-003 evidence](docs/integration/EDGE-003-RESULT.md).
-- [Contribution guide](CONTRIBUTING.md), [cloud/PC workflow](docs/development/WORKFLOW.md), [current checkpoint](docs/STATUS.md).
+[Design](DESIGN.md), [architecture](ARCHITECTURE.md), [R00 gates](docs/releases/R00.md), [contributing](CONTRIBUTING.md), [workflow](docs/development/WORKFLOW.md), and [current checkpoint](docs/STATUS.md).
 
-`Core` owns deterministic simulation; `SE2` is the adapter-contract boundary; `SE2.Plugin` owns experimental native probes; `SE2.Playtest` is test-only retail tooling; `Workbench` hosts simulated gameplay and file recovery. Core.Tests and SE2.ContractTests cover their respective invariants. No game binaries are distributed.
+Core owns deterministic simulation; SE2 is the adapter-contract boundary; SE2.Plugin owns native probes; SE2.Playtest is test-only retail tooling; Workbench hosts simulated gameplay and file recovery. Core.Tests and SE2.ContractTests cover their invariants. No game binaries are distributed.

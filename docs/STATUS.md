@@ -1,98 +1,78 @@
-# Industrial Frontier - post-EDGE-003 checkpoint
+# Industrial Frontier - First Claim and returned bridge facts
 
-December 2, 2026. Refresh live branches/PRs and exact-SHA CI before acting. This
-checkpoint is authored in PR #24 / chatgpt/post-edge-recovery; use main after it
-merges. Temporary chat is not project memory. Start with AGENTS.md and this file.
+December 2, 2026. This checkpoint is on PR #25 / chatgpt/r02-first-claim-preview.
+Use main after merge; refresh live PR/CI before assuming a head is integrated.
+Start with AGENTS.md. Temporary chat is not project memory.
 
-## Accepted edge handoff and integration
+## Baseline and accepted native evidence
 
-The [aggregate report](https://github.com/clanker-boi/industrial-frontier/issues/2#issuecomment-7357809277)
-reports **all seven EDGE-003 cases passed at clean 8a2f0deb910fb2b77b5d0fdac723580b0ec5f767**,
-batch 21164a3409bb42a99d08b0f64c6070b1, game 4.0.0.3169 / Steam 26536832.
-One compile and five isolated game cases validated default-off, targeted and
-empty-world reads, disposable save/reload and copied-save process B. Full scoped
-findings and the five API fact rows: [EDGE-003-RESULT.md](integration/EDGE-003-RESULT.md).
+Main at session entry was **167bc4b3f271187f3ff54d37d47feca95892b9ec**, PR #24 merged.
+Its post-merge run **46975335466 passed**. PRs #18/#20/#22/#23/#24 are integrated;
+old component PRs #16/#17/#19/#21 were superseded, not lost. Never merge them again.
 
-Two earlier 07c0602 preflights were blocked. The user authorized local corrections
-in PR #23: full native-command output before checking exit, consistent live/JSON
-assembly sorting and NullString for PowerShell File.Replace. These were reviewed;
-**all four jobs passed at 8a2f0de in 46961865738**. PR #23 merged into #22 as
-**ea491c7a552e885a177956a048f51fafcbeb3d46**, with no tree differences from the
-executed source. Its four-job run **46971973459** also passed. PR #22 then merged
-into main as **db0c72250d63893d3b0a49dcc4d3009440e78fa3**; its separate post-merge
-push run **46972657359** completed successfully.
+EDGE-003 all-seven-case results remain tied to clean8a2f0de, game4.0.0.3169 /
+Steam26536832. Read docs/integration/EDGE-003-RESULT.md. No successful cases are
+requested again for cloud implementation or Markdown updates. The separate original
+PC file-replacement symptom was not reproduced; classified bounded retry regressions
+passed in #24, not a claim that its exact root cause was discovered.
 
-PRs #18/#20 headless gameplay/recovery were already integrated. Old #16/#17/#19/#21
-are superseded component histories, not branches to merge again. Local branches
-and all failed/successful evidence were preserved. **Do not repeat EDGE-003 or
-its five answered fact rows merely for integration or Markdown updates.**
+## Playable cloud work: PR #25
 
-## New cloud work: PR #24
+Executable **43add3d5181ab08425f37dbcb4398c1cdf387b05** passed all four jobs in
+**46980161644**. Downloaded Windows test-results TRX contains **162 core tests
+(27 new claim cases), 94 source-contract tests; zero failures**. Both package
+consumers now run four modes without checkout or rebuild. Earlier domain source
+bcc0cf6 also passed four jobs in46979273165; that older pass did not cover the CLI.
 
-The edge agent separately reported two RecoveryLab File.Replace failures on its
-PC. No HResult was supplied; antivirus/lock attribution is unproven. The new
-workbench-only code **4b1cc6f948d33d9ef3e6ace311b113ffd5440152** adds bounded,
-classified Windows file-publication retries with unchanged-byte checks. Unknown
-or partial publication stops, staged evidence is retained, and no trade or native
-inventory effect is retried. Read [publication policy](development/RECOVERY-PUBLICATION.md).
+Implemented a separate **--claims / --claims-demo** authored preview: two existing
+markets, finite Safe Field/Iron Ridge deposits, discovery, funded rival progress,
+player beacon investment, permanent paid access to a finite rival deposit, and
+mining/haul/sell paths. Clock, failed-command immutability, conserved credits/materials,
+strict world-bound saves and full-intent replay cover all actions. Existing modes
+and formats remain unchanged. Read docs/mechanics/TERR-001-PREVIEW.md.
 
-**All four jobs passed in 46973108823**: Windows/Linux build/test and all three
-black-box workbench verifiers on fresh downloaded packages. The inspected Windows
-log reports **135 core tests + 94 source-contract tests**, zero compiler warnings
-or errors, all eight script suites on PS7 and PS5.1. Seventeen new cases include
-an actual Windows sharing-handle test. PR merge checkout was
-068292311aeb3b56f608caf9d2e28f4424c45a30. Following documentation has separate CI.
+Fresh-process package checks cover early secure/negotiated/safe routes, saved
+in-progress rival claims, duplicate claim/access/sale, finite depletion, rejected
+commands and invalid loads preserving current state. A 500-command seeded test
+checks accounting and replay with reloads. The source/package demo checks all
+three profitable deliveries. No native mining/ownership, faction AI or R02 pass.
 
-That is verified handling of the modeled/documented disk failures, not proof the
-original PC issue has been reproduced or cured. Native source was not changed by
-#24, so its headless fix does not invalidate the reported EDGE-003 game observations.
-No new native run is requested. Check live PR state before saying #24 is merged.
+## New edge report received during this work
 
-## Important architecture consequence
+[BRIDGE-FACTS-004](https://github.com/clanker-boi/industrial-frontier/issues/2#issuecomment-7359924195)
+returned twelve-type cached metadata inspection. Installed nine-assembly hashes
+reportedly match EDGE-003; it is static evidence, not runtime verification. Do not
+ask the agent to repeat the original five rows or these three traces.
 
-The inspected native inventory surfaces did not provide a durable operation
-witness or persistent revision matching our fake recovery port. Several nominal
-validators were empty; the inspected transfer route did not enforce block access.
-Plugin serializer/composition and command registration remain unknown. Do NOT
-connect the simulated witness port directly to native Add/Remove/Transfer or
-infer permission from the server scene thread.
+Important correction: allowPartial=false is NOT atomic. An explicit amount is
+needed to avoid the amount=null partial path; mass-only preflight can miss stack
+limits/non-stackable cases, allowing source debit followed by zero return. No
+rollback or durable operation witness was established. LocalIdentity offers a
+single-player host lead, not a dedicated-server/network authentication proof.
+Serializer/type-model/indexer registration, trusted network-story discovery and
+save/DCS ordering relative to jobs remain unresolved. Do not invent those hooks.
 
-[ADR-005](architecture/ADR-005-CHECKPOINT-COUPLING.md) selects the next investigation:
-project-owned identity/accounts/receipts in the same native checkpoint as the
-inventories, with verified command/save ordering and a trusted explicit permission
-check. This is a design direction, NOT an implemented persistence hook or authority
-layer. Save names/coordinate keys are not world/asset IDs. No native mutation enabled.
+Cloud **PR #26 / chatgpt/bridge-transfer-preflight**, initial e2386c9, implements
+pure exact-amount/mass/spare-slot and permission/filter review plus conservative
+post-call diagnostics. No native executor, retry or payment commit is exposed.
+Its separate exact-head tests/docs are in progress; refresh live results. This
+lane is deliberately separate from the playable campaign. No PC task is added.
 
-## Exact next tasks
+## Next work and standing limits
 
-Cloud: prepare the minimal project session-record and command-admission proof in
-ADR-005. Reuse the returned API facts; implement marker/denial probes and original
-doubles only against supported signatures, then freeze one grouped candidate.
-Marker persistence and authorization checks need no inventory mutation. Unknown
-registration must be established, not invented. Ordinary implementation/CI stays here.
+Finish/check #25's documentation-only head and merge after green; review #26 CI,
+record the returned metadata/corrections and integrate without losing either lane.
+Ordinary coding/review/CI remain cloud-owned. No executable EDGE-004 packet has
+been prepared. Next native proof is minimal marker/denial behavior only after
+registration and synchronization contracts are known; preserve ADR-005's gates.
 
-Local metadata only: [BRIDGE-FACTS-004](development/BRIDGE-FACTS-004.md) requests
-three remaining cache traces (serializer/snapshot registration, trusted command
-entry, transfer/write synchronization), at most twelve focused types total. No game
-launch, compile, new tools, source edit or mutation; no runtime window is needed.
-Return one sanitized three-row report to issue #2, with UNKNOWN where appropriate.
-This is not another request for the five answered rows or the seven runtime cases.
+R00, DEV-002 authority/mutation, DEV-003 project checkpoint binding and native
+R01/R02 remain incomplete. Public record/JSON validation is not authentication;
+post-read quantities are not durable operation evidence. Current native Plugin and
+Playtest source/launchers were not changed by the campaign or contract-only work.
 
-No executable EDGE-004 playtest is prepared or dispatched. The old EDGE-003 packet
-is archived; development/EDGE-HANDOFF.md records completion and the metadata-only
-follow-up. Pure mechanics/recovery work can continue independently. Preserve all
-existing edge evidence and do not move an in-flight source pin.
-
-## Standing rules and remaining gates
-
-Cloud publisher/commit identity: **2clanker2furious**, never SensorOps. Preserve
-checkouts; no reset/force-push, game interruption, persistent settings change or
-personal-PC hosted runner. Never publish game DLLs, raw source/logs, personal paths
-or saves. Local runtime work stays opt-in, private and disposable.
-
-DEV-001 is complete; DEV-002a and fixed-fixture save subchecks have reported evidence.
-DEV-002 safe mutation/authority, DEV-003 project/world persistence, R00 and native
-R01 remain open. All earlier observations stay tied to their actual revisions.
-The cloud sandbox has no dotnet/pwsh; executable results above are inspected
-Actions, not claimed local compilation. Update this checkpoint and PRs before
-ending a session. Work does not continue automatically after a response.
+All cloud writes use **2clanker2furious**, never SensorOps. Preserve local branches,
+failed reports and in-flight pins. No game DLLs/raw decompilation/logs/saves/private
+paths in repo or artifacts. No self-hosted PC runner, game interruption or unapproved
+settings/tools. The sandbox has no dotnet/pwsh: passes above are inspected hosted
+runs, not local execution. Update actual commits/tests/next task before stopping.
