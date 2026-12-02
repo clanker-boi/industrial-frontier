@@ -10,3 +10,5 @@ artifacts/
 *.log
 .local/
 saves/
+
+Game2Dir.local.props

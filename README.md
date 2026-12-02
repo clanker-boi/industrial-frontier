@@ -2,7 +2,7 @@
 
 A modular industrial, economic and strategic gameplay expansion for Space Engineers 2. Explore, engineer, manufacture and compete in a persistent universe.
 
-**Status:** R00 headless development workbench. Not an installable SE2 mod yet.
+**Status:** R00 headless workbench and experimental retail lifecycle plugin source. Game build and launch not yet verified.
 
 [![Build and test](https://github.com/clanker-boi/industrial-frontier/actions/workflows/ci.yml/badge.svg)](https://github.com/clanker-boi/industrial-frontier/actions/workflows/ci.yml)
 
@@ -20,6 +20,10 @@ dotnet run --project src/IndustrialFrontier.Workbench
 
 The interactive workbench supports `status`, `sell <units>`, `advance <ticks>`, `save <path>`, `load <path>`, and `quit`. All cargo and credits in this tool are simulated. The game integration remains a feasibility gate.
 
+## Retail SE2 integration (experimental)
+
+See [the Windows build and playtest guide](docs/integration/SE2.md). The separate .NET 9 plugin project builds only against your local retail Steam installation; use `scripts/Build-SE2.ps1`. Hosted CI remains game-independent.
+
 ## Documentation
 
 - [Top-level design](DESIGN.md)
@@ -33,7 +37,8 @@ The interactive workbench supports `status`, `sell <units>`, `advance <ticks>`, 
 ## Repository layout
 
 - `src/IndustrialFrontier.Core`: deterministic, engine-independent simulation.
-- `src/IndustrialFrontier.SE2`: game adapter contracts; no unverified runtime hooks.
+- `src/IndustrialFrontier.SE2`: game adapter contracts.
+- `src/IndustrialFrontier.SE2.Plugin`: experimental native lifecycle probe, excluded from the headless solution.
 - `src/IndustrialFrontier.Workbench`: interactive headless playtest host.
 - `tests/IndustrialFrontier.Core.Tests`: automated invariants and persistence tests.
 

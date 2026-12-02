@@ -13,7 +13,7 @@ flowchart TD
     Core --> State[Versioned state and commands]
 ```
 
-The core must never reference VRAGE assemblies, Harmony, game entities, wall-clock time, UI or networking. The SE2 project is currently a boundary contract, not a working plugin. Keep game-version-specific reflection and hooks in a separate host when verified; its target framework may differ from the headless .NET 10 projects. Do not assume a .NET 10 assembly can load into the game.
+The core must never reference VRAGE assemblies, Harmony, game entities, wall-clock time, UI or networking. The SE2 project is a boundary contract. SE2.Plugin is a separate experimental native host, targeting the documented retail .NET 9 runtime; its build requires the installed game. Core and adapter contracts target .NET 9, while the workbench and tests target .NET 10. See docs/integration/SE2.md for evidence and verification gates.
 
 ## Ownership and execution
 
@@ -63,6 +63,6 @@ CI must remain game-independent; a separate opt-in local integration suite will 
 ## Decisions
 
 - ADR-001: modular monolith, pure simulation first; no external services.
-- ADR-002: .NET 10 for headless development; actual plugin target selected after runtime probe.
+- ADR-002: .NET 10 SDK and headless host; .NET 9 Core, adapter and retail plugin target based on Keen's prototype toolkit. Confirm against installed build.
 - ADR-003: serialized authoritative commands; duplicate intent protection; no speculative client writes.
 - ADR-004: release small playable slices; postpone reusable abstractions until their use is clear.
