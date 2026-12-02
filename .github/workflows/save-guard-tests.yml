@@ -1,14 +1,19 @@
 name: Disposable save guards
 on:
+  push:
+    branches: [chatgpt/r00-save-guards]
   pull_request:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: save-guards-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   save-guards:
     name: Save evidence and copy guards (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 7
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -17,6 +22,12 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '10.0.x'
+      - name: Actual-source continuation tests and existing headless checks
+        shell: pwsh
+        run: ./scripts/Test-Headless.ps1 -Publish
       - name: Synthetic save fixtures, PowerShell 7
         shell: pwsh
         run: ./tests/scripts/Test-SaveGuard.ps1

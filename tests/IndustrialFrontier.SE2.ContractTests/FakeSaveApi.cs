@@ -27,8 +27,8 @@ namespace Keen.VRage.Core.Game.Systems
     {
         private sealed class Holder { public object? Service; }
         private static readonly ConditionalWeakTable<Session, Holder> Services = new();
-        public static void SetSaveService(this Session session, IGameServer service) => Services.GetOrCreateValue(session).Service = service;
-        public static T? TryGet<T>(this Session session) where T : class => Services.GetOrCreateValue(session).Service as T;
+        public static void SetSaveService(this Session session, IGameServer service) => Services.GetValue(session, _ => new Holder()).Service = service;
+        public static T? TryGet<T>(this Session session) where T : class => Services.GetValue(session, _ => new Holder()).Service as T;
     }
 }
 namespace Keen.VRage.Library.Threading
