@@ -16,16 +16,18 @@ try {
         '--logger', 'trx;LogFileName=core.trx', '--results-directory', 'TestResults')
     Invoke-DotNet -Arguments @('test', 'tests/IndustrialFrontier.SE2.ContractTests', '-c', 'Release', '--no-build', '--no-restore',
         '--logger', 'trx;LogFileName=se2-contract.trx', '--results-directory', 'TestResults')
-    Invoke-DotNet -Arguments @('run', '--project', 'src/IndustrialFrontier.Workbench', '-c', 'Release', '--no-build', '--no-restore', '--', '--demo')
-    Invoke-DotNet -Arguments @('run', '--project', 'src/IndustrialFrontier.Workbench', '-c', 'Release', '--no-build', '--no-restore', '--', '--frontier-demo')
+    foreach ($mode in @('--demo','--frontier-demo','--claims-demo')) {
+        Invoke-DotNet -Arguments @('run', '--project', 'src/IndustrialFrontier.Workbench', '-c', 'Release', '--no-build', '--no-restore', '--', $mode)
+    }
     if ($Publish) {
         $raw = Join-Path $repo ('artifacts/workbench-raw-' + [Guid]::NewGuid().ToString('N'))
         Assert-WorkbenchPhysicalPath $raw
         try {
             Invoke-DotNet -Arguments @('publish', 'src/IndustrialFrontier.Workbench', '-c', 'Release', '--no-restore', '-o', $raw)
             Export-WorkbenchPackage -PublishDir $raw -OutputDir (Join-Path $repo 'artifacts/workbench') -RepositoryRoot $repo
-            Invoke-DotNet -Arguments @('artifacts/workbench/IndustrialFrontier.Workbench.dll', '--demo')
-            Invoke-DotNet -Arguments @('artifacts/workbench/IndustrialFrontier.Workbench.dll', '--frontier-demo')
+            foreach ($mode in @('--demo','--frontier-demo','--claims-demo')) {
+                Invoke-DotNet -Arguments @('artifacts/workbench/IndustrialFrontier.Workbench.dll', $mode)
+            }
         } finally {
             if (Test-Path -LiteralPath $raw) { Remove-Item -LiteralPath $raw -Recurse -Force }
         }

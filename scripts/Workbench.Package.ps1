@@ -52,7 +52,7 @@ function Export-WorkbenchPackage {
     }
     if (Test-Path -LiteralPath $output) {
         if (-not (Test-Path -LiteralPath $output -PathType Container)) { throw 'Package destination is not a directory.' }
-        $oldNames = $runtimeNames + $symbols + @('README.md', 'Verify-Workbench.ps1', 'Verify-FrontierWorkbench.ps1', 'Verify-RecoveryWorkbench.ps1', 'build-info.json')
+        $oldNames = $runtimeNames + $symbols + @('README.md', 'Verify-Workbench.ps1', 'Verify-FrontierWorkbench.ps1', 'Verify-RecoveryWorkbench.ps1', 'Verify-ClaimWorkbench.ps1', 'build-info.json')
         foreach ($item in Get-ChildItem -LiteralPath $output -Force) {
             if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.Name -cnotin $oldNames) {
                 throw 'Existing package has unknown content; refusing to remove it.'

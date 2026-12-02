@@ -60,6 +60,7 @@ jobs:
           Copy-Item ./scripts/Verify-Workbench.ps1 artifacts/workbench/Verify-Workbench.ps1
           Copy-Item ./scripts/Verify-FrontierWorkbench.ps1 artifacts/workbench/Verify-FrontierWorkbench.ps1
           Copy-Item ./scripts/Verify-RecoveryWorkbench.ps1 artifacts/workbench/Verify-RecoveryWorkbench.ps1
+          Copy-Item ./scripts/Verify-ClaimWorkbench.ps1 artifacts/workbench/Verify-ClaimWorkbench.ps1
           Copy-Item ./docs/integration/WORKBENCH-ARTIFACT.md artifacts/workbench/README.md
           [ordered]@{
             schemaVersion = 1
@@ -94,7 +95,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     steps:
-      # Deliberately no checkout: all three verifiers execute the downloaded DLL.
+      # Deliberately no checkout: all four verifiers execute the downloaded DLL.
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
         with:
           dotnet-version: '10.0.x'
@@ -102,7 +103,7 @@ jobs:
         with:
           name: workbench-${{ matrix.os }}
           path: ${{ runner.temp }}/industrial-frontier artifact
-      - name: Verify legacy, two-market and abrupt-exit recovery scenarios
+      - name: Verify legacy, markets, recovery and first-claim campaign
         shell: pwsh
         env:
           ARTIFACT_DIR: ${{ runner.temp }}/industrial-frontier artifact
@@ -111,4 +112,5 @@ jobs:
           & (Join-Path $env:ARTIFACT_DIR 'Verify-Workbench.ps1') -ArtifactDir $env:ARTIFACT_DIR -ExpectedCommit $env:EXPECTED_COMMIT
           & (Join-Path $env:ARTIFACT_DIR 'Verify-FrontierWorkbench.ps1') -ArtifactDir $env:ARTIFACT_DIR
           & (Join-Path $env:ARTIFACT_DIR 'Verify-RecoveryWorkbench.ps1') -ArtifactDir $env:ARTIFACT_DIR
-          "Three downloaded workbench modes verified at $env:EXPECTED_COMMIT on $env:RUNNER_OS. Simulated inventories, no retail acceptance." >> $env:GITHUB_STEP_SUMMARY
+          & (Join-Path $env:ARTIFACT_DIR 'Verify-ClaimWorkbench.ps1') -ArtifactDir $env:ARTIFACT_DIR
+          "Four downloaded workbench modes verified at $env:EXPECTED_COMMIT on $env:RUNNER_OS. Simulated inventories, no retail acceptance." >> $env:GITHUB_STEP_SUMMARY
