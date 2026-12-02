@@ -1,6 +1,7 @@
 # R00 validation and manual playtest
 
-Status: DEV-001 and R00 remain incomplete. DEV-002a is gated on DEV-001.
+Status: DEV-001 lifecycle acceptance observed (see "Unattended isolated validation").
+R00 remains incomplete. DEV-002a read-only inspection is next.
 
 ## Recorded baseline
 
@@ -102,7 +103,73 @@ Keep all decompiled output local. The upstream compatibility checker only
 provides a rebuild for projects without SE2Core; it cannot give this project's
 runtime feature verdict. A retail compile still does not prove loader behavior.
 
-## Exact next manual playtest
+## Unattended isolated validation (DEV-001 evidence)
+
+`scripts/Test-SE2Lifecycle.ps1` reproduces DEV-001 without UI interaction or the
+user's profile. It builds the plugin against the installed game, then launches
+one hidden SpaceEngineers2 process directly (absolute path), from a disposable
+`artifacts/se2-playtests/<guid>` directory containing `steam_appid.txt`, with
+`-allowMultiple -hiddenWindow -nosplash -windowed -forceDisableCrashReporting
+-startContent:EmptyWorld -appData:<disposable>`. It refuses to launch while any
+other SpaceEngineers2 process runs, and stops only processes it launched (on
+timeout or interruption).
+
+~~~powershell
+# load -> main menu -> reload -> main menu -> exit, with the test driver plugin
+.\scripts\Test-SE2Lifecycle.ps1 -DotNet .\.local\dotnet\dotnet.exe -Run -Mode Cycle
+# the same isolated launch with no -plugins: load EmptyWorld, ordinary window close
+.\scripts\Test-SE2Lifecycle.ps1 -DotNet .\.local\dotnet\dotnet.exe -Run -Mode Plain
+# only the project plugin (no driver): load, ordinary window close
+.\scripts\Test-SE2Lifecycle.ps1 -DotNet .\.local\dotnet\dotnet.exe -Run -Mode PluginOnly
+~~~
+
+Each mode requires exit code 0, the engine's final disposal line, zero logged
+warnings/errors, no Steam relaunch and no crash-report restart. The menu
+transition (IGameApp.Disconnect) counts as complete only when both sessions are
+gone, a new main-menu entity exists and the game's transition flag is clear.
+The script cross-checks that against the game's Disconnect BEGIN/END lines.
+Driverless modes close the owned engine's own game window (WM_CLOSE, the same
+path as its close button) 10 s after the world loads.
+
+Observed at clean revision 63b5143 (Steam build 26536832, .NET 9.0.22), each in
+one owned engine process:
+
+| Mode | Observed |
+| --- | --- |
+| Cycle (menu) | Plugin: constructed, engine callback, simulation, client+server attached, detached at the first menu, reattached after reload, detached at the second menu, disposed. Two menu transitions, both completed. Driver completed, exit requested, driver disposed. Exit 0. |
+| Plain (no plugin) | EmptyWorld loaded; no PluginLoaded tag; no project log; exit 0 after window close. |
+| PluginOnly | Attached once, plugin disposed, exit 0 after window close. |
+
+The earlier unload-only cycle (7e254e8) also passed. The issue #1 comments
+have the timestamps.
+
+Retail behavior and unsupported paths found:
+
+- Release builds turn any logged warning or error into a FirstLogMessageException
+  inside VRageCore.Dispose. GameApp disposes plugins after that, so a single
+  warning means the plugin is never disposed and the process exits with -1.
+  Without `-forceDisableCrashReporting` the game also restarts itself as a
+  report sender (`-forceEnableCrashReporting`, without `-appData`, so in the
+  user's normal profile). Ordinary sessions do this too; the plugin doesn't
+  cause it.
+- `WorldLoadArgs.PlayMission = false` switches a content world into mission
+  editing and logs a missing-localization warning. Leave it unset.
+- Leaving the main menu cancels an unfinished banner download, which logs
+  warnings. Cycle mode uses `-automated`, which only suppresses the banner
+  fetch and the battery, hardware and render-preset dialogs.
+- Exiting directly from a world stops the update loop around session teardown.
+  Whether the queue-polling plugin logs a detach before disposal is
+  timing-dependent (seen both ways), so treat disposal as the final signal.
+- IGameApp.Disconnect is `async void` and throws if another transition is
+  running. Callers must wait for the transition flag to clear.
+- SpaceEngineers2.exe hands off to a child engine process. The engine PID
+  differs from the launched PID; the launcher reports the engine's exit code.
+- Engine UpdateQueue callbacks are not server-authority evidence. The
+  plugin's "server candidate" remains an unverified authority claim.
+- The isolated launch is not a Steam `-applaunch`. The Plain check shows the
+  plugin is not needed to load and exit, using the same direct launch.
+
+## Manual playtest (optional cross-check)
 
 After installing SE2 through Steam and verifying the signatures and retail
 build, close the game normally and run:
