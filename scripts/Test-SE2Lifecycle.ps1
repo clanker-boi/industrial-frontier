@@ -4,6 +4,10 @@
 #   Plain      no -plugins at all: load EmptyWorld, then an ordinary window close; proves the game
 #              runs and exits cleanly without this project.
 #   PluginOnly project plugin without the driver: load, ordinary window close, plugin disposal.
+# The production plugin inspects only when -StorageBlock explicitly opts in. The test-only Cycle
+# driver requests its own read-only observations. -Content picks the shipped content world.
+# -StorageBlock selects by block definition name or exact candidate key. -RequireStorage requires
+# a driver selection in both loads. Content reload comparison is NOT saved-world identity proof.
 param(
     [string]$Game2Dir = $env:SE2_GAME2_DIR,
     [string]$SteamDir,
@@ -11,10 +15,14 @@ param(
     [ValidateRange(30, 600)][int]$TimeoutSeconds = 180,
     [ValidateSet('Cycle', 'Plain', 'PluginOnly')][string]$Mode = 'Cycle',
     [ValidateSet('Menu', 'Unload')][string]$Transition = 'Menu',
+    [ValidateSet('EmptyWorld', 'SurvivalNOFTUE', 'ClassicSurvival')][string]$Content = 'EmptyWorld',
+    [ValidatePattern('^[A-Za-z0-9_,@#/\[\]-]{0,200}$')][string]$StorageBlock = '',
+    [switch]$RequireStorage,
     [switch]$Run,
     [switch]$AllowExistingInstances
 )
 . (Join-Path $PSScriptRoot 'SE2.Common.ps1')
+. (Join-Path $PSScriptRoot 'SE2.PlaytestPolicy.ps1')
 $repo = Split-Path $PSScriptRoot -Parent
 if ($env:OS -ne 'Windows_NT') { throw 'The retail lifecycle fixture requires Windows.' }
 $installation = Resolve-SE2Installation -Game2Dir $Game2Dir -SteamDir $SteamDir
@@ -34,7 +42,8 @@ $resultPath = Join-Path $root 'driver-result.json'
 # The in-process watchdog fires before the controller timeout so a stuck cycle can still exit.
 $driverTimeoutSeconds = [Math]::Max(20, $TimeoutSeconds - 30)
 [ordered]@{ runId = $runId; appDataPath = $appData; resultPath = $resultPath; timeoutSeconds = $driverTimeoutSeconds
-    transition = $Transition.ToLowerInvariant() } |
+    transition = $Transition.ToLowerInvariant(); content = $Content; storageBlock = $StorageBlock
+    requireStorage = [bool]$RequireStorage } |
     ConvertTo-Json | Set-Content -LiteralPath $config -Encoding utf8
 $project = Join-Path $repo 'src/IndustrialFrontier.SE2.Playtest/IndustrialFrontier.SE2.Playtest.csproj'
 Push-Location $repo
@@ -46,7 +55,8 @@ $names = @('IndustrialFrontier.SE2.Plugin.dll', 'IndustrialFrontier.Core.dll', '
 foreach ($name in $names) { Copy-Item -LiteralPath (Join-Path $build $name) -Destination $deploy }
 $buildInfo = Get-SE2BuildInfo -Installation $installation
 $buildInfo['retailCompile'] = 'passed'
-$buildInfo['testKind'] = 'isolated-empty-world-' + $Mode.ToLowerInvariant()
+$buildInfo['testKind'] = 'isolated-content-world-' + $Mode.ToLowerInvariant()
+$buildInfo['content'] = $Content
 $buildInfo['transition'] = $(if ($Mode -eq 'Cycle') { $Transition.ToLowerInvariant() } else { 'window-close' })
 $buildInfo['sourceRevision'] = (& git -C $repo rev-parse HEAD)
 $buildInfo['sourceDirty'] = [bool]@(& git -C $repo status --porcelain)
@@ -67,7 +77,7 @@ $driver = Join-Path $deploy 'IndustrialFrontier.SE2.Playtest.dll'
 # -forceDisableCrashReporting: a non-fatal diagnostic report would otherwise restart the game as a
 # report sender (-forceEnableCrashReporting) that drops -appData and runs in the user's profile.
 $arguments = @('-allowMultiple', '-hiddenWindow', '-nosplash', '-windowed', '-forceDisableCrashReporting',
-    '-startContent:EmptyWorld', ('-appData:' + $appData))
+    ('-startContent:' + $Content), ('-appData:' + $appData))
 switch ($Mode) {
     # -automated (AutoTestConfiguration) only suppresses the main menu's network banner fetch and the
     # battery/hardware/render-preset dialogs. Leaving the menu cancels an unfinished banner download,
@@ -122,10 +132,7 @@ $start.UseShellExecute = $false
 $start.CreateNoWindow = $true
 $start.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
 $start.Arguments = ($arguments | ForEach-Object { '"' + $_ + '"' }) -join ' '
-$start.EnvironmentVariables['SteamAppId'] = '1133870'
-$start.EnvironmentVariables['SteamGameId'] = '1133870'
-if ($Mode -eq 'Cycle') { $start.EnvironmentVariables['IF_R00_PLAYTEST_CONFIG'] = $config }
-if ($Mode -ne 'Plain') { $start.EnvironmentVariables['IF_R00_LOG_DIR'] = $pluginLogs }
+Set-SE2PlaytestEnvironment -StartInfo $start -Mode $Mode -ConfigPath $config -PluginLogDirectory $pluginLogs -StorageBlock $StorageBlock
 $isolatedLogs = Join-Path $appData 'Temp/Logs'
 $started = [DateTimeOffset]::UtcNow
 $process = [Diagnostics.Process]::Start($start)
@@ -266,7 +273,7 @@ if ($Mode -eq 'Plain') {
         $worldLoads -lt 1 -or $projectLogs -ne 0 -or $closedWindowCount -lt 1) {
         throw 'Plain (no plugin) launch acceptance failed; inspect only this test directory.'
     }
-    Write-Host "Plain launch without plugins passed for owned PID $enginePid (loaded EmptyWorld, window close, exit 0)."
+    Write-Host "Plain launch without plugins passed for owned PID $enginePid (loaded $Content, window close, exit 0)."
     return
 }
 
@@ -278,7 +285,24 @@ $counts = $summary.counts
 $loaderOk = $summary.gameLoader.steamRelaunches -eq 0 -and $summary.gameLoader.steamInitializationFailures -eq 0 -and
     $summary.gameLoader.projectPluginArgument -and
     @($summary.gameLoader.exitCodes | Where-Object { $_ -ne 0 }).Count -eq 0
-$baseOk = $exitCode -eq 0 -and $cleanEngineShutdown -and $warnings -eq 0 -and $loaderOk -and
+# DEV-002a: count only the production plugin's explicitly opted-in read-only inspection.
+$pluginLines = @(Get-Content -LiteralPath $log -ErrorAction SilentlyContinue)
+$inspectionsScheduled = @($pluginLines | Where-Object { $_.Contains('Storage inspection scheduled on the server scene.') }).Count
+$inspectionsDone = @($pluginLines | Where-Object { $_.Contains('Storage inspection on server scene thread:') }).Count
+$inspectionsSkipped = @($pluginLines | Where-Object { $_.Contains('Storage inspection skipped: session unloading.') }).Count
+$inspectionsFailed = @($pluginLines | Where-Object { $_.Contains('Storage inspection failed:') }).Count
+$inspectionsSelected = @($pluginLines | Where-Object { $_.Contains('Storage inspection on server scene thread:') -and $_.Contains('; selected ') }).Count
+$check['content'] = $Content
+$check['pluginInspectionsScheduled'] = $inspectionsScheduled
+$check['pluginInspectionsCompleted'] = $inspectionsDone
+$check['pluginInspectionsWithSelection'] = $inspectionsSelected
+$check['pluginInspectionsFailed'] = $inspectionsFailed
+$check['pluginInspectionsSkipped'] = $inspectionsSkipped
+# Default-off requires zero inspection activity. Opted-in PluginOnly requires one completion;
+# Cycle may have scene-unloading skips and separately requires the driver's two observations.
+$inspectionCountsOk = Test-SE2PluginInspectionCounts -Mode $Mode -StorageBlock $StorageBlock -Scheduled $inspectionsScheduled -Completed $inspectionsDone -Skipped $inspectionsSkipped -Failed $inspectionsFailed -Selected $inspectionsSelected
+$baseOk = $inspectionCountsOk -and
+    $exitCode -eq 0 -and $cleanEngineShutdown -and $warnings -eq 0 -and $loaderOk -and
     $counts.disposed -eq 1 -and $counts.engineCallback -eq 1 -and $counts.simulation -eq 1 -and
     $counts.dispatchFailure -eq 0 -and $counts.probeFailure -eq 0
 
@@ -303,9 +327,26 @@ $menuAborts = Get-LineCount 'Already in transition'
 $check['menuTransitionsBegun'] = $menuBegins
 $check['menuTransitionsEnded'] = $menuEnds
 $check['menuTransitionAborts'] = $menuAborts
+$driverInspections = @($driverResult.inspections | Where-Object { $null -ne $_ })
+$driverInspectionsOk = $driverInspections.Count -eq 2 -and
+    @($driverInspections | Where-Object { $_.failure -or -not $_.onServerSceneThread }).Count -eq 0
+$check['driverInspections'] = $driverInspections.Count
+$check['driverInspectionsOnServerSceneThread'] = @($driverInspections | Where-Object { $_.onServerSceneThread }).Count
+$check['driverInspectionThreadNames'] = @($driverInspections | ForEach-Object { $_.threadName } | Select-Object -Unique)
+$check['driverCandidateCounts'] = @($driverInspections | ForEach-Object { $_.candidateCount })
+$check['driverIdentityMatch'] = $driverResult.identityMatch
+$check['driverContentsMatch'] = $driverResult.inspectionsMatch
+$selectedLoot = @($driverInspections | Where-Object { $_.selected -and $_.selected.lootGenerated }).Count
+$check['driverSelectedLootGenerated'] = $selectedLoot
 $check | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $root 'cycle-summary.json') -Encoding utf8
 $expectedMenus = $(if ($Transition -eq 'Menu') { 2 } else { 0 })
 if (-not $baseOk -or -not $driverResult.completed -or -not $driverResult.disposed -or $driverResult.failureType -or
+    -not $driverInspectionsOk -or
+    ($RequireStorage -and @($driverInspections | Where-Object { $_.selected }).Count -ne 2) -or
+    # An exact key names one diagnostic target, not a persistent entity ID. The fixture still
+    # requires matching non-loot contents across its two fresh content loads.
+    ($RequireStorage -and $StorageBlock.Contains('/') -and ($driverResult.identityMatch -ne $true -or
+        ($selectedLoot -eq 0 -and $driverResult.inspectionsMatch -ne $true))) -or
     $counts.clientAttached -ne 2 -or $counts.clientDetached -ne 2 -or
     $counts.serverAttached -ne 2 -or $counts.serverDetached -ne 2 -or
     $menuBegins -ne $expectedMenus -or $menuEnds -ne $expectedMenus -or $menuAborts -ne 0) {

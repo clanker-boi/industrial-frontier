@@ -1,7 +1,8 @@
 # R00 validation and manual playtest
 
 Status: DEV-001 lifecycle acceptance observed (see "Unattended isolated validation").
-R00 remains incomplete. DEV-002a read-only inspection is next.
+DEV-002a read-only storage inspection observed within one content world; save/reload
+persistence, ownership and authority are not verified. R00 remains incomplete.
 
 ## Recorded baseline
 
@@ -168,6 +169,70 @@ Retail behavior and unsupported paths found:
   plugin's "server candidate" remains an unverified authority claim.
 - The isolated launch is not a Steam `-applaunch`. The Plain check shows the
   plugin is not needed to load and exit, using the same direct launch.
+
+## DEV-002a read-only storage inspection
+
+`StorageInspector` (src/IndustrialFrontier.SE2.Plugin) reads storage only on
+the retail GameServer session's own scene thread:
+
+1. `server.Scene.MoveToDCS().OnCompleted(callback)` queues the callback on that
+   scene's continuation queue. `Scene.DoSync` pumps the queue on the thread
+   the scene treats as DCS-synchronized.
+2. The callback refuses to run if `IsUnloading` is set or if
+   `IsCurrentThreadDCS()` is false.
+3. It enumerates `GetEntitiesOfType<CubeGridComponent>()`, visits each grid's
+   blocks, and finds every `InventoryComponent` on a block by scanning its
+   components.
+
+Each candidate records:
+
+- grid key: block count and the grid's world position in whole metres
+- block grid coordinates, block definition GUID and inventory slot
+- inventory definition GUID, mass, and whether the contents are encounter loot
+- per-item definition GUIDs and exact `FixedPoint` amounts
+
+Saved (non-loot) inventories sort first. A selector picks one candidate by
+block-name substring or by exact key. No mutation API is referenced, and the
+contract doubles expose read members only.
+
+~~~powershell
+# both loads must select this exact block, with identical saved contents
+.\scripts\Test-SE2Lifecycle.ps1 -DotNet .\.local\dotnet\dotnet.exe -Run -Mode Cycle -Content SurvivalNOFTUE `
+  -TimeoutSeconds 400 -RequireStorage `
+  -StorageBlock 'grid[1052@8309,-10000,-276972]/-26,16,31/f34dca2c-ce6c-480f-9fcb-961ba22ff805/0'
+~~~
+
+The driver repeats the inspection every 2 s, for up to 60 s, until the
+selector matches. Observed at clean 475d053, exit 0 and 0 warnings:
+
+- Both inspections ran on "In-Process Server Thread", and each needed two
+  attempts.
+- Both selected the Crate100 above. Its inventory definition is
+  `81a5c2bd-48ee-4085-867a-2607edd05da7`.
+- It held RocketLauncherAmmo (`248b2687-a9c6-4806-8c55-d0fe4ba65784`) amount 1,
+  not loot, with mass 88/1050.
+- Identity and contents matched after the menu-and-reload transition.
+
+In PluginOnly EmptyWorld the plugin's own inspection completed: 0 grids, no
+selection.
+
+Findings and limits:
+
+- EmptyWorld has no grids. SurvivalNOFTUE streams grids in for many seconds,
+  so the candidate count differs between inspections.
+- A fresh content load re-places most grids at different world positions and
+  re-rolls encounter loot. Name-selected blocks therefore differ across a
+  content reload. The fixed station crate above was the reproducible
+  exception (5 loads, 3 processes).
+- Identifiers are not persistent entity IDs. Save/reload persistence is
+  untested (candidate API: `SaveSessionComponent.ISaveShortcut.SaveGameImplementation`).
+  Ownership and multiplayer authority are unverified.
+- The plugin inspects once per GameServer session, after five stable probes.
+  A cycle transition can overtake it; that is logged as skipped and is
+  accepted.
+- One SurvivalNOFTUE run logged vanilla render "material not assigned" errors
+  and streaming assertions on exit, giving exit -1. Retry before treating such
+  a failure as a regression.
 
 ## Manual playtest (optional cross-check)
 

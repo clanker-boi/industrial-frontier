@@ -11,5 +11,7 @@
     <ProjectReference Include="../../src/IndustrialFrontier.Core/IndustrialFrontier.Core.csproj" />
     <!-- Compile the actual plugin source with hand-written test doubles. Never deploy this assembly. -->
     <Compile Include="../../src/IndustrialFrontier.SE2.Plugin/LifecyclePlugin.cs" Link="LifecyclePlugin.cs" />
+    <Compile Include="../../src/IndustrialFrontier.SE2.Plugin/StorageInspector.cs" Link="StorageInspector.cs" />
+    <Compile Include="../../src/IndustrialFrontier.SE2.Plugin/StorageSnapshot.cs" Link="StorageSnapshot.cs" />
   </ItemGroup>
 </Project>

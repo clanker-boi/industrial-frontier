@@ -1,8 +1,17 @@
 // Original minimal test doubles for the public documented prototype example.
 // These deliberately do not represent the actual game assembly identity or behavior.
 // Never load this test assembly into Space Engineers 2.
+//
+// The inventory doubles expose ONLY read members. Production sources compiled into this project
+// therefore cannot call an inventory mutation API without failing the contract build.
+using System.Collections.Immutable;
+using Keen.Game2.Simulation.WorldObjects.CubeBlocks;
+using Keen.Game2.Simulation.WorldObjects.Items;
 using Keen.VRage.Core.Game.Systems;
 using Keen.VRage.DCS.Components;
+using Keen.VRage.DCS.Scenes;
+using Keen.VRage.Library.Definitions;
+using Keen.VRage.Library.Mathematics;
 
 namespace Keen.VRage.Core.Plugins
 {
@@ -18,9 +27,110 @@ namespace Keen.VRage.Library.Utils
     }
 }
 
+namespace Keen.VRage.Library.Definitions
+{
+    public class Definition
+    {
+        public Guid Guid { get; init; } = Guid.NewGuid();
+        public string DebugNameShort { get; init; } = "Unnamed";
+    }
+}
+
+namespace Keen.VRage.Library.Mathematics
+{
+    public struct FixedPoint
+    {
+        public long RawValue;
+        public static FixedPoint FromRaw(long raw) => new() { RawValue = raw };
+        public static explicit operator decimal(FixedPoint value) => value.RawValue / 1000000m;
+    }
+
+    public struct Vector3I(int x, int y, int z)
+    {
+        public int X = x;
+        public int Y = y;
+        public int Z = z;
+    }
+
+    public struct Vector3D(double x, double y, double z)
+    {
+        public double X = x;
+        public double Y = y;
+        public double Z = z;
+    }
+
+    public struct BoundingBoxI
+    {
+        public Vector3I Min;
+    }
+
+    public struct IntegerOrientation
+    {
+        public override readonly string ToString() => "[Forward:Forward, Up:Up]";
+    }
+
+    public struct WorldTransform
+    {
+        public Vector3D Position;
+    }
+}
+
+namespace Keen.VRage.DCS.Scenes
+{
+    public sealed class Scene
+    {
+        private readonly Queue<Action> continuations = new();
+        private bool dcs;
+        public object? UserObject { get; set; }
+        public int Pending => continuations.Count;
+        public bool IsCurrentThreadDCS() => dcs;
+        public FakeAwaitToken MoveToDCS() => new(continuations);
+
+        // Mirrors Scene.DoSync pumping its continuation queue on the synchronized thread.
+        public void Pump()
+        {
+            dcs = true;
+            try { while (continuations.TryDequeue(out var action)) action(); }
+            finally { dcs = false; }
+        }
+
+        // Simulates the scene running a continuation on a thread it does not treat as DCS.
+        public void PumpUnsynchronized()
+        {
+            while (continuations.TryDequeue(out var action)) action();
+        }
+    }
+
+    public readonly struct FakeAwaitToken(Queue<Action> queue)
+    {
+        public void OnCompleted(Action continuation) => queue.Enqueue(continuation);
+    }
+}
+
 namespace Keen.VRage.Core.Game.Systems
 {
-    public sealed class Session { }
+    public sealed class Session
+    {
+        public Scene Scene { get; } = new();
+        public bool IsUnloading { get; set; }
+        public List<Entity> Entities { get; } = [];
+        public int EntityQueries { get; private set; }
+
+        public IEnumerable<Entity> GetEntitiesOfType<T>() where T : Component
+        {
+            if (!Scene.IsCurrentThreadDCS()) throw new InvalidOperationException("Assertion: Scene.IsCurrentThreadDCS()");
+            EntityQueries++;
+            return Entities.Where(e => e.Components.Any(c => c.GetType() == typeof(T))).ToArray();
+        }
+    }
+}
+
+namespace Keen.VRage.Core.Game.Components
+{
+    public sealed class WorldTransformComponent : Component
+    {
+        public WorldTransform WorldTransform { get; set; }
+    }
 }
 
 namespace Keen.Game2.Game.SessionComponents
@@ -33,16 +143,76 @@ namespace Keen.Game2.Game.SessionComponents
 
 namespace Keen.VRage.DCS.Components
 {
-    public sealed class Entity
+    public class Component
     {
-        public object? Component { get; set; }
-        public FakeScene? Scene { get; set; }
-        public T? TryGet<T>() where T : class => Component as T;
+        public Entity Entity { get; internal set; } = null!;
     }
 
-    public sealed class FakeScene
+    public sealed class Entity
     {
-        public object? UserObject { get; set; }
+        private ImmutableArray<Component> components = [];
+        public object? Primary { get; set; }
+        public Scene? Scene { get; set; }
+        public T? TryGet<T>() where T : class => Primary as T;
+        public T Get<T>() where T : Component => (T)components.Single(c => c is T);
+
+        public ImmutableArray<Component> Components
+        {
+            get => components;
+            set
+            {
+                components = value;
+                foreach (var component in value) component.Entity = this;
+            }
+        }
+    }
+}
+
+namespace Keen.Game2.Simulation.WorldObjects.CubeGrids
+{
+    public sealed class CubeGridComponent : Component
+    {
+        public List<CubeBlockComponent> Blocks { get; } = [];
+
+        public void VisitAllBlocksWithComponent<T>(Action<T> visitor, bool includeSubgrids = true) where T : Component
+        {
+            foreach (var block in Blocks)
+                if (block is T match) visitor(match);
+        }
+    }
+}
+
+namespace Keen.Game2.Simulation.WorldObjects.CubeBlocks
+{
+    public sealed class CubeBlockDefinition : Definition { }
+
+    public sealed class CubeBlockComponent : Component
+    {
+        public CubeBlockDefinition Definition { get; init; } = new();
+        public BoundingBoxI AABB { get; init; }
+        public IntegerOrientation BlockOrientation { get; init; }
+    }
+}
+
+namespace Keen.Game2.Simulation.WorldObjects.Items
+{
+    public sealed class ItemDefinition : Definition { }
+    public sealed class InventoryDefinition : Definition { }
+
+    public struct ItemStack(ItemDefinition definition, FixedPoint amount)
+    {
+        public ItemDefinition Definition = definition;
+        public FixedPoint Amount = amount;
+    }
+
+    public sealed class InventoryComponent : Component
+    {
+        private readonly ItemStack[] items;
+        public InventoryComponent(params ItemStack[] items) => this.items = items;
+        public InventoryDefinition Definition = new();
+        public ReadOnlySpan<ItemStack> Items => items;
+        public (FixedPoint Max, FixedPoint Current) Mass { get; init; }
+        public bool IsLootGenerated { get; init; }
     }
 }
 

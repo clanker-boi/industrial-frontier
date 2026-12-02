@@ -39,6 +39,7 @@ jobs:
           ./tests/scripts/Test-WorkbenchPackage.ps1
           ./tests/scripts/Test-LifecycleEvidence.ps1
           ./tests/scripts/Test-CleanShutdownEvidence.ps1
+          ./tests/scripts/Test-PlaytestPolicy.ps1
       - name: Windows PowerShell 5.1 script checks
         if: runner.os == 'Windows'
         shell: powershell
@@ -47,6 +48,7 @@ jobs:
           ./tests/scripts/Test-WorkbenchPackage.ps1
           ./tests/scripts/Test-LifecycleEvidence.ps1
           ./tests/scripts/Test-CleanShutdownEvidence.ps1
+          ./tests/scripts/Test-PlaytestPolicy.ps1
       - name: Package instructions, verifier and source provenance
         shell: pwsh
         env:
