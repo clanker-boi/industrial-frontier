@@ -23,13 +23,15 @@ Start with [docs/STATUS.md](docs/STATUS.md): active branches/PRs, observed resul
 blockers, ownership of ongoing work and the next concrete task. Refresh GitHub
 state and inspect the local working tree; a chat handoff is only a snapshot.
 Do not overwrite, reset or force-push another agent's work. Use a separate branch
-and a focused PR when local Codex is working concurrently.
+and a focused PR when local agents are working concurrently.
 
 ChatGPT writes for this project must use the authorized collaborator
 `2clanker2furious`, not `pgardner-sensorops` or another SensorOps/work identity.
 Recheck the authenticated publisher and commit attribution before writes.
-Local Codex may use the explicitly authorized project-owner identity. Never
-request or commit tokens, passwords or SSH private keys to work around access.
+Local Codex may use the explicitly authorized project-owner identity. The local
+checkpoint records the user's authorization for local Claude Code to publish as
+`PrestonGardner5081` using repo-local git config; that does not change ChatGPT's
+account. Never request or commit tokens, passwords or SSH private keys.
 
 Before ending a session or exhausting context, update docs/STATUS.md with actual
 changes, PR/commit/run links, tests passed/failed/not run, remaining blockers and
@@ -49,10 +51,9 @@ plugin target net9.0; workbench and tests target net10.0.
 Run scripts/Test-Headless.ps1 -Publish. It restores, builds, runs both test
 projects, runs the demo, publishes the workbench and executes the published DLL.
 Pass -DotNet with an isolated SDK executable if needed; do not change PATH.
-Then run tests/scripts/Test-DevelopmentScripts.ps1,
-tests/scripts/Test-WorkbenchPackage.ps1 and tests/scripts/Test-LifecycleEvidence.ps1.
-On Windows check both PowerShell 5.1 and PowerShell 7 when available. CI checks
-both shells on Windows and PowerShell 7 on Linux. No retail game is needed.
+Run tests/scripts/Test-DevelopmentScripts.ps1, Test-WorkbenchPackage.ps1,
+Test-LifecycleEvidence.ps1 and Test-CleanShutdownEvidence.ps1. CI runs all these
+on Windows/Linux PowerShell 7 and Windows PowerShell 5.1. No retail game is needed.
 Keep GitHub-hosted Windows and Linux working; no self-hosted runner is required.
 
 Run scripts/Verify-Workbench.ps1 -ArtifactDir artifacts/workbench with PowerShell
@@ -71,24 +72,25 @@ compilation and fresh staging. Stage only project-owned DLLs, outside the game.
 Game and stage paths must be physical paths without links/junctions.
 -Launch is explicit. Never kill a running game or change persistent Steam launch
 options without authorization. Use disposable single-player saves. Do not focus,
-control or modify the user's existing game or saves. Hidden is not proof of
-isolation; an unproven second-process guard is a blocker, not launch permission.
+control or modify the user's existing game or saves.
+
+The separately compiled IndustrialFrontier.SE2.Playtest and Test-SE2Lifecycle.ps1
+are opt-in retail test tools, not normal plugin distribution. Preserve their
+existing guards. The local agent's successful report used NO pre-existing game
+process; do not pass -AllowExistingInstances as a routine workaround. Hidden
+mode alone is not isolation. Stop safely when a user's game is running.
 
 Obtain Keen's official PrototypeEngineers toolkit separately, outside this repo.
-Read SETUP.md, setup/codex.md, prototype-engineers/SKILL.md, the API cookbook,
-templates and compatibility guidance. Do not install Claude registrations.
-Respect its installation confirmations unless the session already authorizes
-the installation. Confirm signatures against installed assemblies with its
-api-search.ps1 and ilspycmd. Cookbook examples and test doubles are leads, not
-retail ABI evidence. The toolkit compatibility checker provides only rebuild
-evidence here: this project does not vendor its SE2Core feature declarations.
-Do not edit the toolkit clone.
+Read its setup, API cookbook and compatibility guidance. Respect installation
+confirmations unless already authorized. Do not alter the toolkit or install
+new agent registrations as a side effect. Confirm signatures against installed
+assemblies; examples and test doubles are not retail ABI evidence.
 
 ## Boundaries and evidence
 
 Core must not reference VRAGE, game entities, UI, networking or wall-clock time.
-Keep game-specific code in IndustrialFrontier.SE2.Plugin and integration scripts.
-Contract-test binaries contain fake game types and must never be deployed.
+Keep game-specific code in the native plugin/playtest projects and integration
+scripts. Contract-test binaries contain fake types and must never be deployed.
 An engine update-queue callback does not establish server-scene DCS access.
 Verify the installed synchronization API/hook before reading physical inventories.
 DEV-002a starts after DEV-001 passes. Mutations remain gated on authority and
@@ -96,11 +98,13 @@ inventory semantics.
 
 Record source revision, SDK, Steam build, assembly identities, compile outcome,
 PID-specific ordered lifecycle events, loader evidence and observed shutdown.
-Collect-SE2Diagnostics.ps1 accepts one explicit real-engine PID log. Review the
-matching raw logs locally. Run Test-SE2LifecycleReport.ps1 on its sanitized JSON;
--RequireComplete makes missing/contradictory evidence fail. Even a complete log
-sequence does not prove clean process exit, same-world reload, isolation, normal
-launch without the plugin, or authority. Synthetic tests never close game issues.
+Review raw matching logs locally. Run Collect-SE2Diagnostics.ps1 then
+Test-SE2LifecycleReport.ps1 on sanitized JSON; -RequireComplete makes missing or
+contradictory evidence fail. Normal disposal may have NO Terminate/exit-code log
+line; retain final engine-disposal markers plus separately observed process exit.
+A complete log sequence never proves same-world persistence, menu/UI behavior,
+isolation, ordinary launch without plugins, or authority. Do not close game
+issues from synthetic tests. Refresh STATUS for the latest actual report.
 
 No proprietary game DLLs, raw decompiled source, credentials, personal paths,
 saves or raw game logs in commits, issue comments, Actions caches or artifacts.

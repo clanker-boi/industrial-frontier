@@ -1,80 +1,69 @@
-# Last-mile packet LM-001 - installed SE2 lifecycle evidence
+# Last-mile packet LM-001 - finish installed SE2 acceptance evidence
 
-Owner of implementation/review: ChatGPT. Local agent role: execute/observe the
-installed-game boundary only. Result destination: issue #1, referencing PR #10
-and cloud follow-up #12. Do not take over CI, packaging or broad feature work.
+ChatGPT owns implementation, analysis, CI and review. Local agents only execute
+or observe the licensed-game boundary and return sanitized evidence to issue #1.
+This packet supersedes earlier requests for a broad local harness or CI fixes.
 
-## Inputs and checkout
+## Update from the local run already completed
 
-Use the reviewed PR #12 head on `chatgpt/r00-cloud-first` for the checker, or the
-new integrated descendant after coordination. Record the exact SHA and dirty
-flag before testing; do not silently run an older plugin with a newer report.
-Current verified native source baseline is 4134cd7eec0e0b2e3d8674c4b6f59a27137fb0e1.
-PR #12 does not modify that native plugin. Inspect the existing checkout first;
-use a separate worktree if necessary, without resetting current work. Existing
-SDK/ILSpy paths remain local. No reinstall or persistent PATH change is requested.
+At dev branch 4c8b236, the local report records a successful unattended EmptyWorld
+load/unload/reload/unload with normal process exit 0 and plugin/driver disposal
+on clean native revision 7e254e8. No other SE2 process was running. Preserve that
+report and do not rerun it merely to satisfy a stale handoff. It is archived at
+../history/LOCAL-LIFECYCLE-4c8b236.md. This is a local-agent report, not a retail
+run performed by ChatGPT. Menu/UI behavior and ordinary launch without the
+plugin remain unverified; authority/inventory are later gates.
 
-## Single question
+## Inputs and bounded local task
 
-Does the plugin survive one disposable single-player world load -> unload ->
-reload of the same world -> unload -> normal process exit, without a Steam
-restart dropping its arguments or interfering with the user's playing instance?
+Use the current reviewed integrated PR #12/#13 revision for evidence tools;
+record exact SHA and dirty state. Inspect the working tree before changing
+branches and do not reset active work. ChatGPT resolves integration/CI overlap.
 
-## Permitted execution and stop conditions
+1. Reprocess the existing successful run's matching plugin/game PID logs with
+   the updated collector/checker, retaining raw logs locally. Return sanitized
+   JSON plus its original build/controller/driver metadata. Distinguish the
+   native binary's source revision from the later evidence-tool revision.
+2. Confirm the remaining normal-launch-without-plugin behavior and menu/world
+   transition observations only when an authorized idle-machine session permits
+   this without interfering with the user. Otherwise report not-run and the
+   precise missing observation. Do not create broad new UI automation or ask
+   repeatedly to stop the user's game.
 
-Native compilation and read-only environment inspection are permitted. Use the
-existing isolated experiment only after its guard is established. Do not invoke
-the normal -Launch path while the user is playing, close/focus/control their
-game, change persistent launch options, touch their settings/saves, or assume
--allowMultiple / -hiddenWindow alone provides isolation. Never kill processes by
-name; any test-process cleanup requires verified ownership of that test process.
+No new design, CI repair, packaging implementation or inventory code is assigned.
+Return precise API facts/mismatches for ChatGPT to implement when necessary.
 
-If isolation remains unproved, stop before launch and return the precise blocker.
-Do not implement a large new harness locally. Return concise signature metadata
-(type/member, parameters/return type, game version, required execution context)
-for IGameApp.LoadGameAsync, Unload and ExitGame, and observed CLI/app-data/Steam
-behavior needed by the guard. No decompiled method bodies. ChatGPT supplies the
-next controller/guard implementation after those facts are available.
-
-Once isolated execution is established, use an empty disposable fixture, reload
-that same fixture, then exit normally. Preserve the raw matching PID logs locally.
-The prior direct-EXE attempt reached the engine callback but Steam restarted the
-game; that result is not a successful world lifecycle. Do not invent missing
-attach/detach/disposal events to satisfy the checker.
-
-## Commands for the resulting evidence
+## Evidence commands (no game launch)
 
 ```powershell
-# Build only; no launch requested by this command.
-.\scripts\Build-SE2.ps1 -DotNet .\.local\dotnet\dotnet.exe
-
-# After the guarded experiment, supply the actual matching log filenames.
-.\scripts\Collect-SE2Diagnostics.ps1 -PluginLog '<engine PID log>' -GameLog '<matching game PID log>' -OutputPath '.\artifacts\dev001-evidence.json'
-.\scripts\Test-SE2LifecycleReport.ps1 -ReportPath '.\artifacts\dev001-evidence.json' -RequireComplete
+.\scripts\Collect-SE2Diagnostics.ps1 -PluginLog '<original engine PID log>' -GameLog '<original matching game log>' -OutputPath '.\artifacts\dev001-reviewed.json'
+.\scripts\Test-SE2LifecycleReport.ps1 -ReportPath '.\artifacts\dev001-reviewed.json' -RequireComplete
 ```
 
-Choose a new output filename for each run. The checker needs no game binaries
-and works in PowerShell 5.1/7. Without -RequireComplete it prints a structured
-verdict even for incomplete evidence. Structural/schema errors always fail.
+Use a new output filename for each report. Normal retail shutdown was observed
+to emit its final engine-disposal marker WITHOUT a Terminating-with-exit-code
+line. The collector preserves that distinction; the checker accepts consistent
+log evidence but does not infer actual process exit from it. Return the separately
+observed controller exit code and ownership result, not a fabricated log marker.
+Diagnostic-report restarts and Steam relaunches are failures even after a full
+attach/detach cycle. Counts alone are not sufficient; ordered events are checked.
 
-It reconstructs counts from ordered events, requires two paired attach/detach
-cycles, single construction/callback/simulation/disposal, matching runtime and
-paired game logs, project-loader evidence and an unambiguous zero exit marker.
-It rejects failures, overlapping sessions, timestamp reversal, events after
-disposal and Steam reinitialization/relaunch, even when an exit marker is zero.
-This is consistency checking, not attestation: a forged or edited JSON report
-cannot be authenticated. It never sets gameGateComplete or authorityVerified.
+The checker never sets gameGateComplete or authorityVerified. It cannot attest
+the truth of edited JSON. Keep all failed and unrun checks explicitly recorded.
 
-## Return only this bounded result
+## Safety and permitted effects
 
-- Source SHA/dirty flag, build/runtime identities and native compile outcome.
-- Sanitized schema-2 collector JSON plus checker JSON/failure codes.
-- Observed process exit, errors/hangs, same disposable-world reload, isolation
-  result, and normal-launch-without-plugin result. Mark every unrun check not-run.
-- Small API compatibility patch only if essential to the exact probe; otherwise
-  report the mismatch for ChatGPT to implement. Include no raw logs or paths.
+Do not close, focus, inject into, automate or change the user's existing game,
+settings or saves. The successful run used an idle machine; do not pass
+-AllowExistingInstances as a default workaround. A repeat native test, only if
+needed for a changed native binary or missing evidence, uses the existing guarded
+Test-SE2Lifecycle.ps1 with a fresh disposable directory and no pre-existing game.
+No persistent launch changes, no public self-hosted runner, no proprietary uploads.
 
-An uninstrumented game already running does not validate normal launch after
-this change. If that final check cannot be made without disturbing play, leave
-it pending. Only evidence-backed review can close DEV-001. Do not start inventory
-mutations or broaden the assignment into another mechanic.
+## Return format
+
+Native source SHA/dirty flag, evidence-tool SHA, runtime/build identities,
+compile result, sanitized collector/checker JSON, observed process exit and
+isolation, and normal-launch/menu results. Mark not-run checks plainly. No raw
+logs, decompiled bodies, credentials or personal paths. ChatGPT reviews the
+result and decides whether DEV-001 is satisfied before DEV-002a begins.

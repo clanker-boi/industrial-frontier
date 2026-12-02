@@ -1,90 +1,96 @@
 # Industrial Frontier - current checkpoint
 
 Checkpoint: December 1, 2026 America/New_York (December 2 UTC).
-Refresh GitHub before acting. These changes are on PR #12, not main.
-Older detailed evidence is preserved in [the previous checkpoint](history/STATUS-before-cloud-first.md).
+This is a snapshot; refresh GitHub before acting. Pending changes are not main.
 
-## Start here
+## Start here / ownership
 
-Read AGENTS.md, [the ownership workflow](development/WORKFLOW.md), this file,
-then DESIGN.md, ARCHITECTURE.md and the R00 release/integration docs. The new
-user direction supersedes older broad local-agent assignments: **ChatGPT does
-the heavy lifting; local agents do only the installed-game last mile.**
+Read AGENTS.md and [the workflow](development/WORKFLOW.md). **ChatGPT does the
+heavy lifting; local agents do only the installed-game last mile.** ChatGPT owns
+design, implementation, tests, build/diagnostic scripts, CI fixes and integration.
+The local assignment is [LM-001](development/LAST-MILE-DEV001.md), not broad code
+or CI work. Do not disturb a user's active game/settings/saves or register a
+public-repository self-hosted runner. Writes here use 2clanker2furious only.
 
-ChatGPT owns implementation, design, scripts, tests, CI failures and review.
-Do not send those jobs back to the gaming PC because the chat sandbox lacks
-PowerShell/.NET. Execute portable checks through hosted GitHub Actions.
-Local probes receive a precise source revision, one question, fixture, effects,
-stop conditions and sanitized return format. See [LM-001](development/LAST-MILE-DEV001.md).
-Do not disturb the user's playing instance, settings or saves.
-
-## Branches / coordination
+## Branches and concurrent work
 
 - main last inspected: 2c39d56ce115eefe45d85fa6ac337b4fcc472727.
-- PR #10 / dev/r00-environment-validation: 4134cd7eec0e0b2e3d8674c4b6f59a27137fb0e1. Native investigation and local scripts; still draft.
-- PR #11 was incorporated into the development branch, not main. Its old branch is no longer the freshest restart point.
-- PR #12 / chatgpt/r00-cloud-first: based on #10's 4134cd7. Cloud-owned runtime packaging, lifecycle evidence checking and the workflow change. Tested code head: def0e41d4bc05345eb6517e93695cff18cecc506.
-- A scope-coordination comment was posted on #10. This records the request but does not prove the local agent has read it. Do not overwrite active local work or assume its working tree is clean.
-- All this session's writes use 2clanker2furious; author/committer checked. Never use pgardner-sensorops or another work identity. No writes to main or the local agent's branch.
+- PR #10 / dev/r00-environment-validation advanced from 4134cd7 to
+  4c8b236428a5e76373697d5ea17ab80e9d6c9797 while cloud work was in progress.
+- PR #11 was incorporated into #10, not main; its old branch is not the newest handoff.
+- PR #12 / chatgpt/r00-cloud-first contains packaging, evidence checks and ownership
+  docs, and now reconciles the new local work without writing to the local branch.
+- PR #13 / chatgpt/r00-save-validation adds strict save validation, stacked on #12.
+  Its tested save head is 82a0dee04395923b67f48bf4c36dbeea1b1d3aac. Refresh both
+  heads and CI before integration; do not overwrite uncommitted local work.
 
-## Implemented on PR #12
+ChatGPT retained the local Release no-PDB setting, new opt-in retail test driver,
+log-directory override and the local account note. The cloud staging/allowlist
+supersedes the overlapping in-place package cleanup: it also removes stale files
+without deleting unknown destination content. Debug builds can still use local
+symbols; Release intentionally does not emit them. Local runtime source remains
+excluded from hosted retail compilation. Only simulation/source contracts run in CI.
 
-1. Runtime-only workbench packaging with a strict allowlist; PDBs stay local.
-   Fresh staging, rejection of unknown/game/test files and links, stale-package
-   replacement with rollback on ordinary promotion errors, and UTF-8/UTF-16
-   checkout-path scanning of shipped runtime files. Debug-symbol path mapping
-   itself is not claimed fixed. No user-game files are touched.
-2. Synthetic packaging regressions in hosted Windows/Linux and PowerShell 5.1.
-3. Test-SE2LifecycleReport.ps1 checks sanitized schema-2 diagnostics for ordered,
-   paired load/unload/reload, counts, loader/runtime, exit markers and Steam
-   relaunch failures. It never certifies game authority or the complete gate.
-4. Synthetic lifecycle evidence regressions, including the actual collector's
-   output, plus a bounded local execution packet and updated AGENTS guidance.
+## Implemented by ChatGPT in this session
 
-## Verified executable evidence
+- Strict runtime-only packaging with fresh staging, allowlisted runtime files,
+  path-leak checks, link/unknown-file rejection and safe package replacement.
+- Cross-platform and PowerShell 5.1 packaging/evidence tests; fresh downloaded
+  package verification retained.
+- Ordered lifecycle report validation, not just marker counts. It rejects
+  incomplete cycles, inconsistent runtime/PID evidence, failed dispatch/probes,
+  Steam relaunch and diagnostic-report restart evidence.
+- Correction based on the new local observation: normal shutdown may have no
+  Terminate/exit-code line. The collector records final engine disposal; the
+  checker accepts it only as log evidence, never as observed process-exit proof.
+- Ownership contract, narrow local task packet and durable notes, with historical
+  reports archived instead of erased.
+- PR #13: reject incomplete schema-1 saves instead of defaulting balances/cargo
+  to zero; preserve complete old saves and explicit zero values; add 15 core
+  cases and actual downloaded-workbench failure/recovery checks.
 
-- Prior #10 run 46795714959 failed Linux after successful compilation, 10 core
-  tests, 6 contract tests and demo: Core.pdb embedded the checkout path.
-- Packaging implementation b4d06cd30e5b08dded9aa49cebf6272c91f9742c passed all four
-  jobs in [run 46797963666](https://github.com/clanker-boi/industrial-frontier/actions/runs/46797963666).
-- Complete implementation def0e41d4bc05345eb6517e93695cff18cecc506 passed all four
-  jobs in [run 46798347249](https://github.com/clanker-boi/industrial-frontier/actions/runs/46798347249):
-  Windows/Linux build/test, packaging and lifecycle-evidence script regressions,
-  Windows PowerShell 5.1 checks, and downloaded-package verification on fresh
-  Windows/Linux runners. All jobs and step results were inspected.
-- This checkpoint-only commit changes documentation, not tested code; check its
-  latest run separately rather than attaching earlier results to another SHA.
-- The chat sandbox has no PowerShell/.NET and direct GitHub clone failed DNS.
-  Its checks were structural only. Executable results above are hosted Actions.
+## Verified cloud evidence before this integration
 
-## Actual retail evidence retained from local Codex
+| Head | Run | Observed result |
+| --- | --- | --- |
+| b4d06cd (packaging) | 46797963666 | All four hosted jobs passed |
+| def0e41 (packaging/evidence) | 46798347249 | All four jobs passed, including PS5.1 and package consumers |
+| 84299b8 (checkpoint only) | 46798648840 | Completed successfully |
+| 93c2dcd (first save fix) | 46798788657 | Failed one original version-error regression; 24/25 core cases passed |
+| 82a0dee (save correction) | 46799083838 | Completed successfully |
 
-At #10 revision 4134cd7: installed Steam build 26536832, game references
-4.0.0.3169, net9.0; native compilation succeeded with zero warnings/errors.
-An instrumented engine reached the callback/shared simulation, but Steam
-initialization failed and restarted without plugin arguments. No successful
-world attach/detach/reload/disposal sequence was observed. See
-[VALIDATION.md](integration/VALIDATION.md) for the detailed report. This chat did
-not run the retail game. Server candidates are not proven write authority.
+The save failure was fixed by selecting/rejecting the schema before interpreting
+its state; the original test was preserved, not weakened. Newly reconciled native
+source and normal-shutdown evidence handling need their own fresh CI. Inspect
+#12/#13 latest runs; do not attach older results to a new SHA.
 
-**DEV-001 and R00 remain incomplete.** Physical inventory inspection/mutation,
-world-bound persistence and physical market transactions are not validated.
-Main is not assumed to include any pending PR changes. Old successful CI is not
-proof of newer revisions. No self-hosted runner is configured or requested.
+Executable evidence comes from hosted Actions; this chat did not run .NET or
+PowerShell locally. No retail build or runtime test was performed in this chat.
 
-## Next work
+## New actual retail report - do not repeat stale blockers
 
-ChatGPT: review/integrate the cloud PR without overwriting local changes; keep
-owning implementation. A separate narrow save-loading fix is being prepared:
-currently missing constructor fields can silently default to zero. Add strict
-required-field deserialization and tests, preserving complete schema-1 saves.
-That work is not yet part of this checkpoint. Continue independent work rather
-than using an unverified game hook as a blanket reason to stop.
+The local report at #10 head 4c8b236 records clean native revision 7e254e8,
+Steam build 26536832, references 4.0.0.3169 and runtime .NET 9.0.22. Run 25ce3f1a
+completed two paired attach/detach cycles, plugin and driver disposal, and an
+observed process exit 0 with no foreign process or Steam/report restart. It ran
+with NO pre-existing game process. This supersedes the earlier Steam-relaunch
+blocker for that exact test. It is reported local evidence, not a cloud observation.
 
-Local: execute only [LM-001](development/LAST-MILE-DEV001.md); when isolation is
-unproved, return the narrowly requested metadata/blocker rather than broad code
-or further attempts that could interfere with play. No inventory mutation yet.
+The full report, earlier failures, timestamps and hashes are preserved in
+[LOCAL-LIFECYCLE-4c8b236.md](history/LOCAL-LIFECYCLE-4c8b236.md). Earlier project
+history is in [STATUS-before-cloud-first.md](history/STATUS-before-cloud-first.md).
+Normal Steam launch without the plugin and menu/UI transitions remain unverified.
+The empty content-world reload is not proof of player-save persistence. Authority,
+inventory mutation, world-bound persistence and physical trade are not validated.
+**DEV-001 remains open pending its remaining checks; R00 is not complete.**
 
-Before stopping, persist what changed, exact PR/commit/run evidence, failures,
-not-run checks and the next concrete task. No work continues automatically after
-a chat response. Keep the repository, not this temporary conversation, authoritative.
+## Immediate next actions
+
+ChatGPT: complete reconciliation CI, review the evidence and preserve exact
+results here. Continue owning subsequent implementation and CI; do not hand
+merge conflicts or ordinary code work back to the PC. Local: only LM-001's
+remaining observations and sanitized report return. Reprocess existing logs
+before requesting another expensive runtime run. Never bypass isolation guards.
+
+Before ending a session, record current branches, tested SHAs/runs, failures,
+not-run checks and the next task. The temporary chat is not the project memory.
