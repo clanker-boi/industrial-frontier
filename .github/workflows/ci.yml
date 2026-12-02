@@ -32,13 +32,17 @@ jobs:
       - name: Headless build, tests, smoke and published artifact execution
         shell: pwsh
         run: ./scripts/Test-Headless.ps1 -Publish
-      - name: Development script checks (synthetic game layout)
+      - name: Development and runtime packaging script checks
         shell: pwsh
-        run: ./tests/scripts/Test-DevelopmentScripts.ps1
+        run: |
+          ./tests/scripts/Test-DevelopmentScripts.ps1
+          ./tests/scripts/Test-WorkbenchPackage.ps1
       - name: Windows PowerShell 5.1 script checks
         if: runner.os == 'Windows'
         shell: powershell
-        run: ./tests/scripts/Test-DevelopmentScripts.ps1
+        run: |
+          ./tests/scripts/Test-DevelopmentScripts.ps1
+          ./tests/scripts/Test-WorkbenchPackage.ps1
       - name: Package instructions, verifier and source provenance
         shell: pwsh
         env:

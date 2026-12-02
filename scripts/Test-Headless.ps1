@@ -2,6 +2,7 @@
 param([switch]$Publish, [string]$DotNet = 'dotnet')
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
+. (Join-Path $PSScriptRoot 'Workbench.Package.ps1')
 function Invoke-DotNet {
     param([string[]]$Arguments)
     & $DotNet @Arguments
@@ -17,17 +18,15 @@ try {
         '--logger', 'trx;LogFileName=se2-contract.trx', '--results-directory', 'TestResults')
     Invoke-DotNet -Arguments @('run', '--project', 'src/IndustrialFrontier.Workbench', '-c', 'Release', '--no-build', '--no-restore', '--', '--demo')
     if ($Publish) {
-        Invoke-DotNet -Arguments @('publish', 'src/IndustrialFrontier.Workbench', '-c', 'Release', '--no-restore', '-o', 'artifacts/workbench')
-        Invoke-DotNet -Arguments @('artifacts/workbench/IndustrialFrontier.Workbench.dll', '--demo')
-        foreach ($file in Get-ChildItem -LiteralPath 'artifacts/workbench' -File) {
-            if ($file.Name -notlike 'IndustrialFrontier.*' -or $file.Extension -notin @('.dll', '.pdb')) { continue }
-            $bytes = [IO.File]::ReadAllBytes($file.FullName)
-            foreach ($encoding in @([Text.Encoding]::UTF8, [Text.Encoding]::Unicode)) {
-                $content = $encoding.GetString($bytes)
-                if ($content.Contains($repo) -or $content.Contains($repo.Replace('\', '/'))) {
-                    throw "Published artifact embeds the checkout path: $($file.Name)"
-                }
-            }
+        # Unique raw output prevents an old build or accidental DLL from entering a package.
+        $raw = Join-Path $repo ('artifacts/workbench-raw-' + [Guid]::NewGuid().ToString('N'))
+        Assert-WorkbenchPhysicalPath $raw
+        try {
+            Invoke-DotNet -Arguments @('publish', 'src/IndustrialFrontier.Workbench', '-c', 'Release', '--no-restore', '-o', $raw)
+            Export-WorkbenchPackage -PublishDir $raw -OutputDir (Join-Path $repo 'artifacts/workbench') -RepositoryRoot $repo
+            Invoke-DotNet -Arguments @('artifacts/workbench/IndustrialFrontier.Workbench.dll', '--demo')
+        } finally {
+            if (Test-Path -LiteralPath $raw) { Remove-Item -LiteralPath $raw -Recurse -Force }
         }
     }
 } finally { Pop-Location }
