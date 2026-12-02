@@ -6,6 +6,12 @@ public static class SaveCodec
 {
     public const int SchemaVersion = 1;
     private sealed record Envelope(int Version, ExchangeState State);
+    // Missing constructor arguments otherwise default to zero/null, which can
+    // turn an incomplete save into a plausible but silently impoverished world.
+    private static readonly JsonSerializerOptions ReadOptions = new()
+    {
+        RespectRequiredConstructorParameters = true
+    };
 
     public static string Encode(ExchangeState state)
     {
@@ -16,7 +22,7 @@ public static class SaveCodec
 
     public static ExchangeState Decode(string json)
     {
-        var envelope = JsonSerializer.Deserialize<Envelope>(json)
+        var envelope = JsonSerializer.Deserialize<Envelope>(json, ReadOptions)
             ?? throw new InvalidDataException("Missing save envelope.");
         if (envelope.Version != SchemaVersion)
             throw new InvalidDataException("Unsupported save schema.");
