@@ -14,8 +14,10 @@ sandbox are addressed through hosted CI, not a broad local assignment.
 Provide local agents an exact revision, one question, commands/fixture, allowed
 effects, stop conditions and required evidence. Return implementation blockers
 to ChatGPT; allow only narrow compatibility fixes needed for the probe. Preserve
-local work already in flight. Current task: docs/development/LAST-MILE-DEV001.md.
-This supersedes broader assignments in the original handoff and older notes.
+local work already in flight. Read docs/STATUS.md for the active task and exact
+revision; it links the current packet (LM-002R at this checkpoint), not the old
+completed DEV-001 task. Do not repeat a failed packet without a reviewed source
+change. This supersedes broader assignments in the original handoff/older notes.
 
 ## Resume and account safety
 
@@ -52,9 +54,9 @@ Run scripts/Test-Headless.ps1 -Publish. It restores, builds, runs both test
 projects, runs the demo, publishes the workbench and executes the published DLL.
 Pass -DotNet with an isolated SDK executable if needed; do not change PATH.
 Run tests/scripts/Test-DevelopmentScripts.ps1, Test-WorkbenchPackage.ps1,
-Test-LifecycleEvidence.ps1 and Test-CleanShutdownEvidence.ps1. CI runs all these
-on Windows/Linux PowerShell 7 and Windows PowerShell 5.1. No retail game is needed.
-Keep GitHub-hosted Windows and Linux working; no self-hosted runner is required.
+Test-LifecycleEvidence.ps1, Test-CleanShutdownEvidence.ps1 and Test-PlaytestPolicy.ps1.
+CI runs these on Windows/Linux PowerShell 7 and Windows PowerShell 5.1.
+No retail game is needed. Keep hosted Windows/Linux; no self-hosted runner.
 
 Run scripts/Verify-Workbench.ps1 -ArtifactDir artifacts/workbench with PowerShell
 7 to exercise the published package's interactive commands and disk persistence.

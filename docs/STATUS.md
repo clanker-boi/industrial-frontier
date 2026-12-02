@@ -1,127 +1,121 @@
 # Industrial Frontier - current checkpoint
 
-Checkpoint: December 2, 2026 UTC / December 1 America/New_York.
-Refresh current main, PRs and exact-head CI before acting. This checkpoint ships
-with PR #15. Read it on main once #15 is merged; otherwise use its source branch.
+Checkpoint: December 2, 2026 (UTC and America/New_York).
+Read this on PR #17 / `chatgpt/r00-lm002-targeted-read` until integrated, then on
+main. Refresh branches, PRs and exact-SHA checks before acting. A checkpoint is
+not a substitute for current evidence.
 
-## Ownership and resumption
+## Ownership and start here
 
-Start with AGENTS.md and docs/development/WORKFLOW.md. ChatGPT owns design,
-implementation, regression tests, CI failures, review and integration. PC agents
-only perform bounded installed-game probes/builds and execute prepared fixtures.
-Do not delegate subsystem implementation or merge/CI cleanup to the gaming PC.
+ChatGPT owns design, implementation, source review, tests, CI fixes and integration.
+PC agents only perform bounded installed-game compilation, probes and prepared
+runtime tests. Read AGENTS.md and docs/development/WORKFLOW.md. Preserve active
+checkouts; no resets, force pushes or work-account writes. Cloud publisher and
+commit attribution are `2clanker2furious`, NEVER SensorOps. Local agents have
+separately authorized project identities.
 
-Cloud GitHub publisher is 2clanker2furious, NEVER SensorOps/work accounts.
-Local agents have separate user-authorized project identities; that does not
-change the cloud publisher. Preserve dirty checkouts and branches; no reset,
-force-push or credentials in the repository. Do not disturb active games or
-attach the personal PC as a public Actions runner. No game DLLs, raw decompiled
-source, personal saves/paths or raw game logs in commits or artifacts.
+No game DLLs, raw decompilation, raw game logs, private paths or personal saves
+in GitHub. No self-hosted gaming-PC runner. Do not interrupt an existing game.
+No inventory mutation is enabled. DEV-001 is complete; DEV-002/R00 are not.
 
-## Integration performed this session
+## Latest PC handoff - a failure, not a pending task
 
-| PR | Result / exact integration |
+The [LM-002 result posted December 2 at 13:07 UTC](https://github.com/clanker-boi/industrial-frontier/issues/2#issuecomment-7346377168)
+is for clean code **7ce4fcd3bdd3098e588c96e0fc12b3a3bf441f1e**, retail 4.0.0.3169,
+Steam build 26536832 and runtime 9.0.22. It supersedes old pending-LM-002 notes.
+
+| Check / local run | Reported observation |
 | --- | --- |
-| #10 | Merged into main as f5841fceeea8fe91023c234764638137d2b7a6e4; completed DEV-001 baseline |
-| #12 | Reconciled latest 0540ac5 lifecycle work and merged as 87da629d1a1eb31e3d3517ec96f4040e1e0f6658 |
-| #13 | Reconciled strict-save fixes and merged as 6c75ac1035df6edfb6edf4c9849de2c1dbb46c51 |
-| #14 | Local storage baseline at 8781f78 incorporated with its history into #15; do not separately merge it over the cloud changes |
-| #15 | Integration vehicle for local probe plus cloud safety implementation; check its live merged state/merge SHA |
+| Compile / 6dc089bc | Passed, zero warnings/errors |
+| Default-off PluginOnly / d02854f6 | Passed; all production storage counts zero, clean exit 0, no isolation failures |
+| Explicit-key Cycle / 450dceda | FAILED on second load: InspectionLimitExceeded. First load found the known crate and exact expected contents; second load returned no partial selection |
 
-All local branches were retained without overwriting or force-pushing them.
-PR #15 / chatgpt/r00-storage-safety includes the main ancestry and the complete
-8781f78 local probe history. If it is open, review its recorded CI and remaining
-retail-validation boundary before integrating. A merge is source integration,
-not certification of a gameplay release or completion of DEV-002/R00.
+The failed run did not identify which budget was exceeded. Production inspection
+also scheduled zero times before the driver moved on (about 16 and 11 seconds
+in the sessions); five engine probes are not five wall-clock seconds during
+streaming. Process exit 0 is not a successful two-load test. The PC agent stopped
+without retrying, changing caps or changing the fixture. ChatGPT acknowledged
+and owns both corrections; do not send broad debugging back to the PC.
 
-## New cloud implementation
+## Implemented in PR #17
 
-The real plugin source now:
-- Defaults storage inspection OFF unless IF_R00_STORAGE_BLOCK explicitly opts in.
-- Invalidates queued storage reads before entity queries after disposal or an
-  observed server replacement/detach/reattachment, including reuse of the same object.
-- Refuses colliding exact diagnostic keys rather than assigning order-dependent
-  suffixes. Name/default selection is discovery only, not durable identity.
-- Caps captured grids, blocks, inventories and item stacks, returning no partial
-  selection on limit failure. Snapshot quantities stay exact; log summaries cap
-  their item list. Non-finite positions fail and distant positions do not narrow
-  to Int32. Item-list results are read-only.
+- Exact-key requests skip block capture on unrelated grid positions and only
+  describe the requested block/inventory slot. The full bounded grid scan still
+  checks for later collisions; finding one match never bypasses the grid cap.
+- All limits stay 128 grids, 20,000 captured blocks, 4,096 inventories and 16,384
+  stacks. Discovery remains globally bounded. Exact-target counts are scoped
+  reads, not a census of world inventories.
+- Refusals retain no partial selection. They now report `limitViolation` with
+  budget/limit/first rejected count, plus work `statistics` and a useful log line.
+  The first rejected count is a lower bound, not a total count of the world.
+- The production plugin publishes its actual completion through a process-local,
+  weak-session-keyed diagnostic accessor. Results are invalidated on observed
+  detach/replacement/reattachment/disposal; driver-only reads cannot satisfy it.
+- The Cycle driver waits for that production completion before leaving each
+  opted-in session, bounded by 60 seconds from attachment and the existing
+  watchdog. Failures/missing required selections fail, not silently pass. Both
+  production observations are recorded separately in driver-result.json.
+- Added 19 source-contract regression cases; the shared fake engine tests are
+  serialized to avoid races on their global singleton. Existing tests preserved.
 
-The actual native block visitor has no verified early-stop overload. These caps
-bound retained data/downstream work, NOT worst-case traversal or frame time.
-The engine API calls remain those inspected locally; this exact changed source
-still requires its own retail compile/run evidence. No mutation/save writes.
-See docs/mechanics/DEV-002a.md for contract, tests and limitations.
+These are capture/downstream-work bounds, not a guaranteed native traversal or
+frame-time bound. The original exhausted budget is still unknown. Targeting
+removes avoidable work but a future MaxGrids refusal is still possible and must
+be reported, not hidden. No new retail API or write authority is assumed.
 
-Cloud review also caught two harness issues before dispatch: a blank selector
-could inherit IF_R00 settings from the parent, and PluginOnly still demanded an
-automatic inspection after inspection was made opt-in. SE2.PlaytestPolicy.ps1
-now sets only the child environment and checks default-off versus explicitly
-enabled activity. Tests cover all three modes, stale overrides, invalid counters
-and wiring into the real launcher. The parent environment is not changed.
+## Exact code / CI evidence
 
-## Verified CI evidence
-
-| Exact source / scope | Actions run | Observed result |
+| Revision | Workflow | Observed result |
 | --- | --- | --- |
-| #12 reconciled head 43010d8 | 46806496401 | All four hosted jobs passed |
-| #13 reconciled head 4aaecf2 | 46806634323 | Completed successfully |
-| main 6c75ac10 after the three merges | 46807219144 | Push workflow completed successfully |
-| Initial storage-safety bdf6436 | 46807457814 | All four jobs passed; inspected Linux log shows 25 core and 43 contract tests, 0 compiler warnings/errors |
-| Complete executable source 7ce4fcd3bdd3098e588c96e0fc12b3a3bf441f1e | [46808006493](https://github.com/clanker-boi/industrial-frontier/actions/runs/46808006493) | All four jobs passed, including new child-environment/count-policy tests on Windows/Linux and Windows PowerShell 5.1 |
+| main 20c0e0e24d1799bb83ec50d5b30789eadb00e38e | 46808566914, push | Completed successfully; #10/#12/#13/#15 are integrated |
+| PR #16 head 0ce3125f4094caa00bd72659e42a5381fed5cf8b | 46811098730 | Completed successfully; separate draft save harness |
+| Targeted-read slice a298317554373d1e24aa4fa81f6f2e3d3f402d48 | 46914795023 | Completed successfully |
+| Full repair **416b35430ac76a8ba2597e585b991d01a413e5b4** | [46915234983](https://github.com/clanker-boi/industrial-frontier/actions/runs/46915234983) | All four jobs passed; Windows/Linux build/tests and downloaded-package verification |
 
-Both downloaded-workbench jobs execute the artifact without source checkout or
-rebuild. The initial safety run tested PR merge revision e566e0d34890025edb80bd17324504dc810bf899;
-artifact metadata records the tested checkout, not necessarily the literal head.
-The checkpoint/README/packet follow-up changes documentation only; its run and
-the main merge's push run must be inspected separately. Do not attach older CI
-evidence to an untested SHA. No unresolved hosted failure was observed at 7ce4fcd.
-Older pinned Actions still emit Node deprecation warnings (not compiler failures).
+The full-repair Linux log was inspected: zero compiler warnings/errors,
+**25 core + 62 contract tests passed**, all five script suites passed. Windows
+PowerShell 5.1 passed too. The PR workflow checked out merge revision
+`daa1afba0fcb00a48dc53b0b02f2c3be94a2b67a`; artifact metadata records that checkout.
+Subsequent checkpoint edits are documentation only; check their runs separately.
 
-This chat had no dotnet or pwsh executable; direct container GitHub DNS failed.
-Executable proof here comes from inspected Actions results, not invented local
-execution. Hosted contract tests compile real plugin sources against original
-read-only test doubles; they do not prove retail ABI, authority or gameplay.
+This chat has no .NET/PowerShell executable and direct GitHub DNS failed here.
+Executable evidence above comes from inspected hosted Actions, not a local run.
+Hosted contracts compile actual production plugin sources against read-only
+original doubles. The retail-only Playtest project is not compiled by those
+jobs; the completion accessor is behavior-tested, while driver wiring is checked
+in source. Exact-revision retail compilation and runtime testing remain necessary.
 
-## Real-game evidence and remaining gates
+## Separate save/reload handoff - preserved, not silently integrated
 
-DEV-001 is complete on issue #1. Local clean 63b5143 demonstrated isolated
-load -> menu -> reload -> menu -> clean exit, plugin-free launch and plugin-only
-launch. Steam build 26536832, assemblies 4.0.0.3169, runtime .NET 9.0.22.
-These are reported local observations, not tests run by this chat. Steam
--applaunch and a visual UI playtest were not established.
+Draft [PR #16](https://github.com/clanker-boi/industrial-frontier/pull/16), branch
+`dev/r00-dev002a-save-identity`, head 0ce3125, reports real saved-world observations
+at clean 9dd55ba: loot-crate position/definitions/mass/stacks matched after save,
+reload and a second process, while runtime handles changed. This is reported
+local evidence, not an LM-002 pass or durable world identity/ownership proof.
 
-Local storage baseline 8781f78 reports clean 475d053 reading a fixed non-loot
-station crate in SurvivalNOFTUE on the server scene thread, with exact units
-and matching diagnostic coordinates across content loads. Its issue #2 report
-contains the complete fixture key/definition IDs. The report is archived in
-docs/history/DEV002A-LOCAL-8781f78.md; earlier failures are preserved. This is
-NOT retail evidence for the newer safety/harness revision.
+Cloud review comment on #16 records work still owned here: require source-run
+controller/summary acceptance before a LoadSave copy, reject source-tree links,
+reject unknown/unplaced positional evidence, and contain the complete asynchronous
+save continuation. Narrow the identity claims to the inspected surfaces and
+fixed fixture. No changes were pushed to that branch. Its save-writing test
+flows are NOT part of #17 or the next PC packet.
 
-Saved-world identifier persistence, ownership, multiplayer/dedicated authority,
-reversible mutation, world-bound state and physical trade remain unverified.
-DEV-002 as a whole and R00 are incomplete. Content reload is not a save/reload
-persistence test; rounded coordinates are not durable entity identifiers.
+## Immediate next task
 
-## Exact next task
+PC: execute only **LM-002R** in docs/development/LAST-MILE-DEV002A.md against clean
+**416b35430ac76a8ba2597e585b991d01a413e5b4**. Compile, confirm default-off, then one
+same-key read-only Cycle. Return the new budget/statistics and production completion
+evidence. Stop on any refusal, missing production result, timeout or isolation
+failure. No cap changes, target substitutions, save flow or repeated runs.
 
-Local packet: docs/development/LAST-MILE-DEV002A.md, prepared executable revision
-**7ce4fcd3bdd3098e588c96e0fc12b3a3bf441f1e**. Issue #2 carries the dispatch.
-Only compile, test the default-off PluginOnly case, and run one explicit known-key
-Cycle. The full known key and prior comparison values are in the packet; no
-rediscovery or broad API-indexing assignment. Stop/report if a game is active,
-compilation fails, a limit or ambiguity is reported, or runtime isolation fails.
-No routine AllowExistingInstances, mutations, personal saves or repeated costly
-runs to conceal failure. Return sanitized observations for the exact SHA.
-A posted packet is not evidence it has been read or executed.
+ChatGPT: inspect that returned evidence, fix an observed failure here, and finish
+PR #16's source/guard review and reconciliation separately. Only then define the
+narrow ownership/permission probe before any reversible mutation. Do not infer
+write permission from scene synchronization or positional correspondence.
 
-ChatGPT next: review LM-002's returned evidence and fix any observed failure;
-then design the narrow ownership/persistent-reference probe needed before any
-inventory mutation, using actual installed signatures rather than assumptions.
-Do not repeat completed DEV-001 testing or ask local agents to implement a
-subsystem. Keep small, independently demonstrable increments.
-
-Before ending the next session, refresh this checkpoint with actual heads,
-PR/run results, failures/not-run tests and the next concrete task. The temporary
-chat and sandbox are not persistent project memory; work does not continue
-automatically after a response.
+PR #17 is source work pending the exact retail check; see live PR state before
+merging. No local branch was overwritten. Prior checkpoint and original packet
+are archived in docs/history/STATUS-before-LM002-repair.md and
+LM002-original-packet.md. Historical test results must remain tied to their SHAs.
+Update this file at session closeout. Temporary chat is not project memory;
+no work runs automatically after a response.
