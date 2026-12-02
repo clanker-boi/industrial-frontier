@@ -120,6 +120,42 @@ try {
 $errors=$null; $tokens=$null
 $null=[Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot '../../scripts/Test-DeviceWindow.ps1'),[ref]$tokens,[ref]$errors)
 Assert-Batch (@($errors).Count -eq 0) 'Device-window launcher does not parse in this shell.'
+
+# Regression: piping a native command into Select-Object -First stops it before it sets
+# $LASTEXITCODE (-1 on Windows PowerShell 5.1, unset under StrictMode on PowerShell 7), which
+# blocked the real launcher's source check. Capture the full output, then check the exit code.
+Assert-Batch ((Get-DeviceNativeFirstLine @('', ' abc ', 'def') 0) -ceq 'abc') 'First native line not selected.'
+foreach ($bad in @(@{ Output=@('abc'); Code=1 }, @{ Output=@('abc'); Code=-1 }, @{ Output=@(); Code=0 }, @{ Output=$null; Code=0 })) {
+    $rejected=$false
+    try { $null=Get-DeviceNativeFirstLine $bad.Output $bad.Code } catch { $rejected=$true }
+    Assert-Batch $rejected 'Failed or empty native output was accepted.'
+}
+$scriptRoot = Join-Path $PSScriptRoot '../../scripts'
+foreach ($file in Get-ChildItem -LiteralPath $scriptRoot -Filter '*.ps1') {
+    $parseErrors=$null; $parseTokens=$null
+    $ast=[Management.Automation.Language.Parser]::ParseFile($file.FullName,[ref]$parseTokens,[ref]$parseErrors)
+    $pipelines=$ast.FindAll({ param($node) $node -is [Management.Automation.Language.PipelineAst] }, $true)
+    foreach ($pipeline in $pipelines) {
+        $elements=@($pipeline.PipelineElements)
+        if ($elements.Count -lt 2) { continue }
+        $first=$elements[0]
+        $native = $first -is [Management.Automation.Language.CommandAst] -and $first.InvocationOperator -eq 'Ampersand'
+        $stops = @($elements | Select-Object -Skip 1 | Where-Object {
+            $_ -is [Management.Automation.Language.CommandAst] -and $_.GetCommandName() -in @('Select-Object','select') -and
+            $_.Extent.Text -match '-First\b' })
+        Assert-Batch (-not ($native -and $stops.Count)) "$($file.Name) pipes an & invocation into Select-Object -First."
+    }
+}
+$repositoryRoot = Join-Path $PSScriptRoot '../..'
+if (Get-Command git -CommandType Application -ErrorAction SilentlyContinue) {
+    $strictHead = & {
+        Set-StrictMode -Version Latest
+        $output = @(& git -C $repositoryRoot rev-parse HEAD)
+        Get-DeviceNativeFirstLine -Output $output -ExitCode $LASTEXITCODE -What 'git rev-parse'
+    }
+    Assert-Batch ($strictHead -cmatch '^[0-9a-f]{40}$') 'Strict-mode source check cannot read the checkout head.'
+}
+Write-Host 'PASS: native output is captured whole before exit-code checks.'
 Write-Host 'PASS: preconditions, invalid plans, stable fingerprints, resume paths and launcher syntax checked.'
 
 # The production batch plan, not only a synthetic example, must preserve dependencies.

@@ -15,13 +15,24 @@ function Get-DeviceIdentityText {
     $identity = [ordered]@{
         sourceCommit=$Commit; planVersion='device-window-v2'; appId=$Environment.appId
         steamBuildId=$Environment.steamBuildId; runtime=$Environment.runtime
-        assemblies=@($Environment.assemblies | Sort-Object file | ForEach-Object {
+        assemblies=@($Environment.assemblies | Sort-Object -Property @{ Expression = { [string]$_.file } } | ForEach-Object {
             [ordered]@{ file=$_.file; sha256=$_.sha256; assemblyVersion=$_.assemblyVersion; fileVersion=$_.fileVersion }
         })
         sdks=@($Environment.sdks | Sort-Object)
         installedRuntimes=@($Environment.installedRuntimes | Sort-Object)
     }
     return ($identity | ConvertTo-Json -Depth 16 -Compress)
+}
+
+# Pure check of an already captured native command result. Callers must capture the whole
+# output first: piping a native command into Select-Object -First stops it early, leaving
+# $LASTEXITCODE -1 on Windows PowerShell 5.1 and unset (a StrictMode error) on PowerShell 7.
+function Get-DeviceNativeFirstLine {
+    param([AllowNull()][object[]]$Output, [int]$ExitCode, [string]$What = 'native command')
+    if ($ExitCode -ne 0) { throw "$What failed (exit $ExitCode)." }
+    $lines = @($Output | Where-Object { $null -ne $_ } | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
+    if ($lines.Count -eq 0) { throw "$What returned no output." }
+    return $lines[0]
 }
 
 function Get-DeviceWindowDirectory {

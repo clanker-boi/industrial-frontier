@@ -23,8 +23,10 @@ if ($env:OS -ne 'Windows_NT') { throw 'Retail execution requires Windows; use pl
 if (-not $ExpectedCommit) { throw '-ExpectedCommit must pin the complete batch candidate.' }
 $repo = Split-Path $PSScriptRoot -Parent
 function Assert-DeviceSource {
-    $actual = (& git -C $repo rev-parse HEAD | Select-Object -First 1)
-    if ($LASTEXITCODE -ne 0 -or $actual -cne $ExpectedCommit) { throw 'Checkout does not match the batch revision.' }
+    $head = @(& git -C $repo rev-parse HEAD)
+    $headExit = $LASTEXITCODE
+    $actual = Get-DeviceNativeFirstLine -Output $head -ExitCode $headExit -What 'git rev-parse'
+    if ($actual -cne $ExpectedCommit) { throw 'Checkout does not match the batch revision.' }
     $dirty = @(& git -C $repo status --porcelain)
     if ($LASTEXITCODE -ne 0 -or $dirty.Count) { throw 'Use a clean separate worktree; do not reset another agent checkout.' }
 }
@@ -69,7 +71,8 @@ $writeCheckpoint = {
     $temporary = $reportPath + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
     try {
         $document | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $temporary -Encoding utf8
-        if (Test-Path -LiteralPath $reportPath) { [IO.File]::Replace($temporary, $reportPath, $null) }
+        # PowerShell passes $null to a .NET string parameter as '', which File.Replace rejects.
+        if (Test-Path -LiteralPath $reportPath) { [IO.File]::Replace($temporary, $reportPath, [NullString]::Value) }
         else { [IO.File]::Move($temporary, $reportPath) }
     } finally { if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary } }
 }
