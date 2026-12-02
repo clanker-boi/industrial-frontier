@@ -73,23 +73,33 @@ internal sealed class LabDisk : IDisposable
         }
         else if (value.ValueKind == JsonValueKind.Array) foreach (var child in value.EnumerateArray()) RejectDuplicates(child);
     }
-    internal void Write<T>(string name, T value, Action<LabWriteBoundary>? interrupt = null)
+    internal void Write<T>(string name, T value, Action<LabWriteBoundary>? interrupt = null,
+        LabPromotionHooks? promotion = null)
     {
         var destination = PathFor(name);
         var bytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(value, Json));
         if (bytes.Length > 8_388_608) throw new InvalidDataException("Lab file is too large.");
         var temporary = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        var publicationStarted = false;
+        var published = false;
         try
         {
             using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             { output.Write(bytes); output.Flush(flushToDisk: true); }
             interrupt?.Invoke(LabWriteBoundary.BeforePromote);
             Physical(destination);
-            if (File.Exists(destination)) File.Replace(temporary, destination, null);
+            publicationStarted = true;
+            if (File.Exists(destination)) LabFilePromotion.Replace(temporary, destination, promotion);
             else File.Move(temporary, destination);
+            published = true;
             interrupt?.Invoke(LabWriteBoundary.AfterPromote);
         }
-        finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        finally
+        {
+            // A replacement failure can leave either name changed. Preserve staged evidence;
+            // never delete it or use delete/copy fallbacks to manufacture a successful commit.
+            if ((!publicationStarted || published) && File.Exists(temporary)) File.Delete(temporary);
+        }
     }
     internal LabHost CommitHost(LabMarker marker, long expectedRevision, FrontierState ledger,
         RecoveryJournal journal, Action<LabWriteBoundary>? interrupt = null)
