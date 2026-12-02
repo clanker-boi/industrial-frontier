@@ -50,10 +50,11 @@ The fact packet does not authorize calling mutation APIs or publishing raw bodie
   mapped/verified operations enter an executable retail profile. Keep independent
   capabilities available when another hook is unknown.
 
-PR #16's saved-world work and PR #17's read repair are separate pending gates.
-Their merge/review is cloud-owned. Do not silently include unreviewed save-copy or
-write behavior in the broader batch. The current runner has read-only runtime
-cases; richer save/restore and physical transaction cases are staged follow-ups.
+PR #22 now consolidates #16/#21's guarded save work and #17/#19's read/batch
+repairs, preserving their histories. The v2 profile includes one retail compile,
+hash-verified reuse, read-only inventory checks and disposable Save/reload/process-B
+cases. Use EDGE-HANDOFF.md, not the old separate micro-packets. Native permissions
+and physical inventory mutations remain unverified and disabled.
 
 ## Safety, identity and evidence
 

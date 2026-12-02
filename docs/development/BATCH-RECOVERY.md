@@ -1,8 +1,8 @@
 # Interrupted device windows
 
-Applies to the scheduler repair at 742b797067fbbb676ddd66c47c99d2acbdeb0876 on PR #19.
+Introduced at 742b797 on PR #19 and retained in the consolidated PR #22 candidate.
 This supersedes earlier notes saying resume only checkpoints completed cases.
-The user currently has no device window; this is preparation, not a new dispatch.
+Read EDGE-HANDOFF.md for the currently approved exact source and device packet.
 
 ## New checkpoint contract
 
@@ -35,4 +35,4 @@ final checkpoint, InProgress resume without replay, persistent abort reason,
 retention of later independent evidence, invalid dependency evidence, contradictory
 safe/pass states, invalid admission clock, and the original continuation/budget/
 source-fingerprint cases. CI invokes them on PS7 Windows/Linux and PS5.1 Windows.
-They are authored tests; do not label them passed until exact-head jobs run.
+Use the exact-head results in docs/STATUS.md; older passes do not certify new code.

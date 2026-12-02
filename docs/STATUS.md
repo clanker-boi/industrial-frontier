@@ -1,83 +1,114 @@
-# Industrial Frontier - current delivery checkpoint
+# Industrial Frontier - integrated candidate checkpoint
 
-December 2, 2026. This is PR #19 / chatgpt/device-window-batch, stacked on #17.
-Refresh exact branch heads, PRs and CI before acting. Main was last observed at
-20c0e0e24d1799bb83ec50d5b30789eadb00e38e; no source was merged this session.
+December 2, 2026. This checkpoint is on PR #22 / chatgpt/r00-device-candidate.
+Refresh GitHub before acting. Start with AGENTS.md, then the pinned
+[EDGE-003 packet](development/EDGE-HANDOFF.md). The repo is persistent project
+memory; this temporary chat and its sandbox are not.
 
-## Current user constraint
+## Ownership and user direction
 
-There is NO device-testing window. Continue cloud implementation, review and tests.
-Do not ask the PC agent to cover a hosted outage or execute a new local packet.
-Use larger coherent implementation bundles and one frozen multi-case candidate
-when the user has a window. The five bridge-fact topics and existing profile are
-in docs/development/DEVICE-WINDOWS.md. An interrupted batch now follows
-[BATCH-RECOVERY.md](development/BATCH-RECOVERY.md), superseding older resume notes.
+ChatGPT owns design, implementation, reviews, CI fixes, integration and handoffs.
+The edge agent does installed-game facts, retail compilation and prepared native
+execution only. Device windows are scarce: validate a coherent bundle, not one
+question per visit. Preserve all local checkouts/branches and prior run evidence.
+Cloud publisher is **2clanker2furious**, never SensorOps. No resets or force pushes.
+No game DLLs, raw decompilation, raw logs, personal paths or saves leave the PC.
+Do not interrupt a running game or configure a self-hosted public Actions runner.
 
-ChatGPT owns implementation, CI, review, coordination and integration. PC agents
-only provide installed-game facts and prepared execution evidence. Publisher and
-commit attribution: 2clanker2furious, NEVER SensorOps. Preserve active work; no
-force push/reset, personal-PC Actions runner, game DLLs, raw logs/decompilation,
-private paths or personal saves in GitHub. Do not disturb an existing game.
+## Integration now completed
 
-## Current source and outstanding verification
+| Work | Source / state |
+| --- | --- |
+| main | **12f91508dae278b7cc3382cca88bef1e6a46adc6** after merging #20; #18 preview already integrated |
+| #20 disk recovery | Head cd130d8 passed all four jobs in **46947454582** before merge; actual downloaded abrupt-exit scenarios verified on Windows/Linux |
+| #21 save guards | Head 0f9a5af standard run **46947726622** and guard run **46949021867** passed; no new retail execution implied |
+| #22 combined source | **07c0602044ff11d1fcf90eb1e2e812dcfd9c3cfa**, CI **46956043594 (all four jobs passed)**; native runtime pending |
 
-| PR | Current meaningful revision / scope | Verification boundary |
-| --- | --- | --- |
-| #16 | 0ce3125: saved-world probe | Reported local evidence preserved; copy/evidence/continuation guard fixes still cloud-owned |
-| #17 | 416b354 code / 82d44f5 docs: targeted inspection repair | Historical hosted runs passed; exact retail result pending |
-| #18 | 76b44fcc8e0403655ce4f21bf5021fb32b8d8d81: two-market preview | Implemented, no visible hosted run at this session's entry |
-| #19 | **742b797067fbbb676ddd66c47c99d2acbdeb0876**: in-flight checkpoint and resume repair | Synthetic tests updated, NOT executed here |
-| #20 | **61cd55a122f5b1922e5a19255e53a4dcb9af28e4**: transaction recovery model, stacked on #18 | Model + serializer + fake-host restart tests; NOT a native bridge or verified test pass |
+#22 preserves #19 head 2816be90 (including #17), #21 head 0f9a5af (including
+local #16), and main history. The old native branches were not overwritten.
+Those older PRs are component histories, NOT separate candidates to merge over
+#22. Integration no longer needs the PC agent to reconcile branches.
 
-## Source completed here
+## Candidate changes and cloud review
 
-#19 review found that a case could run without a prior InProgress record, and an
-early checkpoint during resume could discard later completed outcomes. The new
-scheduler records intent before execution, propagates checkpoint-write failures,
-blocks automatic retries of interrupted cases, retains the full evidence set,
-and validates passed dependencies and safety flags. Original ordinary-failure
-continuation and source/game fingerprint checks remain. Cases still compile and
-launch separately; no compile-once or shared-game-session optimization is claimed.
+- Combined exact-key scoped reads/collision refusals/cap diagnostics with precise
+  position, definition, mass, stack and component-name observations for save tests.
+  Limits unchanged; capture bounds are not a guaranteed native traversal time.
+- Actual production completion is required before leaving an opted-in world.
+  Driver-only reads cannot satisfy it. Production and driver targets must match
+  when storage is required. AfterSave uses a new driver read and the same session's
+  prior production result; a new loaded session needs a fresh production result.
+- Integrated accepted-save sealing, exact source/game/report/save hashes, bounded
+  physical file-tree copying, unknown-position refusal and contained async saves.
+- Added **compile-once** reuse: all game cases receive only the three project DLLs
+  from the passed compile run, checked by source identity and file hashes before/
+  after copying into new private staging. All nine retail reference hashes are
+  captured, including previously omitted VRage.Multiplayer. Changes during prepare
+  refuse launch. These checks are consistency, not hostile-local-user protection.
+- Expanded the actual batch plan to seven cases: type catalog, compile, default-off,
+  targeted content cycle, independent EmptyWorld, Save/reload, second-process load.
+  Save need not wait for a separate content-cycle assertion to pass, but process B
+  requires an accepted Save. Unsafe/unknown cleanup always stops all further work.
+- InProgress is checkpointed before execution; resume never blindly retries it.
+  Prior Passed/Failed evidence is retained. Deferred/Blocked work can resume only
+  on the same source/game/plan. MaxMinutes is admission budgeting, not a deadline.
+- Hosted contracts now compile the **full actual LifecyclePlaytestPlugin.cs** as
+  well as production and DisposableSave source, using original doubles. Added
+  cross-feature production/target/evidence tests, real seven-case plan regressions,
+  and prepared-build hash/path/provenance tests. No test DLL may be deployed.
 
-#20 models a complete buy/sell transfer using #18's real market proposal: debit
-source, credit destination, then commit payment/receipt. Pending phases require
-write-ahead persistence by a future host. Recovery uses exact durable operation
-records, never numeric quantity comparisons. Unknown outcomes quarantine, known
-unchanged source rejection cancels, and a destination rejection after debit does
-not invent a refund. Final commit rejects ledger drift and replay does not pay
-again. Its strict journal codec and tests cover eight restart boundaries for each
-trade side, missing/contradictory evidence, changed revisions and saved-state errors.
-Read #20's docs/mechanics/TRADE-RECOVERY-MODEL.md and STATUS.md for details.
+The first combined run **46954438410** at e98ad67 passed 118 core + 94 contract
+cases and compiled with zero warnings/errors, then failed a script expectation:
+the eight-event lifecycle fixture was accidentally changed to expect nine while
+reference fingerprints were expanded to nine assemblies. Commit f98aab2 restored
+the correct event count; no assertion was removed and all nine references remain.
+The next run **46955582845** passed those earlier checks and exposed a real batch
+helper bug: regex validation overwrote the PowerShell automatic $Matches variable
+that was being used for predecessor records. Commit 07c0602 renamed that collection;
+the actual seven-case dependency regression remains in place. No failures were
+sent to the gaming PC to debug. The repaired exact head **07c0602** passed all four jobs in **46956043594**:
+Windows/Linux builds, all eight script suites on PS7 and Windows PS5.1, and both
+fresh-runner package jobs executing legacy, frontier and abrupt-exit recovery
+verifiers. Inspected Windows log: **118 core + 94 source-contract tests passed**,
+zero compiler warnings/errors. PR checkout was merge revision
+b61b0a3055f7becd308d6e825e36cca5d4d6d94a; artifact provenance records that checkout.
+This following commit is documentation-only; check its CI separately. The native
+packet remains pinned to tested executable source 07c0602, not a floating head.
 
-No native authorization, durable host journal, exclusive reservation service,
-real inventory adapter or world/save hook was added. The fake port's CAS revisions
-and durable witnesses are explicit assumptions, not known SE2 APIs. Existing
-workbench/native behavior is unchanged by the recovery model.
+## What this establishes and what it does not
 
-## CI and real-game status
+Hosted execution validates the simulation/recovery packages, original test-double
+contracts and synthetic script guards. It does not prove retail ABI, process
+isolation, same-world storage identity, owner permissions, or physical trading.
+No native inventory write is enabled. Saving is allowed only inside fresh private
+fixture appData through the prepared Save case. Positional correspondence is not
+a durable identity scheme for moving or replaced grids.
 
-The sandbox was rechecked: no dotnet/pwsh executable and direct GitHub DNS does
-not resolve. No C# or PowerShell execution was performed here. #18/#19 still had
-zero visible Actions runs on entry; the retrieved official GitHub feed continued
-to report the December 2 Actions/Webhooks incident (latest feed update 16:34 UTC).
-Do not relabel old #17 green checks as coverage of new #18/#19/#20 code. Keep the
-new work draft until exact-head CI and both downloaded-workbench verifiers pass.
+Historical DEV-001 lifecycle evidence remains complete. LM-002 at 7ce4fcd passed
+retail compile/default-off and failed second-load InspectionLimitExceeded; that
+failure is preserved on issue #2, not relabeled as a pass. Local #16 at 9dd55ba
+reported stationary-fixture correspondence after save/reload/process B. None of
+those observations certifies this combined source. DEV-002/R00 and native R01
+remain incomplete; the fake recovery port's durable operation witnesses are not
+assumed to exist in SE2.
 
-DEV-001 is complete from earlier local evidence. LM-002 at 7ce4fcd passed compile
-and default-off but failed the known-target reload with InspectionLimitExceeded
-and no production schedule before transition. #17 is the source repair, not a
-retail pass. #16 reports saved-fixture correspondence, not durable native identity,
-ownership or authority. DEV-002/R00 and physical R01 remain incomplete.
+## Exact next task
 
-## Next cloud tasks
+Edge: execute **EDGE-003 at 07c0602044ff11d1fcf90eb1e2e812dcfd9c3cfa** in a clean separate worktree, using the
+existing SDK/tool paths and the actual available admission budget. One compile,
+up to five isolated game processes, and a single sanitized report to issue #2.
+Collect the five bounded bridge-fact rows in DEVICE-WINDOWS.md in the same access
+window, using existing caches: permissions/caller, inventory semantics, world/save
+binding, minimal UI command hook, restoration/operation evidence. UNKNOWN is a
+valid result. No local subsystem development or ordinary CI debugging requested.
 
-Recheck exact-head hosted execution and fix failures here. Validate #18 gameplay,
-#19 PowerShell policies and #20 recovery tests. Then finish #16 guard review and
-combine #16/#17/#19 into one candidate. Develop host-owned durable storage and a
-simulated interruption workbench after #20 tests pass. No device window is needed
-for these tasks; unknown native writes remain disabled.
+Cloud: review the returned aggregate evidence; fix observed incompatibilities here
+and prepare the next permission-checked physical bridge only from supported facts.
+Do not merge/close native acceptance gates solely because the hosted candidate is
+green. PR #22 remains draft pending retail review. New changes need new evidence;
+never move the pinned SHA underneath a running edge window.
 
-Prior combined checkpoint: docs/history/STATUS-before-inflight-guard.md. Keep
-actual tested SHAs/results separate from intended outcomes. New source invalidates
-old batch identity; never reset/alter a prior report to manufacture a resume.
-Update this file and PRs before stopping. No background work after a response.
+The public-source snapshot artifact helped offline merge review; no private/game
+files were included. The chat container still has no dotnet/pwsh, so executable
+claims above come from inspected hosted runs, not invented local execution.
+Keep this checkpoint and issue/PR links current before ending a session.

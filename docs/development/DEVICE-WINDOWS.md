@@ -1,116 +1,88 @@
-# Device windows, not one-question round trips
+# Device windows - integrated candidate v2
 
-User decision: December 2, 2026. PC testing windows are scarce. Replace serial
-micro-handoffs with coherent implementation bundles and prepared validation
-sessions. Keep commits reviewable; increase what is implemented and evaluated
-between human/device interruptions. Cloud remains the primary implementer.
+Cloud owns implementation, review and CI. Device agents supply installed-game
+facts and execute the frozen candidate in EDGE-HANDOFF.md. Keep reviewable commits,
+but group native acceptance into one report instead of one question per visit.
 
-## Two lanes that do not block one another
+## Seven-case profile
 
-**Cloud gameplay lane:** implement the complete next meaningful loop, its read
-models, commands, failure handling, simulation fixtures and hosted tests. A native
-inventory probe does not block two-market buying/selling, demand, conservation,
-receipts, format validation or recovery modeling. PR #18 is the first such bundle.
-A headless preview does not certify the physical bridge or close R01 acceptance.
-
-**Native integration lane:** combine compatible source changes into one exact
-candidate, compile against the installed game, run several guarded cases and
-return one evidence report. Implementation/review/CI stay here. Do not send the
-PC agent back to solve ordinary code or merge conflicts. PR #19 supplies the
-initial scheduler around the existing isolated harness and PR #17's repair.
-
-## Implemented initial profile
-
-| Case | Dependency | What this case establishes |
+| Case | Dependencies | What it checks |
 | --- | --- | --- |
-| API type catalog | None | Versioned presence of specific bridge-related types; NOT member signatures or permission semantics |
-| Retail compilation | None | Compatibility of the exact candidate with installed references |
-| Default-off | Compile | Production plugin does not inspect inventories without opt-in |
-| Known-target cycle | Compile + default-off | Read-only target and production-completion observations across the menu/reload cycle |
-| Opt-in empty-world cycle | Compile + default-off | An independent no-inventory result and lifecycle cycle |
+| api-catalog | None | Cached presence of named types, not signatures or authority |
+| retail-compile | None | Exact candidate builds against the installed game |
+| default-off | Compile | Plugin-only EmptyWorld has zero production inspections |
+| targeted-cycle | Compile + default-off | Known crate, actual production completion, menu/reload |
+| empty-world-read | Compile + default-off | Independent successful empty read and lifecycle |
+| save-cycle | Compile + default-off | Known crate -> disposable save -> fresh read -> load that save -> compare |
+| saved-process-b | Compile + default-off + save-cycle | Copy only the accepted save into fresh appData; load and compare in a second process |
 
-A failed known-target assertion does not skip the independent empty-world case
-when the controller confirms clean process isolation/cleanup. Failed compile
-blocks runtime descendants. Missing controller provenance, foreign/protected
-processes, timeout, crash reporters, forced cleanup or unknown execution errors
-abort remaining execution. There is NO generic catch-and-keep-launching policy.
-An existing user game blocks runtime cases; metadata and compilation may proceed
-without interacting with that process. No AllowExistingInstances workaround.
+An ordinary targeted-cycle failure does not block the independent save or empty
+world cases when the controller proves safe cleanup. A failed save blocks process
+B. Missing process ownership/cleanup evidence, timeout, forced cleanup, a crash
+reporter, changed source/game or unknown executor failure stops the entire batch.
+No generic catch-and-continue launch policy is allowed.
 
-Every completed case is checkpointed. Resume is bound to exact source, plan and
-game/environment fingerprints. It does not rerun Passed or Failed cases; it can
-reconsider Blocked/Deferred cases in another window. A safety-aborted batch stays
-aborted. New code requires new evidence, not relabeling an old success.
+## Compile once, retain isolated executions
 
-## Invocation after hosted checks and candidate approval
+The compile case produces only three project DLLs in its private deploy directory.
+Subsequent cases pass PreparedBuild with that exact run ID. Before reuse the
+launcher checks clean source SHA, game/runtime fingerprint, all nine referenced
+assembly hashes (including VRage.Multiplayer), allowlisted project files and their
+hashes. It copies only those DLLs into each NEW private deployment and rechecks
+bytes and game identity. Changing a reference during preparation refuses launch.
+No game DLL is staged or distributed. Hashes are consistency checks, not protection
+against an actively malicious local account or all filesystem races.
 
-```powershell
-# Safe plan display: no game discovery/build/launch.
-.\scripts\Test-DeviceWindow.ps1
+This removes repeated compilation from a batch; it does not remove startup cost.
+The profile uses up to FIVE separately owned game processes, not one persistent
+instance. Save-cycle writes only IF-R00-<runId> inside private test appData.
+The subsequent process reads a verified copy, never the original or a personal save.
+Old unsealed fixture saves are not reused. No physical inventory writes are enabled.
 
-# Use the literal approved SHA from the batch dispatch, not a floating branch.
-.\scripts\Test-DeviceWindow.ps1 -Run -ExpectedCommit <approved-40-character-sha> `
-    -DotNet <existing-isolated-dotnet.exe> -MaxMinutes 20
+## Invocation and resume
 
-# Only for the same exact source/game/plan; retains earlier outcomes.
-.\scripts\Test-DeviceWindow.ps1 -Run -ExpectedCommit <same-sha> `
-    -DotNet <existing-isolated-dotnet.exe> -ResumeBatch <batch-id> -MaxMinutes 20
-```
+Test-DeviceWindow.ps1 without -Run prints a plan and does not discover/build/launch.
+Use the exact approved SHA and commands in EDGE-HANDOFF.md for execution. MaxMinutes
+is admission budgeting, not a hard deadline or time estimate. Each native case has
+its own watchdog. A case that does not fit is Deferred; descendants are Blocked.
+The operator selects the actual available budget; a default 20-minute budget does
+not guarantee every case runs. Preserve the batch ID to finish deferred cases later.
 
-MaxMinutes is an admission budget, not a promise of elapsed time or a forced
-kill deadline for compilation/indexing. Native cases retain their own guarded
-watchdogs. The existing harness still builds before each native case: compile-once
-reuse is a follow-up requiring validated binary hashes and staging provenance,
-not an implemented optimization. Do not claim startup/build overhead is eliminated.
-The current profile requests three separate isolated game processes, not one
-persistent game session and not a continuously running service.
+The scheduler persists InProgress BEFORE execution. Failed checkpoint writes stop
+execution. An interrupted/in-flight case aborts resume for review rather than
+silently repeating it. Passed/Failed cases are retained; Blocked/Deferred cases
+may be reconsidered only for the same source/game/plan fingerprint. All known
+records are retained in each checkpoint, including later independent results.
+See BATCH-RECOVERY.md. Do not delete evidence or retry failures to get a green run.
 
-Results live under ignored artifacts/device-windows/<batch-id>/summary.json.
-Raw per-attempt logs stay local. Review the path-free JSON before posting on issue
-#2; never upload the whole artifacts tree. No automatic issue posting or credentials.
-The scheduler's synthetic CI tests do not prove native runner isolation by themselves.
+Results: ignored artifacts/device-windows/<batch-id>/summary.json. Detailed guarded
+runs: artifacts/se2-playtests/<run-id>. Keep raw logs/saves/assemblies local; review
+path-free results before posting one report to issue #2. Inspect driver-result.json
+for limitViolation/statistics and productionInspections; the summary is not all
+of the raw diagnostic evidence. A reported failure is useful, not a request for
+local feature development or CI repair.
 
-## Bundle the remaining bridge facts in the same access window
+## Gather the bridge facts in the same access window
 
-After the automated profile, use the existing local metadata/decompilation cache
-for these five bounded questions. Do not implement a feature or mutate a world.
-Return a compact signature/semantics table, with assembly hash/build and UNKNOWN
-where the installed surface does not answer a question. Raw bodies remain local.
+Use the existing local toolkit/index cache; no broad whole-engine survey or new
+installation. Return a compact assembly/build-specific table with exact signatures,
+observed semantics and UNKNOWN where appropriate. Do not upload decompiled bodies.
 
-1. BlockPermissionsComponent: actual read members and the game's normal access
-   check; how the caller/player identity reaches that check. Presence is not ownership.
-2. InventoryComponent: exact quantity/capacity representation, and the native
-   transfer/add/remove entry points used by the game. Record required thread,
-   authority checks, return semantics and whether failure can partially apply.
-   Inspect only; do not exercise mutation yet.
-3. SaveSessionComponent / WorldSessionComponent: save-completion and world/slot
-   binding facts sufficient to scope a project ledger. Per-save reference integers
-   and runtime handles must not be promoted to persistent identity.
-4. Existing terminal/debug interaction: identify the smallest established host-side
-   command entry point and read-model update hook. TerminalScreenViewModel is a
-   research lead, not an assumed API or authorization guarantee.
-5. Restoration: identify the exact isolated save/reload route and its completion
-   signal for a disposable fixture. PR #16's reported result is useful evidence,
-   but its guard-review items must be fixed by cloud before reuse.
+1. BlockPermissionsComponent: normal game access check, caller/player identity and
+   owner/permission read members. Scene-thread synchronization is not authority.
+2. InventoryComponent: quantity/capacity types, native transfer/add/remove entry
+   points, their callers, required thread, rejection/partial-application semantics.
+   Inspect only; do not execute writes or create a substitute adapter.
+3. WorldSessionComponent/SaveSessionComponent: world/slot identity and save-completion
+   hooks; whether a project ledger can be tied to the same restored checkpoint.
+   Coordinates, runtime handles and per-save reference integers are not durable IDs.
+4. Smallest existing terminal/debug command and read-model update hook; how it
+   carries an authenticated caller to the host. Type presence alone is insufficient.
+5. Restoration and operation evidence: save/reload completion and whether any
+   supported operation record/version check can distinguish an applied trade from
+   a coincidental quantity. The cloud recovery lab's durable witnesses are simulated,
+   not capabilities to assume or implement locally.
 
-These are independent fact-gathering items, not five separate future PC requests.
-Reading one unavailable API must not prevent reporting the other facts. Do not
-extend into multiplayer, blueprint spawning, AI, or a broad whole-engine survey.
-
-## Next coherent candidate target (not implemented by this runner)
-
-Finish cloud review/reconciliation of #16 and #17, then add save -> reload -> second
-process restoration to the same profile with explicit dependency edges. Implement
-world-bound transaction intent/reconciliation and denial/duplicate/capacity tests
-against a fake physical port here while native signatures are gathered. Only after
-those signatures and access/restore preconditions are verified should a separate,
-explicitly opt-in disposable-mutation case enter the batch. The first physical
-buy/haul/sell test should validate the whole market bridge, not just one inventory
-method. Do not substitute an unreviewed save-writing flow to make a batch look larger.
-
-## Release policy
-
-Small commits and focused reviews; larger grouped feature and device acceptance.
-A capability can be implemented with a disabled native adapter while another probe
-is unresolved. Supported release gates remain evidence-based. Unknown write
-permissions disable physical trading; they do not stop pure simulation work.
+Unavailable answers do not prevent reporting the other facts. Native permissions,
+reversible mutations and physical trading remain future gates. Cloud handles any
+compatibility fixes and uses the combined observations for the next coherent bridge.

@@ -1,8 +1,8 @@
 # Disposable save acceptance and reuse
 
-Cloud follow-up to PR #16, implemented in PR #21. This is developer test tooling,
-not permission to write personal saves or enable gameplay inventory mutations.
-No device window is requested while this candidate remains under hosted review.
+Cloud follow-up to PR #16, implemented in PR #21 and consolidated into PR #22.
+This is developer test tooling, not permission to write personal saves or enable
+gameplay inventory mutations. Follow the pinned EDGE-003 packet, not older PR heads.
 
 ## Why the older driver flag was insufficient
 
@@ -78,6 +78,7 @@ copying and rejected evidence, changed source/game/save bytes, and nested links.
 The ordinary headless suite includes actual-source continuation and positional
 comparison tests. Never infer passing execution from the presence of the tests.
 
-PR #21 is based on #16, NOT on #17/#19. Cloud must reconcile the targeted read,
-production-completion gate and device scheduler before issuing one native
-candidate. Do not overwrite those repairs by separately merging a stale probe.
+PR #22 reconciles this work with #17/#19's targeted reads, production-completion
+gate and scheduler, retaining their histories. Its seven-case profile includes
+a fresh accepted Save and dependent process B. Do not merge stale component
+branches over the combined source. Exact retail results remain pending.
