@@ -61,7 +61,7 @@ public sealed class LifecycleTests
         plugin.QueueProbe();
         Assert.Equal(1, engine.UpdateQueue.Count);
         engine.UpdateQueue.Drain();
-        Assert.Single(messages.Where(s => s.StartsWith("Engine callback reached;")));
+        Assert.Single(messages, s => s.StartsWith("Engine callback reached;"));
     }
 
     [Fact]
@@ -87,8 +87,9 @@ public sealed class LifecycleTests
         VRageCore.HasValue = true;
         using var plugin = Create();
         var client = new Session();
-        scene.GameClient = SessionEntity(client);
-        scene.Entities.Add(scene.GameClient);
+        var clientEntity = SessionEntity(client);
+        scene.GameClient = clientEntity;
+        scene.Entities.Add(clientEntity);
         scene.Entities.Add(SessionEntity(client));
         Tick(plugin);
         Assert.DoesNotContain("Server candidate attached (authority not verified).", messages);
@@ -120,6 +121,6 @@ public sealed class LifecycleTests
         plugin.QueueProbe();
         Assert.Equal(0, engine.UpdateQueue.Count);
         Assert.DoesNotContain(messages, s => s.StartsWith("Engine callback reached;"));
-        Assert.Single(messages.Where(s => s == "Plugin disposed."));
+        Assert.Single(messages, s => s == "Plugin disposed.");
     }
 }
