@@ -1,100 +1,105 @@
-# Industrial Frontier - cloud work while device testing is unavailable
+# Industrial Frontier - cloud progress checkpoint
 
-Checkpoint: December 2, 2026. This file is on chatgpt/r01-recovery-model, stacked
-on PR #18. Refresh current branches, PRs, issues and exact-head CI before editing.
-The user has NO device-testing window. Do not dispatch another local task, require
-the PC to debug CI, or present native testing as a prerequisite for pure-code work.
+December 2, 2026. Read current PR heads and exact-SHA Actions results before acting.
+This checkpoint is on PR #20 / chatgpt/r01-recovery-model until merged. The user
+has NO device-testing window; no new PC execution request was issued.
 
-## Ownership and resume
+## Start here and ownership
 
-ChatGPT owns design, implementation, tests, review, CI repair and integration.
-Local agents supply bounded installed-game facts and execute a frozen candidate
-when the user has a window. Use the larger-batch policy in PR #19's AGENTS.md,
-docs/development/WORKFLOW.md and DEVICE-WINDOWS.md, not the old serial handoff.
-All cloud writes use 2clanker2furious, NEVER SensorOps/work accounts. Preserve
-other agents' branches and dirty checkouts. No force push or gaming-PC Actions runner.
-No game binaries, raw decompilation, personal saves/paths or raw logs in GitHub.
+Read AGENTS.md, DESIGN.md and ARCHITECTURE.md. The later user decision recorded
+in PR #19's AGENTS/WORKFLOW/DEVICE-WINDOWS supersedes old single-question task
+wording: cloud implementation proceeds in coherent bundles, native validation
+is grouped. ChatGPT owns code, tests, review, integration and CI diagnosis. PC
+agents only supply installed-game facts and execute reviewed native candidates.
 
-## Actual current lanes
+All cloud writes use 2clanker2furious, NEVER SensorOps. Preserve concurrent local
+branches and dirty worktrees; do not reset, force-push or disturb a running game.
+No licensed binaries, raw decompilation, private paths/saves or raw logs in GitHub.
+No self-hosted gaming-PC runner. No native inventory mutation is enabled.
 
-| Lane | State at this checkpoint |
+## Changes in this session
+
+- Verified the delayed hosted checks rather than repeating old pending claims.
+- Merged #18's two-market headless preview into main at
+  **c61ae21bde71abc69a586292c00309b4883c093b**, after all four jobs passed for its
+  exact head 76b44fcc in run **46929049978**. Its independent post-merge run is
+  separate evidence; check live status. Main now has --frontier gameplay.
+- Verified #19's interrupted-batch code/docs head 2816be90 push run
+  **46932160650** completed successfully. Native batch execution remains unrun.
+- Verified #20's original protocol-model head 61cd55a run **46933906034**:
+  all four jobs passed (Windows/Linux builds and downloaded legacy/frontier
+  execution). That old pass is NOT evidence for the new I/O implementation.
+- Extended #20 at executable source **9492d134c99a904ff34e2a841287f0770ea1b849**
+  with a disk-backed recovery lab, strict single-file ledger/journal checkpoints,
+  cooperative writer lease and revision guard, fake separately persisted inventory
+  witnesses, actual-source disk tests, and a downloaded-DLL 16-case abrupt-process-
+  exit matrix. This checkpoint adds two further guard tests plus documentation;
+  inspect its own run. New source execution is pending at this checkpoint.
+- Created separate cloud branch **chatgpt/r00-save-guards / PR #21** on #16,
+  initial source eba1440 and current source **1a81dc468e4737253a6a5883c0e0fd7dbf4f4b85**.
+  It implements source-run acceptance sealing, source/game/report/save hashes,
+  bounded link-rejecting file copies, unknown-position refusal and fully contained
+  asynchronous save completion. Tests compile actual DisposableSave against
+  original doubles and exercise synthetic evidence/copy fixtures in PS7/PS5.1.
+  Exact-head CI is pending; no new retail build/test claimed. #16 was NOT overwritten.
+
+## Where work lives
+
+| PR | Purpose and boundary |
 | --- | --- |
-| main | Last observed 20c0e0e24d1799bb83ec50d5b30789eadb00e38e. No merge this session. Prior #10/#12/#13/#15 integrated. |
-| #16 | 0ce3125, draft save/reload probe. Native observations preserved; copy/evidence/continuation guards still need cloud fixes. |
-| #17 | Code 416b354, docs 82d44f5. Hosted tests passed historically (25 core + 62 contract). Native repair check remains pending. |
-| #18 | 76b44fcc8e0403655ce4f21bf5021fb32b8d8d81. Two-market preview implemented, hosted execution still unobserved. |
-| #19 | New code 742b797067fbbb676ddd66c47c99d2acbdeb0876: interruption-safe batch checkpoint/resume repair. Hosted and native execution NOT claimed. |
-| recovery model | This branch. Protocol, serializer, fake adapter/restart tests and mechanic contract are implemented; check PR and git log for current SHA. |
+| #16 / dev/r00-dev002a-save-identity | Local save/reload evidence at 9dd55ba; head 0ce3125 retained. Historical fixed-fixture correspondence, not durable identity/ownership. |
+| #17 / chatgpt/r00-lm002-targeted-read | Targeted-read repair and observed production-completion gate; hosted passed at 416b354 / 82d44f5, exact retail result still pending. |
+| #18 | Merged two-market SIMULATED buy/haul/sell loop; native market acceptance not closed. |
+| #19 / chatgpt/device-window-batch | Resumable prepared device windows, including InProgress-before-execution and interruption refusal; 2816be90 push check now passed. Not merged or dispatched anew. |
+| #20 / chatgpt/r01-recovery-model | This protocol model plus new file-backed recovery workbench, retargeted to main after #18. New I/O checks must pass before merge. |
+| #21 / chatgpt/r00-save-guards | Cloud guard fixes stacked on #16; not yet combined with #17/#19. Do not merge separately over those repairs. |
 
-## New source this session
+## Recovery lab details
 
-Batch review found two real gaps: cases had no pre-execution checkpoint, and a
-prefix-only checkpoint during resume could erase later independent results.
-The scheduler now persists InProgress BEFORE invoking a case, refuses to run
-if that checkpoint fails, quarantines an interrupted case as Aborted instead
-of silently retrying, and retains the full known result set. It also rejects
-contradictory passes and passed cases lacking passed dependency evidence.
-Synthetic regressions include pre/post checkpoint failures and crash/resume.
-The runner still uses separate processes and recompiles per case. No compile-once
-reuse or native execution claim is introduced. The source fingerprint prevents
-old-policy checkpoints being resumed as new-policy evidence.
+See docs/mechanics/RECOVERY-WORKBENCH.md for commands and failure semantics.
+--recovery init/run/status uses a fresh disposable directory, real files and
+separate workbench processes, but inventories remain fake. Two Pending-without-
+witness interruptions MUST quarantine without payment/retry; other scripted
+boundaries reconcile using persisted fake witnesses. The host checkpoint keeps
+the ledger and Committed journal together. Old state, malformed documents and
+wrong world/epoch are not silently repaired. Ledger consistency and a committed
+fake-inventory rollback check prevent treating a receipt as proof of inventory.
 
-The separate FrontierRecovery model uses the actual two-market trade proposal:
-Prepared -> SourcePending -> SourceDebited -> DestinationPending -> CargoTransferred
--> Committed. Pending is write-ahead intent, not proof of an inventory effect.
-Recovery needs exact durable operation evidence bound to world/save checkpoint,
-command, commodity, inventory, revision and quantity. Unknown outcomes stop in
-Quarantined; source unchanged refusal cancels; destination refusal after debit
-is NOT compensated speculatively. Money/receipt proposal requires both applied
-records and an unchanged reserved ledger. Duplicate commit does not pay twice.
+The fake adapter's atomic mutation+witness capability is an assumption, NOT an
+SE2 capability. File replacement/flush/lease is not power-loss, directory-fsync,
+network-filesystem or hostile-local-user certification. No native permission or
+write path is inferred. Core remains free of I/O and engine dependencies.
 
-RecoverySaveCodec rejects missing/duplicate/unknown/inconsistent fields and
-cross-world/checkpoint documents. Tests model eight interruption boundaries for
-both buy and sell, missing evidence, concurrent changes, invalid evidence,
-ledger rollback, duplicate completion and malformed saved journals. These are
-part of Core.Tests; no new package/project/workflow is required.
-Read docs/mechanics/TRADE-RECOVERY-MODEL.md for assumptions and boundaries.
+## Native save guard details
 
-## What is NOT implemented or verified
+#21 fixes the source acceptance gap: driver success alone is insufficient. Only
+a completely accepted, clean, isolated run can produce accepted-save.json. It
+binds source/build, controller/cycle/driver reports and actual save file hashes.
+LoadSave rechecks all of them and copies only the validated physical file tree.
+Old unsealed runs remain historical evidence, not reusable fixtures. Hashes are
+consistency checks, not authentication against a malicious local user.
 
-No real inventory port, durable host journal store, permission verification,
-exclusive native reservation, stable world/save binding or physical transaction
-has been enabled. The fake adapter's revision-CAS and durable operation witnesses
-are assumptions to test the protocol, not claimed SE2 capabilities. Numeric
-balance comparisons cannot prove exactly-once effects. Quarantine has no automatic
-repair; a verified restoration strategy remains required for the native bridge.
-The model is not wired into the existing workbench or native plugin.
+Save continuation tests include delayed failures in the existence query, queue/
+awaiter boundary exceptions and duplicate delivery. Equal unknown/unplaced
+positions cannot count as persistence. These fixes change source and still need
+exact retail compilation when the larger candidate is eventually frozen.
 
-The sandbox was checked again: dotnet/pwsh absent, GitHub DNS unresolved. No C#
-or PowerShell execution occurred here. At session entry #18/#19 still had zero
-visible Actions runs. GitHub's official status response still showed the
-December 2 Actions/Webhooks partial-outage investigation (latest update in the
-retrieved feed 16:34 UTC). That is consistent with missing runs, not proof of a
-repository-specific cause. Never assign earlier green tests to this new source.
-Keep affected PRs draft until exact-head build/tests and artifact checks pass.
+## Immediate next cloud task
 
-## Preserved native evidence
+Inspect the current #20 and #21 runs, fix failures here, then finish their reviews.
+After green cloud checks, integrate the headless lane independently. Reconcile
+#16+#21 with #17+#19 on a separate candidate branch, preserve both histories, and
+add guarded save/reload cases to the batch only after hosted regressions. This
+reconciliation is NOT completed by the existence of #21. No small PC follow-up
+is needed; leave native mutation off and retain the next grouped device packet.
 
-DEV-001 was completed separately. LM-002 at 7ce4fcd passed compile and default-off,
-but the known-target cycle failed at a capture budget with no production read
-before transition (issue #2 comment 7346377168). #17 adds targeted capture,
-explicit limit diagnostics and a production-completion gate; it is not a retail
-pass. #16 reports positional/content correspondence after saved-world reload,
-not ownership, durable native identifiers or permission. DEV-002/R00 and native
-R01 remain incomplete. No new PC run was requested or assumed to occur.
+The prior LM-002 refusal remains a failure, not a pending run or a success:
+7ce4fcd compiled/default-off passed but the second read hit a budget and the
+production probe had not scheduled. DEV-001 is complete from prior local evidence;
+DEV-002/R00 and physical R01 remain incomplete. New runtime claims require new
+observations. The chat sandbox has no dotnet/pwsh; executable evidence comes
+from inspected Actions, not invented local execution.
 
-## Next cloud tasks, not a device assignment
-
-1. Recheck exact-head CI and fix real failures here; run both downloaded-workbench
-   verifiers before merging #18. Validate #19 scheduler changes on PS5.1/PS7.
-2. Validate/review the recovery model, then add a host-owned atomic journal store
-   and a simulated interruption workbench; do not bind it to native writes yet.
-3. Finish #16 guard corrections and reconcile with #17/#19 into one reviewed
-   native candidate, retaining evidence and avoiding unnecessary retesting.
-4. When the user has a window, package the already prepared compatibility/read/
-   save-restoration and bridge-fact questions together. Preserve any older run
-   already in progress; never launch solely because a document was posted.
-
-Update this checkpoint and relevant PR comments before stopping. Git history
-retains earlier checkpoints. Temporary chat and sandbox are not project memory;
-work does not continue automatically after a response.
+Before ending a session, refresh this checkpoint and the PRs with exact tested
+heads, any failures, unrun checks and one next task. Git history preserves the
+older checkpoint. No work continues automatically after a chat response.
