@@ -26,7 +26,8 @@ public sealed class LifecycleTests
         engine.Engine = new Entity { Scene = new Scene { UserObject = scene } };
     }
 
-    private LifecyclePlugin Create() => new(messages.Add, startTimer: false);
+    // Existing inspection scenarios explicitly opt in; normal construction is tested separately.
+    private LifecyclePlugin Create() => new(messages.Add, startTimer: false, storageFilter: "*");
     private void Tick(LifecyclePlugin plugin)
     {
         plugin.QueueProbe();
@@ -124,6 +125,11 @@ public sealed class LifecycleTests
         return server;
     }
 
+    private void Settle(LifecyclePlugin plugin)
+    {
+        for (var i = 0; i <= LifecyclePlugin.InspectionSettleProbes; i++) Tick(plugin);
+    }
+
     [Fact]
     public void InspectsTheGameServerOnceAfterItSettles()
     {
@@ -137,17 +143,14 @@ public sealed class LifecycleTests
         Assert.Equal(1, server.Scene.Pending);
         Assert.DoesNotContain(messages, m => m.StartsWith("Storage inspection on server scene thread:"));
         server.Scene.Pump();
-        Assert.Contains(messages, m => m.StartsWith("Storage inspection on server scene thread: 1 grid(s)") &&
-            m.EndsWith("IronOre_Item 7."));
+        Assert.Contains(messages, m => m.StartsWith("Storage inspection on server scene thread: 1 grid(s)") && m.EndsWith("IronOre_Item 7."));
         for (var i = 0; i < 10; i++) Tick(plugin);
         Assert.Equal(0, server.Scene.Pending);
         Assert.Single(messages, m => m == "Storage inspection scheduled on the server scene.");
-
-        // A new server session (reload) gets its own inspection.
         scene.GameServer = null;
         Tick(plugin);
         var reloaded = AttachWithStorage();
-        for (var i = 0; i <= LifecyclePlugin.InspectionSettleProbes; i++) Tick(plugin);
+        Settle(plugin);
         Assert.Equal(1, reloaded.Scene.Pending);
     }
 
@@ -171,7 +174,7 @@ public sealed class LifecycleTests
         VRageCore.HasValue = true;
         using var plugin = Create();
         var server = AttachWithStorage();
-        for (var i = 0; i <= LifecyclePlugin.InspectionSettleProbes; i++) Tick(plugin);
+        Settle(plugin);
         server.IsUnloading = true;
         server.Scene.Pump();
         Assert.Contains("Storage inspection skipped: session unloading.", messages);
@@ -190,5 +193,65 @@ public sealed class LifecycleTests
         Assert.Equal(0, engine.UpdateQueue.Count);
         Assert.DoesNotContain(messages, s => s.StartsWith("Engine callback reached;"));
         Assert.Single(messages, s => s == "Plugin disposed.");
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void DefaultOrBlankConfigurationNeverInspectsStorage(string? filter)
+    {
+        VRageCore.HasValue = true;
+        using var plugin = new LifecyclePlugin(messages.Add, false, filter);
+        var server = AttachWithStorage();
+        Settle(plugin);
+        Assert.Equal(0, server.Scene.Pending);
+        Assert.Equal(0, server.EntityQueries);
+        Assert.DoesNotContain("Storage inspection scheduled on the server scene.", messages);
+    }
+
+    [Fact]
+    public void DisposingBeforeTheServerCallbackPreventsTheReadNotJustTheLog()
+    {
+        VRageCore.HasValue = true;
+        using var plugin = Create();
+        var server = AttachWithStorage();
+        Settle(plugin);
+        Assert.Equal(1, server.Scene.Pending);
+        plugin.Dispose();
+        server.Scene.Pump();
+        Assert.Equal(0, server.EntityQueries);
+        Assert.DoesNotContain(messages, m => m.StartsWith("Storage inspection on server scene thread:"));
+    }
+
+    [Fact]
+    public void ReplacingTheServerInvalidatesAnOldQueuedInspection()
+    {
+        VRageCore.HasValue = true;
+        using var plugin = Create();
+        var oldServer = AttachWithStorage();
+        Settle(plugin);
+        _ = AttachWithStorage();
+        Tick(plugin);
+        oldServer.Scene.Pump();
+        Assert.Equal(0, oldServer.EntityQueries);
+        Assert.DoesNotContain(messages, m => m.StartsWith("Storage inspection on server scene thread:"));
+    }
+
+    [Fact]
+    public void DetachAndReattachOfTheSameObjectUsesANewGeneration()
+    {
+        VRageCore.HasValue = true;
+        using var plugin = Create();
+        var server = AttachWithStorage();
+        Settle(plugin);
+        scene.GameServer = null;
+        Tick(plugin);
+        scene.GameServer = SessionEntity(server);
+        Settle(plugin);
+        Assert.Equal(2, server.Scene.Pending);
+        server.Scene.Pump();
+        Assert.Equal(1, server.EntityQueries);
+        Assert.Single(messages, m => m.StartsWith("Storage inspection on server scene thread:"));
     }
 }

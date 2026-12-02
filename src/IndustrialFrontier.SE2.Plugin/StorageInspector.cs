@@ -8,71 +8,102 @@ using Keen.VRage.DCS.Components;
 namespace IndustrialFrontier.SE2.Plugin;
 
 /// <summary>
-/// DEV-002a read-only inspection of physical storage block inventories in the server session.
-/// Verified against retail 4.0.0.3169: Scene.MoveToDCS() returns an awaiter whose OnCompleted
-/// enqueues onto that scene's own continuation queue, pumped by Scene.Tick/DoSync on the thread
-/// the scene treats as DCS-synchronized. Session.GetEntitiesOfType asserts that synchronization,
-/// so the callback re-checks Scene.IsCurrentThreadDCS() before touching any entity.
-/// Never calls an inventory mutation API.
+/// Read-only DEV-002a probe. Uses the retail-inspected server Scene.MoveToDCS continuation
+/// path, and rechecks synchronization/unloading at execution. This is not write authority.
+/// Limits bound retained snapshots and post-visitor processing, not native traversal time.
 /// </summary>
 public static class StorageInspector
 {
     public const string SessionUnloading = "SessionUnloading";
     public const string NotOnServerSceneThread = "NotOnServerSceneThread";
+    public const string RequestExpired = "RequestExpired";
+    public const string LimitExceeded = "InspectionLimitExceeded";
 
-    // Safe to call from any thread while the server session is attached. The completion callback
-    // runs on the server scene thread and must not throw or block.
-    public static void Schedule(Session server, string? blockNameFilter, Action<StorageInspection> completed)
+    // isCurrent may read host lifecycle flags only, never unsynchronized game objects.
+    // The completion callback runs on the scene thread and must not block.
+    public static void Schedule(Session server, string? blockNameFilter, Action<StorageInspection> completed,
+        Func<bool>? isCurrent = null, StorageReadLimits? limits = null)
     {
-        var token = server.Scene.MoveToDCS();
-        token.OnCompleted(() =>
+        ArgumentNullException.ThrowIfNull(server);
+        ArgumentNullException.ThrowIfNull(completed);
+        limits ??= StorageReadLimits.Default;
+        limits.Validate();
+        try
         {
-            StorageInspection result;
-            try { result = Inspect(server, blockNameFilter); }
-            catch (Exception ex) { result = StorageInspection.Failed(ex.GetType().Name); }
-            try { completed(result); }
-            catch (Exception) { /* never propagate into the game's continuation queue */ }
-        });
+            var token = server.Scene.MoveToDCS();
+            token.OnCompleted(() =>
+            {
+                StorageInspection result;
+                try { result = Inspect(server, blockNameFilter, isCurrent, limits); }
+                catch (Exception ex) { result = StorageInspection.Failed(ex.GetType().Name); }
+                Complete(completed, result);
+            });
+        }
+        catch (Exception ex) { Complete(completed, StorageInspection.Failed(ex.GetType().Name)); }
     }
 
-    internal static StorageInspection Inspect(Session server, string? blockNameFilter)
+    private static void Complete(Action<StorageInspection> completed, StorageInspection result)
     {
+        try { completed(result); }
+        catch (Exception) { /* never propagate observer failures into the game queue */ }
+    }
+
+    internal static StorageInspection Inspect(Session server, string? blockNameFilter,
+        Func<bool>? isCurrent = null, StorageReadLimits? limits = null)
+    {
+        limits ??= StorageReadLimits.Default;
+        limits.Validate();
         var threadName = Thread.CurrentThread.Name;
-        if (server.IsUnloading) return StorageInspection.Failed(SessionUnloading, false, threadName);
+        if (isCurrent is not null && !isCurrent()) return StorageInspection.Failed(RequestExpired);
         if (!server.Scene.IsCurrentThreadDCS())
             return StorageInspection.Failed(NotOnServerSceneThread, false, threadName);
+        if (server.IsUnloading) return StorageInspection.Failed(SessionUnloading, true, threadName);
 
         var candidates = new List<StorageCandidate>();
-        var gridKeys = new HashSet<string>(StringComparer.Ordinal);
+        var gridsVisited = 0;
         var gridCount = 0;
+        var blocksCaptured = 0;
+        var stacksCaptured = 0;
         foreach (Entity gridEntity in server.GetEntitiesOfType<CubeGridComponent>())
         {
+            if (isCurrent is not null && !isCurrent()) return StorageInspection.Failed(RequestExpired, true, threadName);
+            if (server.IsUnloading) return StorageInspection.Failed(SessionUnloading, true, threadName);
+            if (++gridsVisited > limits.MaxGrids) return StorageInspection.Failed(LimitExceeded, true, threadName);
             var grid = gridEntity.Get<CubeGridComponent>();
             var blocks = new List<CubeBlockComponent>();
-            grid.VisitAllBlocksWithComponent<CubeBlockComponent>(blocks.Add, includeSubgrids: false);
+            var remaining = limits.MaxBlocks - blocksCaptured;
+            var overLimit = false;
+            // This native visitor has no verified early-stop overload. Do not throw from it merely
+            // to interrupt traversal: retain bounded data and refuse the incomplete snapshot after it.
+            grid.VisitAllBlocksWithComponent<CubeBlockComponent>(block =>
+            {
+                if (blocks.Count < remaining) blocks.Add(block);
+                else overLimit = true;
+            }, includeSubgrids: false);
+            if (overLimit) return StorageInspection.Failed(LimitExceeded, true, threadName);
+            blocksCaptured += blocks.Count;
             if (blocks.Count == 0) continue;
             gridCount++;
-            // Grid-local block coordinates repeat across copies of one prefab, so the grid is keyed by
-            // its world position (whole metres) and block count. Moving grids can change key.
+            // No enumeration-derived #2/#3 suffix. A collision must remain visible and unselectable.
             var gridKey = StorageSelection.GridKey(blocks.Count, WorldPosition(gridEntity));
-            for (var suffix = 2; !gridKeys.Add(gridKey); suffix++)
-                gridKey = StorageSelection.GridKey(blocks.Count, WorldPosition(gridEntity), suffix);
-
             foreach (var block in blocks)
             {
                 var slot = 0;
-                // Entity.TryGet<InventoryComponent>() asserts (no default tag); scan components instead.
                 foreach (var component in block.Entity.Components)
                 {
                     if (component is not InventoryComponent inventory) continue;
-                    candidates.Add(Describe(gridKey, block, slot++, inventory));
+                    if (candidates.Count >= limits.MaxInventories)
+                        return StorageInspection.Failed(LimitExceeded, true, threadName);
+                    var candidate = Describe(gridKey, block, slot++, inventory, limits.MaxItemStacks, ref stacksCaptured);
+                    if (candidate is null) return StorageInspection.Failed(LimitExceeded, true, threadName);
+                    candidates.Add(candidate);
                 }
             }
         }
+        if (isCurrent is not null && !isCurrent()) return StorageInspection.Failed(RequestExpired, true, threadName);
         return StorageSelection.Build(gridCount, candidates, blockNameFilter, threadName);
     }
 
-    // Entity.TryGet<WorldTransformComponent>() would need a default tag; scan components instead.
     private static (double X, double Y, double Z)? WorldPosition(Entity entity)
     {
         foreach (var component in entity.Components)
@@ -84,26 +115,22 @@ public static class StorageInspector
         return null;
     }
 
-    private static StorageCandidate Describe(string gridKey, CubeBlockComponent block, int slot, InventoryComponent inventory)
+    private static StorageCandidate? Describe(string gridKey, CubeBlockComponent block, int slot,
+        InventoryComponent inventory, int maxStacks, ref int stacksCaptured)
     {
         var items = new List<StorageItem>();
         foreach (var stack in inventory.Items)
+        {
+            if (stacksCaptured >= maxStacks) return null;
+            stacksCaptured++;
             items.Add(new StorageItem(stack.Definition.Guid.ToString("D"), stack.Definition.DebugNameShort,
                 (decimal)stack.Amount));
+        }
         var mass = inventory.Mass;
         var min = block.AABB.Min;
-        return new StorageCandidate(
-            gridKey,
-            block.Definition.Guid.ToString("D"),
-            block.Definition.DebugNameShort,
-            StorageSelection.Position(min.X, min.Y, min.Z),
-            block.BlockOrientation.ToString(),
-            slot,
-            inventory.Definition.Guid.ToString("D"),
-            inventory.Definition.DebugNameShort,
-            (decimal)mass.Current,
-            (decimal)mass.Max,
-            inventory.IsLootGenerated,
-            items);
+        return new StorageCandidate(gridKey, block.Definition.Guid.ToString("D"), block.Definition.DebugNameShort,
+            StorageSelection.Position(min.X, min.Y, min.Z), block.BlockOrientation.ToString(), slot,
+            inventory.Definition.Guid.ToString("D"), inventory.Definition.DebugNameShort,
+            (decimal)mass.Current, (decimal)mass.Max, inventory.IsLootGenerated, items.AsReadOnly());
     }
 }

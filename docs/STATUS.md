@@ -1,69 +1,77 @@
 # Industrial Frontier - current checkpoint
 
-Checkpoint: December 2, 2026 UTC (December 1 America/New_York).
-Refresh refs and CI before acting. This checkpoint is on PR #12 until integrated.
+Checkpoint: December 2, 2026 UTC / December 1 America/New_York.
+Refresh current branches, PRs and exact-head CI before acting.
 
-## Ownership and restart
+## Ownership / resume
 
 Read AGENTS.md and docs/development/WORKFLOW.md. ChatGPT owns design, source,
-tests, CI, review and integration. PC agents do only bounded installed-game
-probes, retail builds and isolated execution/observations. Do not send broad
-subsystem implementation or merge/CI work back to the PC.
-ChatGPT writes use 2clanker2furious, never a SensorOps/work identity. Do not reset
-or overwrite concurrent work. No game binaries, raw decompilation, personal saves,
-raw logs or credentials in GitHub; use sanitized evidence only.
+tests, CI fixes, review and integration. PC agents only compile or execute
+prepared revisions against the installed game and return narrow sanitized
+observations. The active packet is docs/development/LAST-MILE-DEV002A.md;
+its issue #2 dispatch pins an exact SHA. No broad local implementation.
+Cloud GitHub writes use 2clanker2furious, NEVER SensorOps/work accounts.
+Preserve dirty local work and branches; no reset, force-push or credentials in
+GitHub. Do not disturb a running game or attach a public self-hosted runner.
 
-## Verified milestones
+## Integration completed this session
 
-DEV-001 is complete on issue #1. The latest accepted local evidence at clean
-63b5143 covers load -> main menu -> reload -> main menu -> clean exit, a plugin-free
-launch and project-plugin-only launch, using isolated direct-executable fixtures.
-Steam build 26536832, assemblies 4.0.0.3169, runtime .NET 9.0.22. This is reported
-local evidence, not a game run performed by ChatGPT. Steam -applaunch, visual UI
-approval, persistent world identity and inventory authority are not established.
-See docs/integration/VALIDATION.md and docs/history/DEV001-COMPLETE-0540ac5.md.
+- #10 merged into main at f5841fce: completed DEV-001 baseline.
+- #12 reconciled with 0540ac5, retargeted and merged at 87da629d. Exact cloud
+  head 43010d8 passed all four jobs in run 46806496401.
+- #13 reconciled with #12, retargeted and merged at 6c75ac10. Exact head
+  4aaecf2 passed run 46806634323. All strict-save fixes and 15 new core cases
+  remain intact. No local development branch was overwritten or deleted.
+- Working branch chatgpt/r00-storage-safety incorporates local 8781f78 and the
+  integrated cloud fixes. It is NOT merged at this checkpoint. Inspect its PR
+  and latest head before continuing. Its own new CI is pending.
 
-R00 is NOT complete. Physical mutation, ownership, world persistence, debug
-interaction and trade reconciliation remain separate gates. The workbench is
-still a headless developer tool, not an in-game market release.
+## New cloud implementation on the working branch
 
-## Branches and current work
+Read docs/mechanics/DEV-002a.md. The production probe now defaults OFF unless
+IF_R00_STORAGE_BLOCK is explicitly configured. It invalidates queued storage
+reads on disposal and observed session replacement/detach/reattachment; rejects
+ambiguous diagnostic keys instead of assigning enumeration-dependent suffixes;
+bounds captured grids/blocks/inventories/item stacks; rejects incomplete snapshots
+on limit failure; and truncates log summaries without truncating captured amounts.
+Large coordinates no longer narrow to Int32. The native engine API surface is
+unchanged. Added real-source contract regressions for those behaviors.
 
-- main was last observed at 2c39d56; refresh before integrating.
-- PR #10 / dev/r00-environment-validation: 0540ac5; DEV-001 fixture and evidence.
-- PR #12 / chatgpt/r00-cloud-first: this reconciliation preserves 0540ac5's
-  menu/plain/plugin-only source and docs plus cloud runtime packaging and ordered
-  lifecycle evidence checks. Its merge parents retain both histories.
-- PR #13 / chatgpt/r00-save-validation: d28422e before this reconciliation;
-  15 added save-validation cases and complete schema-1 compatibility. Merge the
-  reconciled #12 into #13 before integrating. Do not discard the save fixes.
-- New local branch dev/r00-dev002a-storage-inspection at 8781f78 contains a
-  read-only inventory probe and retail findings. Cloud review is in progress;
-  it has not been incorporated by this checkpoint. Do not duplicate it.
+The native block visitor is not interruptible through a verified API. Bounded
+capture is NOT a hard frame-time guarantee. No ownership, persistence or write
+authority is inferred; no inventory or save mutation is added.
 
-## Test evidence (exact revisions only)
+## Accepted versus reported versus pending
 
-- #10 head 0540ac5: run 46801684399 passed all four hosted jobs.
-- Prior #12 head 59efc222: run 46799646748 passed all four jobs.
-- #13 final previous checkpoint d28422e: run 46800054023 passed.
-- This reconciliation's CI is pending; inspect the new run, not the old head.
+DEV-001 is complete on issue #1. Local clean 63b5143 demonstrated isolated
+load/menu/reload/menu/exit, plugin-free launch and plugin-only launch with clean
+exit. The reported retail build is Steam 26536832 / assemblies 4.0.0.3169 /
+.NET 9.0.22. Steam -applaunch and visual UI approval were not established.
 
-Hosted checks are Windows/Linux build/tests, scripts (PowerShell 5.1 also on
-Windows) and downloaded-artifact execution without rebuilding. Real native
-plugin/playtest compilation requires the installed game. This chat currently
-has no dotnet/pwsh executable and direct GitHub network access was unsuccessful;
-use hosted checks instead of offloading ordinary implementation to PC agents.
+Local storage baseline 8781f78 reports clean 475d053 observing a non-loot station
+crate in SurvivalNOFTUE on the server scene thread, with exact quantities and
+matching diagnostic key across content loads. See docs/integration/VALIDATION.md
+and docs/history/DEV002A-LOCAL-8781f78.md. This is reported local evidence for the
+older source, NOT retail validation of the cloud safety changes. The archived
+checkpoint retains earlier failures and limitations; it is not a task list.
 
-## Current review findings / next concrete task
+Actual saved-world identifier persistence, ownership, multiplayer/dedicated
+safety, reversible mutation, world-bound state and physical trade remain
+unverified. DEV-002 as a whole and R00 remain incomplete. Headless workbench
+success does not certify an installable gameplay release.
 
-Reconcile #12/#13 and review/integrate the existing DEV-002a probe. The probe
-currently auto-scans and selects candidates with enumeration-dependent collision
-suffixes. Cloud work will make inspection explicitly opt-in, reject ambiguous
-exact selectors and bound collection work with regression tests. No claim of
-persistent entity identity is justified by equal coordinates after content load.
-Use only already inspected retail APIs; ask local agents for narrow missing
-signatures or to compile/run the prepared revision, not to design the solution.
+## Validation and next task
 
-Before stopping, record the actual final heads, PR states, CI runs, failures,
-not-run checks and one concrete next task here. History documents are snapshots,
-not instructions to repeat completed work. The temporary chat is not memory.
+Execute the new branch's hosted Windows/Linux source/script/package checks and
+inspect exact-head results. Source-contract doubles expose read-only inventory
+members; they do not reproduce retail ABI. This chat has no dotnet/pwsh and
+container GitHub DNS failed, so executable validation uses Actions, not an
+invented local run. Do not transfer ordinary CI debugging to the gaming PC.
+
+ChatGPT: finish review/CI and publish the exact LM-002 revision; integrate only
+with truthful validation boundaries. Local: run only the packet's compile,
+default-off and explicit existing-key checks when no game is active; return
+specific blockers instead of changing APIs or broadening scope. No mutations.
+
+Before ending the session update this file with actual PR/commit/run results,
+failures/not-run checks and the next concrete task. Temporary chat is not memory.

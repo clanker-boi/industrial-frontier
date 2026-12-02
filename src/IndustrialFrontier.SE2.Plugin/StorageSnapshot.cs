@@ -2,40 +2,42 @@ using System.Globalization;
 
 namespace IndustrialFrontier.SE2.Plugin;
 
-// Game-independent result of one read-only storage inspection (DEV-002a).
-// Identifiers are definition GUIDs plus grid-local block coordinates. They are not persistent
-// entity IDs: equality across reloads of the same content world is observed determinism only.
-
+// Diagnostic coordinates/definition IDs, NOT durable world/entity identifiers.
 public sealed record StorageItem(string DefinitionId, string DefinitionName, decimal Amount);
 
 public sealed record StorageCandidate(
-    string GridKey,
-    string BlockDefinitionId,
-    string BlockDefinitionName,
-    string BlockPosition,
-    string BlockOrientation,
-    int InventorySlot,
-    string InventoryDefinitionId,
-    string InventoryDefinitionName,
-    decimal MassCurrent,
-    decimal MassMax,
-    bool LootGenerated,
+    string GridKey, string BlockDefinitionId, string BlockDefinitionName,
+    string BlockPosition, string BlockOrientation, int InventorySlot,
+    string InventoryDefinitionId, string InventoryDefinitionName,
+    decimal MassCurrent, decimal MassMax, bool LootGenerated,
     IReadOnlyList<StorageItem> Items)
 {
     public string Key => $"{GridKey}/{BlockPosition}/{BlockDefinitionId}/{InventorySlot}";
 }
 
+/// <summary>Bounds captured data; not a wall-clock or native traversal budget.</summary>
+public sealed record StorageReadLimits(
+    int MaxGrids = 128, int MaxBlocks = 20_000,
+    int MaxInventories = 4_096, int MaxItemStacks = 16_384)
+{
+    public static StorageReadLimits Default { get; } = new();
+
+    internal void Validate()
+    {
+        if (MaxGrids is < 1 or > 256 || MaxBlocks is < 1 or > 100_000 ||
+            MaxInventories is < 1 or > 4_096 || MaxItemStacks is < 1 or > 16_384)
+            throw new ArgumentOutOfRangeException(nameof(StorageReadLimits), "Inspection limits are outside the supported range.");
+    }
+}
+
 public sealed record StorageInspection(
-    string? Failure,
-    bool OnServerSceneThread,
-    string? ThreadName,
-    int GridCount,
-    int CandidateCount,
-    string? SelectionFilter,
-    StorageCandidate? Selected,
-    IReadOnlyList<StorageCandidate> FirstCandidates)
+    string? Failure, bool OnServerSceneThread, string? ThreadName,
+    int GridCount, int CandidateCount, string? SelectionFilter,
+    StorageCandidate? Selected, IReadOnlyList<StorageCandidate> FirstCandidates)
 {
     public const int MaxListedCandidates = 48;
+    public const int MaxSummarizedItems = 16;
+    public const string AmbiguousSelection = "AmbiguousSelection";
 
     public static StorageInspection Failed(string failure, bool onServerSceneThread = false, string? threadName = null) =>
         new(failure, onServerSceneThread, threadName, 0, 0, null, null, []);
@@ -45,10 +47,11 @@ public sealed record StorageInspection(
         if (Failure is not null) return $"Storage inspection failed: {Failure}.";
         if (Selected is null)
             return $"Storage inspection on server scene thread: {GridCount} grid(s), {CandidateCount} storage inventory(ies), none selected.";
-        var items = Selected.Items.Count == 0
-            ? "empty"
-            : string.Join(", ", Selected.Items.Select(i =>
+        var items = Selected.Items.Count == 0 ? "empty" : string.Join(", ",
+            Selected.Items.Take(MaxSummarizedItems).Select(i =>
                 $"{i.DefinitionName} {i.Amount.ToString(CultureInfo.InvariantCulture)}"));
+        if (Selected.Items.Count > MaxSummarizedItems)
+            items += $"; {Selected.Items.Count - MaxSummarizedItems} more stack(s) omitted from summary";
         return $"Storage inspection on server scene thread: {GridCount} grid(s), {CandidateCount} storage inventory(ies); " +
             $"selected {Selected.BlockDefinitionName} at {Selected.GridKey}/{Selected.BlockPosition} " +
             $"inventory {Selected.InventoryDefinitionName}{(Selected.LootGenerated ? " (encounter loot)" : "")}: {items}.";
@@ -57,40 +60,49 @@ public sealed record StorageInspection(
 
 public static class StorageSelection
 {
-    // Deterministic order independent of game enumeration order. Inventories whose contents come
-    // from the save (not encounter loot rolled at load) sort first.
     public static IReadOnlyList<StorageCandidate> Order(IEnumerable<StorageCandidate> candidates) =>
-        candidates
-            .OrderBy(c => c.LootGenerated)
+        candidates.OrderBy(c => c.LootGenerated)
             .ThenBy(c => c.GridKey, StringComparer.Ordinal)
             .ThenBy(c => c.BlockPosition, StringComparer.Ordinal)
             .ThenBy(c => c.BlockDefinitionId, StringComparer.Ordinal)
-            .ThenBy(c => c.InventorySlot)
-            .ToArray();
+            .ThenBy(c => c.InventorySlot).ToArray();
 
-    // Selector: null/empty = first ordered candidate; containing '/' = exact candidate Key;
-    // otherwise the first ordered candidate whose block definition name contains it.
-    public static StorageCandidate? Select(IReadOnlyList<StorageCandidate> ordered, string? selector) =>
-        string.IsNullOrEmpty(selector) ? ordered.FirstOrDefault()
-        : selector.Contains('/') ? ordered.FirstOrDefault(c => string.Equals(c.Key, selector, StringComparison.Ordinal))
-        : ordered.FirstOrDefault(c => c.BlockDefinitionName.Contains(selector, StringComparison.OrdinalIgnoreCase));
+    // Empty/name selectors are diagnostic discovery, not a stable binding.
+    // An exact key must have exactly one match; never resolve a collision by enumeration order.
+    public static StorageCandidate? Select(IReadOnlyList<StorageCandidate> ordered, string? selector)
+    {
+        if (string.IsNullOrEmpty(selector)) return ordered.FirstOrDefault();
+        if (!selector.Contains('/'))
+            return ordered.FirstOrDefault(c => c.BlockDefinitionName.Contains(selector, StringComparison.OrdinalIgnoreCase));
+        var matches = ordered.Where(c => string.Equals(c.Key, selector, StringComparison.Ordinal)).Take(2).ToArray();
+        return matches.Length == 1 ? matches[0] : null;
+    }
 
     public static StorageInspection Build(int gridCount, IEnumerable<StorageCandidate> candidates,
         string? blockNameFilter, string? threadName)
     {
         var ordered = Order(candidates);
-        return new StorageInspection(null, true, threadName, gridCount, ordered.Count, blockNameFilter,
-            Select(ordered, blockNameFilter), ordered.Take(StorageInspection.MaxListedCandidates).ToArray());
+        var selected = Select(ordered, blockNameFilter);
+        var key = blockNameFilter?.Contains('/') == true ? blockNameFilter : selected?.Key;
+        var ambiguous = key is not null && ordered.Count(c => string.Equals(c.Key, key, StringComparison.Ordinal)) > 1;
+        return new StorageInspection(ambiguous ? StorageInspection.AmbiguousSelection : null,
+            true, threadName, gridCount, ordered.Count, blockNameFilter,
+            ambiguous ? null : selected, ordered.Take(StorageInspection.MaxListedCandidates).ToArray());
     }
 
-    public static string GridKey(int blockCount, (double X, double Y, double Z)? world, int duplicate = 1)
+    public static string GridKey(int blockCount, (double X, double Y, double Z)? world)
     {
-        var at = world is { } w
-            ? Position((int)Math.Round(w.X), (int)Math.Round(w.Y), (int)Math.Round(w.Z))
-            : "unplaced";
-        return duplicate > 1
-            ? string.Create(CultureInfo.InvariantCulture, $"grid[{blockCount}@{at}#{duplicate}]")
-            : string.Create(CultureInfo.InvariantCulture, $"grid[{blockCount}@{at}]");
+        var at = "unplaced";
+        if (world is { } w)
+        {
+            if (!double.IsFinite(w.X) || !double.IsFinite(w.Y) || !double.IsFinite(w.Z))
+                throw new InvalidDataException("Non-finite grid position.");
+            // Do not overflow/truncate an Int32 for distant grids. Still a rounded diagnostic key.
+            at = string.Join(",", Math.Round(w.X).ToString("0", CultureInfo.InvariantCulture),
+                Math.Round(w.Y).ToString("0", CultureInfo.InvariantCulture),
+                Math.Round(w.Z).ToString("0", CultureInfo.InvariantCulture));
+        }
+        return string.Create(CultureInfo.InvariantCulture, $"grid[{blockCount}@{at}]");
     }
 
     public static string Position(int x, int y, int z) =>
