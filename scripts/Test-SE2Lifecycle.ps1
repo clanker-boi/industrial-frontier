@@ -10,6 +10,12 @@
 # unless the driver selects a block in both loads. A name selector only records identity and
 # contents across the reload (most content grids are re-placed and encounter loot re-rolled on
 # every fresh load); an exact key must select the same block with the same saved contents.
+# Cycle -Flow (DEV-002a persistence):
+#   Reload     content -> menu -> the same content again (above).
+#   Save       content -> inspect -> manual save to IF-R00-<runId> inside this run's private appData
+#              -> inspect -> menu -> load that save -> inspect; the saved block must persist.
+#   LoadSave   a new process and a new private appData: the save from -SaveFrom <runId> is copied
+#              in and started with -start:<save>; the block must match the saving run's snapshot.
 param(
     [string]$Game2Dir = $env:SE2_GAME2_DIR,
     [string]$SteamDir,
@@ -20,6 +26,8 @@ param(
     [ValidateSet('EmptyWorld', 'SurvivalNOFTUE', 'ClassicSurvival')][string]$Content = 'EmptyWorld',
     [ValidatePattern('^[A-Za-z0-9_,@#/\[\]-]{0,200}$')][string]$StorageBlock = '',
     [switch]$RequireStorage,
+    [ValidateSet('Reload', 'Save', 'LoadSave')][string]$Flow = 'Reload',
+    [ValidatePattern('^([0-9a-f]{32})?$')][string]$SaveFrom = '',
     [switch]$Run,
     [switch]$AllowExistingInstances
 )
@@ -27,7 +35,32 @@ param(
 $repo = Split-Path $PSScriptRoot -Parent
 if ($env:OS -ne 'Windows_NT') { throw 'The retail lifecycle fixture requires Windows.' }
 $installation = Resolve-SE2Installation -Game2Dir $Game2Dir -SteamDir $SteamDir
+if ($Flow -ne 'Reload' -and $Mode -ne 'Cycle') { throw 'Save flows need the Cycle driver.' }
+if ($Flow -eq 'Save' -and -not $RequireStorage) { throw 'The save flow requires -RequireStorage.' }
+if (($Flow -eq 'LoadSave') -ne [bool]$SaveFrom) { throw '-SaveFrom is required by, and only valid with, -Flow LoadSave.' }
+$saveName = $null
+$baseline = $null
+$sourceSave = $null
+if ($Flow -eq 'LoadSave') {
+    # Only a save that a passing Save-flow run wrote into its own private appData.
+    $sourceRoot = Join-Path $repo ('artifacts/se2-playtests/' + $SaveFrom)
+    $sourceMarker = Join-Path $sourceRoot 'disposable.marker'
+    if (-not (Test-Path -LiteralPath $sourceMarker -PathType Leaf) -or
+        (Get-Content -LiteralPath $sourceMarker -Raw).Trim() -ne $SaveFrom) { throw 'Source run is not a disposable playtest.' }
+    $source = Get-Content -LiteralPath (Join-Path $sourceRoot 'driver-result.json') -Raw | ConvertFrom-Json
+    if ($source.flow -ne 'Save' -or -not $source.completed -or $source.failureType -or $source.persisted -ne $true -or
+        $source.saveName -ne ('IF-R00-' + $SaveFrom) -or $null -eq $source.inspections[1].selected) {
+        throw 'Source run is not a passing Save-flow run.'
+    }
+    $saveName = $source.saveName
+    $sourceSave = Join-Path $sourceRoot ('appdata/AppData/SaveGames/' + $saveName)
+    if (-not (Test-Path -LiteralPath $sourceSave -PathType Container)) { throw 'Source save container is missing.' }
+    $baseline = $source.inspections[1].selected
+    $StorageBlock = $baseline.key
+    $RequireStorage = [switch]$true
+}
 $runId = [Guid]::NewGuid().ToString('N')
+if ($Flow -eq 'Save') { $saveName = 'IF-R00-' + $runId }
 $root = Get-SE2StagePath -StageDir (Join-Path $repo ('artifacts/se2-playtests/' + $runId)) -GameRoot $installation.GameRoot
 $protected = @(Get-Process SpaceEngineers2 -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id)
 $build = Join-Path $root 'build'
@@ -44,8 +77,14 @@ $resultPath = Join-Path $root 'driver-result.json'
 $driverTimeoutSeconds = [Math]::Max(20, $TimeoutSeconds - 30)
 [ordered]@{ runId = $runId; appDataPath = $appData; resultPath = $resultPath; timeoutSeconds = $driverTimeoutSeconds
     transition = $Transition.ToLowerInvariant(); content = $Content; storageBlock = $StorageBlock
-    requireStorage = [bool]$RequireStorage } |
-    ConvertTo-Json | Set-Content -LiteralPath $config -Encoding utf8
+    requireStorage = [bool]$RequireStorage; flow = $Flow.Substring(0, 1).ToLowerInvariant() + $Flow.Substring(1)
+    saveName = $saveName; baseline = $baseline } |
+    ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $config -Encoding utf8
+if ($sourceSave) {
+    $saveGames = Join-Path $appData 'AppData/SaveGames'
+    New-Item -ItemType Directory -Path $saveGames -Force | Out-Null
+    Copy-Item -LiteralPath $sourceSave -Destination $saveGames -Recurse
+}
 $project = Join-Path $repo 'src/IndustrialFrontier.SE2.Playtest/IndustrialFrontier.SE2.Playtest.csproj'
 Push-Location $repo
 try {
@@ -58,6 +97,8 @@ $buildInfo = Get-SE2BuildInfo -Installation $installation
 $buildInfo['retailCompile'] = 'passed'
 $buildInfo['testKind'] = 'isolated-content-world-' + $Mode.ToLowerInvariant()
 $buildInfo['content'] = $Content
+$buildInfo['flow'] = $Flow
+if ($SaveFrom) { $buildInfo['saveFrom'] = $SaveFrom }
 $buildInfo['transition'] = $(if ($Mode -eq 'Cycle') { $Transition.ToLowerInvariant() } else { 'window-close' })
 $buildInfo['sourceRevision'] = (& git -C $repo rev-parse HEAD)
 $buildInfo['sourceDirty'] = [bool]@(& git -C $repo status --porcelain)
@@ -77,8 +118,9 @@ $plugin = Join-Path $deploy 'IndustrialFrontier.SE2.Plugin.dll'
 $driver = Join-Path $deploy 'IndustrialFrontier.SE2.Playtest.dll'
 # -forceDisableCrashReporting: a non-fatal diagnostic report would otherwise restart the game as a
 # report sender (-forceEnableCrashReporting) that drops -appData and runs in the user's profile.
+$startArgument = $(if ($Flow -eq 'LoadSave') { '-start:' + $saveName } else { '-startContent:' + $Content })
 $arguments = @('-allowMultiple', '-hiddenWindow', '-nosplash', '-windowed', '-forceDisableCrashReporting',
-    ('-startContent:' + $Content), ('-appData:' + $appData))
+    $startArgument, ('-appData:' + $appData))
 switch ($Mode) {
     # -automated (AutoTestConfiguration) only suppresses the main menu's network banner fetch and the
     # battery/hardware/render-preset dialogs. Leaving the menu cancels an unfinished banner download,
@@ -133,6 +175,11 @@ $start.UseShellExecute = $false
 $start.CreateNoWindow = $true
 $start.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
 $start.Arguments = ($arguments | ForEach-Object { '"' + $_ + '"' }) -join ' '
+# The retail apphost must find the installed runtime: a DOTNET_ROOT pointing at a private build SDK
+# makes it fail with a hidden ".NET must be installed" dialog and never start the engine.
+foreach ($name in @('DOTNET_ROOT', 'DOTNET_ROOT(x86)', 'DOTNET_ROOT_X64', 'DOTNET_ROOT_X86')) {
+    if ($start.EnvironmentVariables.ContainsKey($name)) { $start.EnvironmentVariables.Remove($name) }
+}
 $start.EnvironmentVariables['SteamAppId'] = '1133870'
 $start.EnvironmentVariables['SteamGameId'] = '1133870'
 if ($Mode -eq 'Cycle') { $start.EnvironmentVariables['IF_R00_PLAYTEST_CONFIG'] = $config }
@@ -334,7 +381,9 @@ $check['menuTransitionsBegun'] = $menuBegins
 $check['menuTransitionsEnded'] = $menuEnds
 $check['menuTransitionAborts'] = $menuAborts
 $driverInspections = @($driverResult.inspections | Where-Object { $null -ne $_ })
-$driverInspectionsOk = $driverInspections.Count -eq 2 -and
+$expectedInspections = @{ Reload = 2; Save = 3; LoadSave = 1 }[$Flow]
+$expectedLoads = $(if ($Flow -eq 'LoadSave') { 1 } else { 2 })
+$driverInspectionsOk = $driverInspections.Count -eq $expectedInspections -and
     @($driverInspections | Where-Object { $_.failure -or -not $_.onServerSceneThread }).Count -eq 0
 $check['driverInspections'] = $driverInspections.Count
 $check['driverInspectionsOnServerSceneThread'] = @($driverInspections | Where-Object { $_.onServerSceneThread }).Count
@@ -344,18 +393,39 @@ $check['driverIdentityMatch'] = $driverResult.identityMatch
 $check['driverContentsMatch'] = $driverResult.inspectionsMatch
 $selectedLoot = @($driverInspections | Where-Object { $_.selected -and $_.selected.lootGenerated }).Count
 $check['driverSelectedLootGenerated'] = $selectedLoot
-$check | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $root 'cycle-summary.json') -Encoding utf8
-$expectedMenus = $(if ($Transition -eq 'Menu') { 2 } else { 0 })
+$check['flow'] = $Flow
+$check['driverPersisted'] = $driverResult.persisted
+$check['driverComparisons'] = $driverResult.comparisons
+$saveOk = $true
+if ($Flow -eq 'Save') {
+    $save = $driverResult.save
+    $saveOnDisk = Test-Path -LiteralPath (Join-Path $appData ('AppData/SaveGames/' + $saveName)) -PathType Container
+    # Cross-check with the game's own save log line (written after the container commit).
+    $saveLogged = Get-LineCount ('[Saving] Finished save ' + $saveName + ': Success')
+    $saveOk = $null -ne $save -and -not $save.failure -and $save.result -eq 'Success' -and $save.exists -eq $true -and
+        $save.onServerSceneThread -and $saveOnDisk -and $saveLogged -eq 1 -and
+        $driverResult.comparisons.firstLoadVsAfterSave.persisted -eq $true
+    $check['saveResult'] = $save.result
+    $check['saveSeconds'] = $save.seconds
+    $check['saveThreadName'] = $save.threadName
+    $check['saveAttempts'] = $driverResult.saveAttempts
+    $check['saveContainerOnDisk'] = $saveOnDisk
+    $check['saveFinishedLogLines'] = $saveLogged
+}
+$check | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $root 'cycle-summary.json') -Encoding utf8
+$expectedMenus = $(if ($Transition -eq 'Menu') { $expectedLoads } else { 0 })
 if (-not $baseOk -or -not $driverResult.completed -or -not $driverResult.disposed -or $driverResult.failureType -or
     -not $driverInspectionsOk -or ($inspectionsDone + $inspectionsSkipped) -lt 1 -or
-    ($RequireStorage -and @($driverInspections | Where-Object { $_.selected }).Count -ne 2) -or
+    ($RequireStorage -and @($driverInspections | Where-Object { $_.selected }).Count -ne $expectedInspections) -or
+    # Save flows: the selected block must persist (identity, precise position, contents).
+    ($Flow -ne 'Reload' -and $driverResult.persisted -ne $true) -or -not $saveOk -or
     # An exact key names one block: it must be found again after the reload, and its saved
     # (non-loot) contents must be identical.
     ($RequireStorage -and $StorageBlock.Contains('/') -and ($driverResult.identityMatch -ne $true -or
         ($selectedLoot -eq 0 -and $driverResult.inspectionsMatch -ne $true))) -or
-    $counts.clientAttached -ne 2 -or $counts.clientDetached -ne 2 -or
-    $counts.serverAttached -ne 2 -or $counts.serverDetached -ne 2 -or
+    $counts.clientAttached -ne $expectedLoads -or $counts.clientDetached -ne $expectedLoads -or
+    $counts.serverAttached -ne $expectedLoads -or $counts.serverDetached -ne $expectedLoads -or
     $menuBegins -ne $expectedMenus -or $menuEnds -ne $expectedMenus -or $menuAborts -ne 0) {
     throw 'Unattended lifecycle acceptance failed; inspect only this test directory.'
 }
-Write-Host "Unattended $($Transition.ToLowerInvariant()) lifecycle cycle passed for owned PID $enginePid. Authority remains a separate check."
+Write-Host "Unattended $($Transition.ToLowerInvariant()) lifecycle cycle ($Flow) passed for owned PID $enginePid. Authority remains a separate check."
