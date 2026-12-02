@@ -43,6 +43,7 @@ public static class StorageInspector
             return StorageInspection.Failed(NotOnServerSceneThread, false, threadName);
 
         var candidates = new List<StorageCandidate>();
+        var entities = new Dictionary<string, (Entity Grid, Entity Block)>(StringComparer.Ordinal);
         var gridKeys = new HashSet<string>(StringComparer.Ordinal);
         var gridCount = 0;
         foreach (Entity gridEntity in server.GetEntitiesOfType<CubeGridComponent>())
@@ -54,9 +55,11 @@ public static class StorageInspector
             gridCount++;
             // Grid-local block coordinates repeat across copies of one prefab, so the grid is keyed by
             // its world position (whole metres) and block count. Moving grids can change key.
-            var gridKey = StorageSelection.GridKey(blocks.Count, WorldPosition(gridEntity));
+            var world = WorldPosition(gridEntity);
+            var gridKey = StorageSelection.GridKey(blocks.Count, world);
             for (var suffix = 2; !gridKeys.Add(gridKey); suffix++)
-                gridKey = StorageSelection.GridKey(blocks.Count, WorldPosition(gridEntity), suffix);
+                gridKey = StorageSelection.GridKey(blocks.Count, world, suffix);
+            var precise = StorageSelection.PrecisePosition(world);
 
             foreach (var block in blocks)
             {
@@ -65,11 +68,26 @@ public static class StorageInspector
                 foreach (var component in block.Entity.Components)
                 {
                     if (component is not InventoryComponent inventory) continue;
-                    candidates.Add(Describe(gridKey, block, slot++, inventory));
+                    var candidate = Describe(gridKey, precise, gridEntity, block, slot++, inventory);
+                    candidates.Add(candidate);
+                    entities[candidate.Key] = (gridEntity, block.Entity);
                 }
             }
         }
-        return StorageSelection.Build(gridCount, candidates, blockNameFilter, threadName);
+        var result = StorageSelection.Build(gridCount, candidates, blockNameFilter, threadName);
+        // Component type names of the selected grid and block: evidence of whether any identifier component exists.
+        return result.Selected is not null && entities.TryGetValue(result.Selected.Key, out var selected)
+            ? result with { SelectedGridComponents = ComponentTypes(selected.Grid), SelectedBlockComponents = ComponentTypes(selected.Block) }
+            : result;
+    }
+
+    private static IReadOnlyList<string> ComponentTypes(Entity entity)
+    {
+        var names = new List<string>();
+        foreach (var component in entity.Components)
+            if (component is not null) names.Add(component.GetType().Name);
+        names.Sort(StringComparer.Ordinal);
+        return names;
     }
 
     // Entity.TryGet<WorldTransformComponent>() would need a default tag; scan components instead.
@@ -84,7 +102,8 @@ public static class StorageInspector
         return null;
     }
 
-    private static StorageCandidate Describe(string gridKey, CubeBlockComponent block, int slot, InventoryComponent inventory)
+    private static StorageCandidate Describe(string gridKey, string gridPosition, Entity grid, CubeBlockComponent block,
+        int slot, InventoryComponent inventory)
     {
         var items = new List<StorageItem>();
         foreach (var stack in inventory.Items)
@@ -104,6 +123,9 @@ public static class StorageInspector
             (decimal)mass.Current,
             (decimal)mass.Max,
             inventory.IsLootGenerated,
-            items);
+            items,
+            gridPosition,
+            grid.DEntity.ToString(),
+            block.Entity.DEntity.ToString());
     }
 }
