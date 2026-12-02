@@ -24,13 +24,21 @@ public sealed class LifecyclePlugin : IPlugin, IDisposable
     private int pumpErrorLogged;
     private Session? lastClient;
     private Session? lastServer;
+    private Session? inspectedServer;
+    private int serverStableProbes;
+    private readonly string? storageFilter;
 
-    public LifecyclePlugin(PluginHost host) : this(CreateFileLogger(), startTimer: true) { }
+    // Probes (~1 s apart) a server session must stay attached before the one read-only inspection.
+    internal const int InspectionSettleProbes = 5;
+
+    public LifecyclePlugin(PluginHost host)
+        : this(CreateFileLogger(), startTimer: true, Environment.GetEnvironmentVariable("IF_R00_STORAGE_BLOCK")) { }
 
     // Test seam: no timer or file writes are needed to exercise the production source.
-    internal LifecyclePlugin(Action<string> writeLog, bool startTimer)
+    internal LifecyclePlugin(Action<string> writeLog, bool startTimer, string? storageFilter = null)
     {
         this.writeLog = writeLog;
+        this.storageFilter = string.IsNullOrWhiteSpace(storageFilter) ? null : storageFilter.Trim();
         Log($"Plugin constructed; runtime {Environment.Version}; PID {Environment.ProcessId}.");
         // Construction also happens in the bootstrap process. Do not touch engine state here.
         if (startTimer)
@@ -110,9 +118,30 @@ public sealed class LifecyclePlugin : IPlugin, IDisposable
             Log(client is null ? "Client session detached." : "Client session attached.");
         if (!ReferenceEquals(lastServer, server))
             Log(server is null ? "Server candidate detached." : "Server candidate attached (authority not verified).");
+        serverStableProbes = server is not null && ReferenceEquals(lastServer, server) ? serverStableProbes + 1 : 0;
         lastClient = client;
         lastServer = server;
         errorLogged = false;
+
+        // DEV-002a: one read-only storage inspection per attached server session, only from the
+        // retail GameServer entity (built from the server builder in GameCoreScene.TransitionToGame),
+        // never from the fallback candidate. It runs later on that session's own scene thread.
+        var gameServer = (engine?.Scene?.UserObject as GameCoreScene)?.GameServer
+            ?.TryGet<WorldSessionComponent>()?.OwnedSession;
+        if (server is not null && ReferenceEquals(server, gameServer) &&
+            !ReferenceEquals(inspectedServer, server) && serverStableProbes >= InspectionSettleProbes)
+        {
+            inspectedServer = server;
+            Log("Storage inspection scheduled on the server scene.");
+            StorageInspector.Schedule(server, storageFilter, result =>
+            {
+                if (Volatile.Read(ref disposed) != 0) return;
+                // Unloading between scheduling and the server tick is an expected race, not a failure.
+                Log(result.Failure == StorageInspector.SessionUnloading
+                    ? "Storage inspection skipped: session unloading."
+                    : result.Summary());
+            });
+        }
     }
 
     private void Log(string text) => writeLog(text);
