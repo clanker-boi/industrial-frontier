@@ -61,11 +61,15 @@ native mutation and physical-payment flags stay FALSE. No native plugin,
 launcher or actual save-wire changes were introduced.
 
 Executable code head: fa00c28a7927762406d4d706dab4185ac2552a98.
-The first hosted run is 46988343011. **Check its live result before claiming
-this implementation compiles or passes.** A later Markdown-only head may
-trigger a separate run; neither is evidence of retail integration. The chat
-sandbox has no dotnet/pwsh and this work is verified through GitHub Actions,
-not through a game installed here.
+The initial code-head run 46988343011 was cancelled by the subsequent
+documentation push; it is NOT a failed test run. Full branch source/docs head
+c15b14eba04efa2b89a058231482cd563b332d37 passed ALL FOUR jobs in
+[46988484369](https://github.com/clanker-boi/industrial-frontier/actions/runs/46988484369).
+Inspected Windows and Linux job logs: 162 core +130 adapter contract tests =
+**292 passed, zero failed/skipped** on each platform. Both downloaded-artifact
+consumers passed. No game binaries were used. A later Markdown-only change has
+separate CI; verify its exact result. The chat sandbox has no dotnet/pwsh.
+These are hosted proofs of detached behavior, NOT actual game persistence.
 
 ## Exact next actions
 
@@ -90,3 +94,18 @@ Game DLLs, proprietary decompilation, raw logs, saves, personal paths
 and credentials do not enter this public repo or Actions artifacts.
 DEV-002 authority/mutation, DEV-003 native save coupling, R00 and native
 R01/R02 remain OPEN. No work continues automatically after this response.
+
+### Research update — public save-listener precedent
+
+Keen's public PrototypeEngineers template documents a plugin bootstrap and
+client/server session discovery but no custom snapshot serializer. A separate
+[SE2Online public source example](https://github.com/yellow5111/SE2Online/blob/master/Y51_SE2Online/Y51_SE2Online/SyncEngine/WorldSocial.cs)
+uses a component implementing IWorldSessionSaveGameListener with OnGameSaving
+and OnGameLoading to store an additional file *inside* the world-save container;
+its assembly also supplies ModuleIndexedAttributes for the component. This is
+an independently authored precedent, **not a verified signature or automatic
+atomicity guarantee for our installed SE2 build**. A container file and the
+inventory snapshot can still represent different moments. Next cloud work:
+review the listener registration and timing under the exact retail contract,
+then prepare a default-off marker-only device candidate without inventory writes.
+No new edge run has been dispatched.

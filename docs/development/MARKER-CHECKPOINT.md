@@ -90,3 +90,29 @@ already returned edge trace to prepare a *marker-only, default-off*
 retail-registration investigation. If an engine-registered type cannot be
 implemented without guessing ABI or metadata, keep the model and document
 the exact missing signature rather than dispatching speculative runtime work.
+
+
+## Additional public plugin precedent (not native acceptance)
+
+A [public SE2Online implementation](https://github.com/yellow5111/SE2Online/blob/master/Y51_SE2Online/Y51_SE2Online/SyncEngine/WorldSocial.cs)
+defines a component implementing
+`IWorldSessionSaveGameListener` with
+`OnGameSaving(EntityContainerSerializer<WorldSessionSaveGameMetaData>)` and
+`OnGameLoading(EntityContainerDeserializer<WorldSessionSaveGameMetaData>)`. It writes a
+separate file inside the game's save container and reads it at load. Its
+assembly [lists the component in a ModuleIndexedAttributes index](https://github.com/yellow5111/SE2Online/blob/master/Y51_SE2Online/Properties/AssemblyInfo.cs),
+and its world builder hook attaches the component at creation.
+
+This is a concrete lead for a **marker-only saved-file proof** that may not
+require inventing a plugin ISerializable object-builder type. However, it is
+another project's independently versioned code, not an official guarantee
+about our exact retail assemblies or a source to copy blindly. More
+importantly, using the same save container does not by itself prove that the
+listener captures marker state at the same instant as native inventories or
+excludes other writers. The required timing/barrier test in ADR-005 remains.
+
+Do not integrate this hook into ordinary gameplay, change the default-off
+plugin or request an edge game window merely on the basis of this static
+example. Cloud should prepare a separately compiled marker-only candidate
+and original doubles against supported signatures first. Native inventory
+mutation, payment and automatic compensation remain prohibited.
