@@ -31,8 +31,10 @@ jobs:
         run: dotnet restore IndustrialFrontier.slnx
       - name: Build
         run: dotnet build IndustrialFrontier.slnx -c Release --no-restore
-      - name: Test
-        run: dotnet test IndustrialFrontier.slnx -c Release --no-build --no-restore --logger "trx;LogFileName=core.trx" --results-directory TestResults
+      - name: Simulation tests
+        run: dotnet test tests/IndustrialFrontier.Core.Tests -c Release --no-build --no-restore --logger "trx;LogFileName=core.trx" --results-directory TestResults
+      - name: Plugin source contract tests (not retail game)
+        run: dotnet test tests/IndustrialFrontier.SE2.ContractTests -c Release --no-build --no-restore --logger "trx;LogFileName=se2-contract.trx" --results-directory TestResults
       - name: Smoke test
         run: dotnet run --project src/IndustrialFrontier.Workbench -c Release --no-build --no-restore -- --demo
       - name: Publish workbench
