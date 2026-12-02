@@ -1,5 +1,6 @@
 using IndustrialFrontier.Core;
 
+if (args.Length > 0 && args[0] == "--recovery") return RecoveryWorkbench.Run(args[1..]);
 if (args.Contains("--frontier-demo", StringComparer.Ordinal)) return FrontierWorkbench.Run(demo: true);
 if (args.Contains("--frontier", StringComparer.Ordinal)) return FrontierWorkbench.Run(demo: false);
 
