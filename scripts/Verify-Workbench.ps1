@@ -26,7 +26,9 @@ if ($ExpectedCommit) {
     Assert-True ($info.sourceCommit -ceq $ExpectedCommit) 'Artifact revision does not match the tested workflow revision.'
 }
 $dll = Join-Path $artifact 'IndustrialFrontier.Workbench.dll'
-$dotnetPath = (Get-Command $DotNet -CommandType Application -ErrorAction Stop).Source
+# Get-Command can return several Application matches on Linux; choose PATH priority.
+$dotnetCommand = Get-Command $DotNet -CommandType Application -ErrorAction Stop | Select-Object -First 1
+$dotnetPath = $dotnetCommand.Source
 $temp = Join-Path ([IO.Path]::GetTempPath()) ('Industrial Frontier verification ' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $temp | Out-Null
 
