@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/IndustrialFrontier.Core/IndustrialFrontier.Core.csproj" />
+    <Project Path="src/IndustrialFrontier.SE2/IndustrialFrontier.SE2.csproj" />
+    <Project Path="src/IndustrialFrontier.Workbench/IndustrialFrontier.Workbench.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/IndustrialFrontier.Core.Tests/IndustrialFrontier.Core.Tests.csproj" />
+  </Folder>
+</Solution>
