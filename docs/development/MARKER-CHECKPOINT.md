@@ -116,3 +116,12 @@ plugin or request an edge game window merely on the basis of this static
 example. Cloud should prepare a separately compiled marker-only candidate
 and original doubles against supported signatures first. Native inventory
 mutation, payment and automatic compensation remain prohibited.
+
+## PR #28 continuation
+
+The follow-on `MarkerSaveBoundary` / `MarkerLoadStager` has its own
+[detached contract](MARKER-NATIVE-LISTENER.md). Issue #3 accepted
+the edge's save-listener signature/order report; the remaining
+plugin attachment, exact I/O and writer exclusion questions have
+a new read-only [BRIDGE-FACTS-005](BRIDGE-FACTS-005.md) packet.
+No new game runtime test or physical write is requested.

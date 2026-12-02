@@ -1,37 +1,39 @@
-# Edge handoff - completed runtime and metadata work
+# Edge handoff - active BRIDGE-FACTS-005 (metadata-only)
 
-Read AGENTS.md and docs/STATUS.md and refresh the live GitHub state. There is no
-new executable EDGE-004 packet in this checkpoint. Do NOT rerun the old seven-case
-batch or the completed metadata assignment to validate cloud-only changes.
+On December 2, 2026 the edge returned a **new static listener trace** on
+[issue #3](https://github.com/clanker-boi/industrial-frontier/issues/3#issuecomment-7361302328).
+The cloud accepted its findings. Follow-up assignment:
+[BRIDGE-FACTS-005](https://github.com/clanker-boi/industrial-frontier/issues/3#issuecomment-7361404670),
+also preserved in `docs/development/BRIDGE-FACTS-005.md`.
 
-## Accepted evidence
+**This is NOT an executable EDGE-004 playtest.** Do not launch SE2,
+compile/rewrite repo code, install tools, patch the engine, save a game,
+mutate inventories, or access a personal save. Up to 24 focused named
+types from the installed build/cache may be read for registration,
+file API, save callback/barrier and marker-only test-seam contracts.
+Return one sanitized comment on issue #3. See the packet for exact
+evidence standards. Cloud owns implementation, CI and integration.
+The local agent may stop with UNKNOWN; do not scan unrelated engine
+modules or claim runtime evidence.
 
-EDGE-003: all seven cases reported passing at clean8a2f0de, batch
-21164a3409bb42a99d08b0f64c6070b1, game4.0.0.3169/Steam26536832. Source/launcher
-fixes and integration are on main; details in ../integration/EDGE-003-RESULT.md.
-Preserve the two blocked preflights and intermediate failed batch as history.
+## Accepted work — do not repeat
 
-BRIDGE-FACTS-004: returned in issue#2 comment7359924195, twelve cached types,
-no launch/compile/new decompilation/mutation. Details in
-../integration/BRIDGE-FACTS-004-RESULT.md. The original packet is archived in
-../history/BRIDGE-FACTS-004-original-packet.md; it is not an active request.
+EDGE-003 at clean 8a2f0de reported seven successful native cases
+including lifecycle, fixed-fixture read and disposable save/reload/
+copied-save process B. BRIDGE-FACTS-004 returned 12 cached types,
+correcting allowPartial=false and establishing incomplete session
+component/indexer and trusted identity contracts; see
+`docs/integration/BRIDGE-FACTS-004-RESULT.md`.
+The seven-type save-listener static lookup is also accepted; do not
+repeat it. All installed references must be version-stamped.
 
-The allowPartial=false atomicity assumption is withdrawn. Native slot rejection
-can follow debit; amount=null can permit partial transfer. Cloud PR#26 adds
-conservative detached policy/tests. It does not permit native writes. PR#25's
-First Claim mode is a separate simulated gameplay preview, requiring no game.
+Cloud PRs #25, #26 and #27 are merged; current PR #28 implements a
+detached marker save/load boundary and original tests. It does not
+register a game listener or enable inventory mutation. No native
+acceptance is claimed.
 
-## Next task ownership
-
-Cloud owns implementation, CI, integration and preparation of a single marker/
-denial candidate once real registration/snapshot contracts are established.
-The outstanding contracts are plugin object-builder/indexer discovery, capture
-thread and exclusion against jobs, and trusted command entry. Do not invent
-these in a local feature branch or expand to a general engine audit without an
-explicit scoped assignment. No new launch, compile, source patch, installation,
-permission change or mutation is requested by this note.
-
-Keep local toolkit/cache, raw logs, binaries, saves and paths local; publish only
-reviewed sanitized results. Preserve running games, dirty worktrees and in-flight
-pins. Future runtime checks remain opt-in and private/disposable. Normal source/
-test/CI failures stay cloud-owned; follow the user's explicit exceptions when given.
+Raw game binaries, proprietary decompiled bodies, full indexes,
+logs, private paths and save files stay local. No interaction with
+running SE2, no forced process cleanup, no reset or force-push.
+The user has a limited test window; preserve it for a later
+source-pinned, hosted-tested marker-only batch.

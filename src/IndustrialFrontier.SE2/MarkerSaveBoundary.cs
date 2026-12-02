@@ -75,8 +75,13 @@ public static class MarkerSaveBoundary
         // No callback may retain the mutable receipts array and read it after suspension.
         try
         {
-            return new(MarkerSaveRefusal.None, ProjectMarkerCodec.Encode(state),
-                context.WorldId, context.MarkerId, context.SessionId, context.Generation, state.Revision);
+            // Defensive array copy prevents a later modification of the caller's receipt
+            // array from changing the payload. This does not replace the native write barrier.
+            var frozen = ProjectMarkerCodec.Clone(state);
+            if (!ProjectMarkerCodec.IsValid(frozen))
+                return Deny(MarkerSaveRefusal.InvalidState);
+            return new(MarkerSaveRefusal.None, ProjectMarkerCodec.Encode(frozen),
+                context.WorldId, context.MarkerId, context.SessionId, context.Generation, frozen.Revision);
         }
         catch (InvalidDataException) { return Deny(MarkerSaveRefusal.InvalidState); }
     }

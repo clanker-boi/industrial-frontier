@@ -14,22 +14,28 @@ PRs #23/#22. Read docs/integration/EDGE-003-RESULT.md, not the archived blocked
 runtime verification. Do not repeat either completed assignment or its earlier
 five fact rows. No executable EDGE-004 packet has been dispatched.
 
-PR #25 adds the independently playable --claims/--claims-demo simulation. The
-First Claim decision (early beacon, rival access agreement or safe deposit) is
-integrated with existing markets; all mining/cargo/ownership is simulated. Read
-docs/mechanics/TERR-001-PREVIEW.md. Do not call this native R02 acceptance.
-PR #26 adds detached transfer preflight/diagnostics, not a native executor. Check
-live PR state and the combined checkpoint before describing either lane as merged.
+PRs #25/#26/#27 are merged into main. The First Claim simulation is not
+native gameplay. PR #27 adds detached world-scoped marker admission and strict
+save codec with hosted tests, but no native save attachment or authorisation.
 
-## Cloud marker candidate (PR #27)
+**Current cloud PR #28:** `chatgpt/dev003-save-listener-boundary` implements
+synchronous, immutable project-only save capture; asynchronous named-file
+port handling; and staged load with stale callback/session fencing and
+fail-closed identity/restore barriers. It is a detached adapter/test seam:
+no game listener is registered, no real game save is modified and
+`CanCommitPayment`/`CanInstallInNativeSession` remain false. See
+`docs/development/MARKER-NATIVE-LISTENER.md`.
 
-PR #27 on `chatgpt/r00-marker-denial-model` introduces `ProjectMarkerModel`
-and `ProjectMarkerCodec` in the NET9 SE2 adapter boundary. They are detached
-model/validation fixtures, NOT native `SessionComponent` registration,
-game persistence, command authentication, synchronization or physical mutation.
-Read docs/development/MARKER-CHECKPOINT.md and docs/STATUS.md before extending.
-No new PC playtest is dispatched; do not try to wire these DTOs to a game mutator
-or treat a boolean host-fact fixture as proven native authority.
+The edge's new `IWorldSessionSaveGameListener` findings on issue #3
+(comment 7361302328) establish static save/load callback ordering:
+`OnGameSaving` starts AFTER entity/session capture and before its first
+await; listener tasks are awaited before the container commit. Loading
+starts BEFORE native session-component restoration, so async completion
+is not an application barrier. Same native container is not proof of
+writer exclusion. The edge is now assigned **BRIDGE-FACTS-005** on
+issue #3 (comment 7361404670), with up to 24 targeted named types,
+metadata research ONLY. No retail launch, build, source edits or native
+inventory write is requested. Do not repeat accepted prior packets.
 
 ## Ownership and delivery size
 
