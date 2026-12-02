@@ -15,9 +15,8 @@ namespace IndustrialFrontier.SE2.Plugin;
 /// </summary>
 public sealed class LifecyclePlugin : IPlugin, IDisposable
 {
-    private readonly Timer timer;
-    private readonly object logGate = new();
-    private readonly string logPath;
+    private readonly Timer? timer;
+    private readonly Action<string> writeLog;
     private int disposed;
     private int queued;
     private bool engineSeen;
@@ -26,17 +25,19 @@ public sealed class LifecyclePlugin : IPlugin, IDisposable
     private Session? lastClient;
     private Session? lastServer;
 
-    public LifecyclePlugin(PluginHost host)
+    public LifecyclePlugin(PluginHost host) : this(CreateFileLogger(), startTimer: true) { }
+
+    // Test seam: no timer or file writes are needed to exercise the production source.
+    internal LifecyclePlugin(Action<string> writeLog, bool startTimer)
     {
-        var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "SpaceEngineers2", "IndustrialFrontier");
-        logPath = Path.Combine(folder, $"lifecycle-{Environment.ProcessId}.log");
+        this.writeLog = writeLog;
         Log($"Plugin constructed; runtime {Environment.Version}; PID {Environment.ProcessId}.");
         // Construction also happens in the bootstrap process. Do not touch engine state here.
-        timer = new Timer(_ => QueueProbe(), null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(1));
+        if (startTimer)
+            timer = new Timer(_ => QueueProbe(), null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(1));
     }
 
-    private void QueueProbe()
+    internal void QueueProbe()
     {
         if (Volatile.Read(ref disposed) != 0 ||
             Interlocked.CompareExchange(ref queued, 1, 0) != 0)
@@ -114,24 +115,33 @@ public sealed class LifecyclePlugin : IPlugin, IDisposable
         errorLogged = false;
     }
 
-    private void Log(string text)
+    private void Log(string text) => writeLog(text);
+
+    private static Action<string> CreateFileLogger()
     {
-        try
+        var gate = new object();
+        var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "SpaceEngineers2", "IndustrialFrontier");
+        var path = Path.Combine(folder, $"lifecycle-{Environment.ProcessId}.log");
+        return text =>
         {
-            lock (logGate)
+            try
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(logPath)!);
-                File.AppendAllText(logPath, $"{DateTimeOffset.UtcNow:O} {text}{Environment.NewLine}");
+                lock (gate)
+                {
+                    Directory.CreateDirectory(folder);
+                    File.AppendAllText(path, $"{DateTimeOffset.UtcNow:O} {text}{Environment.NewLine}");
+                }
             }
-        }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        };
     }
 
     public void Dispose()
     {
         if (Interlocked.Exchange(ref disposed, 1) != 0) return;
-        timer.Dispose();
+        timer?.Dispose();
         Log("Plugin disposed.");
     }
 }
