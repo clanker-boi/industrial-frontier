@@ -30,6 +30,12 @@ public sealed record StorageReadLimits(
     }
 }
 
+// Counts describe work performed, not a partial inventory result. ObservedAtLeast is the
+// first rejected element (limit + 1), not a claim to have counted the rest of the world.
+public sealed record StorageLimitViolation(string Budget, int Limit, int ObservedAtLeast);
+public sealed record StorageReadStatistics(string Scope, int GridsVisited, int GridsMatched,
+    int BlocksCaptured, int InventoriesCaptured, int ItemStacksCaptured);
+
 public sealed record StorageInspection(
     string? Failure, bool OnServerSceneThread, string? ThreadName,
     int GridCount, int CandidateCount, string? SelectionFilter,
@@ -38,13 +44,22 @@ public sealed record StorageInspection(
     public const int MaxListedCandidates = 48;
     public const int MaxSummarizedItems = 16;
     public const string AmbiguousSelection = "AmbiguousSelection";
+    public StorageLimitViolation? LimitViolation { get; init; }
+    public StorageReadStatistics? Statistics { get; init; }
 
     public static StorageInspection Failed(string failure, bool onServerSceneThread = false, string? threadName = null) =>
         new(failure, onServerSceneThread, threadName, 0, 0, null, null, []);
 
     public string Summary()
     {
-        if (Failure is not null) return $"Storage inspection failed: {Failure}.";
+        if (Failure is not null)
+        {
+            var detail = LimitViolation is { } limit
+                ? string.Create(CultureInfo.InvariantCulture,
+                    $" Budget {limit.Budget}: limit {limit.Limit}, observed at least {limit.ObservedAtLeast}.")
+                : string.Empty;
+            return $"Storage inspection failed: {Failure}." + detail;
+        }
         if (Selected is null)
             return $"Storage inspection on server scene thread: {GridCount} grid(s), {CandidateCount} storage inventory(ies), none selected.";
         var items = Selected.Items.Count == 0 ? "empty" : string.Join(", ",
