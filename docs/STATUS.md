@@ -1,262 +1,69 @@
-# Industrial Frontier - resume here
+# Industrial Frontier - current checkpoint
 
-Last checkpoint: December 1, 2026 America/New_York (December 2 UTC).
-This is a working checkpoint, not a substitute for current GitHub evidence.
-The changes below are committed on PR #11, **not merged into main**.
+Checkpoint: December 2, 2026 UTC (December 1 America/New_York).
+Refresh refs and CI before acting. This checkpoint is on PR #12 until integrated.
 
-## Local checkpoint - December 2 UTC: DEV-001 complete (menu cycle + plugin-free launch)
+## Ownership and restart
 
-Commit 63b5143 added the main-menu transition cycle (IGameApp.Disconnect with a
-verified completion signal) and `-Mode Plain|PluginOnly` launches. At that
-clean revision, all three isolated hidden runs passed with exit 0, zero
-logged warnings and clean engine disposal:
+Read AGENTS.md and docs/development/WORKFLOW.md. ChatGPT owns design, source,
+tests, CI, review and integration. PC agents do only bounded installed-game
+probes, retail builds and isolated execution/observations. Do not send broad
+subsystem implementation or merge/CI work back to the PC.
+ChatGPT writes use 2clanker2furious, never a SensorOps/work identity. Do not reset
+or overwrite concurrent work. No game binaries, raw decompilation, personal saves,
+raw logs or credentials in GitHub; use sanitized evidence only.
 
-- Cycle: load -> menu -> reload -> menu -> exit; 2/2 menu transitions
-  completed; plugin attach/detach 2/2; plugin disposed.
-- Plain: no plugins; EmptyWorld loaded; ordinary window close.
-- PluginOnly: plugin attached and disposed.
+## Verified milestones
 
-Reproduction steps and the unsupported retail paths found are in
-docs/integration/VALIDATION.md. The R00 DEV-001 box is checked, and the
-evidence is on issue #1. Next: DEV-002a read-only storage inspection on a
-branch stacked on #10.
+DEV-001 is complete on issue #1. The latest accepted local evidence at clean
+63b5143 covers load -> main menu -> reload -> main menu -> clean exit, a plugin-free
+launch and project-plugin-only launch, using isolated direct-executable fixtures.
+Steam build 26536832, assemblies 4.0.0.3169, runtime .NET 9.0.22. This is reported
+local evidence, not a game run performed by ChatGPT. Steam -applaunch, visual UI
+approval, persistent world identity and inventory authority are not established.
+See docs/integration/VALIDATION.md and docs/history/DEV001-COMPLETE-0540ac5.md.
 
-## Local checkpoint - December 2 UTC: unattended lifecycle passed
+R00 is NOT complete. Physical mutation, ownership, world persistence, debug
+interaction and trade reconciliation remain separate gates. The workbench is
+still a headless developer tool, not an in-game market release.
 
-Local Claude Code publishes as `PrestonGardner5081` per the user's explicit
-instruction (collaborator with push access; repo-local git config only).
-Never `pgardner-sensorops`.
+## Branches and current work
 
-Commits on dev/r00-environment-validation (PR #10):
+- main was last observed at 2c39d56; refresh before integrating.
+- PR #10 / dev/r00-environment-validation: 0540ac5; DEV-001 fixture and evidence.
+- PR #12 / chatgpt/r00-cloud-first: this reconciliation preserves 0540ac5's
+  menu/plain/plugin-only source and docs plus cloud runtime packaging and ordered
+  lifecycle evidence checks. Its merge parents retain both histories.
+- PR #13 / chatgpt/r00-save-validation: d28422e before this reconciliation;
+  15 added save-validation cases and complete schema-1 compatibility. Merge the
+  reconciled #12 into #13 before integrating. Do not discard the save fixes.
+- New local branch dev/r00-dev002a-storage-inspection at 8781f78 contains a
+  read-only inventory probe and retail findings. Cloud review is in progress;
+  it has not been incorporated by this checkpoint. Do not duplicate it.
 
-- f463be2: Release builds emit no PDBs; Test-Headless.ps1 removes stale
-  project PDBs. Fixes hosted run 46795714959, where the Linux-published Core
-  PDB embedded the checkout path. Verify-Workbench.ps1/CI need no PDBs.
-- 7e254e8: guarded unattended EmptyWorld lifecycle driver
-  (src/IndustrialFrontier.SE2.Playtest, excluded from solution/CI) and
-  scripts/Test-SE2Lifecycle.ps1. Codex's reported "build exit 1" was not a
-  build failure (a trailing Get-Process for an absent PID set the exit code).
+## Test evidence (exact revisions only)
 
-Local tests (Windows PowerShell 5.1; PowerShell 7 not installed): clean
-Test-Headless.ps1 -Publish passed (10 core, 6 contract tests, demo, published
-DLL; no PDB or checkout path in artifacts/workbench); Test-DevelopmentScripts
-passed; retail driver compile 0 warnings/errors (Steam build 26536832,
-assemblies 4.0.0.3169).
+- #10 head 0540ac5: run 46801684399 passed all four hosted jobs.
+- Prior #12 head 59efc222: run 46799646748 passed all four jobs.
+- #13 final previous checkpoint d28422e: run 46800054023 passed.
+- This reconciliation's CI is pending; inspect the new run, not the old head.
 
-Unattended runs (hidden, isolated -appData, no other SE2 process running,
-user authorized autonomous runs):
+Hosted checks are Windows/Linux build/tests, scripts (PowerShell 5.1 also on
+Windows) and downloaded-artifact execution without rebuilding. Real native
+plugin/playtest compilation requires the installed game. This chat currently
+has no dotnet/pwsh executable and direct GitHub network access was unsuccessful;
+use hosted checks instead of offloading ordinary implementation to PC agents.
 
-| Run | Result | Observed cause |
-| --- | --- | --- |
-| 1 (coordinator, 227d2744) | FAIL: full cycle completed, exit -1, plugin not disposed | Driver reload passed `PlayMission = false`, switching the content world to mission editing; vanilla logged a missing-localization warning ("Mode: Editing"). The Release DiagnosticReporter throws on any logged warning inside VRageCore.Dispose, which runs before GameApp disposes plugins, then restarted the game as a crash-report sender (`-forceEnableCrashReporting`, no -appData; it found no report and exited -1). Not a Steam relaunch. |
-| 2 (d7c9e42f) | Script FAIL, game clean | After leaving PlayMission unset and adding `-forceDisableCrashReporting`: exit 0, plugin disposed, no warnings. The script wrongly required a "Terminating with exit code" line, which only the Terminate path logs. |
-| 3 (06484743), dirty tree | PASS | Same as run 4. |
-| 4 (25ce3f1a), clean 7e254e8 | **PASS** | Owned PID only; exit 0; runtime .NET 9.0.22; no Steam init failure/relaunch, report sender or foreign process; plugin and driver disposed. |
+## Current review findings / next concrete task
 
-Run 4 ordered events (UTC 2026-12-02): plugin constructed 02:57:08.388,
-engine callback/simulation 02:57:11.08, client+server attached 02:57:22.486,
-detached 02:57:28.381, reattached 02:57:33.436, detached 02:57:39.379, driver
-exit request 02:57:43.563, driver disposed 02:57:44.427, plugin disposed
-02:57:44.428; engine logged its final disposal line. Counts: attach/detach
-2/2 each for client and server, disposed 1, dispatch/probe failures 0.
-Project DLL SHA-256 prefixes: Plugin 73CA92EB5741, Core 3300331657BA,
-Playtest 00CA3377DC14.
+Reconcile #12/#13 and review/integrate the existing DEV-002a probe. The probe
+currently auto-scans and selects candidates with enumeration-dependent collision
+suffixes. Cloud work will make inspection explicitly opt-in, reject ambiguous
+exact selectors and bound collection work with regression tests. No claim of
+persistent entity identity is justified by equal coordinates after content load.
+Use only already inspected retail APIs; ask local agents for narrow missing
+signatures or to compile/run the prepared revision, not to design the solution.
 
-Still not verified: menu/UI state between loads, an ordinary launch without
-the plugin, authority and inventory. DEV-001's lifecycle portion now has
-real-engine evidence; review issue #1's remaining criteria before closing.
-Vanilla note: the user's own ordinary session also ended through the
-FirstLogMessageException report path, so warning-triggered exit reports are
-not caused by this project.
-
-Next task: confirm PR #10 CI for these commits, then verify an ordinary
-launch without the plugin and decide whether DEV-001 can close. Rerun with
-`scripts/Test-SE2Lifecycle.ps1 -DotNet .local/dotnet/dotnet.exe -Run -TimeoutSeconds 300`.
-
-## Local Codex checkpoint - retail investigation
-
-This section supersedes the older local-machine snapshot below. The user asked
-local Codex to pull/check the other instance's handoff work. The active local
-branch dev/r00-environment-validation was fast-forwarded to PR #11 revision
-8562619f0ce541020cf59f4ccb3ca12a2eb71e5c without conflicts or loss of uncommitted
-SE2 work. Main was not changed. Check PR #10's latest head for this checkpoint;
-do not assume the old 05e2296 revision contains the follow-ups described here.
-
-**Current user constraint:** the user is playing the existing uninstrumented
-SE2 instance. Do not close, inject into, focus, drive its UI, change its settings,
-or touch its world/saves. The user wants autonomous testing without their manual
-participation. Use a separately guarded disposable test process if isolation
-is established; do not repeat requests to stop their game.
-
-Verified locally:
-
-- Installed isolated .NET SDK 10.0.404 and ilspycmd 11.2.0.10050 under ignored
-  .local, with the user's explicit authorization and no persistent PATH change.
-  SDK archive SHA-512 matched Microsoft's release metadata.
-- Cloned/registered official PrototypeEngineers toolkit, revision
-  9e4e2e6eb0d201af6005e3082f12616e8042ac13; no Claude registrations.
-- Retail SE2 installed: Steam build 26536832, executable and all eight native
-  references version 4.0.0.3169, runtime configuration net9.0.
-- Native plugin compiled against those actual retail assemblies: zero warnings
-  and errors. Staging contains only the project plugin and Core DLL.
-- Actual ILSpy API index and lifecycle signatures verified, including loader
-  construction/dependency/disposal behavior, engine queue, core scene entity
-  list, default-tag lookup and OwnedSession. No proprietary source was published.
-- Headless restore/build, 10 simulation tests, 6 source-contract tests, demo,
-  published DLL execution and synthetic script checks passed locally.
-  First PR #10 hosted run 46792234822 also passed Windows/Linux.
-- Downloaded the baseline Windows workbench package and ran its actual DLL.
-  PR #11's stronger downloaded-package checks and four-job CI were pulled intact.
-
-Observed runtime limitation:
-
-- Instrumented engine PID 17012 constructed the plugin at UTC 02:13:02 and
-  reached its engine callback/shared simulation at 02:13:04 under .NET 9.0.7.
-- Steam initialization then failed ("No appID found"); SE2 restarted through
-  Steam, dropping the plugin arguments. The visible game is uninstrumented.
-  Steam-launched engine PID 28596 reports .NET 9.0.22.
-- No instrumented world attachment, detachment, reload or clean disposal has
-  been observed. Exit code 0 on the Steam restart is NOT a passing lifecycle
-  test. DEV-001 remains open; DEV-002a has not started; R00 remains incomplete.
-
-Follow-up implementation in this checkpoint:
-
-- Fixed native-DLL filtering in API indexing; retail VRage.KytheraV2.Native.dll
-  has no managed metadata. Added a synthetic regression.
-- Added explicit isolated ILSpy support, Steam client discovery and Steam-based
-  normal launch. Direct EXE launch is known to lose plugin arguments here.
-- Fixed game/stage junction containment checks and missing USERPROFILE handling.
-- Added source revision/dirty status and path mapping: Core.dll previously
-  embedded the checkout path. Published artifact privacy checks now pass.
-- Strengthened diagnostics: pair the exact plugin/game PID and timestamp
-  interval, retain Steam-relaunch evidence, and export no raw logs or paths.
-
-**Current next task:** finish researching/implementing an opt-in unattended
-EmptyWorld lifecycle driver. Verified CLI leads are -allowMultiple, -appData,
--hiddenWindow, -nosplash and -startContent:EmptyWorld. Verified IGameApp APIs
-provide LoadGameAsync, Unload and ExitGame. Hidden mode avoids identified focus
-paths and custom appData redirects normal user/Temp roots, but native Steam
-relaunch behavior and complete multi-process isolation remain unproven.
-Do not launch a second process until the guard and failure behavior are checked.
-Keep runtime-only controller/source output in ignored .local or artifacts.
-
-Installed tools, assembly indexes/decompilation, build reports and local backup
-snapshots are in ignored .local/ and artifacts/. Do not upload their raw contents.
-No self-hosted runner or inventory mutations were introduced. Recheck the
-authorized GitHub publisher before writes; local Codex last verified the
-explicitly authorized project-owner login clanker-boi.
-
-## Start here in a new chat or agent session
-
-1. Read AGENTS.md and this file on `chatgpt/r00-artifact-verification` / [PR #11](https://github.com/clanker-boi/industrial-frontier/pull/11) until that work is merged. Do not assume main already contains these notes.
-2. Refresh branches, PRs #10/#11, recent commits, issues #1-#3/#9 and Actions for the exact relevant SHA. Inspect the local working tree before pulling or switching branches.
-3. Read DESIGN.md and ARCHITECTURE.md for the product/technical contract; docs/releases/R00.md for the current acceptance gates.
-4. Read docs/integration/VALIDATION.md for local Codex's investigation and exact next manual playtest; SE2.md and HOSTED-CI.md in the same directory explain the integration/CI boundaries.
-5. Coordinate overlapping work through PRs. Never reset, force-push or overwrite another agent's uncommitted work.
-
-## Working agreements
-
-- Target game is **Space Engineers 2**, not SE1. Develop small demonstrable increments. Current release is R00 integration workbench; R01 is not playable in-game.
-- Use GitHub-hosted Windows/Linux automation. Local Codex on the owner's Windows PC handles installed-game investigation and on-demand playtests. Do not attach that PC as an unrestricted public-repository self-hosted runner.
-- This conversation is temporary. Preserve decisions, active branches, actual test evidence, blockers and next actions in the repository, not only in chat.
-- ChatGPT's authorized GitHub publisher is `2clanker2furious`, a collaborator on `clanker-boi/industrial-frontier`. Never use `pgardner-sensorops` or another SensorOps/work identity. Check both authenticated publisher and commit attribution before writes. Local Codex may use the explicitly authorized project-owner account. Local Claude Code publishes as `PrestonGardner5081` per the user's instruction.
-- No game assemblies, raw decompilation, credentials, private paths, personal saves or raw game logs in GitHub. Publish reviewed, sanitized evidence only.
-
-## Branches and division of work
-
-| Branch / PR | Last inspected revision | Scope |
-| --- | --- | --- |
-| main | 2c39d56ce115eefe45d85fa6ac337b4fcc472727 | Original headless core/workbench and experimental lifecycle source |
-| dev/r00-environment-validation / [#10](https://github.com/clanker-boi/industrial-frontier/pull/10) | 05e2296eaaf0ae242a6f3da981bcf9e3dcffa683 | Local Codex: discovery, staging, diagnostics, script checks and retail investigation; draft PR |
-| chatgpt/r00-artifact-verification / [#11](https://github.com/clanker-boi/industrial-frontier/pull/11) | Tested implementation: 21bdc76840e74b8ca324871de98e125bd3b2bfd2; subsequent checkpoint edits are documentation-only | ChatGPT: durable handoff and downloaded-package regression verification |
-
-PR #11 is stacked on #10 and currently targets `dev/r00-environment-validation`,
-not main. Neither PR was merged in this session. A coordination comment was
-posted on #10; no writes were made to Codex's branch or main. After #10 merges,
-reassess/retarget #11 onto main, preserve any intervening changes, and rerun CI.
-Do not merge into an active local working branch without coordinating.
-
-## Implemented in this session
-
-- Added this living checkpoint and linked it prominently from README and AGENTS. AGENTS now records account isolation, concurrency safety and mandatory session closeout notes.
-- Added `scripts/Verify-Workbench.ps1`, a PowerShell 7 black-box verifier for a published workbench. It uses private temporary saves, subprocess timeouts and an explicit executable path; it never touches SE2.
-- Added `docs/integration/WORKBENCH-ARTIFACT.md`; packages now include those instructions, the verifier and source/run metadata in `build-info.json`.
-- Extended CI with fresh Windows/Linux jobs that download the package from the same workflow run and execute it **without source checkout or restore/build/publish**. Preserved #10's headless and synthetic script checks, including Windows PowerShell 5.1.
-- Pinned the existing baseline-tested action revisions plus download-artifact, and disabled persisted checkout credentials. No self-hosted runner, security-setting changes or game references were introduced.
-
-Implementation commit: [f86f27a](https://github.com/clanker-boi/industrial-frontier/commit/f86f27ac99e07120ead6e923adb6f0b50f97d58b).
-Linux correction: [21bdc76](https://github.com/clanker-boi/industrial-frontier/commit/21bdc76840e74b8ca324871de98e125bd3b2bfd2).
-Both author and committer were verified as `2clanker2furious`.
-
-## Verified evidence and one resolved failure
-
-| Evidence | Observed result |
-| --- | --- |
-| [Baseline run 46783483780](https://github.com/clanker-boi/industrial-frontier/actions/runs/46783483780), main 2c39d56 | Windows/Linux builds, 10 core tests, 6 lifecycle source-contract tests, demo and artifact uploads passed |
-| [PR #10 run 46792234822](https://github.com/clanker-boi/industrial-frontier/actions/runs/46792234822), head 05e2296 | Completed successfully; #10 remains draft and game validation incomplete |
-| [Initial #11 run 46793604220](https://github.com/clanker-boi/industrial-frontier/actions/runs/46793604220), head f86f27a | Both builds and Windows package verification passed; Linux verifier failed before launching the workbench |
-| [Corrected #11 run 46793851428](https://github.com/clanker-boi/industrial-frontier/actions/runs/46793851428), head 21bdc76 | **All four jobs passed:** Windows/Linux build-test and Windows/Linux downloaded-workbench verification |
-
-The Linux failure was in the new test harness, not the game or simulation:
-`Get-Command -CommandType Application` returned several dotnet paths, which were
-accidentally joined into one executable filename. The correction selects the
-first result in PATH order. The corrected Linux log was inspected and shows
-all seven scenario groups passing. Keep this regression history; do not report
-the failed initial run as green or silently revert the executable-selection fix.
-
-Verified package scenarios: demo including duplicate-sale replay; real disk
-save/load across processes and paths with spaces; invalid quantities/commands
-and insufficient cargo; finite-budget rejection followed by an affordable sale;
-malformed/unsupported/invalid/missing save rejection without current-state loss;
-tick overflow without partial mutation; and clean EOF exit without `quit`.
-Existing headless and development-script checks also passed on both platforms.
-
-The corrected run checked out PR merge revision
-a2e50db4db771a5f7ed87eb7cfd27fedd7d97d4c. Package metadata intentionally records
-the checked-out revision, which can differ from the PR head. Metadata is not a
-signed authenticity guarantee. Consumers use SDK-equipped runners, not clean
-runtime-only machines. Check #11's latest checks for documentation-only
-follow-ups; the code evidence above remains tied to the specified revision.
-
-## Not verified / remaining limitations
-
-- This ChatGPT sandbox had neither PowerShell nor .NET and could not directly clone GitHub. Local checks here were static YAML/structure/text checks; executable evidence comes from the inspected hosted runs, not an invented local run.
-- Contract tests compile lifecycle source against test doubles. They do not prove retail ABI, loader behavior, engine synchronization, authority or gameplay.
-- At Codex revision 05e2296, the local report said SE2 was not yet found and the retail game was downloading. That is a timestamped report, not a claim about the PC now. Refresh local evidence.
-- No verified retail build/load/reload/clean-exit result was found for DEV-001, and issue #1 had no evidence comments when checked. Native inventory access/mutation, world-bound persistence and physical trading remain unverified. R00 is **not complete**.
-- Main branch protection/required checks and NuGet dependency locking were not configured by this work. Existing pinned Actions still emit Node deprecation warnings; review major-version upgrades separately rather than conflating warnings with test failure.
-- #9 stays open pending review/merge and any remaining repository-policy work. The R00 build/download acceptance criterion is proven on #11, not a claim that main already includes it.
-
-## Next concrete task
-
-**Finish DEV-001 on the local PC, following docs/integration/VALIDATION.md.**
-Refresh the Steam installation and exact game/runtime signatures, build the
-read-only plugin, run a disposable single-player load -> menu -> reload -> menu
--> normal exit cycle, and verify a normal launch without the plugin. Attach only
-sanitized build identities, ordered lifecycle evidence and observed exit results
-to issue #1. Do not substitute expected messages or source-contract tests.
-
-Before that work overlaps repository files, inspect #10/#11 and preserve the
-active local checkout. Review the CI follow-up independently; do not duplicate
-its verifier or recreate its handoff files. This chat does not control the local
-Codex process or the user's PC.
-
-After DEV-001 passes, implement DEV-002a read-only inspection of one selected
-physical storage block using verified server-scene synchronization. Authority,
-reversible mutation, stable world identity and transaction recovery remain
-separate gates before the first physical market sale.
-
-## Useful repeatable checks
-
-From a checkout with the .NET 10 SDK, run `scripts/Test-Headless.ps1 -Publish`
-and `tests/scripts/Test-DevelopmentScripts.ps1`. With PowerShell 7, run
-`pwsh -NoProfile -File scripts/Verify-Workbench.ps1 -ArtifactDir artifacts/workbench`.
-The source verifier does not need provenance metadata unless `-ExpectedCommit`
-is supplied. The downloadable artifact includes its own copy and instructions.
-
-## Session closeout rule
-
-Before stopping, update this file with what actually changed, PR/commit/run
-references, tests passed/failed/not run, unresolved failures and one concrete
-next task. Notes are durable; the conversation and sandbox are not. Work does
-not continue automatically after a chat response.
+Before stopping, record the actual final heads, PR states, CI runs, failures,
+not-run checks and one concrete next task here. History documents are snapshots,
+not instructions to repeat completed work. The temporary chat is not memory.
