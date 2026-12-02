@@ -4,12 +4,10 @@
 #   Plain      no -plugins at all: load EmptyWorld, then an ordinary window close; proves the game
 #              runs and exits cleanly without this project.
 #   PluginOnly project plugin without the driver: load, ordinary window close, plugin disposal.
-# With a plugin loaded, each attached server session also gets one read-only storage inspection
-# (DEV-002a) on its own scene thread. -Content picks the shipped content world. -StorageBlock
-# selects by block definition name (or an exact candidate key). -RequireStorage fails the run
-# unless the driver selects a block in both loads. A name selector only records identity and
-# contents across the reload (most content grids are re-placed and encounter loot re-rolled on
-# every fresh load); an exact key must select the same block with the same saved contents.
+# The production plugin inspects only when -StorageBlock explicitly opts in. The test-only Cycle
+# driver requests its own read-only observations. -Content picks the shipped content world.
+# -StorageBlock selects by block definition name or exact candidate key. -RequireStorage requires
+# a driver selection in both loads. Content reload comparison is NOT saved-world identity proof.
 param(
     [string]$Game2Dir = $env:SE2_GAME2_DIR,
     [string]$SteamDir,
@@ -24,6 +22,7 @@ param(
     [switch]$AllowExistingInstances
 )
 . (Join-Path $PSScriptRoot 'SE2.Common.ps1')
+. (Join-Path $PSScriptRoot 'SE2.PlaytestPolicy.ps1')
 $repo = Split-Path $PSScriptRoot -Parent
 if ($env:OS -ne 'Windows_NT') { throw 'The retail lifecycle fixture requires Windows.' }
 $installation = Resolve-SE2Installation -Game2Dir $Game2Dir -SteamDir $SteamDir
@@ -133,11 +132,7 @@ $start.UseShellExecute = $false
 $start.CreateNoWindow = $true
 $start.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
 $start.Arguments = ($arguments | ForEach-Object { '"' + $_ + '"' }) -join ' '
-$start.EnvironmentVariables['SteamAppId'] = '1133870'
-$start.EnvironmentVariables['SteamGameId'] = '1133870'
-if ($Mode -eq 'Cycle') { $start.EnvironmentVariables['IF_R00_PLAYTEST_CONFIG'] = $config }
-if ($Mode -ne 'Plain') { $start.EnvironmentVariables['IF_R00_LOG_DIR'] = $pluginLogs }
-if ($Mode -ne 'Plain' -and $StorageBlock) { $start.EnvironmentVariables['IF_R00_STORAGE_BLOCK'] = $StorageBlock }
+Set-SE2PlaytestEnvironment -StartInfo $start -Mode $Mode -ConfigPath $config -PluginLogDirectory $pluginLogs -StorageBlock $StorageBlock
 $isolatedLogs = Join-Path $appData 'Temp/Logs'
 $started = [DateTimeOffset]::UtcNow
 $process = [Diagnostics.Process]::Start($start)
@@ -290,7 +285,7 @@ $counts = $summary.counts
 $loaderOk = $summary.gameLoader.steamRelaunches -eq 0 -and $summary.gameLoader.steamInitializationFailures -eq 0 -and
     $summary.gameLoader.projectPluginArgument -and
     @($summary.gameLoader.exitCodes | Where-Object { $_ -ne 0 }).Count -eq 0
-# DEV-002a: the plugin's own read-only inspection, once per attached GameServer session.
+# DEV-002a: count only the production plugin's explicitly opted-in read-only inspection.
 $pluginLines = @(Get-Content -LiteralPath $log -ErrorAction SilentlyContinue)
 $inspectionsScheduled = @($pluginLines | Where-Object { $_.Contains('Storage inspection scheduled on the server scene.') }).Count
 $inspectionsDone = @($pluginLines | Where-Object { $_.Contains('Storage inspection on server scene thread:') }).Count
@@ -303,11 +298,10 @@ $check['pluginInspectionsCompleted'] = $inspectionsDone
 $check['pluginInspectionsWithSelection'] = $inspectionsSelected
 $check['pluginInspectionsFailed'] = $inspectionsFailed
 $check['pluginInspectionsSkipped'] = $inspectionsSkipped
-# The plugin inspects once after five stable engine probes. Probes are slow while a large world
-# streams in, so in a short cycle its inspection may be skipped by the driver's next transition
-# (logged as skipped, never as a failure). PluginOnly requires one completed plugin inspection;
-# the driver inspects every load itself and alone enforces -RequireStorage.
-$baseOk = $inspectionsFailed -eq 0 -and ($inspectionsDone + $inspectionsSkipped) -eq $inspectionsScheduled -and
+# Default-off requires zero inspection activity. Opted-in PluginOnly requires one completion;
+# Cycle may have scene-unloading skips and separately requires the driver's two observations.
+$inspectionCountsOk = Test-SE2PluginInspectionCounts -Mode $Mode -StorageBlock $StorageBlock -Scheduled $inspectionsScheduled -Completed $inspectionsDone -Skipped $inspectionsSkipped -Failed $inspectionsFailed -Selected $inspectionsSelected
+$baseOk = $inspectionCountsOk -and
     $exitCode -eq 0 -and $cleanEngineShutdown -and $warnings -eq 0 -and $loaderOk -and
     $counts.disposed -eq 1 -and $counts.engineCallback -eq 1 -and $counts.simulation -eq 1 -and
     $counts.dispatchFailure -eq 0 -and $counts.probeFailure -eq 0
@@ -316,7 +310,7 @@ if ($Mode -eq 'PluginOnly') {
     $check['closeWindowCount'] = $closedWindowCount
     $check | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $root 'plugin-only-summary.json') -Encoding utf8
     if (-not $baseOk -or $closedWindowCount -lt 1 -or $worldLoads -lt 1 -or
-        $counts.clientAttached -ne 1 -or $counts.serverAttached -ne 1 -or $inspectionsDone -ne 1 -or
+        $counts.clientAttached -ne 1 -or $counts.serverAttached -ne 1 -or
         $counts.clientDetached -gt 1 -or $counts.serverDetached -gt 1) {
         # Observed retail behavior: exiting directly from a world stops the update loop before the
         # sessions are destroyed, so the queue-polling plugin sees no detach; disposal is the signal.
@@ -347,10 +341,10 @@ $check['driverSelectedLootGenerated'] = $selectedLoot
 $check | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $root 'cycle-summary.json') -Encoding utf8
 $expectedMenus = $(if ($Transition -eq 'Menu') { 2 } else { 0 })
 if (-not $baseOk -or -not $driverResult.completed -or -not $driverResult.disposed -or $driverResult.failureType -or
-    -not $driverInspectionsOk -or ($inspectionsDone + $inspectionsSkipped) -lt 1 -or
+    -not $driverInspectionsOk -or
     ($RequireStorage -and @($driverInspections | Where-Object { $_.selected }).Count -ne 2) -or
-    # An exact key names one block: it must be found again after the reload, and its saved
-    # (non-loot) contents must be identical.
+    # An exact key names one diagnostic target, not a persistent entity ID. The fixture still
+    # requires matching non-loot contents across its two fresh content loads.
     ($RequireStorage -and $StorageBlock.Contains('/') -and ($driverResult.identityMatch -ne $true -or
         ($selectedLoot -eq 0 -and $driverResult.inspectionsMatch -ne $true))) -or
     $counts.clientAttached -ne 2 -or $counts.clientDetached -ne 2 -or
