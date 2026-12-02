@@ -22,10 +22,20 @@ public static class SaveCodec
 
     public static ExchangeState Decode(string json)
     {
-        var envelope = JsonSerializer.Deserialize<Envelope>(json, ReadOptions)
-            ?? throw new InvalidDataException("Missing save envelope.");
-        if (envelope.Version != SchemaVersion)
+        // Select the schema before interpreting its state. Future versions may
+        // have entirely different fields; preserve the existing version error.
+        using var document = JsonDocument.Parse(json);
+        var root = document.RootElement;
+        if (root.ValueKind == JsonValueKind.Null)
+            throw new InvalidDataException("Missing save envelope.");
+        if (root.ValueKind != JsonValueKind.Object ||
+            !root.TryGetProperty("Version", out var version) ||
+            version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out var schema))
+            throw new JsonException("Missing or invalid save schema.");
+        if (schema != SchemaVersion)
             throw new InvalidDataException("Unsupported save schema.");
+        var envelope = root.Deserialize<Envelope>(ReadOptions)
+            ?? throw new InvalidDataException("Missing save envelope.");
         Validate(envelope.State);
         return envelope.State;
     }

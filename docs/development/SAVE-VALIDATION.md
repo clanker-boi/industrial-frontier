@@ -10,11 +10,12 @@ parameters were silently defaulted. A single omitted balance could similarly
 zero that balance. Domain range validation cannot distinguish missing fields
 from intentionally recorded zeroes after deserialization.
 
-SaveCodec now opts into System.Text.Json's net9.0
-RespectRequiredConstructorParameters behavior. Every non-optional envelope,
-state and receipt constructor field must be present. Missing fields fail with
-JsonException before a state is returned. The workbench already catches that
-exception, so its current state is not replaced by the rejected load.
+SaveCodec first reads the explicit schema header, rejecting unsupported versions
+before attempting to interpret their state. For supported schema 1 it opts into
+System.Text.Json's net9.0 RespectRequiredConstructorParameters behavior. Every
+non-optional envelope, state and receipt constructor field must be present.
+Missing fields fail with JsonException before a state is returned. The workbench
+already catches that exception, so its state is not replaced by the rejected load.
 
 Source reference: Microsoft's required-properties documentation,
 https://learn.microsoft.com/en-us/dotnet/standard/serialization/system-text-json/required-properties
@@ -39,3 +40,8 @@ round-trip/idempotent replay and computed Total. Downloaded-package checks also
 attempt partially populated and missing-balance saves and assert that a completed
 sale remains unchanged. Run the ordinary hosted Windows/Linux workflow; inspect
 its exact SHA and results before reporting success.
+
+The first PR run exposed an existing contract: {Version:999} must report an
+unsupported schema even without State. Required-field checking initially ran
+before version selection and changed that exception. The fix performs explicit
+version selection first; the original regression test is preserved, not weakened.
