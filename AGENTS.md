@@ -1,115 +1,96 @@
 # Industrial Frontier development
 
-## Cloud-first ownership - user decision
+## Resume, ownership and delivery size
 
-Read [docs/development/WORKFLOW.md](docs/development/WORKFLOW.md). ChatGPT owns
-design, implementation, original plugin source where signatures are known,
-automated tests, build/diagnostic scripts, hosted CI fixes, review and release
-preparation. Local agents are for the last mile requiring the installed SE2
-copy or hardware: targeted API probes, native compilation, isolated execution,
-playtests and sanitized evidence. Do not delegate ordinary code, CI failures,
-broad research or entire mechanics to the gaming PC. Missing tools in a chat
-sandbox are addressed through hosted CI, not a broad local assignment.
+Start with [docs/STATUS.md](docs/STATUS.md), then refresh GitHub branches, PRs,
+issues and exact-SHA CI. Read DESIGN.md and ARCHITECTURE.md for the product and
+technical contract; the repository, not an old chat, is the source of truth.
 
-Provide local agents an exact revision, one question, commands/fixture, allowed
-effects, stop conditions and required evidence. Return implementation blockers
-to ChatGPT; allow only narrow compatibility fixes needed for the probe. Preserve
-local work already in flight. Read docs/STATUS.md for the active task and exact
-revision; it links the current packet (LM-002R at this checkpoint), not the old
-completed DEV-001 task. Do not repeat a failed packet without a reviewed source
-change. This supersedes broader assignments in the original handoff/older notes.
+**Cloud does the heavy lifting. PC agents do the installed-game last mile.**
+ChatGPT owns design, implementation, known-API native source, automated tests,
+build/diagnostic scripts, CI fixes, review and integration. Local agents provide
+bounded installed-signature/semantics facts, retail compiles, prepared executions
+and sanitized observations. Do not assign ordinary implementation or CI failures
+to the gaming PC because a cloud sandbox lacks tools.
 
-## Resume and account safety
+**December 2 user update: bigger coherent swings; device windows are scarce.**
+Read [WORKFLOW](docs/development/WORKFLOW.md) and
+[DEVICE-WINDOWS](docs/development/DEVICE-WINDOWS.md). Keep reviewable commits but
+build whole useful feature slices between device sessions. Batch independent
+native questions into one version-pinned candidate and one report. Pure gameplay,
+state validation and recovery tests must not wait for unrelated native acceptance.
+A release gate is not a ban on implementing later engine-independent mechanics.
 
-Start with [docs/STATUS.md](docs/STATUS.md): active branches/PRs, observed results,
-blockers, ownership of ongoing work and the next concrete task. Refresh GitHub
-state and inspect the local working tree; a chat handoff is only a snapshot.
-Do not overwrite, reset or force-push another agent's work. Use a separate branch
-and a focused PR when local agents are working concurrently.
+The active native candidate combines PR #17's repair with PR #19's batch runner;
+PR #18's two-market preview advances independently. Check STATUS and CI before
+asking the PC to execute. The batch plan is not an assertion of native validation.
+Do not repeat a failed test without reviewed code or an explicit diagnostic reason.
 
-ChatGPT writes for this project must use the authorized collaborator
-`2clanker2furious`, not `pgardner-sensorops` or another SensorOps/work identity.
-Recheck the authenticated publisher and commit attribution before writes.
-Local Codex may use the explicitly authorized project-owner identity. The local
-checkpoint records the user's authorization for local Claude Code to publish as
-`PrestonGardner5081` using repo-local git config; that does not change ChatGPT's
-account. Never request or commit tokens, passwords or SSH private keys.
+## Account and concurrency safety
 
-Before ending a session or exhausting context, update docs/STATUS.md with actual
-changes, PR/commit/run links, tests passed/failed/not run, remaining blockers and
-one immediate next task. Keep durable decisions in repository docs, not only
-chat. Record observed evidence, not intended outcomes or expected log messages.
+Cloud GitHub publisher and commit attribution MUST be `2clanker2furious`, NEVER
+`pgardner-sensorops` or another SensorOps/work identity. Recheck before writes.
+Local Codex/Claude may use their separately user-authorized project identities
+(the recorded Claude identity is PrestonGardner5081); this does not change ours.
+Never request or commit tokens, passwords or private keys.
 
-Read DESIGN.md, ARCHITECTURE.md, CONTRIBUTING.md, docs/releases/R00.md,
-docs/integration/SE2.md and docs/integration/HOSTED-CI.md before editing.
-Preserve the design and release gates. R00 is incomplete until its actual
-game acceptance evidence exists.
+Inspect dirty worktrees before switching/pulling; do not reset, force-push or
+overwrite concurrent agents. Use focused branches/PRs. At session end checkpoint
+actual commits, test results, not-run checks, failures and next task in STATUS.
+Preserve historical evidence rather than rewriting it as success for a new SHA.
 
 ## Build and test
 
-Use the stable .NET 10 SDK selected by global.json. Core, adapter and native
-plugin target net9.0; workbench and tests target net10.0.
+Use the .NET 10 SDK selected by global.json. Core/adapter/native plugin target
+net9.0; workbench/tests target net10.0. Read CONTRIBUTING.md, docs/releases/R00.md,
+docs/integration/SE2.md and HOSTED-CI.md before integration changes.
 
-Run scripts/Test-Headless.ps1 -Publish. It restores, builds, runs both test
-projects, runs the demo, publishes the workbench and executes the published DLL.
-Pass -DotNet with an isolated SDK executable if needed; do not change PATH.
-Run tests/scripts/Test-DevelopmentScripts.ps1, Test-WorkbenchPackage.ps1,
-Test-LifecycleEvidence.ps1, Test-CleanShutdownEvidence.ps1 and Test-PlaytestPolicy.ps1.
-CI runs these on Windows/Linux PowerShell 7 and Windows PowerShell 5.1.
-No retail game is needed. Keep hosted Windows/Linux; no self-hosted runner.
+Run scripts/Test-Headless.ps1 -Publish (optionally -DotNet <isolated executable>).
+Run the tests/scripts suites: Test-DevelopmentScripts, Test-WorkbenchPackage,
+Test-LifecycleEvidence, Test-CleanShutdownEvidence, Test-PlaytestPolicy and,
+on the batch branch, Test-DeviceBatch. Hosted CI covers PowerShell 7 on Windows/
+Linux and PowerShell 5.1 on Windows. No retail game or self-hosted runner is needed.
 
-Run scripts/Verify-Workbench.ps1 -ArtifactDir artifacts/workbench with PowerShell
-7 to exercise the published package's interactive commands and disk persistence.
-CI also downloads the uploaded package on fresh Windows/Linux runners, with no
-source checkout/rebuild, and checks its source revision. Both build-test and
-verify-artifact jobs must pass. See docs/integration/WORKBENCH-ARTIFACT.md.
-Distribute only the allowlisted runtime package, not raw publish output or PDBs.
-These checks do not replace any retail integration or playable-release gate.
+Fresh hosted consumers execute the downloaded workbench without source checkout
+or rebuilding. Preserve those checks and the explicit runtime allowlist. Never
+ship proprietary references, PDBs or contract-test binaries. PR #18 adds a
+separate --frontier mode and verifier without reinterpreting legacy R00 saves.
+Do not confuse a headless gameplay preview with a physical-game acceptance pass.
 
-## Local game investigation
+## Device execution
 
-Use scripts/Find-SE2.ps1 for Steam discovery and scripts/Get-SE2Environment.ps1
-for path-free build/runtime/assembly identities. Use scripts/Build-SE2.ps1 for
-compilation and fresh staging. Stage only project-owned DLLs, outside the game.
-Game and stage paths must be physical paths without links/junctions.
--Launch is explicit. Never kill a running game or change persistent Steam launch
-options without authorization. Use disposable single-player saves. Do not focus,
-control or modify the user's existing game or saves.
+Test-DeviceWindow.ps1 is opt-in. Default invocation prints a plan, not a launch.
+A run requires an approved exact SHA and clean worktree; resume is tied to source,
+plan and game/environment fingerprints. Passed/Failed cases are not repeated.
+Blocked/Deferred cases can resume. Failures skip only their descendants when the
+controller proves safe cleanup; isolation/ownership/unknown failures abort globally.
+Admission budgeting is not a hard process kill timer or an execution-time promise.
 
-The separately compiled IndustrialFrontier.SE2.Playtest and Test-SE2Lifecycle.ps1
-are opt-in retail test tools, not normal plugin distribution. Preserve their
-existing guards. The local agent's successful report used NO pre-existing game
-process; do not pass -AllowExistingInstances as a routine workaround. Hidden
-mode alone is not isolation. Stop safely when a user's game is running.
+Use the existing Find-SE2/Get-SE2Environment/Build-SE2 helpers and physical paths
+without links/junctions. Native Playtest is separate from normal distribution.
+Do not close, focus, drive, inject into or alter the user's running game or saves.
+No routine AllowExistingInstances. No persistent Steam/PATH changes, new tool
+installs or self-hosted runner unless explicitly authorized for that purpose.
 
-Obtain Keen's official PrototypeEngineers toolkit separately, outside this repo.
-Read its setup, API cookbook and compatibility guidance. Respect installation
-confirmations unless already authorized. Do not alter the toolkit or install
-new agent registrations as a side effect. Confirm signatures against installed
-assemblies; examples and test doubles are not retail ABI evidence.
+Use the existing official toolkit/indexer as a lead; confirm actual signatures
+against installed assemblies. Do not modify toolkit registrations or source as
+a side effect. Raw decompilation remains local. Batch the bounded bridge fact
+questions in DEVICE-WINDOWS rather than requesting one PC visit per unknown API.
 
-## Boundaries and evidence
+## Boundaries and claims
 
-Core must not reference VRAGE, game entities, UI, networking or wall-clock time.
-Keep game-specific code in the native plugin/playtest projects and integration
-scripts. Contract-test binaries contain fake types and must never be deployed.
-An engine update-queue callback does not establish server-scene DCS access.
-Verify the installed synchronization API/hook before reading physical inventories.
-DEV-002a starts after DEV-001 passes. Mutations remain gated on authority and
-inventory semantics.
+Core has no VRAGE, reflection hooks, native UI/networking, game-thread access or
+wall-clock dependency. Game-specific code stays in the native adapter/playtest.
+Engine-queue dispatch is not server-scene synchronization; synchronization is not
+ownership or write authority. Coordinate/native handles are not persistent IDs.
+Unknown permissions disable physical mutation, not pure simulation development.
 
-Record source revision, SDK, Steam build, assembly identities, compile outcome,
-PID-specific ordered lifecycle events, loader evidence and observed shutdown.
-Review raw matching logs locally. Run Collect-SE2Diagnostics.ps1 then
-Test-SE2LifecycleReport.ps1 on sanitized JSON; -RequireComplete makes missing or
-contradictory evidence fail. Normal disposal may have NO Terminate/exit-code log
-line; retain final engine-disposal markers plus separately observed process exit.
-A complete log sequence never proves same-world persistence, menu/UI behavior,
-isolation, ordinary launch without plugins, or authority. Do not close game
-issues from synthetic tests. Refresh STATUS for the latest actual report.
+Record real source/build/runtime identities and observed process/lifecycle data.
+Normal disposal can lack a Terminate log line; use actual process exit plus final
+disposal evidence. Synthetic tests do not certify retail ABI, gameplay or authority.
+A failed refusal is not a pass because process exit was zero. R00 remains incomplete.
 
-No proprietary game DLLs, raw decompiled source, credentials, personal paths,
-saves or raw game logs in commits, issue comments, Actions caches or artifacts.
-Keep tools, downloads and investigation output under ignored .local/ or
-artifacts/. Publish only reviewed, sanitized summaries. Keep launch options
-temporary. Never mark R00 complete prematurely.
+No game DLLs, raw decompiled bodies, credentials, personal paths, personal saves
+or raw logs in GitHub, CI artifacts or caches. Keep them in ignored .local/ or
+artifacts/ and publish reviewed path-free summaries only. Temporary chat is not
+project memory, and work does not continue automatically after a response.

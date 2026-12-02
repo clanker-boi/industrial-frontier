@@ -1,5 +1,5 @@
 # One explicitly launched device window; no daemon, scheduling service or Actions runner.
-# Without -Run, only prints the fixed plan. No game lookup/build/launch occurs.
+# Without -Run, prints the plan only. No game discovery, build or launch occurs.
 param(
     [switch]$Run,
     [ValidatePattern('^([0-9a-f]{40})?$')][string]$ExpectedCommit = '',
@@ -22,27 +22,31 @@ $cases = @(
 )
 if (-not $Run) {
     $cases | Select-Object Id, DependsOn, ReserveSeconds, Kind
-    Write-Host 'Plan only. -Run requires an exact ExpectedCommit and a clean checkout. No save or inventory writes in this profile.'
+    Write-Host 'Plan only. Run requires an exact ExpectedCommit and clean checkout. No save/inventory writes in this profile.'
     return
 }
 if ($env:OS -ne 'Windows_NT') { throw 'Retail execution requires Windows; use plan mode or synthetic CI tests elsewhere.' }
 if (-not $ExpectedCommit) { throw '-ExpectedCommit must pin the complete batch candidate.' }
 $repo = Split-Path $PSScriptRoot -Parent
-$actual = (& git -C $repo rev-parse HEAD | Select-Object -First 1)
-if ($LASTEXITCODE -ne 0 -or $actual -cne $ExpectedCommit) { throw 'Checkout does not match the batch revision.' }
-$dirty = @(& git -C $repo status --porcelain)
-if ($LASTEXITCODE -ne 0 -or $dirty.Count) { throw 'Use a clean separate worktree; do not reset another agent checkout.' }
+function Assert-DeviceSource {
+    $actual = (& git -C $repo rev-parse HEAD | Select-Object -First 1)
+    if ($LASTEXITCODE -ne 0 -or $actual -cne $ExpectedCommit) { throw 'Checkout does not match the batch revision.' }
+    $dirty = @(& git -C $repo status --porcelain)
+    if ($LASTEXITCODE -ne 0 -or $dirty.Count) { throw 'Use a clean separate worktree; do not reset another agent checkout.' }
+}
+Assert-DeviceSource
 . (Join-Path $PSScriptRoot 'SE2.Common.ps1')
 $installation = Resolve-SE2Installation -Game2Dir $Game2Dir -SteamDir $SteamDir
 $environmentJson = & (Join-Path $PSScriptRoot 'Get-SE2Environment.ps1') -Game2Dir $installation.Game2Dir -DotNet $DotNet
 $environment = ($environmentJson -join [Environment]::NewLine) | ConvertFrom-Json
-# Bind resume to exact source, game hashes/runtime and the fixed plan, not just a branch name.
-$identityText = $ExpectedCommit + '|device-window-v1|' + ($environment | ConvertTo-Json -Depth 16 -Compress)
+$identityText = Get-DeviceIdentityText -Commit $ExpectedCommit -Environment $environment
 $sha = [Security.Cryptography.SHA256]::Create()
 try { $fingerprint = ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($identityText)))).Replace('-','').ToLowerInvariant() }
 finally { $sha.Dispose() }
 $batchId = $(if ($ResumeBatch) { $ResumeBatch } else { [guid]::NewGuid().ToString('N') })
-$root = Get-SE2StagePath -StageDir (Join-Path $repo ('artifacts/device-windows/' + $batchId)) -GameRoot $installation.GameRoot
+$root = Get-DeviceWindowDirectory -RepositoryRoot $repo -GameRoot $installation.GameRoot -BatchId $batchId
+Assert-SE2NoReparseAncestor -Path $installation.GameRoot
+Assert-SE2NoReparseAncestor -Path $root
 $reportPath = Join-Path $root 'summary.json'
 $previous = @()
 if ($ResumeBatch) {
@@ -54,13 +58,11 @@ if ($ResumeBatch) {
     $previous = @($old.results)
 } else {
     if (Test-Path -LiteralPath $root) { throw 'Batch output already exists.' }
-    New-Item -ItemType Directory -Path $root | Out-Null
+    New-Item -ItemType Directory -Path $root -Force | Out-Null
 }
 $clock = [Diagnostics.Stopwatch]::StartNew()
-$state = [pscustomobject]@{ Results=@($previous) }
 $writeCheckpoint = {
     param($records)
-    $state.Results = @($records)
     $document = [ordered]@{
         schemaVersion=1; batchId=$batchId; sourceCommit=$ExpectedCommit; sourceDirty=$false
         fingerprint=$fingerprint; environment=$environment; planVersion='device-window-v1'
@@ -75,20 +77,20 @@ $writeCheckpoint = {
 }
 $canStart = {
     param($case)
+    Assert-DeviceSource
     if ($case.Kind -ne 'Game') { return $true }
-    # Offline metadata/build can proceed; never interrupt an existing game to run a case.
     return (@(Get-Process SpaceEngineers2 -ErrorAction SilentlyContinue).Count -eq 0)
 }
 $execute = {
     param($case)
-    $raw = Join-Path $root ($case.Id + '.local.log')
+    $raw = Join-Path $root ($case.Id + '-' + [guid]::NewGuid().ToString('N') + '.local.log')
     if ($case.Id -eq 'api-catalog') {
         try {
             $arguments = @{ Game2Dir=$installation.Game2Dir; TypePattern='BlockPermissionsComponent$|InventoryComponent$|IGameServer$|SaveSessionComponent$|WorldSessionComponent$|TerminalScreenViewModel$|PlayerCreditsData$' }
             if ($IlspyPath) { $arguments.IlspyPath=$IlspyPath }
             $types = @(& (Join-Path $PSScriptRoot 'Inspect-SE2Api.ps1') @arguments 6> $raw)
-            # Publish type names only. This is presence evidence, NOT signatures or safe-use proof.
             $safeTypes = @($types | Where-Object { $_ -cmatch '^\[[A-Za-z0-9_.-]+\.dll\] (Class|Interface|Struct|Enum|Delegate) [A-Za-z0-9_.+`]+$' } | Select-Object -Unique -First 128)
+            if ($safeTypes.Count -eq 0) { return (New-DeviceCaseResult Blocked 'NoRecognizedTypeMetadata') }
             return (New-DeviceCaseResult Passed 'TypeCatalogOnly' $false ([pscustomobject]@{ types=$safeTypes; missingTypesNotCapabilities=$true }))
         } catch { return (New-DeviceCaseResult Blocked 'ApiIndexerUnavailableOrFailed') }
     }
@@ -110,33 +112,37 @@ $execute = {
     $failed = $false
     try { & (Join-Path $PSScriptRoot 'Test-SE2Lifecycle.ps1') @parameters *> $raw }
     catch { $failed = $true; $_ | Out-String | Add-Content -LiteralPath $raw }
-    # Never infer PASS from exit code alone; require the underlying script's acceptance and reports.
     $new = @(Get-ChildItem -LiteralPath $playtestRoot -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin $before })
-    if ($new.Count -ne 1 -or $new[0].Name -cnotmatch '^[0-9a-f]{32}$') {
-        return (New-DeviceCaseResult Aborted 'AmbiguousRunOwnership' $true)
-    }
+    if ($new.Count -ne 1 -or $new[0].Name -cnotmatch '^[0-9a-f]{32}$') { return (New-DeviceCaseResult Aborted 'AmbiguousRunOwnership' $true) }
     $runRoot = $new[0].FullName
     Assert-SE2NoReparseAncestor -Path $runRoot
+    $marker = Join-Path $runRoot 'disposable.marker'
+    Assert-SE2NoReparseAncestor -Path $marker
+    if (-not (Test-Path -LiteralPath $marker -PathType Leaf) -or (Get-Content -LiteralPath $marker -Raw).Trim() -cne $new[0].Name) {
+        return (New-DeviceCaseResult Aborted 'RunMarkerMismatch' $true)
+    }
     $buildPath = Join-Path $runRoot 'build-info.json'
+    if (-not (Test-Path -LiteralPath $buildPath -PathType Leaf)) {
+        if ($case.Kind -eq 'Build') { return (New-DeviceCaseResult Failed 'RetailCompileFailed' $false ([pscustomobject]@{ runId=$new[0].Name })) }
+        return (New-DeviceCaseResult Aborted 'MissingBuildProvenance' $true)
+    }
+    Assert-SE2NoReparseAncestor -Path $buildPath
+    $build = Get-Content -LiteralPath $buildPath -Raw | ConvertFrom-Json
+    if ($build.sourceRevision -cne $ExpectedCommit -or $build.sourceDirty -ne $false -or $build.retailCompile -cne 'passed') {
+        return (New-DeviceCaseResult Aborted 'BuildProvenanceMismatch' $true)
+    }
+    Assert-DeviceSource
     if ($case.Kind -eq 'Build') {
-        if ($failed -or -not (Test-Path -LiteralPath $buildPath -PathType Leaf)) {
-            return (New-DeviceCaseResult Failed 'RetailCompileFailed' $false ([pscustomobject]@{ runId=$new[0].Name }))
-        }
-        $build = Get-Content -LiteralPath $buildPath -Raw | ConvertFrom-Json
-        if ($build.sourceRevision -cne $ExpectedCommit -or $build.sourceDirty -ne $false -or $build.retailCompile -cne 'passed') {
-            return (New-DeviceCaseResult Aborted 'BuildProvenanceMismatch' $true)
-        }
-        return (New-DeviceCaseResult Passed 'RetailCompilePassed' $false ([pscustomobject]@{ runId=$new[0].Name; files=$build.files }))
+        return (New-DeviceCaseResult $(if ($failed) { 'Failed' } else { 'Passed' }) 'RetailCompile' $false ([pscustomobject]@{ runId=$new[0].Name; files=$build.files }))
     }
     $controllerPath = Join-Path $runRoot 'controller-result.json'
-    if (-not (Test-Path -LiteralPath $controllerPath -PathType Leaf)) {
-        return (New-DeviceCaseResult Aborted 'MissingControllerEvidence' $true)
-    }
+    if (-not (Test-Path -LiteralPath $controllerPath -PathType Leaf)) { return (New-DeviceCaseResult Aborted 'MissingControllerEvidence' $true) }
     Assert-SE2NoReparseAncestor -Path $controllerPath
     $controller = Get-Content -LiteralPath $controllerPath -Raw | ConvertFrom-Json
-    $safe = $controller.finished -eq $true -and $controller.timedOut -eq $false -and
-        $controller.foreignProcessCount -eq 0 -and $controller.crashReporterCount -eq 0 -and
-        $controller.stoppedProcessCount -eq 0 -and @(Get-Process SpaceEngineers2 -ErrorAction SilentlyContinue).Count -eq 0
+    $safe = $controller.runId -ceq $new[0].Name -and $controller.finished -eq $true -and
+        $controller.timedOut -eq $false -and $controller.foreignProcessCount -eq 0 -and
+        $controller.crashReporterCount -eq 0 -and $controller.stoppedProcessCount -eq 0 -and
+        $controller.protectedProcessCount -eq 0 -and @(Get-Process SpaceEngineers2 -ErrorAction SilentlyContinue).Count -eq 0
     $details = [ordered]@{ runId=$new[0].Name; controller=$controller }
     foreach ($name in @('cycle-summary.json','plugin-only-summary.json','lifecycle-summary.json')) {
         $file = Join-Path $runRoot $name
@@ -154,5 +160,5 @@ $results = Invoke-DeviceBatchPlan -Cases $cases -Execute $execute -CanStart $can
 $results | Select-Object Id, Status, Reason
 Write-Host "Batch $batchId recorded. Review summary.json before sharing; local logs remain private."
 if (@($results | Where-Object { $_.Status -ne 'Passed' }).Count) {
-    throw "Batch $batchId is not fully passing; completed evidence was preserved. Do not repeat failed cases without cloud review."
+    throw "Batch $batchId is not fully passing; evidence is preserved. Do not repeat failed cases without cloud review."
 }
