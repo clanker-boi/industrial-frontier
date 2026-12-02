@@ -1,97 +1,108 @@
 # Try the downloadable workbench
 
-This is a standalone **headless workbench with simulated cargo, travel and credits**.
-It is not an SE2 plugin. Do not copy it or contract-test binaries into the game.
-No retail installation is needed and no game assemblies are included.
+This is a standalone headless workbench. All cargo, travel, mining, ownership and
+credits in these modes are SIMULATED. It is not an SE2 plugin: do not copy it or
+contract-test binaries into the game. No retail install or game DLLs are required.
 
 ## Choose a verified build
 
-Open the repository's Actions page and choose a successful **Build and test** run.
-Download `workbench-windows-latest` or `workbench-ubuntu-latest` for your OS. Both
-build and **Verify downloaded workbench** jobs must pass: an artifact can exist
-on a failed run. Artifacts currently expire after 14 days. A newly opened feature
-PR is not a verified download until its own checks finish.
+On the repository Actions page choose a successful Build and test run. Download
+workbench-windows-latest or workbench-ubuntu-latest for your OS. Both build and
+Verify downloaded workbench jobs must pass: artifacts can exist on failed runs.
+Artifacts expire after 14 days. A new PR is not a verified build until its checks pass.
 
-Extract the complete ZIP to a new folder. With the .NET 10 runtime or SDK installed,
+Extract the entire ZIP to a new directory. With .NET 10 runtime or SDK installed,
 keep the DLLs, .deps.json and .runtimeconfig.json together.
 
-## Two-market Frontier Exchange preview
+## Play First Claim
 
 ```sh
-dotnet IndustrialFrontier.Workbench.dll --frontier-demo
-dotnet IndustrialFrontier.Workbench.dll --frontier
+dotnet IndustrialFrontier.Workbench.dll --claims-demo
+dotnet IndustrialFrontier.Workbench.dll --claims
 ```
 
-The preview adds two finite markets, buy/sell orders, marginal bid/ask prices,
-cargo capacity, station budgets, four-tick simulated travel and recurring demand.
-Try this complete route:
+Survey a richer finite deposit and choose early ownership, paid access after a
+funded rival wins, or the slower safe alternative. Mine, haul and sell through the
+two markets. Every successful action advances the common simulation clock; queries,
+rejected commands and identical replay do not. There is no offline progression.
 
 ```text
-markets
-quote buy 20
-buy 20
+buy 10
+travel ridge
+survey
+claim
+wait 5
+mine 20
 travel foundry
-quote sell 20
 sell 20
 receipts
-save frontier route.json
-load frontier route.json
+save my first claim.json
 quit
 ```
 
-The player starts with 1,000 credits and space for 100 units. Quarry has surplus;
-Foundry has greater demand. Money/materials transfer rather than appearing from
-nothing; consumption is an explicit sink. Supply and budgets can run out. There
-is no mining/replenishment or native trading bridge yet. See the source repository's
-docs/mechanics/MKT-PREVIEW.md for exact rules and limitations.
+A late peaceful path uses `wait 13`, `travel ridge`, `survey`, `access`, `mine 20`,
+`travel foundry`, `sell 20`. Safe Field remains public: `travel safe`, `mine 20`.
+Use `sites` for progress, costs, rates and travel times; `markets` for current prices.
+All gameplay commands accept an optional GUID; `replay <guid>` reuses a receipt
+without spending or advancing time. Save/load retains the rival and access state.
+Full mechanic: docs/mechanics/TERR-001-PREVIEW.md in the source repository.
 
-`buy <units> [command-guid]` and `sell <units> [command-guid]` support replaying a
-specific intent after save/reload without repeating its transfer. The same ID
-cannot be reused for a different side/station/quantity. The preview has a separate
-versioned format and does not silently migrate or reinterpret legacy R00 saves.
-Its world GUID is a simulation fixture, not a verified retail world identity.
-
-## Legacy R00 workbench remains available
+## Existing modes
 
 ```sh
 dotnet IndustrialFrontier.Workbench.dll --demo
 dotnet IndustrialFrontier.Workbench.dll
+dotnet IndustrialFrontier.Workbench.dll --frontier-demo
+dotnet IndustrialFrontier.Workbench.dll --frontier
 ```
 
-Legacy commands remain `status`, `sell <units>`, `advance <ticks>`, `save <path>`,
-`load <path>` and `quit`. Selling 10 and advancing 10 produces tick 10, cargo 90,
-player credits 100, station stock 60, station credits 9,900 and quote 16.67.
+Without a mode, legacy commands are status, sell, advance, save, load and quit.
+The --frontier mode is the earlier two-market buy/haul/sell preview, with marginal
+bid/ask prices, finite stock/budgets and recurring consumption. Its simple route is
+`buy 20`, `travel foundry`, `sell 20`. It does not include claim-mode mining.
+The modes have separate save kinds; no implicit schema migration is performed.
 
-In either mode, paths containing spaces are the entire argument; do not put quote
-characters around them inside the CLI. Use new practice filenames: save replaces
-an existing file. Neither mode loads or modifies a native SE2 save.
+The recovery lab uses a NEW disposable directory, simulated inventory files and
+an interrupted transaction. It deliberately stops rather than repeating an unknown
+effect when durable fake evidence is absent.
 
-## Automated verification of downloaded bytes
+```sh
+dotnet IndustrialFrontier.Workbench.dll --recovery init "new recovery lab" buy
+dotnet IndustrialFrontier.Workbench.dll --recovery run "new recovery lab" --crash-at AfterSourceEffect
+dotnet IndustrialFrontier.Workbench.dll --recovery status "new recovery lab"
+dotnet IndustrialFrontier.Workbench.dll --recovery run "new recovery lab"
+```
+
+The deliberate crash-at command exits with code 75. See docs/mechanics/RECOVERY-WORKBENCH.md
+and docs/development/RECOVERY-PUBLICATION.md for all cuts and filesystem limits.
+The simulated adapter's atomic inventory+witness operation is not a retail capability.
+
+Inside interactive modes paths with spaces are the entire argument; do not add
+quote characters. Save replaces the selected file. Use new practice paths. None
+of the workbench modes loads or changes a native SE2 save.
+
+## Verify the downloaded bytes
 
 With PowerShell 7 and .NET 10:
 
 ```powershell
 pwsh -NoProfile -File ./Verify-Workbench.ps1 -ArtifactDir .
 pwsh -NoProfile -File ./Verify-FrontierWorkbench.ps1 -ArtifactDir .
+pwsh -NoProfile -File ./Verify-RecoveryWorkbench.ps1 -ArtifactDir .
+pwsh -NoProfile -File ./Verify-ClaimWorkbench.ps1 -ArtifactDir .
 ```
 
-The first verifier preserves the legacy regression suite. The second executes the
-profitable route, finite-money conservation, same-station round-trip loss, invalid
-orders, real disk replay in another process, malformed/partial/future/cross-world
-load rejection without live-state loss, and clean EOF. Both use private temporary
-files and subprocess timeouts; they do not touch existing saves or the game.
+These four verifiers cover legacy regressions, two-market routes, sixteen abrupt
+buy/sell exits with fresh-process recovery, and all three claim routes with rival
+progress, finite extraction, disk/process replay and rejected loads. Private temp
+files and bounded subprocess waits are used; no existing saves or game are touched.
 
-build-info.json records the run, platform and checked-out SHA, which can be the
-PR's temporary merge revision rather than its branch head. Pass -ExpectedCommit
-<full-sha> to Verify-Workbench.ps1 to check that metadata. Provenance is not a
-signature or authenticity guarantee. Download only from a trusted run.
+build-info.json records the run/platform/checkout SHA (possibly the PR merge SHA).
+Verify-Workbench accepts -ExpectedCommit <full-sha>. Metadata is not a signature.
+Download only from a trusted run. Hosted consumers use fresh SDK-equipped Windows/
+Linux runners without source checkout/rebuild, not bare runtime-only machines.
+These checks do not certify retail ABI, physical transfers, authority or native R02.
 
-Hosted consumers download the same-run artifact on fresh Windows/Linux runners
-without source checkout, restore or rebuild. They use SDK-equipped runners, not
-clean runtime-only machines. These checks do not establish native permissions,
-retail ABI, physical cargo reconciliation or an in-game R01 release.
-
-For local source testing, scripts/Test-Headless.ps1 -Publish runs both demos.
-The source verifiers accept -ArtifactDir artifacts/workbench; ExpectedCommit needs
-the CI-generated metadata. Start project resumption at AGENTS.md and docs/STATUS.md,
-then refresh the active PRs; native validation is documented separately.
+For source testing, scripts/Test-Headless.ps1 -Publish runs the legacy, market and
+claim demos. Tests/scripts suites remain listed in AGENTS.md. Start resumption at
+AGENTS.md -> docs/STATUS.md; native tests and metadata reports are separate.
