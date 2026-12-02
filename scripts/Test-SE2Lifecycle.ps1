@@ -292,7 +292,7 @@ if ($Mode -eq 'PluginOnly') {
         # sessions are destroyed, so the queue-polling plugin sees no detach; disposal is the signal.
         throw 'Plugin-only launch acceptance failed; inspect only this test directory.'
     }
-    Write-Host "Plugin-only launch passed for owned PID $enginePid (attach/detach once, window close, plugin disposed, exit 0)."
+    Write-Host "Plugin-only launch passed for owned PID $enginePid (attached once, window close, plugin disposed, exit 0)."
     return
 }
 

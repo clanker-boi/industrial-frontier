@@ -1,6 +1,6 @@
 # SE2 integration — R00 prototype
 
-Status: compiled against retail 4.0.0.3169 (Steam 26536832); plugin loaded and reached the engine callback before a Steam relaunch dropped its arguments. World lifecycle validation remains incomplete. See [recorded evidence and the next manual playtest](VALIDATION.md).
+Status: compiled against retail 4.0.0.3169 (Steam 26536832). An isolated hidden test went load -> main menu -> reload -> main menu -> exit with the plugin attached and then disposed, exiting with code 0. A plugin-free launch also loaded and exited cleanly. Authority is not verified. See [evidence, reproduction and unsupported paths](VALIDATION.md).
 
 ## Evidence and choices
 

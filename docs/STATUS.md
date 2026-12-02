@@ -4,6 +4,23 @@ Last checkpoint: December 1, 2026 America/New_York (December 2 UTC).
 This is a working checkpoint, not a substitute for current GitHub evidence.
 The changes below are committed on PR #11, **not merged into main**.
 
+## Local checkpoint - December 2 UTC: DEV-001 complete (menu cycle + plugin-free launch)
+
+Commit 63b5143 added the main-menu transition cycle (IGameApp.Disconnect with a
+verified completion signal) and `-Mode Plain|PluginOnly` launches. At that
+clean revision, all three isolated hidden runs passed with exit 0, zero
+logged warnings and clean engine disposal:
+
+- Cycle: load -> menu -> reload -> menu -> exit; 2/2 menu transitions
+  completed; plugin attach/detach 2/2; plugin disposed.
+- Plain: no plugins; EmptyWorld loaded; ordinary window close.
+- PluginOnly: plugin attached and disposed.
+
+Reproduction steps and the unsupported retail paths found are in
+docs/integration/VALIDATION.md. The R00 DEV-001 box is checked, and the
+evidence is on issue #1. Next: DEV-002a read-only storage inspection on a
+branch stacked on #10.
+
 ## Local checkpoint - December 2 UTC: unattended lifecycle passed
 
 Local Claude Code publishes as `PrestonGardner5081` per the user's explicit
