@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using IndustrialFrontier.SE2.Plugin;
 using Keen.Game2.Game.SessionComponents;
 using Keen.Game2.Simulation.RuntimeSystems;
 using Keen.Game2.Simulation.RuntimeSystems.CoreScenes;
@@ -36,13 +37,20 @@ public sealed class LifecyclePlaytestPlugin : IPlugin, IDisposable
         ExitRequested
     }
 
-    private sealed record Configuration(string RunId, string AppDataPath, string ResultPath, TimeSpan Timeout, bool MenuTransition);
+    private sealed record Configuration(string RunId, string AppDataPath, string ResultPath, TimeSpan Timeout, bool MenuTransition,
+        string Content, string? StorageBlock, bool RequireStorage);
+
+    // Shipped content worlds the guarded driver may load into its private appData.
+    private static readonly string[] AllowedContent = ["EmptyWorld", "SurvivalNOFTUE", "ClassicSurvival"];
     private sealed record InputConfiguration(
         [property: JsonPropertyName("runId")] string? RunId,
         [property: JsonPropertyName("appDataPath")] string? AppDataPath,
         [property: JsonPropertyName("resultPath")] string? ResultPath,
         [property: JsonPropertyName("timeoutSeconds")] int? TimeoutSeconds,
-        [property: JsonPropertyName("transition")] string? Transition);
+        [property: JsonPropertyName("transition")] string? Transition,
+        [property: JsonPropertyName("content")] string? Content,
+        [property: JsonPropertyName("storageBlock")] string? StorageBlock,
+        [property: JsonPropertyName("requireStorage")] bool? RequireStorage);
     private sealed record Event(string Phase, DateTimeOffset Utc);
 
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -74,6 +82,14 @@ public sealed class LifecyclePlaytestPlugin : IPlugin, IDisposable
     private Entity? reachedMenu;
     private FieldInfo? transitionFlag;
     private PropertyInfo? transitionFlagIsSet;
+    private readonly StorageInspection?[] inspections = new StorageInspection?[2];
+    private readonly int[] inspectionAttempts = new int[2];
+    private readonly bool[] inspectionAccepted = new bool[2];
+    private int inspectionPending;
+    private TimeSpan lastInspectionRequest = TimeSpan.MinValue / 2;
+    private int inspectionsMatch = -1;
+    private int identityMatch = -1;
+    private bool comparisonRecorded;
 
     public LifecyclePlaytestPlugin(PluginHost host)
     {
@@ -118,11 +134,15 @@ public sealed class LifecyclePlaytestPlugin : IPlugin, IDisposable
         RejectReparseAncestors(result);
         RejectReparseAncestors(result + ".tmp");
 
+        var content = input.Content ?? "EmptyWorld";
+        if (!AllowedContent.Contains(content, StringComparer.Ordinal))
+            throw new InvalidOperationException("Playtest guard: unsupported content world.");
         var arguments = Environment.GetCommandLineArgs();
         if (!arguments.Contains("-allowMultiple", StringComparer.Ordinal) ||
             !arguments.Contains("-hiddenWindow", StringComparer.Ordinal) ||
-            !arguments.Contains("-startContent:EmptyWorld", StringComparer.Ordinal))
-            throw new InvalidOperationException("Playtest guard: isolated EmptyWorld arguments required.");
+            !arguments.Contains("-startContent:" + content, StringComparer.Ordinal) ||
+            arguments.Count(a => a.StartsWith("-startContent:", StringComparison.Ordinal)) != 1)
+            throw new InvalidOperationException("Playtest guard: isolated content-world arguments required.");
         var appDataArguments = arguments.Where(a => a.StartsWith("-appData:", StringComparison.Ordinal)).ToArray();
         if (appDataArguments.Length != 1 ||
             !SamePath(Path.GetFullPath(appDataArguments[0]["-appData:".Length..].Trim('"')), appData))
@@ -136,7 +156,11 @@ public sealed class LifecyclePlaytestPlugin : IPlugin, IDisposable
             "unload" => false,
             _ => throw new InvalidOperationException("Playtest guard: transition must be menu or unload.")
         };
-        return new Configuration(runId.ToString("N"), appData, result, TimeSpan.FromSeconds(timeoutSeconds), menu);
+        var storageBlock = string.IsNullOrWhiteSpace(input.StorageBlock) ? null : input.StorageBlock.Trim();
+        if (storageBlock is { Length: > 200 })
+            throw new InvalidOperationException("Playtest guard: storage block filter too long.");
+        return new Configuration(runId.ToString("N"), appData, result, TimeSpan.FromSeconds(timeoutSeconds), menu,
+            content, storageBlock, input.RequireStorage ?? false);
     }
 
     private static bool SamePath(string left, string right) =>
@@ -232,7 +256,8 @@ public sealed class LifecyclePlaytestPlugin : IPlugin, IDisposable
                 break;
             case Phase.InitialAttachmentSettling:
                 RequireStableAttachment(client, server);
-                if (PhaseAge >= TimeSpan.FromSeconds(5) && RequestReturn(scene, "first" + mode + "Requested"))
+                if (!InspectionReady(scene, server!, 0)) break;
+                if (PhaseAge >= ReturnAfter && RequestReturn(scene, "first" + mode + "Requested"))
                     Volatile.Write(ref phase, (int)Phase.AwaitFirstReturn);
                 break;
             case Phase.AwaitFirstReturn when Returned(scene, detached):
@@ -268,7 +293,9 @@ public sealed class LifecyclePlaytestPlugin : IPlugin, IDisposable
                 break;
             case Phase.SecondAttachmentSettling:
                 RequireStableAttachment(client, server);
-                if (PhaseAge >= TimeSpan.FromSeconds(5) && RequestReturn(scene, "second" + mode + "Requested"))
+                if (!InspectionReady(scene, server!, 1)) break;
+                CompareInspections();
+                if (PhaseAge >= ReturnAfter && RequestReturn(scene, "second" + mode + "Requested"))
                     Volatile.Write(ref phase, (int)Phase.AwaitSecondReturn);
                 break;
             case Phase.AwaitSecondReturn when Returned(scene, detached):
@@ -284,6 +311,66 @@ public sealed class LifecyclePlaytestPlugin : IPlugin, IDisposable
                 }
                 break;
         }
+    }
+
+    // DEV-002a: read-only storage inspection per loaded world, on the retail GameServer session's
+    // own scene thread (StorageInspector). Content worlds stream grids in after load, so with
+    // RequireStorage the inspection repeats every 2 s (up to 60 s) until the selector matches.
+    // Returns true once an accepted result is recorded.
+    private bool InspectionReady(GameCoreScene scene, Session server, int index)
+    {
+        if (Volatile.Read(ref inspectionPending) != 0) return false;
+        var done = Volatile.Read(ref inspections[index]);
+        if (done is not null)
+        {
+            if (done.Failure is not null) throw new InvalidOperationException("Storage inspection failed.");
+            if (!configuration.RequireStorage || done.Selected is not null)
+            {
+                if (!inspectionAccepted[index])
+                {
+                    inspectionAccepted[index] = true;
+                    Record(index == 0 ? "firstInspectionAccepted" : "secondInspectionAccepted");
+                }
+                return true;
+            }
+            if (PhaseAge >= TimeSpan.FromSeconds(60))
+                throw new InvalidOperationException("No storage block selected.");
+        }
+        if (PhaseAge < TimeSpan.FromSeconds(2) || elapsed.Elapsed - lastInspectionRequest < TimeSpan.FromSeconds(2))
+            return false;
+        var gameServer = scene.GameServer?.TryGet<WorldSessionComponent>()?.OwnedSession;
+        if (!ReferenceEquals(gameServer, server))
+            throw new InvalidOperationException("Server candidate is not the GameServer session.");
+        lastInspectionRequest = elapsed.Elapsed;
+        if (inspectionAttempts[index]++ == 0)
+            Record(index == 0 ? "firstInspectionRequested" : "secondInspectionRequested");
+        Volatile.Write(ref inspectionPending, 1);
+        StorageInspector.Schedule(server, configuration.StorageBlock, result =>
+        {
+            Volatile.Write(ref inspections[index], result);
+            Volatile.Write(ref inspectionPending, 0);
+        });
+        return false;
+    }
+
+    // Observation only. Retail content worlds are placed procedurally per load (grid world positions
+    // differ) and encounter loot is rolled per load, so a fresh content reload is not expected to
+    // reproduce identity or contents. Stable identity needs a save/reload test (not done here).
+    private void CompareInspections()
+    {
+        if (comparisonRecorded) return;
+        comparisonRecorded = true;
+        var first = inspections[0]!.Selected;
+        var second = inspections[1]!.Selected;
+        var identity = first is null ? second is null :
+            second is not null && first.Key == second.Key &&
+            first.InventoryDefinitionId == second.InventoryDefinitionId &&
+            first.LootGenerated == second.LootGenerated;
+        var contents = identity && (first is null || first.Items.SequenceEqual(second!.Items));
+        Volatile.Write(ref identityMatch, identity ? 1 : 0);
+        Volatile.Write(ref inspectionsMatch, contents ? 1 : 0);
+        Record(identity ? "identityMatched" : "identityDiffered");
+        Record(contents ? "contentsMatched" : "contentsDiffered");
     }
 
     // Menu mode uses the ordinary main-menu transition (IGameApp.Disconnect). Unload mode tears
@@ -341,6 +428,9 @@ public sealed class LifecyclePlaytestPlugin : IPlugin, IDisposable
 
     private TimeSpan PhaseAge => elapsed.Elapsed - phaseStarted;
 
+    // Leaves room for the project plugin's own inspection (5 probes after attach) before leaving.
+    private static readonly TimeSpan ReturnAfter = TimeSpan.FromSeconds(9);
+
     private void ChangePhase(Phase next, string eventName)
     {
         Volatile.Write(ref phase, (int)next);
@@ -365,7 +455,7 @@ public sealed class LifecyclePlaytestPlugin : IPlugin, IDisposable
         {
             await game.LoadGameAsync(new WorldLoadArgs
             {
-                SaveId = SaveHelper.GetContentSaveId("EmptyWorld"),
+                SaveId = SaveHelper.GetContentSaveId(configuration.Content),
                 OverrideDisplayName = "IF-R00-Disposable-" + configuration.RunId,
                 EnableAutosave = false,
                 // Leave PlayMission unset like the -startContent path. An explicit false switches
@@ -417,6 +507,12 @@ public sealed class LifecyclePlaytestPlugin : IPlugin, IDisposable
             completed = Volatile.Read(ref completed) != 0,
             failureType = Volatile.Read(ref failureType),
             disposed = Volatile.Read(ref disposed) != 0,
+            content = configuration.Content,
+            storageBlockFilter = configuration.StorageBlock,
+            identityMatch = Volatile.Read(ref identityMatch) switch { 1 => (bool?)true, 0 => false, _ => null },
+            inspectionsMatch = Volatile.Read(ref inspectionsMatch) switch { 1 => (bool?)true, 0 => false, _ => null },
+            inspectionAttempts = inspectionAttempts.ToArray(),
+            inspections = inspections.ToArray(),
             events = events.ToArray()
         };
         var temporary = configuration.ResultPath + ".tmp";
