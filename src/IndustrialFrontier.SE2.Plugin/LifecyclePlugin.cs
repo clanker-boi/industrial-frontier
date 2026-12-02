@@ -120,8 +120,11 @@ public sealed class LifecyclePlugin : IPlugin, IDisposable
     private static Action<string> CreateFileLogger()
     {
         var gate = new object();
-        var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "SpaceEngineers2", "IndustrialFrontier");
+        var logOverride = Environment.GetEnvironmentVariable("IF_R00_LOG_DIR");
+        var folder = string.IsNullOrWhiteSpace(logOverride)
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                "SpaceEngineers2", "IndustrialFrontier")
+            : Path.GetFullPath(logOverride);
         var path = Path.Combine(folder, $"lifecycle-{Environment.ProcessId}.log");
         return text =>
         {
