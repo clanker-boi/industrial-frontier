@@ -21,6 +21,16 @@ docs/mechanics/TERR-001-PREVIEW.md. Do not call this native R02 acceptance.
 PR #26 adds detached transfer preflight/diagnostics, not a native executor. Check
 live PR state and the combined checkpoint before describing either lane as merged.
 
+## Cloud marker candidate (PR #27)
+
+PR #27 on `chatgpt/r00-marker-denial-model` introduces `ProjectMarkerModel`
+and `ProjectMarkerCodec` in the NET9 SE2 adapter boundary. They are detached
+model/validation fixtures, NOT native `SessionComponent` registration,
+game persistence, command authentication, synchronization or physical mutation.
+Read docs/development/MARKER-CHECKPOINT.md and docs/STATUS.md before extending.
+No new PC playtest is dispatched; do not try to wire these DTOs to a game mutator
+or treat a boolean host-fact fixture as proven native authority.
+
 ## Ownership and delivery size
 
 **Cloud does the heavy lifting; PC agents do the installed-game last mile.**
