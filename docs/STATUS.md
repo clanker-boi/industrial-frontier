@@ -1,138 +1,83 @@
-# Industrial Frontier - batched delivery checkpoint
+# Industrial Frontier - current delivery checkpoint
 
-December 2, 2026. Read the current PR heads and CI before acting. This checkpoint
-is on PR #19 / chatgpt/device-window-batch; main is still the earlier R00 baseline.
-The repository is project memory; the temporary conversation is not.
+December 2, 2026. This is PR #19 / chatgpt/device-window-batch, stacked on #17.
+Refresh exact branch heads, PRs and CI before acting. Main was last observed at
+20c0e0e24d1799bb83ec50d5b30789eadb00e38e; no source was merged this session.
 
-## User direction - larger coherent swings
+## Current user constraint
 
-PC testing windows are scarce. Cloud should implement whole useful slices and
-prepare one version-pinned device batch, not serialize all progress behind a
-single probe per handoff. Focused commits remain desirable; device interruptions
-should cover several independent acceptance questions. Read AGENTS.md,
-docs/development/WORKFLOW.md and DEVICE-WINDOWS.md in that directory.
+There is NO device-testing window. Continue cloud implementation, review and tests.
+Do not ask the PC agent to cover a hosted outage or execute a new local packet.
+Use larger coherent implementation bundles and one frozen multi-case candidate
+when the user has a window. The five bridge-fact topics and existing profile are
+in docs/development/DEVICE-WINDOWS.md. An interrupted batch now follows
+[BATCH-RECOVERY.md](development/BATCH-RECOVERY.md), superseding older resume notes.
 
-Cloud owns design, implementation, regression tests, CI diagnosis, review and
-integration. Local agents only provide installed-API facts, retail compilation
-and prepared runtime evidence. All cloud writes use 2clanker2furious, NEVER
-SensorOps. Preserve local dirty trees/branches; no force-push/reset. No licensed
-DLLs, raw decompilation, personal saves/paths or raw logs leave the PC. Do not
-interrupt the user's game or configure a public-repository personal-PC runner.
+ChatGPT owns implementation, CI, review, coordination and integration. PC agents
+only provide installed-game facts and prepared execution evidence. Publisher and
+commit attribution: 2clanker2furious, NEVER SensorOps. Preserve active work; no
+force push/reset, personal-PC Actions runner, game DLLs, raw logs/decompilation,
+private paths or personal saves in GitHub. Do not disturb an existing game.
 
-## Active branches / exact code evidence
+## Current source and outstanding verification
 
-| Work | Last source inspected/published | State |
+| PR | Current meaningful revision / scope | Verification boundary |
 | --- | --- | --- |
-| main | 20c0e0e24d1799bb83ec50d5b30789eadb00e38e | #10/#12/#13/#15 integrated; historical push run 46808566914 passed |
-| #16 saved-world probe | 0ce3125f4094caa00bd72659e42a5381fed5cf8b | Local draft; cloud guard/reconciliation work remains; not in the new batch |
-| #17 targeted-read repair | executable 416b35430ac76a8ba2597e585b991d01a413e5b4; docs head 82d44f521a1966d17bf8b1227b87d608cc7b9d6f | Draft; all four jobs passed in 46915234983 (25 core + 62 contracts); docs run 46916276879 also passed; exact retail result still pending |
-| #18 two-market preview | code 1c4d75fe91de0e1bb591fa48d9749db573cae49d; following mechanic-doc commit 2021cab19e561ca2e06e637d28cfe8e42a18c5aa | Independent cloud gameplay branch chatgpt/r01-two-market-preview; source/test implementation committed, new CI execution not yet observed |
-| #19 device-window runner | code/docs aa04ae10c041f151d866bf0af0245c79edc54b2e; this checkpoint follows | Stacked on #17, not main; batch code and synthetic tests committed, new CI execution not yet observed |
+| #16 | 0ce3125: saved-world probe | Reported local evidence preserved; copy/evidence/continuation guard fixes still cloud-owned |
+| #17 | 416b354 code / 82d44f5 docs: targeted inspection repair | Historical hosted runs passed; exact retail result pending |
+| #18 | 76b44fcc8e0403655ce4f21bf5021fb32b8d8d81: two-market preview | Implemented, no visible hosted run at this session's entry |
+| #19 | **742b797067fbbb676ddd66c47c99d2acbdeb0876**: in-flight checkpoint and resume repair | Synthetic tests updated, NOT executed here |
+| #20 | **61cd55a122f5b1922e5a19255e53a4dcb9af28e4**: transaction recovery model, stacked on #18 | Model + serializer + fake-host restart tests; NOT a native bridge or verified test pass |
 
-No new PR was merged during this work. Native #16/#17 do not gate pure gameplay
-implementation in #18. #19 requires #17's production-completion accessor but does
-not silently incorporate #16's save-writing harness. Refresh concurrent changes
-before reconciliation; local branches were not overwritten.
+## Source completed here
 
-## Completed source work: coherent market preview (#18)
+#19 review found that a case could run without a prior InProgress record, and an
+early checkpoint during resume could discard later completed outcomes. The new
+scheduler records intent before execution, propagates checkpoint-write failures,
+blocks automatic retries of interrupted cases, retains the full evidence set,
+and validates passed dependencies and safety flags. Original ordinary-failure
+continuation and source/game fingerprint checks remain. Cases still compile and
+launch separately; no compile-once or shared-game-session optimization is claimed.
 
-Added a separate --frontier interactive mode and --frontier-demo. The player can
-buy at Quarry Exchange, travel four simulation ticks, sell at Foundry Exchange,
-inspect marginal bid/ask prices, finite funds/stock/capacity and recurring demand,
-and save/reload receipts. Same-market immediate round trips lose to the spread;
-split and batch order pricing use the same inventory-edge rule. Materials and
-money transfer conservatively, with consumption recorded as an explicit sink.
+#20 models a complete buy/sell transfer using #18's real market proposal: debit
+source, credit destination, then commit payment/receipt. Pending phases require
+write-ahead persistence by a future host. Recovery uses exact durable operation
+records, never numeric quantity comparisons. Unknown outcomes quarantine, known
+unchanged source rejection cancels, and a destination rejection after debit does
+not invent a refund. Final commit rejects ledger drift and replay does not pay
+again. Its strict journal codec and tests cover eight restart boundaries for each
+trade side, missing/contradictory evidence, changed revisions and saved-state errors.
+Read #20's docs/mechanics/TRADE-RECOVERY-MODEL.md and STATUS.md for details.
 
-Trade intents bind command ID, station, side, quantity and world. Replays return
-the original receipt without applying again, even after travel/reload. Different
-intent reuse, wrong-world requests, invalid quantities, insufficient funds/stock,
-full receiving cargo and overflow reject before state changes. A bounded receipt
-journal stops new trades instead of dropping replay protection.
+No native authorization, durable host journal, exclusive reservation service,
+real inventory adapter or world/save hook was added. The fake port's CAS revisions
+and durable witnesses are explicit assumptions, not known SE2 APIs. Existing
+workbench/native behavior is unchanged by the recovery model.
 
-A separate required-field JSON envelope rejects malformed/incomplete/future/
-cross-world/duplicate-field/invalid-enum saves. The CLI validates before replacing
-live state and writes through a temporary sibling. Legacy R00 CLI/schema remain.
-This is not a native world ID, authentication or a cross-system recovery journal.
+## CI and real-game status
 
-Added domain regression cases including a seeded 600-step simulation. CI scripts
-now run the frontier demo and package a second black-box verifier, exercising the
-actual downloaded CLI and cross-process disk replay/state preservation alongside
-all legacy tests. These are implemented tests, NOT claimed passes in this session.
-See docs/mechanics/MKT-PREVIEW.md on #18 for the complete mechanic contract.
+The sandbox was rechecked: no dotnet/pwsh executable and direct GitHub DNS does
+not resolve. No C# or PowerShell execution was performed here. #18/#19 still had
+zero visible Actions runs on entry; the retrieved official GitHub feed continued
+to report the December 2 Actions/Webhooks incident (latest feed update 16:34 UTC).
+Do not relabel old #17 green checks as coverage of new #18/#19/#20 code. Keep the
+new work draft until exact-head CI and both downloaded-workbench verifiers pass.
 
-## Completed source work: prepared device-window policy/runner (#19)
+DEV-001 is complete from earlier local evidence. LM-002 at 7ce4fcd passed compile
+and default-off but failed the known-target reload with InspectionLimitExceeded
+and no production schedule before transition. #17 is the source repair, not a
+retail pass. #16 reports saved-fixture correspondence, not durable native identity,
+ownership or authority. DEV-002/R00 and physical R01 remain incomplete.
 
-The default invocation of scripts/Test-DeviceWindow.ps1 is plan-only. -Run requires
-Windows, an exact source SHA and a clean checkout. The current profile comprises
-cached API type presence, retail compile, default-off behavior, the known-target
-cycle and an independent opt-in empty-world cycle. No inventory/save writes.
+## Next cloud tasks
 
-A pure dependency scheduler records Passed/Failed/Blocked/Deferred/Aborted.
-Classified ordinary failures skip only dependencies if safe cleanup is proven;
-missing ownership/controller evidence, foreign/protected processes, forced stops,
-timeouts and unknown exceptions abort globally. Existing games block runtime
-cases, not offline type/build facts. Completed cases are checkpointed atomically.
-Resume retains Passed/Failed results and can reconsider Blocked/Deferred work for
-the same source/plan/game fingerprint. Inspect an interrupted in-flight case's
-local controller evidence before resuming; completed-case checkpointing is not
-an in-flight transaction journal.
+Recheck exact-head hosted execution and fix failures here. Validate #18 gameplay,
+#19 PowerShell policies and #20 recovery tests. Then finish #16 guard review and
+combine #16/#17/#19 into one candidate. Develop host-owned durable storage and a
+simulated interruption workbench after #20 tests pass. No device window is needed
+for these tasks; unknown native writes remain disabled.
 
-Static review caught and corrected two resume defects before dispatch: volatile
-capture timestamps must not enter the identity fingerprint, and an existing batch
-directory must not go through a helper requiring a new staging directory. Added
-synthetic tests for both, plus dependencies, continuation, safety stops, budgets,
-resume, malformed plans and launcher parsing in Windows/Linux PowerShell shells.
-The tests are wired into hosted CI but were not executed here.
-
-Important limits: MaxMinutes is admission budgeting, not a strict whole-script
-kill deadline; native cases keep their existing watchdogs. The current harness
-still recompiles before each case and uses separate processes. Compile-once and
-in-process scenario reuse are NOT implemented. Type presence is NOT an API
-signature, permission check or proof of safety. DEVICE-WINDOWS also batches five
-explicit signature/semantics questions for the thin native bridge.
-
-## Verification blocker this session
-
-New runs/checks were not observed for #18/#19 despite opening/updating PRs; #18
-was closed/reopened once as an event retry and remains open. No test success is
-inferred from that. The official GitHub status feed reported incident
-121bhnw0ptrb, "Incident with Webhooks and Actions", starting December 2 at 16:26 UTC,
-with Actions partial outage at 16:34 UTC and workflow delays under investigation.
-Source: https://www.githubstatus.com/api/v2/summary.json (checked this session).
-This aligns with the missing runs; it is not proof of every repository-specific cause.
-
-The chat sandbox has no dotnet/pwsh executable and could not resolve GitHub or
-Microsoft's SDK endpoint. No local compile or PowerShell execution is claimed.
-DO NOT transfer this hosted-verification backlog to the PC agent or dispatch the
-new runner as verified. Leave #18/#19 draft until exact-head hosted checks run
-and any failures are fixed here. The previous green #17 checks do not cover them.
-
-## Existing native evidence, not new passes
-
-DEV-001 is complete from prior local lifecycle/menu/plain/plugin-only evidence.
-LM-002 at clean 7ce4fcd: compile and default-off passed, known-key cycle failed on
-second-load InspectionLimitExceeded; production had not scheduled before exit.
-Issue #2 comment 7346377168 is the authoritative failed report. #17 implements
-its targeted-read diagnostics and real production-completion gate; a new game
-pass has not been observed here. #16 separately reports saved-world correspondence
-at 9dd55ba, but source-copy/acceptance/continuation guards remain under review.
-Nothing authorizes mutation or proves ownership/multiplayer/durable entity IDs.
-R00 and physical R01 remain incomplete; --frontier is a headless preview only.
-
-## Next cloud task and next device request
-
-1. Check #18/#19 exact-head CI when available; fix all build/script/regression
-   failures here. Verify the packaged frontier loop, not just source compilation.
-2. Finish #16 guard review and reconcile with #17; add its safe save/reload/second-
-   process cases to the batch only after review and hosted regressions.
-3. Prepare world-scoped physical transaction intent/reconciliation against a fake
-   port, denial/duplicate/capacity/partial-failure tests and the minimal bridge UI
-   here. Do not wait for each device observation to implement unrelated parts.
-4. Freeze ONE candidate for the next PC window, grouping compatible read-only,
-   save/restoration and bridge capability observations. Keep unverified writes off.
-   DEVICE-WINDOWS specifies the initial implemented profile and the broader target.
-
-If an already dispatched LM-002R run is in flight, preserve its report; do not
-restart it merely because a new batching plan exists. The new profile is not yet
-a verified replacement. Posting a plan does not imply a local agent is running it.
-Update this file and PRs at each session close. No background work after a response.
+Prior combined checkpoint: docs/history/STATUS-before-inflight-guard.md. Keep
+actual tested SHAs/results separate from intended outcomes. New source invalidates
+old batch identity; never reset/alter a prior report to manufacture a resume.
+Update this file and PRs before stopping. No background work after a response.
