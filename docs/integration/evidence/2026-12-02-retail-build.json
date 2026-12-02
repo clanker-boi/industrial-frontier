@@ -1,0 +1,92 @@
+{
+    "schemaVersion":  1,
+    "capturedUtc":  "2026-12-02T02:12:57.2454393+00:00",
+    "appId":  "1133870",
+    "steamBuildId":  "26536832",
+    "runtime":  {
+                    "tfm":  "net9.0",
+                    "frameworks":  [
+                                       {
+                                           "name":  "Microsoft.NETCore.App",
+                                           "version":  "9.0.0"
+                                       },
+                                       {
+                                           "name":  "Microsoft.WindowsDesktop.App",
+                                           "version":  "9.0.0"
+                                       }
+                                   ]
+                },
+    "assemblies":  [
+                       {
+                           "file":  "VRage.Library.dll",
+                           "identityName":  "VRage.Library",
+                           "assemblyVersion":  "4.0.0.3169",
+                           "fileVersion":  "4.0.0.3169",
+                           "sha256":  "159F234FFE544386D0E4EE5940BB5A429E188863833A86A6C2413978FAAC01FF"
+                       },
+                       {
+                           "file":  "VRage.Core.dll",
+                           "identityName":  "VRage.Core",
+                           "assemblyVersion":  "4.0.0.3169",
+                           "fileVersion":  "4.0.0.3169",
+                           "sha256":  "B4C97C4EA6DD811B8CDD3C5551D4F4EDE98D8C9679A12B2EFFD9FAA891722AE4"
+                       },
+                       {
+                           "file":  "VRage.DCS.dll",
+                           "identityName":  "VRage.DCS",
+                           "assemblyVersion":  "4.0.0.3169",
+                           "fileVersion":  "4.0.0.3169",
+                           "sha256":  "B462E5C2C5E9DB582EFAF0F1594DA76B5B2F294426F865FDDBD599F5DE060341"
+                       },
+                       {
+                           "file":  "VRage.Core.Game.dll",
+                           "identityName":  "VRage.Core.Game",
+                           "assemblyVersion":  "4.0.0.3169",
+                           "fileVersion":  "4.0.0.3169",
+                           "sha256":  "6B67E28313C8FC883CE1F7D11D638C84999A2486194D474EE3CE0052EB9734E5"
+                       },
+                       {
+                           "file":  "VRage.Game.dll",
+                           "identityName":  "VRage.Game",
+                           "assemblyVersion":  "4.0.0.3169",
+                           "fileVersion":  "4.0.0.3169",
+                           "sha256":  "0DB7F82C3777F4EA80674E1F414A8DBFFDDE6AEAEAB923106DD94D6F7E2C4353"
+                       },
+                       {
+                           "file":  "Game2.Simulation.dll",
+                           "identityName":  "Game2.Simulation",
+                           "assemblyVersion":  "4.0.0.3169",
+                           "fileVersion":  "4.0.0.3169",
+                           "sha256":  "0DB271C7C941A19CB1F5999363C1A7C18B13D30AE3AECB876F1423520A33FD09"
+                       },
+                       {
+                           "file":  "Game2.Game.dll",
+                           "identityName":  "Game2.Game",
+                           "assemblyVersion":  "4.0.0.3169",
+                           "fileVersion":  "4.0.0.3169",
+                           "sha256":  "491CC86AD4FD283021FB97344129A68C09B869CCE8476A9B3286DFDBFE4CD38E"
+                       },
+                       {
+                           "file":  "Game2.Client.dll",
+                           "identityName":  "Game2.Client",
+                           "assemblyVersion":  "4.0.0.3169",
+                           "fileVersion":  "4.0.0.3169",
+                           "sha256":  "91A11BCA109D4202DEA01704C38C292C7A009A51BADC27B620B90A0512EBB722"
+                       }
+                   ],
+    "retailCompile":  "passed",
+    "inGameValidation":  "not-run",
+    "sourceRevision":  "05e2296eaaf0ae242a6f3da981bcf9e3dcffa683",
+    "sourceDirty":  true,
+    "sdk":  "10.0.404",
+    "files":  [
+                  {
+                      "name":  "IndustrialFrontier.SE2.Plugin.dll",
+                      "sha256":  "AB84C6FAF167C6ABD07146318BE761D9A6696CBC91FC05D92FD2E6CBF165F556"
+                  },
+                  {
+                      "name":  "IndustrialFrontier.Core.dll",
+                      "sha256":  "9444F5CFA38F5AB0FE592D1E13290B90060FCFA8045BBA84FB78825903B21E0B"
+                  }
+              ]
+}

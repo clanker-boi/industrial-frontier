@@ -1,0 +1,314 @@
+# Optional retail-only fixture. Own hidden process, fresh data, no UI automation.
+# Modes:
+#   Cycle      project plugin + test driver: load -> menu (or unload) -> reload -> menu -> exit.
+#   Plain      no -plugins at all: load EmptyWorld, then an ordinary window close; proves the game
+#              runs and exits cleanly without this project.
+#   PluginOnly project plugin without the driver: load, ordinary window close, plugin disposal.
+param(
+    [string]$Game2Dir = $env:SE2_GAME2_DIR,
+    [string]$SteamDir,
+    [string]$DotNet = 'dotnet',
+    [ValidateRange(30, 600)][int]$TimeoutSeconds = 180,
+    [ValidateSet('Cycle', 'Plain', 'PluginOnly')][string]$Mode = 'Cycle',
+    [ValidateSet('Menu', 'Unload')][string]$Transition = 'Menu',
+    [switch]$Run,
+    [switch]$AllowExistingInstances
+)
+. (Join-Path $PSScriptRoot 'SE2.Common.ps1')
+$repo = Split-Path $PSScriptRoot -Parent
+if ($env:OS -ne 'Windows_NT') { throw 'The retail lifecycle fixture requires Windows.' }
+$installation = Resolve-SE2Installation -Game2Dir $Game2Dir -SteamDir $SteamDir
+$runId = [Guid]::NewGuid().ToString('N')
+$root = Get-SE2StagePath -StageDir (Join-Path $repo ('artifacts/se2-playtests/' + $runId)) -GameRoot $installation.GameRoot
+$protected = @(Get-Process SpaceEngineers2 -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id)
+$build = Join-Path $root 'build'
+$deploy = Join-Path $root 'deploy'
+$appData = Join-Path $root 'appdata'
+$pluginLogs = Join-Path $root 'plugin-logs'
+New-Item -ItemType Directory -Path $root, $deploy, $appData, $pluginLogs -Force | Out-Null
+$runId | Set-Content -LiteralPath (Join-Path $root 'disposable.marker') -Encoding ascii
+# Valve documents lookup in the working directory. Never write this in the game.
+'1133870' | Set-Content -LiteralPath (Join-Path $root 'steam_appid.txt') -Encoding ascii
+$config = Join-Path $root 'control.json'
+$resultPath = Join-Path $root 'driver-result.json'
+# The in-process watchdog fires before the controller timeout so a stuck cycle can still exit.
+$driverTimeoutSeconds = [Math]::Max(20, $TimeoutSeconds - 30)
+[ordered]@{ runId = $runId; appDataPath = $appData; resultPath = $resultPath; timeoutSeconds = $driverTimeoutSeconds
+    transition = $Transition.ToLowerInvariant() } |
+    ConvertTo-Json | Set-Content -LiteralPath $config -Encoding utf8
+$project = Join-Path $repo 'src/IndustrialFrontier.SE2.Playtest/IndustrialFrontier.SE2.Playtest.csproj'
+Push-Location $repo
+try {
+    & $DotNet build $project -c Release "-p:Game2Dir=$($installation.Game2Dir)" -o $build --no-incremental
+    if ($LASTEXITCODE -ne 0) { throw 'Retail playtest driver compilation failed.' }
+} finally { Pop-Location }
+$names = @('IndustrialFrontier.SE2.Plugin.dll', 'IndustrialFrontier.Core.dll', 'IndustrialFrontier.SE2.Playtest.dll')
+foreach ($name in $names) { Copy-Item -LiteralPath (Join-Path $build $name) -Destination $deploy }
+$buildInfo = Get-SE2BuildInfo -Installation $installation
+$buildInfo['retailCompile'] = 'passed'
+$buildInfo['testKind'] = 'isolated-empty-world-' + $Mode.ToLowerInvariant()
+$buildInfo['transition'] = $(if ($Mode -eq 'Cycle') { $Transition.ToLowerInvariant() } else { 'window-close' })
+$buildInfo['sourceRevision'] = (& git -C $repo rev-parse HEAD)
+$buildInfo['sourceDirty'] = [bool]@(& git -C $repo status --porcelain)
+$buildInfo['files'] = @($names | ForEach-Object {
+    [ordered]@{ name = $_; sha256 = (Get-FileHash -LiteralPath (Join-Path $deploy $_) -Algorithm SHA256).Hash }
+})
+$buildInfo | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $root 'build-info.json') -Encoding utf8
+Write-Host "Prepared isolated playtest: $root"
+if (-not $Run) { return }
+# Refuse to share the machine with any instance this run did not start (e.g. the user's game).
+$preexisting = @(Get-Process SpaceEngineers2 -ErrorAction SilentlyContinue)
+if ($preexisting.Count -and -not $AllowExistingInstances) {
+    throw "Not launching: $($preexisting.Count) SpaceEngineers2 process(es) not started by this fixture are running."
+}
+$protected = @($protected + @($preexisting | Select-Object -ExpandProperty Id) | Select-Object -Unique)
+$plugin = Join-Path $deploy 'IndustrialFrontier.SE2.Plugin.dll'
+$driver = Join-Path $deploy 'IndustrialFrontier.SE2.Playtest.dll'
+# -forceDisableCrashReporting: a non-fatal diagnostic report would otherwise restart the game as a
+# report sender (-forceEnableCrashReporting) that drops -appData and runs in the user's profile.
+$arguments = @('-allowMultiple', '-hiddenWindow', '-nosplash', '-windowed', '-forceDisableCrashReporting',
+    '-startContent:EmptyWorld', ('-appData:' + $appData))
+switch ($Mode) {
+    # -automated (AutoTestConfiguration) only suppresses the main menu's network banner fetch and the
+    # battery/hardware/render-preset dialogs. Leaving the menu cancels an unfinished banner download,
+    # which logs vanilla warnings that the Release DiagnosticReporter turns into a failing exit.
+    'Cycle' { $arguments += @('-automated', ('-plugins:' + $plugin + ';' + $driver)) }
+    'PluginOnly' { $arguments += ('-plugins:' + $plugin) }
+}
+if (@($arguments | Where-Object { $_.Contains('"') }).Count) { throw 'Unexpected quote in launch arguments.' }
+
+# Ordinary exit for driverless modes: WM_CLOSE to the owned process's own top-level game window,
+# the same path as the window's close button. Only windows of an owned PID are ever addressed.
+if (-not ('IFWindowClose' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+public static class IFWindowClose
+{
+    private delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumProc callback, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassName(IntPtr hWnd, StringBuilder name, int max);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int max);
+    [DllImport("user32.dll")] private static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr w, IntPtr l);
+    public static int CloseGameWindows(int processId)
+    {
+        var targets = new List<IntPtr>();
+        EnumWindows((hWnd, _) =>
+        {
+            uint pid;
+            GetWindowThreadProcessId(hWnd, out pid);
+            if (pid != (uint)processId) return true;
+            var cls = new StringBuilder(256); GetClassName(hWnd, cls, cls.Capacity);
+            var title = new StringBuilder(256); GetWindowText(hWnd, title, title.Capacity);
+            if (cls.ToString().StartsWith("WindowsForms10.Window", StringComparison.Ordinal) &&
+                title.ToString().IndexOf("Space Engineers", StringComparison.OrdinalIgnoreCase) >= 0)
+                targets.Add(hWnd);
+            return true;
+        }, IntPtr.Zero);
+        foreach (var hWnd in targets) PostMessage(hWnd, 0x0010, IntPtr.Zero, IntPtr.Zero);
+        return targets.Count;
+    }
+}
+'@
+}
+
+$start = [Diagnostics.ProcessStartInfo]::new()
+$start.FileName = Join-Path $installation.Game2Dir 'SpaceEngineers2.exe'
+$start.WorkingDirectory = $root
+$start.UseShellExecute = $false
+$start.CreateNoWindow = $true
+$start.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
+$start.Arguments = ($arguments | ForEach-Object { '"' + $_ + '"' }) -join ' '
+$start.EnvironmentVariables['SteamAppId'] = '1133870'
+$start.EnvironmentVariables['SteamGameId'] = '1133870'
+if ($Mode -eq 'Cycle') { $start.EnvironmentVariables['IF_R00_PLAYTEST_CONFIG'] = $config }
+if ($Mode -ne 'Plain') { $start.EnvironmentVariables['IF_R00_LOG_DIR'] = $pluginLogs }
+$isolatedLogs = Join-Path $appData 'Temp/Logs'
+$started = [DateTimeOffset]::UtcNow
+$process = [Diagnostics.Process]::Start($start)
+$owned = [Collections.Generic.HashSet[int]]::new()
+$null = $owned.Add($process.Id)
+# SpaceEngineers2 processes that neither pre-existed nor belong to this run, e.g. a Steam relaunch
+# (RestartAppIfNecessary) that drops every argument. Reported, never stopped.
+$foreign = [Collections.Generic.HashSet[int]]::new()
+# Crash-report senders restarted by an owned process. Stopped so they cannot upload.
+$reporters = [Collections.Generic.HashSet[int]]::new()
+$reporterImages = [Collections.Generic.HashSet[string]]::new()
+$deadline = $started.AddSeconds($TimeoutSeconds)
+$driverResult = $null
+$timedOut = $false
+$loopFinished = $false
+$stoppedCount = 0
+$exitCode = $null
+$lastOwnedSeen = $started
+$worldLoadedAt = $null
+$closeRequestedAt = $null
+$closedWindowCount = 0
+# SpaceEngineers2.exe hands off to a child engine process; driverless modes locate it by its log.
+$loadedEnginePid = $null
+try {
+    try { $process.PriorityClass = [Diagnostics.ProcessPriorityClass]::BelowNormal } catch { }
+    do {
+        $all = @(Get-CimInstance Win32_Process -Filter "Name = 'SpaceEngineers2.exe'")
+        $running = @($all | Where-Object {
+            $_.CommandLine -and $_.CommandLine.IndexOf($root, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
+            ($owned.Contains([int]$_.ProcessId) -or $owned.Contains([int]$_.ParentProcessId))
+        })
+        foreach ($child in $running) { $null = $owned.Add([int]$child.ProcessId) }
+        foreach ($other in $all) {
+            $otherId = [int]$other.ProcessId
+            if ($owned.Contains($otherId) -or ($protected -contains $otherId)) { continue }
+            if ($owned.Contains([int]$other.ParentProcessId) -and $other.CommandLine -and
+                $other.CommandLine.Contains('-forceEnableCrashReporting')) {
+                if ($reporters.Add($otherId)) {
+                    $null = $reporterImages.Add([string]$other.Name)
+                    Stop-Process -Id $otherId -ErrorAction SilentlyContinue
+                    $stoppedCount++
+                }
+                continue
+            }
+            $null = $foreign.Add($otherId)
+        }
+        if ($running.Count -gt 0) { $lastOwnedSeen = [DateTimeOffset]::UtcNow }
+        if (Test-Path -LiteralPath $resultPath -PathType Leaf) {
+            try { $driverResult = Get-Content -LiteralPath $resultPath -Raw | ConvertFrom-Json } catch { }
+        }
+        if ($Mode -ne 'Cycle' -and $running.Count -gt 0) {
+            if ($null -eq $worldLoadedAt) {
+                foreach ($candidate in $running) {
+                    $candidateId = [int]$candidate.ProcessId
+                    $mainLog = @(Get-ChildItem -LiteralPath $isolatedLogs -Filter ('SpaceEngineers2_*_' + $candidateId + '.log') -File -ErrorAction SilentlyContinue)
+                    if ($mainLog.Count -eq 1 -and (Select-String -LiteralPath $mainLog[0].FullName -SimpleMatch -Quiet 'LOADING_TIME_FULL|WorldTransitionToGame')) {
+                        $worldLoadedAt = [DateTimeOffset]::UtcNow
+                        $loadedEnginePid = $candidateId
+                        break
+                    }
+                }
+            } elseif ($null -eq $closeRequestedAt -and ([DateTimeOffset]::UtcNow - $worldLoadedAt).TotalSeconds -ge 10) {
+                $closedWindowCount = [IFWindowClose]::CloseGameWindows($loadedEnginePid)
+                if ($closedWindowCount -gt 0) { $closeRequestedAt = [DateTimeOffset]::UtcNow }
+            }
+        }
+        # Linger after exit long enough to observe a Steam-started replacement process.
+        if ($running.Count -eq 0 -and $process.HasExited -and
+            ([DateTimeOffset]::UtcNow - $lastOwnedSeen).TotalSeconds -ge 10) { $loopFinished = $true; break }
+        if ([DateTimeOffset]::UtcNow -ge $deadline) { $timedOut = $true; break }
+        Start-Sleep -Milliseconds 500
+    } while ($true)
+} finally {
+    if (-not $loopFinished) {
+        # Timeout, Ctrl+C or controller error: stop only this run's verified processes; never by name.
+        $remaining = @(Get-CimInstance Win32_Process -Filter "Name = 'SpaceEngineers2.exe'" | Where-Object {
+            $owned.Contains([int]$_.ProcessId) -and $_.CommandLine -and
+            $_.CommandLine.IndexOf($root, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
+            -not ($protected -contains [int]$_.ProcessId)
+        })
+        foreach ($child in $remaining) {
+            Stop-Process -Id $child.ProcessId -ErrorAction SilentlyContinue
+            $stoppedCount++
+        }
+        foreach ($child in $remaining) {
+            try { $null = (Get-Process -Id $child.ProcessId -ErrorAction Stop).WaitForExit(15000) } catch { }
+        }
+    }
+    if ($process.HasExited) { $exitCode = $process.ExitCode }
+    [ordered]@{ runId = $runId; mode = $Mode; timedOut = $timedOut; finished = $loopFinished; exitCode = $exitCode
+        processId = $process.Id; loadedEnginePid = $loadedEnginePid; worldLoadObserved = ($null -ne $worldLoadedAt); closeWindowCount = $closedWindowCount
+        ownedProcessCount = $owned.Count; stoppedProcessCount = $stoppedCount
+        foreignProcessCount = $foreign.Count; crashReporterCount = $reporters.Count
+        crashReporterImages = @($reporterImages); protectedProcessCount = $protected.Count } | ConvertTo-Json |
+        Set-Content -LiteralPath (Join-Path $root 'controller-result.json') -Encoding utf8
+}
+if ($timedOut) { throw 'Owned test process timed out and was stopped. This is NOT a clean-shutdown pass.' }
+$reportRestartLogged = @(Get-ChildItem -LiteralPath $isolatedLogs -Filter 'SpaceEngineers2_*.log' -File -ErrorAction SilentlyContinue |
+    Select-String -SimpleMatch 'Restarting To Report' -List).Count
+if ($reportRestartLogged -or $reporters.Count) {
+    throw ("Owned process exited through the crash/diagnostic report path (logged: $reportRestartLogged, " +
+        "report sender PIDs stopped: " + (@($reporters) -join ', ') + ' image: ' + (@($reporterImages) -join ', ') +
+        '). This is NOT a pass; inspect the first logged warning in the isolated engine log.')
+}
+$relaunchLogged = @(Get-ChildItem -LiteralPath $isolatedLogs -Filter 'SpaceEngineers2_*.log' -File -ErrorAction SilentlyContinue |
+    Select-String -SimpleMatch 'Game not started through steam. Closing it and asking steam to start it.' -List).Count
+if ($relaunchLogged -or $foreign.Count) {
+    throw ("Steam relaunch suspected (logged: $relaunchLogged, new unowned SpaceEngineers2 PIDs: " +
+        (@($foreign) -join ', ') + '). Plugin/isolation arguments were dropped. Those processes were NOT stopped; ' +
+        'this is NOT a pass.')
+}
+$enginePid = $loadedEnginePid
+if ($Mode -ne 'Cycle' -and $null -eq $enginePid) { throw 'No owned engine log reached world load.' }
+if ($Mode -eq 'Cycle') {
+    if ($null -eq $driverResult) { throw 'Owned process exited without a driver result; inspect its isolated logs.' }
+    $enginePid = [int]$driverResult.processId
+}
+if (-not $owned.Contains($enginePid) -or $protected -contains $enginePid) { throw 'Engine PID is not an owned test process.' }
+$gameLog = @(Get-ChildItem -LiteralPath $isolatedLogs -Filter ('SpaceEngineers2_*_' + $enginePid + '.log') -File)
+if ($gameLog.Count -ne 1) { throw 'One matching isolated engine log is required.' }
+$gameLines = @(Get-Content -LiteralPath $gameLog[0].FullName)
+function Get-LineCount([string]$Text) { @($gameLines | Where-Object { $_.Contains($Text) }).Count }
+# A clean exit logs no "Terminating with exit code" line (that is the Terminate path); require the
+# engine's final disposal line instead, together with the observed process exit code 0.
+$cleanEngineShutdown = (Get-LineCount '[VRAGE_CORE]: Disposing logs and creating termination log.') -eq 1
+$warnings = @($gameLines | Where-Object { $_ -match ' - [^>]*->  (Warning|Error): ' }).Count
+$pluginTags = Get-LineCount '[Process Tag Added] : PluginLoaded'
+$worldLoads = Get-LineCount 'LOADING_TIME_FULL|WorldTransitionToGame'
+$check = [ordered]@{ mode = $Mode; exitCode = $exitCode; cleanEngineShutdown = $cleanEngineShutdown
+    loggedWarningsOrErrors = $warnings; pluginLoadedTags = $pluginTags; worldLoads = $worldLoads }
+
+if ($Mode -eq 'Plain') {
+    $projectLogs = @(Get-ChildItem -LiteralPath $pluginLogs -File -ErrorAction SilentlyContinue).Count
+    $check['projectLogFiles'] = $projectLogs
+    $check['closeWindowCount'] = $closedWindowCount
+    $check | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $root 'plain-summary.json') -Encoding utf8
+    if ($exitCode -ne 0 -or -not $cleanEngineShutdown -or $warnings -ne 0 -or $pluginTags -ne 0 -or
+        $worldLoads -lt 1 -or $projectLogs -ne 0 -or $closedWindowCount -lt 1) {
+        throw 'Plain (no plugin) launch acceptance failed; inspect only this test directory.'
+    }
+    Write-Host "Plain launch without plugins passed for owned PID $enginePid (loaded EmptyWorld, window close, exit 0)."
+    return
+}
+
+$log = Join-Path $pluginLogs ('lifecycle-' + $enginePid + '.log')
+$summaryJson = & (Join-Path $PSScriptRoot 'Collect-SE2Diagnostics.ps1') -PluginLog $log -GameLog $gameLog[0].FullName
+$summaryJson | Set-Content -LiteralPath (Join-Path $root 'lifecycle-summary.json') -Encoding utf8
+$summary = $summaryJson | ConvertFrom-Json
+$counts = $summary.counts
+$loaderOk = $summary.gameLoader.steamRelaunches -eq 0 -and $summary.gameLoader.steamInitializationFailures -eq 0 -and
+    $summary.gameLoader.projectPluginArgument -and
+    @($summary.gameLoader.exitCodes | Where-Object { $_ -ne 0 }).Count -eq 0
+$baseOk = $exitCode -eq 0 -and $cleanEngineShutdown -and $warnings -eq 0 -and $loaderOk -and
+    $counts.disposed -eq 1 -and $counts.engineCallback -eq 1 -and $counts.simulation -eq 1 -and
+    $counts.dispatchFailure -eq 0 -and $counts.probeFailure -eq 0
+
+if ($Mode -eq 'PluginOnly') {
+    $check['closeWindowCount'] = $closedWindowCount
+    $check | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $root 'plugin-only-summary.json') -Encoding utf8
+    if (-not $baseOk -or $closedWindowCount -lt 1 -or $worldLoads -lt 1 -or
+        $counts.clientAttached -ne 1 -or $counts.serverAttached -ne 1 -or
+        $counts.clientDetached -gt 1 -or $counts.serverDetached -gt 1) {
+        # Observed retail behavior: exiting directly from a world stops the update loop before the
+        # sessions are destroyed, so the queue-polling plugin sees no detach; disposal is the signal.
+        throw 'Plugin-only launch acceptance failed; inspect only this test directory.'
+    }
+    Write-Host "Plugin-only launch passed for owned PID $enginePid (attached once, window close, plugin disposed, exit 0)."
+    return
+}
+
+# Cycle: the driver's menu signal is cross-checked against the game's own transition log lines.
+$menuBegins = Get-LineCount 'GameAppComponent.Disconnect() - BEGIN'
+$menuEnds = Get-LineCount 'GameAppComponent.Disconnect() - END'
+$menuAborts = Get-LineCount 'Already in transition'
+$check['menuTransitionsBegun'] = $menuBegins
+$check['menuTransitionsEnded'] = $menuEnds
+$check['menuTransitionAborts'] = $menuAborts
+$check | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $root 'cycle-summary.json') -Encoding utf8
+$expectedMenus = $(if ($Transition -eq 'Menu') { 2 } else { 0 })
+if (-not $baseOk -or -not $driverResult.completed -or -not $driverResult.disposed -or $driverResult.failureType -or
+    $counts.clientAttached -ne 2 -or $counts.clientDetached -ne 2 -or
+    $counts.serverAttached -ne 2 -or $counts.serverDetached -ne 2 -or
+    $menuBegins -ne $expectedMenus -or $menuEnds -ne $expectedMenus -or $menuAborts -ne 0) {
+    throw 'Unattended lifecycle acceptance failed; inspect only this test directory.'
+}
+Write-Host "Unattended $($Transition.ToLowerInvariant()) lifecycle cycle passed for owned PID $enginePid. Authority remains a separate check."

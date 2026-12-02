@@ -1,6 +1,6 @@
 # SE2 integration — R00 prototype
 
-Status: source written; not compiled against retail assemblies or launched yet. Do not distribute as a verified mod.
+Status: compiled against retail 4.0.0.3169 (Steam 26536832). An isolated hidden test went load -> main menu -> reload -> main menu -> exit with the plugin attached and then disposed, exiting with code 0. A plugin-free launch also loaded and exited cleanly. Authority is not verified. See [evidence, reproduction and unsupported paths](VALIDATION.md).
 
 ## Evidence and choices
 
@@ -14,18 +14,28 @@ Keen's [PrototypeEngineers toolkit](https://github.com/KeenSoftwareHouse/Se2Prot
 
 ## Build and playtest (Windows)
 
-Requirements: retail SE2 installed via Steam, .NET 10 SDK, PowerShell, git. Use a disposable world or copy of a save. Close the game before testing. Optionally clone the official toolkit to discover Steam libraries automatically.
+Requirements: retail SE2 installed via Steam, .NET 10 SDK, PowerShell, git. Use a disposable world or copy of a save. Close the game before testing. Discovery does not require the toolkit.
 
 ```powershell
 git clone https://github.com/clanker-boi/industrial-frontier.git
 cd industrial-frontier
-# Replace this example with your actual Steam Game2 directory.
-.\scripts\Build-SE2.ps1 -Game2Dir 'D:\SteamLibrary\steamapps\common\SpaceEngineers2\Game2'
-# Only launch after a successful build; alternatively use the printed Steam launch option.
-.\scripts\Build-SE2.ps1 -Game2Dir 'D:\SteamLibrary\steamapps\common\SpaceEngineers2\Game2' -Launch
+.\scripts\Find-SE2.ps1
+.\scripts\Get-SE2Environment.ps1
+.\scripts\Build-SE2.ps1
+# After inspecting installed signatures and a successful retail build:
+.\scripts\Build-SE2.ps1 -Launch
 ```
 
-Alternatively, clone the official toolkit into your user-profile prototype-engineers-skill folder (follow its SETUP.md) and omit Game2Dir. The script uses the toolkit's Steam finder. It does not download or modify the game, inject a third-party loader, or upload game DLLs. The staged directory contains only this project's plugin and Core DLL.
+Discovery reads Steam registry/default roots, both libraryfolders.vdf locations and appmanifest_1133870.acf. Pass -SteamDir for another Steam root or -Game2Dir for its retail directory; SE2_GAME2_DIR is also supported. Explicit paths must match a Steam manifest. Stage in a new directory outside the game, using physical paths without links/junctions. No game files are modified.
+
+Clone the official toolkit separately and follow SETUP.md plus setup/codex.md. By default -IndexApi calls the project's Inspect-SE2Api.ps1 wrapper; -IlspyPath supports an isolated tool without PATH changes. Explicit -ToolkitDir selects Keen's indexer. Decompile concrete types to confirm signatures, overloads and thread rules. The toolkit's compat-check provides a rebuild here, not a feature verdict, because this project does not vendor SE2Core.
+
+The deploy directory contains only this project's plugin and Core DLL. build-info.json beside it records Steam build, runtime, assembly identities and project DLL hashes without local paths. A runtime target mismatch stops compilation. Pass -DotNet for an isolated SDK executable. Compilation alone does not prove dependency loading or runtime compatibility.
+
+Normal -Launch uses steam.exe -applaunch 1133870 with temporary plugin arguments.
+Direct EXE launch on the tested build initialized a .NET 9.0.7 engine, then
+restarted through Steam without the arguments; the Steam engine used .NET
+9.0.22. Do not treat those two processes' logs as one successful run.
 
 In a disposable single-player world, load, return to menu, and exit. Look under %APPDATA%\SpaceEngineers2\IndustrialFrontier for lifecycle-<pid>.log (bootstrap and real game can have separate files). Expect:
 
@@ -46,7 +56,7 @@ These are expected messages, not observed results. Record the game build printed
 | DEV-003 | World-bound state | Stable world and station identifiers; no cross-save leakage; reload |
 | MKT-001 | Transaction bridge | Journal physical movement and payment, idempotent reconciliation |
 
-The cookbook identifies useful leads for later implementation: server-side session enumeration and block components, conveyor reachable inventories, existing player-credit data and trading-station prices, and the Avalonia terminal view-model. Validate actual overloads and units using the toolkit's API index on the retail installation. No raw decompiled game source or assemblies belong in this repository.
+The cookbook identifies useful leads for later implementation: server-side session enumeration and block components, conveyor reachable inventories, existing player-credit data and trading-station prices, and the Avalonia terminal view-model. It also warns that engine UpdateQueue callbacks may lack server-scene DCS synchronization. Confirm the installed synchronization API before any physical inventory enumeration. Validate overloads, units and identifier stability against the retail installation. No raw decompiled game source or assemblies belong in this repository.
 
 ## CI split
 
