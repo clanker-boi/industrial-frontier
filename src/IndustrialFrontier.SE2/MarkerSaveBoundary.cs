@@ -93,6 +93,18 @@ public static class MarkerSaveBoundary
             return new(MarkerSaveRefusal.InvalidCapture, false, null);
         try
         {
+            // The capture record is a public DTO. Validate again at the port boundary
+            // so constructing one manually cannot bypass structural checks.
+            var decoded = ProjectMarkerCodec.Decode(capture.Json, capture.WorldId, capture.MarkerId);
+            if (decoded.Revision != capture.Revision)
+                return new(MarkerSaveRefusal.InvalidCapture, false, null);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or JsonException or FormatException)
+        {
+            return new(MarkerSaveRefusal.InvalidCapture, false, null);
+        }
+        try
+        {
             await port.WriteAsync(ContainerFileName, capture.Json!, cancellationToken).ConfigureAwait(false);
             // This means only that a container write returned. Native CommitAsync has not
             // necessarily happened; do not call it a durable receipt or a saved game.
