@@ -98,3 +98,24 @@ is a laboratory tool, not permission to roll back the user's world. The physical
 exchange still needs unauthorized/stale caller, duplicate/conflicting command,
 capacity/budget, before/after save and interruption tests with a visible receipt or
 explicit refusal. R00/DEV-002/DEV-003 and native R01/R02 gates remain open.
+
+
+## Save listener follow-up (new static edge result)
+
+[Issue #3 report 7361302328](https://github.com/clanker-boi/industrial-frontier/issues/3#issuecomment-7361302328)
+reports that a game-server-core-entity IWorldSessionSaveGameListener
+is called after native entity/session capture and that its tasks
+finish before the shared native-container CommitAsync. Loading
+starts the listener before native entity and session restore and may
+await it afterward. This establishes a promising **container
+publication** path, not native writer exclusion or exact shared
+capture-time equivalence. The listener type must be attached to
+the correct core entity: indexing a type is not instance registration.
+
+PR #28 adds `MarkerSaveBoundary` and `MarkerLoadStager`, pure,
+test-only capture/write/load/denial contracts. All native write,
+payment and installation permissions remain false, including
+after successful fake-container I/O. Missing, corrupt and
+cross-world payloads do not silently reset a live world. The
+registration and save barrier are still unknown and are
+targeted by metadata-only BRIDGE-FACTS-005 (issue #3).
