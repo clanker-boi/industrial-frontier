@@ -7,6 +7,7 @@ param(
     [string]$SteamDir,
     [string]$StageDir,
     [string]$ToolkitDir,
+    [string]$IlspyPath,
     [string]$DotNet = 'dotnet',
     [switch]$IndexApi,
     [switch]$Launch
@@ -17,24 +18,32 @@ if ($Launch -and $env:OS -ne 'Windows_NT') { throw 'Retail SE2 launch requires W
 if ($Launch -and (Get-Process SpaceEngineers2 -ErrorAction SilentlyContinue)) {
     throw 'Close Space Engineers 2 normally before launching another instance.'
 }
+if ($Launch) { $steamExecutable = Get-SE2SteamExecutable -SteamDir $SteamDir }
 $installation = Resolve-SE2Installation -Game2Dir $Game2Dir -SteamDir $SteamDir
 $Game2Dir = $installation.Game2Dir
 if (-not $StageDir) { $StageDir = Join-Path $repo ('artifacts/se2/' + [Guid]::NewGuid().ToString('N')) }
 $stage = Get-SE2StagePath -StageDir $StageDir -GameRoot $installation.GameRoot
 $manifest = Get-SE2BuildInfo -Installation $installation
+if (Get-Command git -ErrorAction SilentlyContinue) {
+    $manifest['sourceRevision'] = (& git -C $repo rev-parse HEAD)
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot record source revision.' }
+    $manifest['sourceDirty'] = [bool]@(& git -C $repo status --porcelain)
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot record source status.' }
+}
 if ($manifest.runtime.tfm -ne 'net9.0') {
     throw 'Installed runtime differs from plugin target net9.0. Inspect the runtime and API before changing the project.'
 }
 if ($IndexApi) {
-    if (-not $ToolkitDir) {
-        $ToolkitDir = Join-Path ([Environment]::GetFolderPath('UserProfile')) 'prototype-engineers-skill'
+    if ($ToolkitDir) {
+        $api = Join-Path $ToolkitDir 'prototype-engineers/scripts/api-search.ps1'
+        if (-not (Test-Path -LiteralPath $api -PathType Leaf)) { throw 'Toolkit API script missing.' }
+        # Toolkit scripts use exit. A child shell prevents terminating this build.
+        $shell = (Get-Process -Id $PID).Path
+        & $shell -NoProfile -ExecutionPolicy Bypass -File $api -Game2Dir $Game2Dir -Type 'IPlugin$|PluginHost$|GameCoreScene$|WorldSessionComponent$'
+        if ($LASTEXITCODE -ne 0) { throw 'Toolkit API indexing failed.' }
+    } else {
+        & (Join-Path $PSScriptRoot 'Inspect-SE2Api.ps1') -Game2Dir $Game2Dir -IlspyPath $IlspyPath
     }
-    $api = Join-Path $ToolkitDir 'prototype-engineers/scripts/api-search.ps1'
-    if (-not (Test-Path -LiteralPath $api -PathType Leaf)) { throw 'Obtain Keen toolkit first; see docs/integration/SE2.md.' }
-    # Toolkit scripts use exit. A child shell prevents them terminating this build.
-    $shell = (Get-Process -Id $PID).Path
-    & $shell -NoProfile -ExecutionPolicy Bypass -File $api -Game2Dir $Game2Dir -Type 'IPlugin$|PluginHost$|GameCoreScene$|WorldSessionComponent$'
-    if ($LASTEXITCODE -ne 0) { throw 'API indexing failed.' }
 }
 $build = Join-Path $stage 'build'
 $deploy = Join-Path $stage 'deploy'
@@ -70,5 +79,6 @@ Write-Host "Build report: $infoPath"
 Write-Host "Staged plugin: $plugin"
 Write-Host ('Launch argument (quote the entire argument): "-plugins:' + $plugin + '"')
 if ($Launch) {
-    Start-Process -FilePath (Join-Path $Game2Dir 'SpaceEngineers2.exe') -WorkingDirectory $Game2Dir -ArgumentList ('"-plugins:' + $plugin + '"')
+    # Starting the game EXE directly can make Steam relaunch it without arguments.
+    Start-Process -FilePath $steamExecutable -WindowStyle Hidden -ArgumentList ('-applaunch 1133870 "-plugins:' + $plugin + '"')
 }

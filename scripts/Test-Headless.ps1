@@ -19,5 +19,15 @@ try {
     if ($Publish) {
         Invoke-DotNet -Arguments @('publish', 'src/IndustrialFrontier.Workbench', '-c', 'Release', '--no-restore', '-o', 'artifacts/workbench')
         Invoke-DotNet -Arguments @('artifacts/workbench/IndustrialFrontier.Workbench.dll', '--demo')
+        foreach ($file in Get-ChildItem -LiteralPath 'artifacts/workbench' -File) {
+            if ($file.Name -notlike 'IndustrialFrontier.*' -or $file.Extension -notin @('.dll', '.pdb')) { continue }
+            $bytes = [IO.File]::ReadAllBytes($file.FullName)
+            foreach ($encoding in @([Text.Encoding]::UTF8, [Text.Encoding]::Unicode)) {
+                $content = $encoding.GetString($bytes)
+                if ($content.Contains($repo) -or $content.Contains($repo.Replace('\', '/'))) {
+                    throw "Published artifact embeds the checkout path: $($file.Name)"
+                }
+            }
+        }
     }
 } finally { Pop-Location }

@@ -4,6 +4,79 @@ Last checkpoint: December 1, 2026 America/New_York (December 2 UTC).
 This is a working checkpoint, not a substitute for current GitHub evidence.
 The changes below are committed on PR #11, **not merged into main**.
 
+## Local Codex checkpoint - retail investigation
+
+This section supersedes the older local-machine snapshot below. The user asked
+local Codex to pull/check the other instance's handoff work. The active local
+branch dev/r00-environment-validation was fast-forwarded to PR #11 revision
+8562619f0ce541020cf59f4ccb3ca12a2eb71e5c without conflicts or loss of uncommitted
+SE2 work. Main was not changed. Check PR #10's latest head for this checkpoint;
+do not assume the old 05e2296 revision contains the follow-ups described here.
+
+**Current user constraint:** the user is playing the existing uninstrumented
+SE2 instance. Do not close, inject into, focus, drive its UI, change its settings,
+or touch its world/saves. The user wants autonomous testing without their manual
+participation. Use a separately guarded disposable test process if isolation
+is established; do not repeat requests to stop their game.
+
+Verified locally:
+
+- Installed isolated .NET SDK 10.0.404 and ilspycmd 11.2.0.10050 under ignored
+  .local, with the user's explicit authorization and no persistent PATH change.
+  SDK archive SHA-512 matched Microsoft's release metadata.
+- Cloned/registered official PrototypeEngineers toolkit, revision
+  9e4e2e6eb0d201af6005e3082f12616e8042ac13; no Claude registrations.
+- Retail SE2 installed: Steam build 26536832, executable and all eight native
+  references version 4.0.0.3169, runtime configuration net9.0.
+- Native plugin compiled against those actual retail assemblies: zero warnings
+  and errors. Staging contains only the project plugin and Core DLL.
+- Actual ILSpy API index and lifecycle signatures verified, including loader
+  construction/dependency/disposal behavior, engine queue, core scene entity
+  list, default-tag lookup and OwnedSession. No proprietary source was published.
+- Headless restore/build, 10 simulation tests, 6 source-contract tests, demo,
+  published DLL execution and synthetic script checks passed locally.
+  First PR #10 hosted run 46792234822 also passed Windows/Linux.
+- Downloaded the baseline Windows workbench package and ran its actual DLL.
+  PR #11's stronger downloaded-package checks and four-job CI were pulled intact.
+
+Observed runtime limitation:
+
+- Instrumented engine PID 17012 constructed the plugin at UTC 02:13:02 and
+  reached its engine callback/shared simulation at 02:13:04 under .NET 9.0.7.
+- Steam initialization then failed ("No appID found"); SE2 restarted through
+  Steam, dropping the plugin arguments. The visible game is uninstrumented.
+  Steam-launched engine PID 28596 reports .NET 9.0.22.
+- No instrumented world attachment, detachment, reload or clean disposal has
+  been observed. Exit code 0 on the Steam restart is NOT a passing lifecycle
+  test. DEV-001 remains open; DEV-002a has not started; R00 remains incomplete.
+
+Follow-up implementation in this checkpoint:
+
+- Fixed native-DLL filtering in API indexing; retail VRage.KytheraV2.Native.dll
+  has no managed metadata. Added a synthetic regression.
+- Added explicit isolated ILSpy support, Steam client discovery and Steam-based
+  normal launch. Direct EXE launch is known to lose plugin arguments here.
+- Fixed game/stage junction containment checks and missing USERPROFILE handling.
+- Added source revision/dirty status and path mapping: Core.dll previously
+  embedded the checkout path. Published artifact privacy checks now pass.
+- Strengthened diagnostics: pair the exact plugin/game PID and timestamp
+  interval, retain Steam-relaunch evidence, and export no raw logs or paths.
+
+**Current next task:** finish researching/implementing an opt-in unattended
+EmptyWorld lifecycle driver. Verified CLI leads are -allowMultiple, -appData,
+-hiddenWindow, -nosplash and -startContent:EmptyWorld. Verified IGameApp APIs
+provide LoadGameAsync, Unload and ExitGame. Hidden mode avoids identified focus
+paths and custom appData redirects normal user/Temp roots, but native Steam
+relaunch behavior and complete multi-process isolation remain unproven.
+Do not launch a second process until the guard and failure behavior are checked.
+Keep runtime-only controller/source output in ignored .local or artifacts.
+
+Installed tools, assembly indexes/decompilation, build reports and local backup
+snapshots are in ignored .local/ and artifacts/. Do not upload their raw contents.
+No self-hosted runner or inventory mutations were introduced. Recheck the
+authorized GitHub publisher before writes; local Codex last verified the
+explicitly authorized project-owner login clanker-boi.
+
 ## Start here in a new chat or agent session
 
 1. Read AGENTS.md and this file on `chatgpt/r00-artifact-verification` / [PR #11](https://github.com/clanker-boi/industrial-frontier/pull/11) until that work is merged. Do not assume main already contains these notes.

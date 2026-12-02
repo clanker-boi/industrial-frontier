@@ -1,6 +1,6 @@
 # SE2 integration — R00 prototype
 
-Status: source written; not compiled against retail assemblies or launched yet. Do not distribute as a verified mod. See [recorded evidence and the next manual playtest](VALIDATION.md).
+Status: compiled against retail 4.0.0.3169 (Steam 26536832); plugin loaded and reached the engine callback before a Steam relaunch dropped its arguments. World lifecycle validation remains incomplete. See [recorded evidence and the next manual playtest](VALIDATION.md).
 
 ## Evidence and choices
 
@@ -28,9 +28,14 @@ cd industrial-frontier
 
 Discovery reads Steam registry/default roots, both libraryfolders.vdf locations and appmanifest_1133870.acf. Pass -SteamDir for another Steam root or -Game2Dir for its retail directory; SE2_GAME2_DIR is also supported. Explicit paths must match a Steam manifest. Stage in a new directory outside the game, using physical paths without links/junctions. No game files are modified.
 
-Clone the official toolkit separately and follow SETUP.md plus setup/codex.md. With ilspycmd available, -IndexApi calls its API indexer; -ToolkitDir overrides the toolkit location. Decompile the concrete types to confirm signatures, overloads and thread rules. The toolkit's compat-check provides a rebuild here, not a feature verdict, because this project does not vendor SE2Core.
+Clone the official toolkit separately and follow SETUP.md plus setup/codex.md. By default -IndexApi calls the project's Inspect-SE2Api.ps1 wrapper; -IlspyPath supports an isolated tool without PATH changes. Explicit -ToolkitDir selects Keen's indexer. Decompile concrete types to confirm signatures, overloads and thread rules. The toolkit's compat-check provides a rebuild here, not a feature verdict, because this project does not vendor SE2Core.
 
 The deploy directory contains only this project's plugin and Core DLL. build-info.json beside it records Steam build, runtime, assembly identities and project DLL hashes without local paths. A runtime target mismatch stops compilation. Pass -DotNet for an isolated SDK executable. Compilation alone does not prove dependency loading or runtime compatibility.
+
+Normal -Launch uses steam.exe -applaunch 1133870 with temporary plugin arguments.
+Direct EXE launch on the tested build initialized a .NET 9.0.7 engine, then
+restarted through Steam without the arguments; the Steam engine used .NET
+9.0.22. Do not treat those two processes' logs as one successful run.
 
 In a disposable single-player world, load, return to menu, and exit. Look under %APPDATA%\SpaceEngineers2\IndustrialFrontier for lifecycle-<pid>.log (bootstrap and real game can have separate files). Expect:
 

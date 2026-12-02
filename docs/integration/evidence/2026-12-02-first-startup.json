@@ -1,0 +1,44 @@
+{
+    "schemaVersion":  2,
+    "capturedUtc":  "2026-12-02T02:20:47.3282480+00:00",
+    "counts":  {
+                   "constructed":  1,
+                   "engineCallback":  1,
+                   "simulation":  1,
+                   "clientAttached":  0,
+                   "clientDetached":  0,
+                   "serverAttached":  0,
+                   "serverDetached":  0,
+                   "disposed":  0,
+                   "dispatchFailure":  0,
+                   "probeFailure":  0
+               },
+    "events":  [
+                   {
+                       "utc":  "2026-12-02T02:13:02.3013608+00:00",
+                       "event":  "constructed"
+                   },
+                   {
+                       "utc":  "2026-12-02T02:13:04.5444994+00:00",
+                       "event":  "engineCallback"
+                   },
+                   {
+                       "utc":  "2026-12-02T02:13:04.5465470+00:00",
+                       "event":  "simulation"
+                   }
+               ],
+    "acceptance":  "requires-manual-review",
+    "processId":  17012,
+    "runtime":  "9.0.7",
+    "gameLoader":  {
+                       "pairedProcess":  true,
+                       "runtime":  "9.0.7",
+                       "loadedTags":  1,
+                       "projectPluginArgument":  true,
+                       "steamInitializationFailures":  1,
+                       "steamRelaunches":  1,
+                       "exitCodes":  [
+                                         0
+                                     ]
+                   }
+}

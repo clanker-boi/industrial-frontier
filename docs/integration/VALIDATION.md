@@ -11,24 +11,60 @@ simulation tests, 6 lifecycle source contract tests, demo and workbench publish.
 The demo moves simulated cargo 100 -> 90 and player credits 0 -> 100; its exit
 code also checks duplicate-sale replay.
 
-Baseline success does not validate changes in this branch. New check results
-belong in the PR and relevant issues.
+Baseline success does not validate changes in this branch.
+[PR #10 run 46792234822](https://github.com/clanker-boi/industrial-frontier/actions/runs/46792234822)
+passed the new Windows/Linux workflow at head 05e2296, including script fixtures
+and Windows PowerShell 5.1. PR #11 adds separately verified fresh-runner package
+checks; see [the durable checkpoint](../STATUS.md) for its exact revisions/runs.
 
 ## Local environment investigation
 
 Git 2.52.0.windows.1, GitHub CLI 2.89.0 and Windows PowerShell 5.1 were found.
 Initially the active dotnet installation had runtimes, including .NET 9.0.7 and
 10.0.12, but no SDK. SDK and ilspycmd installation in the checkout's ignored
-.local directory was explicitly authorized. Do not assume a global installation.
+.local directory was explicitly authorized. SDK 10.0.404 and ilspycmd
+11.2.0.10050 now run there. The SDK archive's SHA-512 matched Microsoft's
+official release metadata. Do not assume a global SDK installation.
 
 The official toolkit was cloned and checked current at
 9e4e2e6eb0d201af6005e3082f12616e8042ac13. Its Codex registration reported
 "prototype-engineers: linked"; no Claude agents were installed.
 
-Keen's finder and the project finder both report SE2 absent from the two
-registered Steam libraries. The user is installing the retail Steam game.
-No installed game version, runtime, assembly identity or supported interface
-has yet been verified. Public toolkit examples remain unverified leads.
+The user installed retail SE2 through Steam. Both finders now locate it.
+Steam build is 26536832; executable and all eight referenced managed assemblies
+are version 4.0.0.3169. The installed runtime configuration targets net9.0.
+The plugin compiled against the installed assemblies with zero warnings/errors.
+Local headless build/tests, published demo and script fixtures also passed.
+
+## Verified retail APIs and partial runtime evidence
+
+| Assembly | Verified surface |
+| --- | --- |
+| VRage.Core | IPlugin marker; PluginHost constructor dispatch, adjacent dependency resolution and IDisposable shutdown |
+| VRage.Library | inherited HasValue; Singleton.Instance; ContinuationQueue.Enqueue(Action) |
+| VRage.Core | VRageCore.Engine and UpdateQueue |
+| VRage.DCS | Entity.Scene; Scene.UserObject; Entity.TryGet with omitted default tag |
+| Game2.Simulation | GameCoreScene.GameClient, GameServer and core Entities list |
+| Game2.Game | WorldSessionComponent.OwnedSession |
+| VRage.Core.Game | Session and its Scene |
+
+Installed code confirms the queue is processed by the engine update job.
+Session-content enumeration separately asserts DCS synchronization; this probe
+does not establish server synchronization or authority.
+
+The first instrumented engine process (PID 17012) loaded the plugin, reached
+the engine callback, and executed Core's reference quote at UTC 02:13:04 on
+December 2. Its runtime was .NET 9.0.7. It then failed Steam initialization
+("No appID found") and restarted through Steam without plugin arguments.
+The subsequent uninstrumented Steam engine reports .NET 9.0.22.
+This is partial execution evidence, not a passing session lifecycle test.
+No session attach/detach or disposal is claimed, and exit code 0 during that
+restart does not establish successful shutdown.
+
+Normal -Launch now starts through steam.exe -applaunch 1133870. Its corrected
+runtime behavior is still pending; the user wants to keep playing the current
+game. Do not stop or interact with that instance. A guarded unattended test
+with separate appData/hidden window is being investigated; see STATUS.md.
 
 ## Commands
 
@@ -56,8 +92,10 @@ those assemblies. It writes build-info.json beside a fresh deploy directory.
 Only IndustrialFrontier.SE2.Plugin.dll and IndustrialFrontier.Core.dll enter
 deploy/. Test doubles, proprietary references and debug symbols are excluded.
 
-With ilspycmd available to the toolkit, -IndexApi builds/searches its cached
-type index. -ToolkitDir overrides the toolkit location. Read/decompile the
+By default -IndexApi uses Inspect-SE2Api.ps1, which accepts -IlspyPath and
+recognizes the isolated Windows tool shim without changing PATH. Explicit
+-ToolkitDir selects Keen's indexer instead. Native DLLs are excluded by managed
+metadata inspection. The cache is keyed by actual assembly hash. Read/decompile the
 actual IPlugin, PluginHost, VRageCore, GameCoreScene, WorldSessionComponent,
 Session, Entity and queue types before relying on overloads or access rules.
 Keep all decompiled output local. The upstream compatibility checker only

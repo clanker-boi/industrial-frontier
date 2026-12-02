@@ -23,6 +23,9 @@ $library = Join-Path $fixture 'Second library with spaces'
 $game = Join-Path $library 'steamapps/common/SE2 fixture'
 $game2 = Join-Path $game 'Game2'
 New-Item -ItemType Directory -Path (Join-Path $steam 'steamapps'), $game2 -Force | Out-Null
+'Synthetic Steam client placeholder' | Set-Content -LiteralPath (Join-Path $steam 'steam.exe')
+Assert-True ((Get-SE2SteamExecutable -SteamDir $steam) -eq (Join-Path $steam 'steam.exe')) 'Steam client discovery failed.'
+Assert-Throws { Get-SE2SteamExecutable -SteamDir $fixture } 'Steam client not found'
 $libraryVdf = $library.Replace('\', '\\')
 ('"libraryfolders" { "0" { "path" "' + $libraryVdf + '" } }') |
     Set-Content -LiteralPath (Join-Path $steam 'steamapps/libraryfolders.vdf')
@@ -37,6 +40,8 @@ $assembly = if ($FixtureAssembly) { [IO.Path]::GetFullPath($FixtureAssembly) } e
 foreach ($name in Get-SE2AssemblyNames) {
     Copy-Item -LiteralPath $assembly -Destination (Join-Path $game2 ($name + '.dll'))
 }
+'Synthetic unmanaged DLL placeholder' | Set-Content -LiteralPath (Join-Path $game2 'VRage.Fixture.Native.dll')
+Assert-True (@(Get-SE2ManagedAssemblies -Game2Dir $game2).Count -eq 8) 'Native DLL must be excluded from API indexing.'
 '{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}' |
     Set-Content -LiteralPath (Join-Path $game2 'SpaceEngineers2.runtimeconfig.json')
 
@@ -86,6 +91,25 @@ Assert-True (-not $summaryJson.Contains('PRIVATE-PATH-OR-CONTENT')) 'Summary lea
 Assert-True ($summary.acceptance -eq 'requires-manual-review') 'Summary must not certify runtime behavior.'
 Assert-True ($summary.events.Count -eq 8) 'Expected ordered lifecycle events.'
 Assert-True ($summary.events[0].event -eq 'constructed' -and $summary.events[7].event -eq 'disposed') 'Event chronology was lost.'
+$gameLog = Join-Path $fixture 'SpaceEngineers2_261201_070000_000_123.log'
+@(
+    '2026-12-01 07:00:00.000 - main -> Timezone (local - UTC): -5h'
+    '2026-12-01 07:00:00.001 - main -> Runtime Framework: .NET 9.0.22'
+    '2026-12-01 07:00:00.002 - main -> Running application with arguments: -plugins:C:\PRIVATE\IndustrialFrontier.SE2.Plugin.dll'
+    '2026-12-01 07:00:01.000 - main -> [Process Tag Added] : PluginLoaded'
+    '2026-12-01 07:00:08.000 - main -> Game not started through steam. Closing it and asking steam to start it.'
+    '2026-12-01 07:00:08.001 - main -> [VRageCore] Terminating with exit code 0'
+) | Set-Content -LiteralPath $gameLog
+$pairedJson = & (Join-Path $repo 'scripts/Collect-SE2Diagnostics.ps1') -PluginLog $log -GameLog $gameLog
+$paired = $pairedJson | ConvertFrom-Json
+Assert-True ($paired.gameLoader.pairedProcess -and $paired.gameLoader.projectPluginArgument) 'Matching process evidence not paired.'
+Assert-True ($paired.gameLoader.steamRelaunches -eq 1) 'Steam relaunch must remain visible despite exit code 0.'
+Assert-True (-not $pairedJson.Contains('PRIVATE')) 'Diagnostic pairing leaked a startup path.'
+$wrongPid = Join-Path $fixture 'SpaceEngineers2_261201_070000_000_999.log'
+Copy-Item -LiteralPath $gameLog -Destination $wrongPid
+Assert-Throws { & (Join-Path $repo 'scripts/Collect-SE2Diagnostics.ps1') -PluginLog $log -GameLog $wrongPid } 'PID mismatch'
+(Get-Content -LiteralPath $gameLog) -replace '2026-12-01 07:', '2026-12-01 08:' | Set-Content -LiteralPath $gameLog
+Assert-Throws { & (Join-Path $repo 'scripts/Collect-SE2Diagnostics.ps1') -PluginLog $log -GameLog $gameLog } 'timestamp interval mismatch'
 '"AppState" { "appid" "1133870" "installdir" "../outside" }' | Set-Content -LiteralPath $manifest
 Assert-Throws { Resolve-SE2Installation -Game2Dir '' -SteamDir $steam } 'Invalid installdir'
 Write-Host 'Development script checks passed (synthetic layout; no retail compatibility claim).'

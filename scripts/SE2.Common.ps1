@@ -2,6 +2,35 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+function Get-SE2SteamRoots {
+    param([string]$SteamDir)
+    if ($SteamDir) { return $SteamDir }
+    $roots = @()
+    if ($env:OS -eq 'Windows_NT') {
+        foreach ($key in @('HKCU:\Software\Valve\Steam', 'HKLM:\SOFTWARE\WOW6432Node\Valve\Steam', 'HKLM:\SOFTWARE\Valve\Steam')) {
+            $entry = Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue
+            if ($entry) {
+                foreach ($property in @('SteamPath', 'InstallPath')) {
+                    if ($entry.PSObject.Properties[$property]) { $roots += $entry.$property }
+                }
+            }
+        }
+        foreach ($root in @([Environment]::GetEnvironmentVariable('ProgramFiles(x86)'), $env:ProgramFiles)) {
+            if ($root) { $roots += Join-Path $root 'Steam' }
+        }
+    }
+    $roots | Select-Object -Unique
+}
+
+function Get-SE2SteamExecutable {
+    param([string]$SteamDir)
+    foreach ($root in @(Get-SE2SteamRoots -SteamDir $SteamDir)) {
+        $exe = Join-Path $root 'steam.exe'
+        if (Test-Path -LiteralPath $exe -PathType Leaf) { return [IO.Path]::GetFullPath($exe) }
+    }
+    throw 'Steam client not found. Pass -SteamDir for the directory containing steam.exe.'
+}
+
 function Resolve-SE2Installation {
     param([string]$Game2Dir = $env:SE2_GAME2_DIR, [string]$SteamDir)
     $libraries = [Collections.Generic.List[string]]::new()
@@ -17,21 +46,7 @@ function Resolve-SE2Installation {
         }
         $libraries.Add((Split-Path (Split-Path $common -Parent) -Parent))
     } else {
-        $steamRoots = @()
-        if ($SteamDir) { $steamRoots += $SteamDir }
-        elseif ($env:OS -eq 'Windows_NT') {
-            foreach ($key in @('HKCU:\Software\Valve\Steam', 'HKLM:\SOFTWARE\WOW6432Node\Valve\Steam', 'HKLM:\SOFTWARE\Valve\Steam')) {
-                $entry = Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue
-                if ($entry) {
-                    foreach ($property in @('SteamPath', 'InstallPath')) {
-                        if ($entry.PSObject.Properties[$property]) { $steamRoots += $entry.$property }
-                    }
-                }
-            }
-            foreach ($root in @([Environment]::GetEnvironmentVariable('ProgramFiles(x86)'), $env:ProgramFiles)) {
-                if ($root) { $steamRoots += Join-Path $root 'Steam' }
-            }
-        }
+        $steamRoots = @(Get-SE2SteamRoots -SteamDir $SteamDir)
         foreach ($steamRoot in @($steamRoots | Select-Object -Unique)) {
             $libraries.Add($steamRoot)
             foreach ($vdfName in @('steamapps/libraryfolders.vdf', 'config/libraryfolders.vdf')) {
@@ -69,6 +84,18 @@ function Resolve-SE2Installation {
 function Get-SE2AssemblyNames {
     return @('VRage.Library', 'VRage.Core', 'VRage.DCS', 'VRage.Core.Game',
         'VRage.Game', 'Game2.Simulation', 'Game2.Game', 'Game2.Client')
+}
+
+function Get-SE2ManagedAssemblies {
+    param([Parameter(Mandatory)][string]$Game2Dir)
+    Get-ChildItem -LiteralPath $Game2Dir -Filter '*.dll' -File |
+        Where-Object { $_.Name -match '^(VRage|Game2|SpaceEngineers2|Keen)' } |
+        Where-Object {
+            try {
+                [Reflection.AssemblyName]::GetAssemblyName($_.FullName) | Out-Null
+                $true
+            } catch [BadImageFormatException] { $false }
+        }
 }
 
 function Get-SE2BuildInfo {
