@@ -120,11 +120,15 @@ try {
     $budget.Version = 1
     $budget.State.PlayerCargo = -1
     $budget | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $temp 'invalid.json') -Encoding utf8
+    # Both are syntactically valid but used to silently fill absent fields with zero.
+    '{"Version":1,"State":{"Receipts":[]}}' | Set-Content -LiteralPath (Join-Path $temp 'partial.json') -Encoding utf8
+    '{"Version":1,"State":{"Tick":0,"PlayerCargo":100,"StationStock":100,"StationCredits":10000,"ConsumptionPerTick":5,"Receipts":[]}}' |
+        Set-Content -LiteralPath (Join-Path $temp 'missing-credits.json') -Encoding utf8
     $failures = Invoke-Workbench -Commands @('sell 10', 'load broken.json', 'load future.json',
-        'load invalid.json', 'load missing.json', 'save after failures.json', 'quit')
+        'load invalid.json', 'load missing.json', 'load partial.json', 'load missing-credits.json', 'save after failures.json', 'quit')
     Assert-State (Read-State 'after failures.json') 0 90 100 110 9900 1
     Assert-True ($failures.Contains('Unsupported save schema.') -and $failures.Contains('Invalid exchange state.')) 'Invalid saves lacked expected feedback.'
-    Write-Host 'PASS: malformed, future-schema, invalid and missing saves preserve the current session.'
+    Write-Host 'PASS: malformed, partial, future-schema, invalid and missing saves preserve the current session.'
 
     $null = Invoke-Workbench -Commands @('advance 9223372036854775807', 'advance 1', 'save overflow.json', 'quit')
     Assert-State (Read-State 'overflow.json') ([long]::MaxValue) 100 0 0 10000 0
