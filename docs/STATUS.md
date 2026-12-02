@@ -2,7 +2,70 @@
 
 Last checkpoint: December 1, 2026 America/New_York (December 2 UTC).
 This is a working checkpoint, not a substitute for current GitHub evidence.
-The changes below are committed on PR #11, **not merged into main**.
+The changes below are committed on PR #10/#11 and the DEV-002a branch, **not merged into main**.
+
+## Local checkpoint - December 2 UTC: DEV-002a read-only storage inspection observed
+
+Branch dev/r00-dev002a-storage-inspection (stacked on PR #10). No inventory
+mutation, no Harmony, no save writes.
+
+Verified in retail 4.0.0.3169 by decompiling (local only):
+`Scene.MoveToDCS()` returns an awaiter whose `OnCompleted(Action)` enqueues on
+that scene's own continuation queue. `Scene.DoSync` pumps the queue (via
+`Scene.Tick`) on the thread the scene marks DCS-synchronized.
+`Session.GetEntitiesOfType<T>` asserts that synchronization and matches the
+exact registered type. `GameCoreScene.GameServer` is set from the server
+builder in `TransitionToGame`.
+
+`StorageInspector` uses that path on the GameServer session only. It
+re-checks `IsCurrentThreadDCS()` and `IsUnloading`. It walks grids and blocks,
+and finds each block's `InventoryComponent` by scanning components (`TryGet`
+asserts for it). It reports:
+
+- definition GUIDs
+- grid world position, block grid coordinates and inventory slot
+- exact `FixedPoint` amounts and mass
+- `IsLootGenerated`
+
+Commits:
+
+- 0921901: inspector, snapshot model and plugin wiring.
+- 442da1c, 55b3946, 7157acb, 475d053: harness options and checks.
+
+The plugin runs the inspector once per GameServer session, after five stable
+probes. 20 contract tests pass, including deferral, refusal off-thread,
+unloading, exact quantities, order independence and a source denylist.
+
+Isolated hidden runs at clean 475d053, all exit 0 with 0 warnings:
+
+- **SurvivalNOFTUE cycle with exact key.** Both loads inspected on
+  "In-Process Server Thread" and selected the same Crate100 at
+  `grid[1052@8309,-10000,-276972]/-26,16,31`: RocketLauncherAmmo 1 (not loot),
+  mass 88/1050. Identity and contents matched. That grid had streamed in only
+  by the second attempt each load. The plugin's own inspection was skipped by
+  the transition (logged as skipped, not as a failure).
+- **PluginOnly (EmptyWorld).** The plugin's inspection completed: 0 grids.
+- **Plain.** Clean.
+
+Findings:
+
+- EmptyWorld has no grids.
+- SurvivalNOFTUE streams grids in for many seconds after load.
+- Most content grids are re-placed on every fresh load, at different world
+  positions, and encounter loot is re-rolled. So a name selector does not
+  reproduce identity; only that fixed station crate did, across 5 loads in 3
+  processes.
+- One earlier SurvivalNOFTUE run hit vanilla render "material not assigned"
+  errors and streaming asserts on exit, giving exit -1. That world is not
+  always warning-free.
+
+Not verified:
+
+- Save/reload persistence of identifiers (candidate API:
+  `SaveSessionComponent.ISaveShortcut.SaveGameImplementation`).
+- Ownership.
+- Multiplayer/dedicated authority.
+- The Steam `-applaunch` route.
 
 ## Local checkpoint - December 2 UTC: DEV-001 complete (menu cycle + plugin-free launch)
 
