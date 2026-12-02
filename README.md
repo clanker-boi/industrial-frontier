@@ -22,7 +22,7 @@ The interactive workbench supports `status`, `sell <units>`, `advance <ticks>`, 
 
 ## Retail SE2 integration (experimental)
 
-See [the Windows build and playtest guide](docs/integration/SE2.md). The separate .NET 9 plugin project builds only against your local retail Steam installation; use `scripts/Build-SE2.ps1`. Hosted CI remains game-independent.
+See [the Windows build and playtest guide](docs/integration/SE2.md). The separate .NET 9 plugin project builds only against your local retail Steam installation; use `scripts/Build-SE2.ps1`. Hosted CI remains game-independent and tests the real plugin source against test doubles. See [hosted-only CI](docs/integration/HOSTED-CI.md) for limitations and routes to a retail build.
 
 ## Documentation
 
@@ -41,5 +41,6 @@ See [the Windows build and playtest guide](docs/integration/SE2.md). The separat
 - `src/IndustrialFrontier.SE2.Plugin`: experimental native lifecycle probe, excluded from the headless solution.
 - `src/IndustrialFrontier.Workbench`: interactive headless playtest host.
 - `tests/IndustrialFrontier.Core.Tests`: automated invariants and persistence tests.
+- `tests/IndustrialFrontier.SE2.ContractTests`: plugin source and lifecycle tests using test-only doubles; not deployable.
 
 GitHub Actions builds and tests on Windows and Linux, and publishes the headless workbench and test results. No game binaries are distributed.
