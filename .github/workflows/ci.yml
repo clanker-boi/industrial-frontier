@@ -1,0 +1,54 @@
+name: Build and test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-test:
+    name: Build and test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Restore
+        run: dotnet restore IndustrialFrontier.slnx
+      - name: Build
+        run: dotnet build IndustrialFrontier.slnx -c Release --no-restore
+      - name: Test
+        run: dotnet test IndustrialFrontier.slnx -c Release --no-build --no-restore --logger "trx;LogFileName=core.trx" --results-directory TestResults
+      - name: Smoke test
+        run: dotnet run --project src/IndustrialFrontier.Workbench -c Release --no-build --no-restore -- --demo
+      - name: Publish workbench
+        run: dotnet publish src/IndustrialFrontier.Workbench -c Release --no-restore -o artifacts/workbench
+      - name: Upload workbench
+        uses: actions/upload-artifact@v4
+        with:
+          name: workbench-${{ matrix.os }}
+          path: artifacts/workbench/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-${{ matrix.os }}
+          path: TestResults/
+          if-no-files-found: ignore
+          retention-days: 14
