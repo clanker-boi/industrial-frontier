@@ -1,36 +1,37 @@
-# Edge handoff - EDGE-003 completed; metadata-only follow-up
+# Edge handoff - completed runtime and metadata work
 
-December 2, 2026. Read AGENTS.md and docs/STATUS.md, then refresh GitHub.
+Read AGENTS.md and docs/STATUS.md and refresh the live GitHub state. There is no
+new executable EDGE-004 packet in this checkpoint. Do NOT rerun the old seven-case
+batch or the completed metadata assignment to validate cloud-only changes.
 
-**EDGE-003 is complete at clean 8a2f0deb910fb2b77b5d0fdac723580b0ec5f767**, after the
-user-authorized launcher fixes in PR #23. The original 07c0602 preflight was
-blocked; do not call that revision a retail pass or rerun its old instructions.
-The successful seven-case report and its limits are recorded in
-[EDGE-003-RESULT.md](../integration/EDGE-003-RESULT.md). The original packet is
-archived in [history](../history/EDGE-003-original-packet.md).
+## Accepted evidence
 
-PRs #23 and #22 are integrated on main. Source trees were compared before merge;
-no additional native changes were smuggled into the accepted candidate. Preserve
-all successful and failed local results and existing agent branches.
+EDGE-003: all seven cases reported passing at clean8a2f0de, batch
+21164a3409bb42a99d08b0f64c6070b1, game4.0.0.3169/Steam26536832. Source/launcher
+fixes and integration are on main; details in ../integration/EDGE-003-RESULT.md.
+Preserve the two blocked preflights and intermediate failed batch as history.
 
-## Current assignment
+BRIDGE-FACTS-004: returned in issue#2 comment7359924195, twelve cached types,
+no launch/compile/new decompilation/mutation. Details in
+../integration/BRIDGE-FACTS-004-RESULT.md. The original packet is archived in
+../history/BRIDGE-FACTS-004-original-packet.md; it is not an active request.
 
-Cloud owns the returned file-publication issue, architecture, implementation and
-CI. The only local follow-up is [BRIDGE-FACTS-004](BRIDGE-FACTS-004.md): three
-bounded traces in the existing metadata/decompilation cache, with no game launch,
-compile, new tool installation, source edit or mutation. It does not consume a
-runtime testing window. It requests serializer/snapshot registration, trusted
-command entry and exact transfer/write synchronization contracts, not repetition
-of the five already-returned rows. UNKNOWN is a useful answer.
+The allowPartial=false atomicity assumption is withdrawn. Native slot rejection
+can follow debit; amount=null can permit partial transfer. Cloud PR#26 adds
+conservative detached policy/tests. It does not permit native writes. PR#25's
+First Claim mode is a separate simulated gameplay preview, requiring no game.
 
-No executable EDGE-004 playtest is prepared or dispatched. Cloud will implement
-the next marker/denial proof from supported signatures and freeze a reviewed
-candidate before requesting a new game run. See
-[ADR-005](../architecture/ADR-005-CHECKPOINT-COUPLING.md) for the design direction.
+## Next task ownership
 
-Do not use the simulated durable-witness adapter as a native implementation.
-No durable operation witness was found in the inspected inventory surfaces.
-A server-scene callback is not authorization; positional keys and save names are
-not durable world/asset identities. Unknown capabilities keep physical trading
-disabled. No repeat of the seven successful cases is needed merely for a merge,
-Markdown update or engine-independent workbench change.
+Cloud owns implementation, CI, integration and preparation of a single marker/
+denial candidate once real registration/snapshot contracts are established.
+The outstanding contracts are plugin object-builder/indexer discovery, capture
+thread and exclusion against jobs, and trusted command entry. Do not invent
+these in a local feature branch or expand to a general engine audit without an
+explicit scoped assignment. No new launch, compile, source patch, installation,
+permission change or mutation is requested by this note.
+
+Keep local toolkit/cache, raw logs, binaries, saves and paths local; publish only
+reviewed sanitized results. Preserve running games, dirty worktrees and in-flight
+pins. Future runtime checks remain opt-in and private/disposable. Normal source/
+test/CI failures stay cloud-owned; follow the user's explicit exceptions when given.
