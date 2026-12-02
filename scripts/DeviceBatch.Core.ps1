@@ -152,10 +152,10 @@ function Get-DeviceWindowPlan {
 }
 function Get-DevicePassedRunId {
     param([object[]]$Records,[string]$Id)
-    $matches=@($Records | Where-Object { $_.Id -ceq $Id })
-    if ($matches.Count -ne 1 -or $matches[0].Status -cne 'Passed' -or $matches[0].SafetyFailure -ne $false -or
-        $null -eq $matches[0].Evidence -or $matches[0].Evidence.runId -cnotmatch '^[0-9a-f]{32}$') {
+    $matchedRecords=@($Records | Where-Object { $_.Id -ceq $Id })
+    if ($matchedRecords.Count -ne 1 -or $matchedRecords[0].Status -cne 'Passed' -or $matchedRecords[0].SafetyFailure -ne $false -or
+        $null -eq $matchedRecords[0].Evidence -or $matchedRecords[0].Evidence.runId -cnotmatch '^[0-9a-f]{32}$') {
         throw 'A passed exact predecessor run is required.'
     }
-    return [string]$matches[0].Evidence.runId
+    return [string]$matchedRecords[0].Evidence.runId
 }
