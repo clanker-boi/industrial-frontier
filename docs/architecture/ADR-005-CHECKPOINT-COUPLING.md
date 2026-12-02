@@ -1,99 +1,100 @@
 # ADR-005 - checkpoint-coupled native ledger before physical trading
 
-Date: December 2, 2026. Status: **accepted investigation direction; native mechanism
-not implemented or verified**. This refines ARCHITECTURE.md's persistence plan,
-not DESIGN.md's conservation, authority or release gates. Cloud owns implementation.
+December 2, 2026. Status: accepted investigation direction; native registration,
+checkpoint coupling and physical effects NOT implemented or verified. Refines
+ARCHITECTURE.md, not DESIGN.md's conservation/authority/release gates.
 
-## Evidence that changes the implementation path
+## Evidence
 
-The [reviewed EDGE-003 report](../integration/EDGE-003-RESULT.md) establishes
-read-only inspection and guarded save/reload of a fixed fixture. It does not
-establish durable native operation witnesses. The inspected ItemChanges and
-notifications are transient; save names/runtime handles are not durable project
-identity. Plugin serializer/composition and NetworkStory registration remain
-unknown. Several nominal validators were empty and terminal transfer did not
-perform the needed block-permission check in the inspected path.
+[EDGE-003](../integration/EDGE-003-RESULT.md) reports read-only inventory and guarded
+save/reload of a stationary fixture. The subsequent [BRIDGE-FACTS-004 report](../integration/BRIDGE-FACTS-004-RESULT.md)
+is static cache inspection on game4.0.0.3169/Steam26536832, not new runtime testing.
+The inspected surfaces have no demonstrated durable inventory operation witness.
+Transient changes, save names and runtime handles are not persistent project identity.
 
-Those are reported observations, not a claim of exhaustive engine knowledge.
-The design conclusions below are our response to them, not additional PC findings.
+The follow-up CORRECTS the initial non-partial-transfer summary: allowPartial=false
+is not atomic. An omitted amount can still cap movement; stack-slot rejection can
+occur after debit, returning zero without rollback. The related non-stackable path
+is also unsafe to assume. A method name, flag or return code is not sufficient proof.
+Several validators and retail thread assertions were reported empty; the inspected
+terminal transfer route does not enforce all required block-permission checks.
+These are inspected-surface observations, not exhaustive engine claims.
 
 ## Decision
 
-Do not wire FrontierRecovery's fake durable-witness port directly to native
-Add/Remove/Transfer. A project sidecar journal cannot make two independently
-saved systems atomic. Identical inventory counts cannot distinguish our operation
-from unrelated gameplay, and a copied/older world can diverge from a newer sidecar.
-A receipt written outside the game checkpoint is not enough to safely resume it.
+Do not connect FrontierRecovery's fake durable-witness port directly to native
+Add/Remove/Transfer. A sidecar journal cannot make independently saved systems
+atomic. Equal quantities cannot identify a specific operation, and copied/older
+worlds can diverge from newer sidecars. File hashes do not repair that boundary.
 
-Prefer proving a **project-owned session record captured in the same native save
-snapshot as the inventories**, with a serialized command/save boundary. That
-record would hold the project world identity, checkpoint generation, finite
-accounts/station bindings and full-intent receipts. It must reload or roll back
-with the corresponding native snapshot. Its registration, serialization and
-ordering are all proof obligations, not existing capabilities.
+Prefer project-owned identity/accounts/bindings/full-intent receipts captured in
+the SAME native snapshot as inventories, under proven serialized command/save
+ordering. Both persistence and live-command correctness are required:
 
-A safe implementation needs both live-command correctness and snapshot correctness:
+1. Resolve the actual caller from trusted host context, explicitly check source/
+   destination access and project binding. Unknown identity, permission, session,
+   binding or unsupported multiplayer refuses before effects. LocalIdentity is a
+   single-player lead, not proof of a remote authenticated entry point.
+2. Resolve current entities/items and exact FixedPoint representation with explicit
+   amount, mass, filter and stack-slot prechecks. Do not retain a stale index across
+   awaits. Non-stackables remain blocked pending a supported exact path.
+3. Establish exclusive native effect ordering against OTHER writers/jobs AND save
+   capture. Prevalidation does not turn the reported transfer into an atomic method.
+   Native source, destination, account and receipt must stay within the proven
+   boundary. When those guarantees cannot be established, keep mutation disabled.
+4. Capture project and inventory state together. Reload, older snapshots and copied
+   saves must bring matching state. Missing/unknown schema or binding refuses;
+   never silently reset a live world's accounts or use coordinate keys as IDs.
+5. An uncertain outcome quarantines further trading. No speculative repeat debit,
+   compensation or refund. Restore only an explicitly authorized whole disposable
+   checkpoint and verify it, never a sidecar over an unrelated user's world.
 
-- Resolve the actual caller from a trusted host context, then explicitly check
-  block/grid access and a project station binding. Unknown identity, permission,
-  binding, unsupported multiplayer or scene generation must reject before writes.
-- Resolve current native quantities/capacity and reserve the affected inputs.
-  Pure preview values and client balances are never authoritative. FixedPoint
-  conversion must be exact for the selected commodity, with no silent rounding.
-- Execute a supported all-or-nothing transfer under verified native synchronization;
-  prevent other writers and saves from seeing an intermediate state. Only then
-  update the account/receipt, while still inside the same proven serialization
-  boundary. If those guarantees cannot be established, keep mutation disabled.
-- Capture inventory, ledger, bindings and receipts together. On reload reject
-  missing/unknown project schema or incompatible binding; do not silently reset
-  a live world's account. A copied save must bring its matching project state.
-- Interrupted live outcomes without reliable evidence quarantine further trading.
-  Do not infer success, reissue a debit or manufacture a compensating refund.
-  Any restoration must explicitly restore the whole disposable checkpoint and
-  verify the result, not copy a sidecar onto an unrelated world.
+A C# lock, same-thread callback, diagnostic read stamp or successful file replace
+proves none of native writer exclusion, save barriers, authentication or coupling.
 
-A same-thread callback or a C# lock proves none of the save-barrier, engine-writer,
-network authorization or persistence obligations by itself. File flush/replacement
-and the existing accepted-save hash manifest also do not prove checkpoint coupling.
+## What the returned static trace establishes and does not
 
-## Initial scope and alternatives
+Session composition uses SessionComponent and ISessionConfigurator; snapshots
+restore only into an already-composed component with the matching serialized OB.
+PluginHost pushes a metadata context. IndexMetadata/generated attributes are
+involved, but plugin MetadataContext indexer discovery and ITypeModelIndexingSource
+wire registration remain unproven. Do not generate fictional serializers from names.
 
-Target a single-player, authored stationary fixture first. Exclude unsupported
-network/dedicated contexts, moving/replaced grids and arbitrary player saves.
-This narrows testing; it does not exempt the fixture from caller checks, coherent
-state persistence or exact quantity reconciliation. A coordinate-derived diagnostic
-key must not become the permanent identity of an arbitrary player asset.
+Entity, offloading and session-component capture occur consecutively without an
+await, before asynchronous disk work. Actual capture thread/continuation context
+and exclusion against parallel jobs are still unknown. A sequential method body
+is not a global synchronization guarantee.
 
-If plugin-owned state cannot join the native checkpoint, investigate another
-verified engine persistence extension or keep a read-only quotation preview.
-A full disposable checkpoint restore may be a laboratory recovery mechanism;
-it is not permission to roll back a real user's world. Independently persisted
-witnesses remain useful for model fault injection but are not a retail guarantee.
+NetworkStory hop-table shapes are known; its scanner and trusted ClientId transport
+construction are in uncached VRage.Multiplayer. Single-player LocalIdentity is a
+possible narrower route, explicitly excluding dedicated/remote contexts until proven.
 
-The existing --frontier and --recovery tools remain useful independent gameplay
-and failure tests. This ADR does not replace them, enable a native adapter, bump
-their save schemas or add a new database/event framework.
+## Implemented cloud policy versus native capability
 
-## Next coherent proof, prepared by cloud
+[TransferPreflight](../development/TRANSFER-PREFLIGHT.md) implements detached exact-
+quantity/mass/spare-slot/access/filter review and conservative outcome diagnostics.
+It never enables native execution, payment commit or automatic retry. This is tested
+policy, not registration, binding, synchronization, recovery evidence or authority.
+The --frontier, --claims and --recovery tools remain useful independent simulations.
+Their fake persistent witnesses must not be advertised as retail capabilities.
 
-Do not rerun EDGE-003 or ask for the same five fact rows. Reuse their build-stamped
-cache and prepare one targeted capability package for the remaining interfaces:
+## Initial scope and next coherent proof
 
-| Boundary | Minimum evidence needed before implementing native writes |
-| --- | --- |
-| Project session record | A minimal project-owned marker registers, saves, reloads and survives copied-save process B; older/cross-world snapshots restore matching state or refuse. No inventory mutation is needed for this proof. |
-| Snapshot ordering | Identify and verify how saves are excluded during the command boundary and how project/native state enters the same snapshot. Marker persistence alone is insufficient. |
-| Trusted command entry | Demonstrate installed plugin registration, host-derived caller identity and explicit allow/deny results with no mutations. Identityless debug menus are not an authenticated substitute. |
-| Transfer contract | Confirm exact signatures, units, return semantics and write-thread context from the installed cache; prepare failure/capacity/concurrency tests before a separately authorized reversible mutation fixture. |
+Use one authored stationary single-player fixture. Exclude moving/replaced grids,
+arbitrary personal saves, dedicated servers and unsupported network contexts.
+That narrow scope still requires correct caller/binding/persistence.
 
-Cloud first implements marker/denial probes and original doubles only for known
-signatures; unknown registration must be resolved rather than guessed into source.
-Group any remaining installed-signature questions in one metadata request. Then
-freeze a single source revision with hosted checks and a narrow disposable test.
+Next cloud work is to resolve actual component/type registration and save ordering,
+then prepare one marker/denial candidate with original doubles and hosted checks.
+Its eventual device packet must test registration, marker mutation/save/reload/
+copied process, cross-world/older checkpoints, and explicit command denial without
+inventory writes. Marker persistence alone does not close the save-ordering gate.
+The bounded metadata assignment is COMPLETE; do not reissue its answered questions.
 No executable EDGE-004 packet is dispatched by this ADR.
 
-Acceptance for the eventual physical exchange includes unauthorized/stale caller,
-wrong world, duplicate/conflicting request, insufficient cargo/funds, full receiver,
-save before/after a command, rollback/copy/reload and interruption. The player must
-receive a visible receipt or explicit refusal, not just a log claim. R00/R01 gates
-stay open until the actual integrated behavior is observed.
+If project state cannot join the snapshot, investigate another verified persistence
+extension or keep a read-only quotation preview. A disposable full-checkpoint rollback
+is a laboratory tool, not permission to roll back the user's world. The physical
+exchange still needs unauthorized/stale caller, duplicate/conflicting command,
+capacity/budget, before/after save and interruption tests with a visible receipt or
+explicit refusal. R00/DEV-002/DEV-003 and native R01/R02 gates remain open.

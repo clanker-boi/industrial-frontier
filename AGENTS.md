@@ -1,113 +1,116 @@
 # Industrial Frontier development
 
-## Resume, ownership and delivery size
+## Resume and current evidence
 
-Start with [docs/STATUS.md](docs/STATUS.md), then refresh GitHub branches, PRs,
-issues and exact-SHA CI. Read DESIGN.md and ARCHITECTURE.md for the product and
-technical contract; the repository, not an old chat, is the source of truth.
+Start with docs/STATUS.md; refresh live branches/PRs/issues and exact-SHA Actions.
+Read DESIGN.md and ARCHITECTURE.md for product/boundaries. Repository evidence,
+not an old temporary chat, is the source of truth. Record actual commits, tests,
+failures, not-run checks and one concrete next task before ending each session.
 
-**Cloud does the heavy lifting. PC agents do the installed-game last mile.**
-ChatGPT owns design, implementation, known-API native source, automated tests,
-build/diagnostic scripts, CI fixes, review and integration. Local agents provide
-bounded installed-signature/semantics facts, retail compiles, prepared executions
-and sanitized observations. Do not assign ordinary implementation or CI failures
-to the gaming PC because a cloud sandbox lacks tools.
+EDGE-003 is completed/reviewed: seven cases at clean8a2f0de, preserved through
+PRs #23/#22. Read docs/integration/EDGE-003-RESULT.md, not the archived blocked
+07c0602 packet. BRIDGE-FACTS-004 has also returned: read
+**docs/integration/BRIDGE-FACTS-004-RESULT.md**. It is STATIC cache evidence, not
+runtime verification. Do not repeat either completed assignment or its earlier
+five fact rows. No executable EDGE-004 packet has been dispatched.
 
-**December 2 user update: bigger coherent swings; device windows are scarce.**
-Read [WORKFLOW](docs/development/WORKFLOW.md) and
-[DEVICE-WINDOWS](docs/development/DEVICE-WINDOWS.md). Keep reviewable commits but
-build whole useful feature slices between device sessions. Batch independent
-native questions into one version-pinned candidate and one report. Pure gameplay,
-state validation and recovery tests must not wait for unrelated native acceptance.
-A release gate is not a ban on implementing later engine-independent mechanics.
+PR #25 adds the independently playable --claims/--claims-demo simulation. The
+First Claim decision (early beacon, rival access agreement or safe deposit) is
+integrated with existing markets; all mining/cargo/ownership is simulated. Read
+docs/mechanics/TERR-001-PREVIEW.md. Do not call this native R02 acceptance.
+PR #26 adds detached transfer preflight/diagnostics, not a native executor. Check
+live PR state and the combined checkpoint before describing either lane as merged.
 
-**EDGE-003 is completed and reviewed**, with all seven cases reported passing at
-clean 8a2f0de after user-authorized launcher fixes. PRs #23/#22 are integrated on
-main. Read [the result](docs/integration/EDGE-003-RESULT.md), not the archived
-07c0602 packet, for actual evidence. Do not rerun completed cases or rediscover the
-five returned API fact rows just because source was merged or notes changed.
-PR #24 follows up on headless file-publication failures; native source is untouched.
-The next native direction is [ADR-005](docs/architecture/ADR-005-CHECKPOINT-COUPLING.md).
-No executable EDGE-004 packet is dispatched yet. Check STATUS and live PR state.
+## Ownership and delivery size
 
-## Account and concurrency safety
+**Cloud does the heavy lifting; PC agents do the installed-game last mile.**
+ChatGPT owns design, implementation, known-API native source, tests, build/diagnostic
+scripts, CI debugging, review and integration. Local agents provide bounded API
+facts, retail compiles and prescribed isolated observations. A missing SDK in the
+chat sandbox is not a reason to delegate ordinary coding/CI to the gaming PC.
+Follow explicit user-authorized exceptions without changing the default ownership.
 
-Cloud GitHub publisher and commit attribution MUST be `2clanker2furious`, NEVER
-`pgardner-sensorops` or another SensorOps/work identity. Recheck before writes.
-Local Codex/Claude may use their separately user-authorized project identities
-(the recorded Claude identity is PrestonGardner5081); this does not change ours.
-Never request or commit tokens, passwords or private keys.
+**Device windows are scarce: build bigger coherent slices between them.** Keep
+reviewable commits but freeze one integrated candidate and one aggregate return
+packet. Independent pure gameplay, persistence models and recovery tests do not
+wait for unrelated native acceptance. Native write gates remain gates, not a ban
+on later engine-independent mechanics. Read docs/development/WORKFLOW.md and
+DEVICE-WINDOWS.md. Never automatically rerun a failed case without new reviewed
+source or an explicit diagnostic reason.
 
-Inspect dirty worktrees before switching/pulling; do not reset, force-push or
-overwrite concurrent agents. Use focused branches/PRs. At session end checkpoint
-actual commits, test results, not-run checks, failures and next task in STATUS.
-Preserve historical evidence rather than rewriting it as success for a new SHA.
+## Account and concurrency
 
-## Build and test
+Cloud publisher AND commit attribution MUST be **2clanker2furious**, NEVER
+pgardner-sensorops or another SensorOps/work identity. Recheck before writes.
+Local Codex/Claude can use their separately user-authorized project identity
+(recorded Claude: PrestonGardner5081). That does not change cloud account policy.
+Never request/commit credentials, tokens, passwords or private keys.
 
-Use the .NET 10 SDK selected by global.json. Core/adapter/native plugin target
-net9.0; workbench/tests target net10.0. Read CONTRIBUTING.md, docs/releases/R00.md,
-docs/integration/SE2.md and HOSTED-CI.md before integration changes.
+Inspect dirty worktrees before switching/pulling. Never reset, force-push or
+overwrite another agent. Preserve in-flight pins, branch histories and failed
+reports. Use focused PRs; reconcile dependencies here rather than on the PC.
+Check the exact tested tree/head before integration. Old green CI is not proof
+for a changed head; new Markdown has separate CI but does not imply a game rerun.
 
-Run scripts/Test-Headless.ps1 -Publish (optionally -DotNet <isolated executable>).
-Run the tests/scripts suites: Test-DevelopmentScripts, Test-WorkbenchPackage,
+## Builds and hosted verification
+
+Use the .NET10 SDK in global.json. Core/adapter/native plugin target net9.0;
+workbench/tests target net10.0. Read CONTRIBUTING.md, R00.md, SE2.md and HOSTED-CI.md.
+Run scripts/Test-Headless.ps1 -Publish (optional -DotNet isolated executable).
+Run tests/scripts Test-DevelopmentScripts, Test-WorkbenchPackage,
 Test-LifecycleEvidence, Test-CleanShutdownEvidence, Test-PlaytestPolicy,
-Test-DeviceBatch, Test-SaveGuard and Test-PreparedBuild. Hosted CI covers
-PowerShell 7 on Windows/Linux and PowerShell 5.1 on Windows. No retail game or
-self-hosted runner is needed.
+Test-DeviceBatch, Test-SaveGuard and Test-PreparedBuild.
 
-Fresh hosted consumers execute the downloaded workbench without source checkout
-or rebuilding. Preserve all three verifiers (legacy, two-market and recovery),
-the explicit runtime allowlist, and exact revision metadata. Never ship proprietary
-references, PDBs or contract-test binaries. The --frontier/--recovery modes are
-simulated gameplay/failure tools, not physical-game acceptance. File-publication
-retries must not become retries of unknown inventory or domain operations.
+Hosted Windows/Linux PS7 and Windows PS5.1 checks need no retail game or self-hosted
+runner. Preserve FOUR fresh-runner verifiers: legacy, frontier, recovery, claim.
+They execute downloaded bytes without checkout/rebuild. Preserve strict runtime
+allowlisting and source provenance; never ship PDBs, game DLLs or test assemblies.
+Compile actual plugin/playtest sources against original doubles, but do not equate
+that with ABI/engine proof. Adapter policy tests reference the actual SE2 assembly.
 
-## Device execution
+Claims and frontier use separate formats, not silent migrations of legacy saves.
+File-publication retries must never become retries of uncertain trades/effects.
+The workbench is not a retail save editor, network service or authoritative adapter.
 
-Test-DeviceWindow.ps1 is opt-in. Default invocation prints a plan, not a launch.
-A run requires an approved exact SHA and clean worktree; resume is tied to source,
-plan and game/environment fingerprints. Passed/Failed cases are not repeated.
-Blocked/Deferred cases can resume. Failures skip only their descendants when the
-controller proves safe cleanup; isolation/ownership/unknown failures abort globally.
-Compile once and reuse only hash-verified project DLLs. The v2 profile includes
-disposable Save/reload and a second-process copied-save load; no inventory writes.
-Admission budgeting is not a hard process kill timer or an execution-time promise.
+## Native boundaries
 
-Use existing Find-SE2/Get-SE2Environment/Build-SE2 helpers and physical paths
-without links/junctions. Native Playtest is separate from normal distribution.
-Do not close, focus, drive, inject into or alter the user's running game or saves.
-No routine AllowExistingInstances. No persistent Steam/PATH changes, new tool
-installs or self-hosted runner unless explicitly authorized for that purpose.
-The user-authorized portable PS7.7.0 installation used by EDGE-003 is existing
-local tooling, not permission to install further tools in future sessions.
+Core has no VRAGE, reflection, wall clock, game threads, UI or networking. Native
+code stays in the plugin/playtest boundary. Engine-queue dispatch is not server-
+scene synchronization; a scene callback is not write authority or job exclusion.
+Coordinates, save names and runtime handles are not durable world/asset IDs.
 
-Use the existing official toolkit/indexer as a lead; confirm actual signatures
-against installed assemblies. Do not modify toolkit registrations or source as
-a side effect. Raw decompilation remains local. Group remaining registration/
-snapshot/caller questions instead of asking for one PC visit per unknown API.
+**allowPartial=false is NOT an atomicity guarantee.** The inspected path can debit
+before a stack-limit rejection; amount=null can move only what fits. Use the
+reviewed result and docs/development/TRANSFER-PREFLIGHT.md. Unknown exact quantum,
+mass, stack rules, filter, permission or synchronization must not authorize writes.
+Non-stackables remain unsupported by the new policy. Read-stamp equality is only
+diagnostic correlation, not an engine revision/reservation or authentication.
 
-## Boundaries and claims
+Even an exact observed delta is NOT a durable operation witness. The detached
+policy exposes no native execution/payment commit/automatic retry. Do not connect
+fake RecoveryLab witnesses to native mutation. Project object-builder/indexer
+registration, trusted command entry and snapshot/job ordering remain unproved in
+ADR-005. LocalIdentity is a single-player lead, not a dedicated/remote identity
+solution. Native account/receipt state must join a proven coherent checkpoint.
 
-Core has no VRAGE, reflection hooks, native UI/networking, game-thread access or
-wall-clock dependency. Game-specific code stays in the native adapter/playtest.
-Engine-queue dispatch is not server-scene synchronization; synchronization is not
-ownership or write authority. Coordinate/native handles and save slot names are
-not persistent world/asset IDs. Unknown permissions disable physical mutation,
-not pure simulation development.
+## Device execution and privacy
 
-The inspected native inventory surface has no demonstrated durable operation
-witness matching the fake recovery port. Do not wire that port to retail mutation
-without a verified replacement contract. A sidecar journal or equal quantities
-cannot prove which physical operation ran. Project checkpoint coupling and trusted
-command admission remain unimplemented proof obligations in ADR-005.
+Test-DeviceWindow is opt-in; its default prints a plan. Run needs an approved exact
+SHA, clean worktree and stable source/game/runtime fingerprints. Passed/Failed
+cases are not repeated; Blocked/Deferred may resume. InProgress/Aborted requires
+review. Safe functional failure blocks descendants only; unknown/isolation failure
+aborts globally. Compile once, reuse hash-verified project DLLs only, and keep
+private staging/appData/owned-process tracking. Admission budget is not a hard timer.
 
-Record real source/build/runtime identities and observed process/lifecycle data.
-Normal disposal can lack a Terminate log line; use actual process exit plus final
-disposal evidence. Synthetic tests do not certify retail ABI, gameplay or authority.
-A failed refusal is not a pass because process exit was zero. R00 remains incomplete.
+Use existing discovery/build/diagnostic tools and physical paths without links.
+Never close/focus/drive/inject into the user's running game or alter personal saves.
+No AllowExistingInstances workaround, persistent Steam/PATH changes, new installs
+or public-repo self-hosted PC runner without explicit authorization. The previously
+approved portable PS7.7.0 is existing tooling, not permission for future installations.
+Toolkit examples are leads: verify actual contracts and avoid changing its registrations.
 
-No game DLLs, raw decompiled bodies, credentials, personal paths, personal saves
-or raw logs in GitHub, CI artifacts or caches. Keep them in ignored .local/ or
-artifacts/ and publish reviewed path-free summaries only. Temporary chat is not
-project memory, and work does not continue automatically after a response.
+Publish only reviewed sanitized evidence. Game DLLs, raw decompiled bodies/indexes,
+raw logs, personal paths and saves remain local/ignored; never commit or upload them.
+A clean exit is not a passed assertion. Synthetic passes do not close authority,
+persistence or physical gameplay gates. R00/DEV-002/DEV-003 and native R01/R02 are
+still open. No work continues automatically after the chat response.
