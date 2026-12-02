@@ -74,5 +74,21 @@ try {
         Check-Prepared ($launcher.Contains($name)) 'Prepared-build guard is not wired to the real launcher.'
     }
     Check-Prepared ((Get-SE2AssemblyNames) -contains 'VRage.Multiplayer') 'A retail Playtest reference is missing from fingerprints.'
+    # Regression: Get-SE2BuildInfo returns ordered dictionaries, Get-SE2Environment/JSON returns
+    # objects. The identity must not depend on that representation or on assembly order.
+    $live=[ordered]@{ appId='1133870'; steamBuildId='test'; runtime=[ordered]@{tfm='net9.0'}
+        assemblies=@(([ordered]@{file='VRage.Library.dll';sha256=('B'*64)}), ([ordered]@{file='Game2.Client.dll';sha256=('C'*64)}))
+    }
+    $roundTrip=$live | ConvertTo-Json -Depth 8 | ConvertFrom-Json
+    Check-Prepared ((Get-SE2PreparedIdentity $live) -ceq (Get-SE2PreparedIdentity $roundTrip)) 'Dictionary and JSON build identities differ.'
+    Check-Prepared ((Get-SE2PreparedIdentity $live).IndexOf('Game2.Client.dll') -lt (Get-SE2PreparedIdentity $live).IndexOf('VRage.Library.dll')) 'Dictionary assemblies were not sorted.'
+    $windowSource=Get-Content -LiteralPath (Join-Path $PSScriptRoot '../../scripts/Test-DeviceWindow.ps1') -Raw
+    Check-Prepared (-not ($windowSource -match 'File\]::Replace\([^)]*\$null\)')) 'File.Replace receives $null, which PowerShell converts to an empty path.'
+    $replaceProbe=Join-Path $base 'replace-probe'
+    New-Item -ItemType Directory -Path $replaceProbe -Force | Out-Null
+    'old' | Set-Content -LiteralPath (Join-Path $replaceProbe 'target.json')
+    'new' | Set-Content -LiteralPath (Join-Path $replaceProbe 'next.tmp')
+    [IO.File]::Replace((Join-Path $replaceProbe 'next.tmp'), (Join-Path $replaceProbe 'target.json'), [NullString]::Value)
+    Check-Prepared ((Get-Content -LiteralPath (Join-Path $replaceProbe 'target.json') -Raw).Trim() -ceq 'new') 'Checkpoint replace pattern failed.'
     Write-Host 'PASS: linked deployment rejected; actual launcher reuse and complete reference fingerprint wired.'
 } finally { if(Test-Path -LiteralPath $base) { Remove-Item -LiteralPath $base -Recurse -Force } }

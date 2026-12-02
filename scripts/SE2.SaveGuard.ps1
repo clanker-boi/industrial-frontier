@@ -124,8 +124,8 @@ function Read-SE2AcceptedSave {
     }
     Assert-SE2SaveCondition ($evidence.Build.appId -ceq $CurrentBuild.appId -and
         $evidence.Build.steamBuildId -ceq $CurrentBuild.steamBuildId) 'game build changed'
-    $old = @($evidence.Build.assemblies | Sort-Object file | ForEach-Object { $_.file + ':' + $_.sha256 })
-    $now = @($CurrentBuild.assemblies | Sort-Object file | ForEach-Object { $_.file + ':' + $_.sha256 })
+    $old = @($evidence.Build.assemblies | Sort-Object -Property @{ Expression = { [string]$_.file } } | ForEach-Object { $_.file + ':' + $_.sha256 })
+    $now = @($CurrentBuild.assemblies | Sort-Object -Property @{ Expression = { [string]$_.file } } | ForEach-Object { $_.file + ':' + $_.sha256 })
     Assert-SE2SaveCondition ($old.Count -gt 0 -and ($old -join '|') -ceq ($now -join '|')) 'game assemblies changed'
     $directory = Join-Path $RunRoot ('appdata/AppData/SaveGames/IF-R00-' + $RunId)
     $manifest = Get-SE2SaveManifest $directory

@@ -2,7 +2,9 @@
 # Requires Common and SaveGuard. No game launch. Hashes are consistency, not authentication.
 Set-StrictMode -Version Latest
 function Get-SE2PreparedIdentity($Build) {
-    $assemblies=@($Build.assemblies | Sort-Object file | ForEach-Object {
+    # Get-SE2BuildInfo yields ordered dictionaries; JSON round trips yield objects. Sort-Object
+    # by property name does not sort dictionaries, so sort by an expression valid for both.
+    $assemblies=@($Build.assemblies | Sort-Object -Property @{ Expression = { [string]$_.file } } | ForEach-Object {
         [ordered]@{ file=$_.file; sha256=$_.sha256 }
     })
     return ([ordered]@{ appId=$Build.appId; steamBuildId=$Build.steamBuildId; runtime=$Build.runtime

@@ -71,7 +71,8 @@ $writeCheckpoint = {
     $temporary = $reportPath + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
     try {
         $document | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $temporary -Encoding utf8
-        if (Test-Path -LiteralPath $reportPath) { [IO.File]::Replace($temporary, $reportPath, $null) }
+        # PowerShell passes $null to a .NET string parameter as '', which File.Replace rejects.
+        if (Test-Path -LiteralPath $reportPath) { [IO.File]::Replace($temporary, $reportPath, [NullString]::Value) }
         else { [IO.File]::Move($temporary, $reportPath) }
     } finally { if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary } }
 }

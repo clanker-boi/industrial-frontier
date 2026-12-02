@@ -15,7 +15,7 @@ function Get-DeviceIdentityText {
     $identity = [ordered]@{
         sourceCommit=$Commit; planVersion='device-window-v2'; appId=$Environment.appId
         steamBuildId=$Environment.steamBuildId; runtime=$Environment.runtime
-        assemblies=@($Environment.assemblies | Sort-Object file | ForEach-Object {
+        assemblies=@($Environment.assemblies | Sort-Object -Property @{ Expression = { [string]$_.file } } | ForEach-Object {
             [ordered]@{ file=$_.file; sha256=$_.sha256; assemblyVersion=$_.assemblyVersion; fileVersion=$_.fileVersion }
         })
         sdks=@($Environment.sdks | Sort-Object)
