@@ -99,7 +99,7 @@ R01/R02 remain OPEN. No work continues automatically after this response.
 
 Keen's public PrototypeEngineers template documents a plugin bootstrap and
 client/server session discovery but no custom snapshot serializer. A separate
-[SE2Online public source example](https://github.com/yellow5111/SE2Online/blob/master/Y51_SE2Online/Y51_SE2Online/SyncEngine/WorldSocial.cs)
+[SE2Online public source example](https://github.com/yellow5111/SE2Online/blob/main/Y51_SE2Online/Y51_SE2Online/SyncEngine/WorldSocial.cs)
 uses a component implementing IWorldSessionSaveGameListener with OnGameSaving
 and OnGameLoading to store an additional file *inside* the world-save container;
 its assembly also supplies ModuleIndexedAttributes for the component. This is
