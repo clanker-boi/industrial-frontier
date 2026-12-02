@@ -1,75 +1,97 @@
 # Try the downloadable workbench
 
-This is a standalone **headless developer workbench with simulated cargo and credits**.
-It is not an SE2 plugin. Do not copy it or the contract-test DLL into the game.
-No retail game installation is needed. No game assemblies are included.
+This is a standalone **headless workbench with simulated cargo, travel and credits**.
+It is not an SE2 plugin. Do not copy it or contract-test binaries into the game.
+No retail installation is needed and no game assemblies are included.
 
-## Download and run
+## Choose a verified build
 
-Open the repository's Actions page, choose a successful **Build and test** run,
-and download `workbench-windows-latest` or `workbench-ubuntu-latest` for your OS.
-Check both the build and the **Verify downloaded workbench** jobs. Artifacts can
-exist on a failed run; their existence is not proof that verification passed.
-Artifacts currently expire after 14 days.
+Open the repository's Actions page and choose a successful **Build and test** run.
+Download `workbench-windows-latest` or `workbench-ubuntu-latest` for your OS. Both
+build and **Verify downloaded workbench** jobs must pass: an artifact can exist
+on a failed run. Artifacts currently expire after 14 days. A newly opened feature
+PR is not a verified download until its own checks finish.
 
-Extract the entire ZIP to a new folder. Install the .NET 10 runtime (or SDK),
-open a terminal in that folder, and run:
+Extract the complete ZIP to a new folder. With the .NET 10 runtime or SDK installed,
+keep the DLLs, .deps.json and .runtimeconfig.json together.
+
+## Two-market Frontier Exchange preview
+
+```sh
+dotnet IndustrialFrontier.Workbench.dll --frontier-demo
+dotnet IndustrialFrontier.Workbench.dll --frontier
+```
+
+The preview adds two finite markets, buy/sell orders, marginal bid/ask prices,
+cargo capacity, station budgets, four-tick simulated travel and recurring demand.
+Try this complete route:
+
+```text
+markets
+quote buy 20
+buy 20
+travel foundry
+quote sell 20
+sell 20
+receipts
+save frontier route.json
+load frontier route.json
+quit
+```
+
+The player starts with 1,000 credits and space for 100 units. Quarry has surplus;
+Foundry has greater demand. Money/materials transfer rather than appearing from
+nothing; consumption is an explicit sink. Supply and budgets can run out. There
+is no mining/replenishment or native trading bridge yet. See the source repository's
+docs/mechanics/MKT-PREVIEW.md for exact rules and limitations.
+
+`buy <units> [command-guid]` and `sell <units> [command-guid]` support replaying a
+specific intent after save/reload without repeating its transfer. The same ID
+cannot be reused for a different side/station/quantity. The preview has a separate
+versioned format and does not silently migrate or reinterpret legacy R00 saves.
+Its world GUID is a simulation fixture, not a verified retail world identity.
+
+## Legacy R00 workbench remains available
 
 ```sh
 dotnet IndustrialFrontier.Workbench.dll --demo
 dotnet IndustrialFrontier.Workbench.dll
 ```
 
-Keep the DLLs, `.deps.json` and `.runtimeconfig.json` together. The interactive
-commands are `status`, `sell <units>`, `advance <ticks>`, `save <path>`,
-`load <path>` and `quit`. A useful initial exercise is:
+Legacy commands remain `status`, `sell <units>`, `advance <ticks>`, `save <path>`,
+`load <path>` and `quit`. Selling 10 and advancing 10 produces tick 10, cargo 90,
+player credits 100, station stock 60, station credits 9,900 and quote 16.67.
 
-```text
-sell 10
-advance 10
-status
-save practice session.json
-load practice session.json
-quit
-```
+In either mode, paths containing spaces are the entire argument; do not put quote
+characters around them inside the CLI. Use new practice filenames: save replaces
+an existing file. Neither mode loads or modifies a native SE2 save.
 
-The resulting state is tick 10, cargo 90, player credits 100, station stock 60,
-station credits 9,900 and a quote of 16.67 credits/unit. Paths containing spaces
-are accepted as the entire argument; do not wrap them in quote characters in
-the workbench itself. Use a new practice filename: `save` replaces an existing
-file. This tool does not load or modify native SE2 saves.
+## Automated verification of downloaded bytes
 
-## Automated package verification
-
-With PowerShell 7 and the .NET 10 runtime installed, run:
+With PowerShell 7 and .NET 10:
 
 ```powershell
 pwsh -NoProfile -File ./Verify-Workbench.ps1 -ArtifactDir .
+pwsh -NoProfile -File ./Verify-FrontierWorkbench.ps1 -ArtifactDir .
 ```
 
-The verifier starts the packaged DLL in private temporary directories, including
-paths containing spaces. It runs the demo, real file save/load across processes,
-invalid command/cargo checks, a finite-budget rejection and recovery, malformed
-and unsupported save rejection, tick overflow and clean end-of-input exit. Its
-temporary saves are deleted afterward; existing files are not test inputs.
-Every subprocess has a timeout; a missing runtime or failed check fails the run.
+The first verifier preserves the legacy regression suite. The second executes the
+profitable route, finite-money conservation, same-station round-trip loss, invalid
+orders, real disk replay in another process, malformed/partial/future/cross-world
+load rejection without live-state loss, and clean EOF. Both use private temporary
+files and subprocess timeouts; they do not touch existing saves or the game.
 
-`build-info.json` records the workflow run, platform and checked-out revision.
-For PR runs that revision can be GitHub's temporary merge commit rather than the
-branch head. `-ExpectedCommit <full-sha>` additionally checks this metadata against
-an expected revision. This is provenance information, not a signed authenticity
-or tamper-resistance guarantee. Download packages only from a trusted run.
+build-info.json records the run, platform and checked-out SHA, which can be the
+PR's temporary merge revision rather than its branch head. Pass -ExpectedCommit
+<full-sha> to Verify-Workbench.ps1 to check that metadata. Provenance is not a
+signature or authenticity guarantee. Download only from a trusted run.
 
-Hosted CI uses fresh Windows/Linux jobs to download the package from the same
-workflow run. Those jobs do not check out source or restore/build/publish it.
-They install the SDK to provide the runtime; this is not a clean runtime-only
-machine test. Passing these checks proves the tested headless package works,
-not that any retail game hook, physical inventory, authority or gameplay works.
+Hosted consumers download the same-run artifact on fresh Windows/Linux runners
+without source checkout, restore or rebuild. They use SDK-equipped runners, not
+clean runtime-only machines. These checks do not establish native permissions,
+retail ABI, physical cargo reconciliation or an in-game R01 release.
 
-For developers: after `scripts/Test-Headless.ps1 -Publish`, the source verifier
-can also be run with `pwsh -NoProfile -File scripts/Verify-Workbench.ps1
--ArtifactDir artifacts/workbench` (keep the command on one line). An
-`-ExpectedCommit` check requires the CI-generated `build-info.json`.
-
-To resume project development, read repository `AGENTS.md` and `docs/STATUS.md`.
-The native-game playtest is documented separately in `docs/integration/VALIDATION.md`.
+For local source testing, scripts/Test-Headless.ps1 -Publish runs both demos.
+The source verifiers accept -ArtifactDir artifacts/workbench; ExpectedCommit needs
+the CI-generated metadata. Start project resumption at AGENTS.md and docs/STATUS.md,
+then refresh the active PRs; native validation is documented separately.
