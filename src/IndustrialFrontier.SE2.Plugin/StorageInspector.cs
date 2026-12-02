@@ -60,6 +60,7 @@ public static class StorageInspector
         if (server.IsUnloading) return StorageInspection.Failed(SessionUnloading, true, threadName);
 
         var candidates = new List<StorageCandidate>();
+        var entities = new Dictionary<StorageCandidate, (Entity Grid, Entity Block)>(ReferenceEqualityComparer.Instance);
         var gridsVisited = 0;
         var gridCount = 0;
         var blocksCaptured = 0;
@@ -85,7 +86,9 @@ public static class StorageInspector
             if (blocks.Count == 0) continue;
             gridCount++;
             // No enumeration-derived #2/#3 suffix. A collision must remain visible and unselectable.
-            var gridKey = StorageSelection.GridKey(blocks.Count, WorldPosition(gridEntity));
+            var world = WorldPosition(gridEntity);
+            var gridKey = StorageSelection.GridKey(blocks.Count, world);
+            var precise = StorageSelection.PrecisePosition(world);
             foreach (var block in blocks)
             {
                 var slot = 0;
@@ -94,14 +97,29 @@ public static class StorageInspector
                     if (component is not InventoryComponent inventory) continue;
                     if (candidates.Count >= limits.MaxInventories)
                         return StorageInspection.Failed(LimitExceeded, true, threadName);
-                    var candidate = Describe(gridKey, block, slot++, inventory, limits.MaxItemStacks, ref stacksCaptured);
+                    var candidate = Describe(gridKey, precise, gridEntity, block, slot++, inventory,
+                        limits.MaxItemStacks, ref stacksCaptured);
                     if (candidate is null) return StorageInspection.Failed(LimitExceeded, true, threadName);
                     candidates.Add(candidate);
+                    entities[candidate] = (gridEntity, block.Entity);
                 }
             }
         }
         if (isCurrent is not null && !isCurrent()) return StorageInspection.Failed(RequestExpired, true, threadName);
-        return StorageSelection.Build(gridCount, candidates, blockNameFilter, threadName);
+        var result = StorageSelection.Build(gridCount, candidates, blockNameFilter, threadName);
+        // Component type names of the selected grid and block: evidence of whether any identifier component exists.
+        return result.Selected is not null && entities.TryGetValue(result.Selected, out var selected)
+            ? result with { SelectedGridComponents = ComponentTypes(selected.Grid), SelectedBlockComponents = ComponentTypes(selected.Block) }
+            : result;
+    }
+
+    private static IReadOnlyList<string> ComponentTypes(Entity entity)
+    {
+        var names = new List<string>();
+        foreach (var component in entity.Components)
+            if (component is not null) names.Add(component.GetType().Name);
+        names.Sort(StringComparer.Ordinal);
+        return names.AsReadOnly();
     }
 
     private static (double X, double Y, double Z)? WorldPosition(Entity entity)
@@ -115,8 +133,8 @@ public static class StorageInspector
         return null;
     }
 
-    private static StorageCandidate? Describe(string gridKey, CubeBlockComponent block, int slot,
-        InventoryComponent inventory, int maxStacks, ref int stacksCaptured)
+    private static StorageCandidate? Describe(string gridKey, string gridPosition, Entity grid, CubeBlockComponent block,
+        int slot, InventoryComponent inventory, int maxStacks, ref int stacksCaptured)
     {
         var items = new List<StorageItem>();
         foreach (var stack in inventory.Items)
@@ -131,6 +149,7 @@ public static class StorageInspector
         return new StorageCandidate(gridKey, block.Definition.Guid.ToString("D"), block.Definition.DebugNameShort,
             StorageSelection.Position(min.X, min.Y, min.Z), block.BlockOrientation.ToString(), slot,
             inventory.Definition.Guid.ToString("D"), inventory.Definition.DebugNameShort,
-            (decimal)mass.Current, (decimal)mass.Max, inventory.IsLootGenerated, items.AsReadOnly());
+            (decimal)mass.Current, (decimal)mass.Max, inventory.IsLootGenerated, items.AsReadOnly(),
+            gridPosition, grid.DEntity.ToString(), block.Entity.DEntity.ToString());
     }
 }

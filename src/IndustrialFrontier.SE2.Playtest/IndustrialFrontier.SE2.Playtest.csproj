@@ -5,7 +5,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../IndustrialFrontier.SE2.Plugin/IndustrialFrontier.SE2.Plugin.csproj" />
-    <GameAssembly Include="VRage.Library;VRage.Core;VRage.DCS;VRage.Core.Game;VRage.Game;Game2.Simulation;Game2.Game;Game2.Client" />
+    <GameAssembly Include="VRage.Library;VRage.Core;VRage.DCS;VRage.Core.Game;VRage.Game;VRage.Multiplayer;Game2.Simulation;Game2.Game;Game2.Client" />
     <Reference Include="@(GameAssembly)">
       <HintPath>$(Game2Dir)/%(Identity).dll</HintPath>
       <Private>false</Private>

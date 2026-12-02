@@ -2,7 +2,10 @@ using System.Globalization;
 
 namespace IndustrialFrontier.SE2.Plugin;
 
-// Diagnostic coordinates/definition IDs, NOT durable world/entity identifiers.
+// Diagnostic coordinates/definition IDs, NOT durable world/entity identifiers. Retail has no
+// persistent per-entity identifier for grids or blocks (see StorageIdentity), so the positional
+// key is the best available identity; it was observed to survive save/load for grids that did
+// not move. Runtime entity handles are recorded as observations only.
 public sealed record StorageItem(string DefinitionId, string DefinitionName, decimal Amount);
 
 public sealed record StorageCandidate(
@@ -10,7 +13,8 @@ public sealed record StorageCandidate(
     string BlockPosition, string BlockOrientation, int InventorySlot,
     string InventoryDefinitionId, string InventoryDefinitionName,
     decimal MassCurrent, decimal MassMax, bool LootGenerated,
-    IReadOnlyList<StorageItem> Items)
+    IReadOnlyList<StorageItem> Items,
+    string? GridWorldPosition = null, string? GridRuntimeHandle = null, string? BlockRuntimeHandle = null)
 {
     public string Key => $"{GridKey}/{BlockPosition}/{BlockDefinitionId}/{InventorySlot}";
 }
@@ -33,7 +37,8 @@ public sealed record StorageReadLimits(
 public sealed record StorageInspection(
     string? Failure, bool OnServerSceneThread, string? ThreadName,
     int GridCount, int CandidateCount, string? SelectionFilter,
-    StorageCandidate? Selected, IReadOnlyList<StorageCandidate> FirstCandidates)
+    StorageCandidate? Selected, IReadOnlyList<StorageCandidate> FirstCandidates,
+    IReadOnlyList<string>? SelectedGridComponents = null, IReadOnlyList<string>? SelectedBlockComponents = null)
 {
     public const int MaxListedCandidates = 48;
     public const int MaxSummarizedItems = 16;
@@ -67,11 +72,15 @@ public static class StorageSelection
             .ThenBy(c => c.BlockDefinitionId, StringComparer.Ordinal)
             .ThenBy(c => c.InventorySlot).ToArray();
 
-    // Empty/name selectors are diagnostic discovery, not a stable binding.
+    // Selects state that a fresh content load re-rolls: the first non-empty encounter-loot inventory.
+    public const string LootSelector = "@loot";
+
+    // Empty/name/@loot selectors are diagnostic discovery, not a stable binding.
     // An exact key must have exactly one match; never resolve a collision by enumeration order.
     public static StorageCandidate? Select(IReadOnlyList<StorageCandidate> ordered, string? selector)
     {
         if (string.IsNullOrEmpty(selector)) return ordered.FirstOrDefault();
+        if (selector == LootSelector) return ordered.FirstOrDefault(c => c.LootGenerated && c.Items.Count > 0);
         if (!selector.Contains('/'))
             return ordered.FirstOrDefault(c => c.BlockDefinitionName.Contains(selector, StringComparison.OrdinalIgnoreCase));
         var matches = ordered.Where(c => string.Equals(c.Key, selector, StringComparison.Ordinal)).Take(2).ToArray();
@@ -107,4 +116,58 @@ public static class StorageSelection
 
     public static string Position(int x, int y, int z) =>
         string.Create(CultureInfo.InvariantCulture, $"{x},{y},{z}");
+
+    // Millimetre world position, compared exactly across save/load.
+    public static string PrecisePosition((double X, double Y, double Z)? world)
+    {
+        if (world is not { } w) return "unplaced";
+        if (!double.IsFinite(w.X) || !double.IsFinite(w.Y) || !double.IsFinite(w.Z))
+            throw new InvalidDataException("Non-finite grid position.");
+        return string.Create(CultureInfo.InvariantCulture, $"{w.X:F3},{w.Y:F3},{w.Z:F3}");
+    }
+}
+
+public sealed record StorageComparison(
+    bool BothPresent, bool KeyMatched, bool DefinitionsMatched,
+    bool PositionMatched, bool ContentsMatched, bool? RuntimeHandlesMatched)
+{
+    // Same physical inventory by the positional identity.
+    public bool IdentityMatched => BothPresent && KeyMatched && DefinitionsMatched;
+
+    // Same inventory, same precise grid position and orientation, same contents and mass.
+    public bool Persisted => IdentityMatched && PositionMatched && ContentsMatched;
+}
+
+public static class StorageIdentity
+{
+    // Checked against retail 4.0.0.3169 decompiled code, then observed at runtime:
+    // - grid and block object builders carry no instance GUID or entity ID;
+    // - the save writer numbers entity references with fresh integers per save
+    //   (EntityProxySerializationContext), so those numbers are not stable IDs;
+    // - Entity.DEntity is a runtime data-column handle (index:version);
+    // - mission entity IDs exist only on mission-tagged entities.
+    // The positional key is therefore the primary identity. Runtime handles are observations.
+    public const string Scheme = "positional";
+
+    public static StorageComparison Compare(StorageCandidate? baseline, StorageCandidate? observed)
+    {
+        if (baseline is null || observed is null)
+            return new StorageComparison(false, false, false, false, false, null);
+        var key = string.Equals(baseline.Key, observed.Key, StringComparison.Ordinal);
+        var definitions =
+            string.Equals(baseline.BlockDefinitionId, observed.BlockDefinitionId, StringComparison.Ordinal) &&
+            string.Equals(baseline.InventoryDefinitionId, observed.InventoryDefinitionId, StringComparison.Ordinal) &&
+            baseline.LootGenerated == observed.LootGenerated;
+        var position = baseline.GridWorldPosition is not null &&
+            string.Equals(baseline.GridWorldPosition, observed.GridWorldPosition, StringComparison.Ordinal) &&
+            string.Equals(baseline.BlockOrientation, observed.BlockOrientation, StringComparison.Ordinal);
+        var contents = baseline.MassCurrent == observed.MassCurrent &&
+            baseline.MassMax == observed.MassMax &&
+            baseline.Items.SequenceEqual(observed.Items);
+        bool? handles = baseline.GridRuntimeHandle is null || observed.GridRuntimeHandle is null
+            ? null
+            : string.Equals(baseline.GridRuntimeHandle, observed.GridRuntimeHandle, StringComparison.Ordinal) &&
+              string.Equals(baseline.BlockRuntimeHandle, observed.BlockRuntimeHandle, StringComparison.Ordinal);
+        return new StorageComparison(true, key, definitions, position, contents, handles);
+    }
 }

@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using IndustrialFrontier.SE2.Plugin;
 using Keen.Game2.Game.SessionComponents;
 using Keen.Game2.Simulation.RuntimeSystems;
@@ -13,6 +14,7 @@ using Keen.VRage.Core.Game.Systems;
 using Keen.VRage.Core.Plugins;
 using Keen.VRage.Core.Worlds;
 using Keen.VRage.DCS.Components;
+using Keen.VRage.Library.Filesystem.StorageManagers;
 using Keen.VRage.Library.Utils;
 using SystemTask = System.Threading.Tasks.Task;
 
@@ -37,8 +39,15 @@ public sealed class LifecyclePlaytestPlugin : IPlugin, IDisposable
         ExitRequested
     }
 
+    // Reload: content -> menu -> content again (DEV-002a).
+    // Save: content -> inspect -> manual save to IF-R00-<runId> -> inspect -> menu -> load that save -> inspect.
+    // LoadSave: a separate process started with -start:<save> -> inspect -> compare with a baseline from the saving process.
+    private enum Flow { Reload, Save, LoadSave }
+
     private sealed record Configuration(string RunId, string AppDataPath, string ResultPath, TimeSpan Timeout, bool MenuTransition,
-        string Content, string? StorageBlock, bool RequireStorage);
+        string Content, string? StorageBlock, bool RequireStorage, Flow Flow, string? SaveName, StorageCandidate? Baseline);
+
+    private static readonly Regex DisposableSaveName = new("^IF-R00-[0-9a-f]{32}$", RegexOptions.CultureInvariant);
 
     // Shipped content worlds the guarded driver may load into its private appData.
     private static readonly string[] AllowedContent = ["EmptyWorld", "SurvivalNOFTUE", "ClassicSurvival"];
@@ -50,8 +59,14 @@ public sealed class LifecyclePlaytestPlugin : IPlugin, IDisposable
         [property: JsonPropertyName("transition")] string? Transition,
         [property: JsonPropertyName("content")] string? Content,
         [property: JsonPropertyName("storageBlock")] string? StorageBlock,
-        [property: JsonPropertyName("requireStorage")] bool? RequireStorage);
+        [property: JsonPropertyName("requireStorage")] bool? RequireStorage,
+        [property: JsonPropertyName("flow")] string? Flow,
+        [property: JsonPropertyName("saveName")] string? SaveName,
+        [property: JsonPropertyName("baseline")] StorageCandidate? Baseline);
     private sealed record Event(string Phase, DateTimeOffset Utc);
+
+    // The cross-process baseline is a camelCase StorageCandidate copied from process A's report.
+    private static readonly JsonSerializerOptions InputJsonOptions = new() { PropertyNameCaseInsensitive = true };
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -82,14 +97,23 @@ public sealed class LifecyclePlaytestPlugin : IPlugin, IDisposable
     private Entity? reachedMenu;
     private FieldInfo? transitionFlag;
     private PropertyInfo? transitionFlagIsSet;
-    private readonly StorageInspection?[] inspections = new StorageInspection?[2];
-    private readonly int[] inspectionAttempts = new int[2];
-    private readonly bool[] inspectionAccepted = new bool[2];
+    // 0 = first load, 1 = after the disposable save (Save flow), 2 = second load.
+    private static readonly string[] InspectionNames = ["firstLoad", "afterSave", "secondLoad"];
+    private readonly StorageInspection?[] inspections = new StorageInspection?[3];
+    private readonly int[] inspectionAttempts = new int[3];
+    private readonly bool[] inspectionAccepted = new bool[3];
+    private readonly TimeSpan[] inspectionStarted = new TimeSpan[3];
     private int inspectionPending;
     private TimeSpan lastInspectionRequest = TimeSpan.MinValue / 2;
     private int inspectionsMatch = -1;
     private int identityMatch = -1;
-    private bool comparisonRecorded;
+    private int persisted = -1;
+    private readonly ConcurrentDictionary<string, StorageComparison> comparisons = new();
+    private DisposableSave.Outcome? saveOutcome;
+    private int savePending;
+    private int saveAttempts;
+    private bool saveAccepted;
+    private TimeSpan lastSaveRequest = TimeSpan.MinValue / 2;
 
     public LifecyclePlaytestPlugin(PluginHost host)
     {
@@ -120,7 +144,7 @@ public sealed class LifecyclePlaytestPlugin : IPlugin, IDisposable
             markerId != directoryId)
             throw new InvalidOperationException("Playtest guard: matching disposable marker required.");
 
-        var input = JsonSerializer.Deserialize<InputConfiguration>(File.ReadAllText(configPath))
+        var input = JsonSerializer.Deserialize<InputConfiguration>(File.ReadAllText(configPath), InputJsonOptions)
             ?? throw new InvalidOperationException("Playtest guard: invalid configuration.");
         if (!Guid.TryParse(input.RunId, out var runId) || runId != directoryId ||
             string.IsNullOrWhiteSpace(input.AppDataPath) || string.IsNullOrWhiteSpace(input.ResultPath))
@@ -137,12 +161,42 @@ public sealed class LifecyclePlaytestPlugin : IPlugin, IDisposable
         var content = input.Content ?? "EmptyWorld";
         if (!AllowedContent.Contains(content, StringComparer.Ordinal))
             throw new InvalidOperationException("Playtest guard: unsupported content world.");
+        var flow = (input.Flow ?? "reload") switch
+        {
+            "reload" => Flow.Reload,
+            "save" => Flow.Save,
+            "loadSave" => Flow.LoadSave,
+            _ => throw new InvalidOperationException("Playtest guard: flow must be reload, save or loadSave.")
+        };
+        var saveName = input.SaveName;
         var arguments = Environment.GetCommandLineArgs();
         if (!arguments.Contains("-allowMultiple", StringComparer.Ordinal) ||
-            !arguments.Contains("-hiddenWindow", StringComparer.Ordinal) ||
-            !arguments.Contains("-startContent:" + content, StringComparer.Ordinal) ||
-            arguments.Count(a => a.StartsWith("-startContent:", StringComparison.Ordinal)) != 1)
-            throw new InvalidOperationException("Playtest guard: isolated content-world arguments required.");
+            !arguments.Contains("-hiddenWindow", StringComparer.Ordinal))
+            throw new InvalidOperationException("Playtest guard: isolated hidden-window arguments required.");
+        var contentArguments = arguments.Count(a => a.StartsWith("-startContent:", StringComparison.Ordinal));
+        var saveArguments = arguments.Where(a => a.StartsWith("-start:", StringComparison.Ordinal)).ToArray();
+        if (arguments.Contains("-startLast", StringComparer.Ordinal))
+            throw new InvalidOperationException("Playtest guard: -startLast is not allowed.");
+        if (flow == Flow.LoadSave)
+        {
+            // Process B: only a disposable save that the controller copied into this private appData.
+            if (saveName is null || !DisposableSaveName.IsMatch(saveName) || contentArguments != 0 ||
+                saveArguments.Length != 1 || saveArguments[0] != "-start:" + saveName)
+                throw new InvalidOperationException("Playtest guard: isolated disposable-save arguments required.");
+            if (input.Baseline is null || input.RequireStorage != true ||
+                !string.Equals(input.StorageBlock, input.Baseline.Key, StringComparison.Ordinal))
+                throw new InvalidOperationException("Playtest guard: a baseline selected by its exact key is required.");
+        }
+        else
+        {
+            if (saveArguments.Length != 0 || contentArguments != 1 ||
+                !arguments.Contains("-startContent:" + content, StringComparer.Ordinal))
+                throw new InvalidOperationException("Playtest guard: isolated content-world arguments required.");
+            if (flow == Flow.Save && (saveName != "IF-R00-" + runId.ToString("N") || input.RequireStorage != true))
+                throw new InvalidOperationException("Playtest guard: the save flow writes only IF-R00-<runId> and requires storage.");
+            if (flow == Flow.Reload && saveName is not null)
+                throw new InvalidOperationException("Playtest guard: the reload flow does not save.");
+        }
         var appDataArguments = arguments.Where(a => a.StartsWith("-appData:", StringComparison.Ordinal)).ToArray();
         if (appDataArguments.Length != 1 ||
             !SamePath(Path.GetFullPath(appDataArguments[0]["-appData:".Length..].Trim('"')), appData))
@@ -160,7 +214,7 @@ public sealed class LifecyclePlaytestPlugin : IPlugin, IDisposable
         if (storageBlock is { Length: > 200 })
             throw new InvalidOperationException("Playtest guard: storage block filter too long.");
         return new Configuration(runId.ToString("N"), appData, result, TimeSpan.FromSeconds(timeoutSeconds), menu,
-            content, storageBlock, input.RequireStorage ?? false);
+            content, storageBlock, input.RequireStorage ?? false, flow, saveName, input.Baseline);
     }
 
     private static bool SamePath(string left, string right) =>
@@ -257,6 +311,13 @@ public sealed class LifecyclePlaytestPlugin : IPlugin, IDisposable
             case Phase.InitialAttachmentSettling:
                 RequireStableAttachment(client, server);
                 if (!InspectionReady(scene, server!, 0)) break;
+                if (configuration.Flow == Flow.Save)
+                {
+                    if (!SaveReady(scene, server!) || !InspectionReady(scene, server!, 1)) break;
+                    Compare("firstLoadVsAfterSave", inspections[0]!.Selected, inspections[1]!.Selected);
+                }
+                if (configuration.Flow == Flow.LoadSave)
+                    Compare("baselineVsLoadedSave", configuration.Baseline, inspections[0]!.Selected, primary: true);
                 if (PhaseAge >= ReturnAfter && RequestReturn(scene, "first" + mode + "Requested"))
                     Volatile.Write(ref phase, (int)Phase.AwaitFirstReturn);
                 break;
@@ -265,6 +326,13 @@ public sealed class LifecyclePlaytestPlugin : IPlugin, IDisposable
                 break;
             case Phase.FirstReturnSettling:
                 RequireReturned(scene, detached);
+                if (PhaseAge >= TimeSpan.FromSeconds(3) && configuration.Flow == Flow.LoadSave)
+                {
+                    Volatile.Write(ref completed, 1);
+                    Record("completed");
+                    RequestExit();
+                    break;
+                }
                 if (PhaseAge >= TimeSpan.FromSeconds(3))
                 {
                     ChangePhase(Phase.AwaitReload, "reloadRequested");
@@ -293,8 +361,14 @@ public sealed class LifecyclePlaytestPlugin : IPlugin, IDisposable
                 break;
             case Phase.SecondAttachmentSettling:
                 RequireStableAttachment(client, server);
-                if (!InspectionReady(scene, server!, 1)) break;
-                CompareInspections();
+                if (!InspectionReady(scene, server!, 2)) break;
+                if (configuration.Flow == Flow.Save)
+                {
+                    Compare("firstLoadVsLoadedSave", inspections[0]!.Selected, inspections[2]!.Selected);
+                    Compare("afterSaveVsLoadedSave", inspections[1]!.Selected, inspections[2]!.Selected, primary: true);
+                }
+                else
+                    Compare("firstLoadVsSecondLoad", inspections[0]!.Selected, inspections[2]!.Selected, primary: true);
                 if (PhaseAge >= ReturnAfter && RequestReturn(scene, "second" + mode + "Requested"))
                     Volatile.Write(ref phase, (int)Phase.AwaitSecondReturn);
                 break;
@@ -320,6 +394,7 @@ public sealed class LifecyclePlaytestPlugin : IPlugin, IDisposable
     private bool InspectionReady(GameCoreScene scene, Session server, int index)
     {
         if (Volatile.Read(ref inspectionPending) != 0) return false;
+        var name = InspectionNames[index];
         var done = Volatile.Read(ref inspections[index]);
         if (done is not null)
         {
@@ -329,11 +404,11 @@ public sealed class LifecyclePlaytestPlugin : IPlugin, IDisposable
                 if (!inspectionAccepted[index])
                 {
                     inspectionAccepted[index] = true;
-                    Record(index == 0 ? "firstInspectionAccepted" : "secondInspectionAccepted");
+                    Record(name + "InspectionAccepted");
                 }
                 return true;
             }
-            if (PhaseAge >= TimeSpan.FromSeconds(60))
+            if (elapsed.Elapsed - inspectionStarted[index] >= TimeSpan.FromSeconds(60))
                 throw new InvalidOperationException("No storage block selected.");
         }
         if (PhaseAge < TimeSpan.FromSeconds(2) || elapsed.Elapsed - lastInspectionRequest < TimeSpan.FromSeconds(2))
@@ -343,9 +418,12 @@ public sealed class LifecyclePlaytestPlugin : IPlugin, IDisposable
             throw new InvalidOperationException("Server candidate is not the GameServer session.");
         lastInspectionRequest = elapsed.Elapsed;
         if (inspectionAttempts[index]++ == 0)
-            Record(index == 0 ? "firstInspectionRequested" : "secondInspectionRequested");
+        {
+            inspectionStarted[index] = elapsed.Elapsed;
+            Record(name + "InspectionRequested");
+        }
         Volatile.Write(ref inspectionPending, 1);
-        StorageInspector.Schedule(server, configuration.StorageBlock, result =>
+        StorageInspector.Schedule(server, Selector(index), result =>
         {
             Volatile.Write(ref inspections[index], result);
             Volatile.Write(ref inspectionPending, 0);
@@ -353,24 +431,63 @@ public sealed class LifecyclePlaytestPlugin : IPlugin, IDisposable
         return false;
     }
 
-    // Observation only. Retail content worlds are placed procedurally per load (grid world positions
-    // differ) and encounter loot is rolled per load, so a fresh content reload is not expected to
-    // reproduce identity or contents. Stable identity needs a save/reload test (not done here).
-    private void CompareInspections()
+    // Save flow: after the first selection, follow that exact block. The Reload flow keeps the
+    // configured selector because a fresh content load re-places most grids.
+    private string? Selector(int index) =>
+        index > 0 && configuration.Flow == Flow.Save && inspections[0]?.Selected is { } first
+            ? first.Key
+            : configuration.StorageBlock;
+
+    // Save flow: one manual save to IF-R00-<runId> in the private appData, retried only while
+    // another save (an autosave) is in progress. Accepted only on Success plus existence.
+    private bool SaveReady(GameCoreScene scene, Session server)
     {
-        if (comparisonRecorded) return;
-        comparisonRecorded = true;
-        var first = inspections[0]!.Selected;
-        var second = inspections[1]!.Selected;
-        var identity = first is null ? second is null :
-            second is not null && first.Key == second.Key &&
-            first.InventoryDefinitionId == second.InventoryDefinitionId &&
-            first.LootGenerated == second.LootGenerated;
-        var contents = identity && (first is null || first.Items.SequenceEqual(second!.Items));
-        Volatile.Write(ref identityMatch, identity ? 1 : 0);
-        Volatile.Write(ref inspectionsMatch, contents ? 1 : 0);
-        Record(identity ? "identityMatched" : "identityDiffered");
-        Record(contents ? "contentsMatched" : "contentsDiffered");
+        if (saveAccepted) return true;
+        if (Volatile.Read(ref savePending) != 0) return false;
+        var outcome = Volatile.Read(ref saveOutcome);
+        if (outcome is not null)
+        {
+            if (outcome.Failure is null && outcome.Result == "Success" && outcome.Exists == true && outcome.OnServerSceneThread)
+            {
+                saveAccepted = true;
+                phaseStarted = elapsed.Elapsed;
+                Record("saveCompleted");
+                return true;
+            }
+            if (outcome.Failure is not null || outcome.Result != "FailureSaveInProgress" || saveAttempts >= 5)
+                throw new InvalidOperationException("Disposable save failed.");
+            Volatile.Write(ref saveOutcome, null);
+        }
+        if (elapsed.Elapsed - lastSaveRequest < TimeSpan.FromSeconds(2)) return false;
+        var gameServer = scene.GameServer?.TryGet<WorldSessionComponent>()?.OwnedSession;
+        if (!ReferenceEquals(gameServer, server))
+            throw new InvalidOperationException("Server candidate is not the GameServer session.");
+        lastSaveRequest = elapsed.Elapsed;
+        if (saveAttempts++ == 0) Record("saveRequested");
+        Volatile.Write(ref savePending, 1);
+        DisposableSave.Schedule(server, configuration.SaveName!, result =>
+        {
+            Volatile.Write(ref saveOutcome, result);
+            Volatile.Write(ref savePending, 0);
+        });
+        return false;
+    }
+
+    // Comparisons use StorageIdentity (positional identity; runtime handles observed only).
+    // A fresh content reload re-places grids and re-rolls loot, so only save-based comparisons
+    // are expected to persist. The primary comparison feeds identityMatch/inspectionsMatch/persisted.
+    private void Compare(string name, StorageCandidate? baseline, StorageCandidate? observed, bool primary = false)
+    {
+        if (comparisons.ContainsKey(name)) return;
+        var comparison = StorageIdentity.Compare(baseline, observed);
+        comparisons[name] = comparison;
+        if (primary)
+        {
+            Volatile.Write(ref identityMatch, comparison.IdentityMatched ? 1 : 0);
+            Volatile.Write(ref inspectionsMatch, comparison.IdentityMatched && comparison.ContentsMatched ? 1 : 0);
+            Volatile.Write(ref persisted, comparison.Persisted ? 1 : 0);
+        }
+        Record(name + (comparison.Persisted ? "Persisted" : comparison.IdentityMatched ? "IdentityMatched" : "Differed"));
     }
 
     // Menu mode uses the ordinary main-menu transition (IGameApp.Disconnect). Unload mode tears
@@ -429,7 +546,9 @@ public sealed class LifecyclePlaytestPlugin : IPlugin, IDisposable
     private TimeSpan PhaseAge => elapsed.Elapsed - phaseStarted;
 
     // Leaves room for the project plugin's own inspection (5 probes after attach) before leaving.
-    private static readonly TimeSpan ReturnAfter = TimeSpan.FromSeconds(9);
+    // Probes slow down while a freshly started process streams the world in; the single-load
+    // LoadSave flow has no inspection retries to absorb that, so it waits longer.
+    private TimeSpan ReturnAfter => TimeSpan.FromSeconds(configuration.Flow == Flow.LoadSave ? 25 : 9);
 
     private void ChangePhase(Phase next, string eventName)
     {
@@ -453,10 +572,12 @@ public sealed class LifecyclePlaytestPlugin : IPlugin, IDisposable
     {
         try
         {
+            var fromSave = configuration.Flow == Flow.Save;
             await game.LoadGameAsync(new WorldLoadArgs
             {
-                SaveId = SaveHelper.GetContentSaveId(configuration.Content),
-                OverrideDisplayName = "IF-R00-Disposable-" + configuration.RunId,
+                // Save flow: load the disposable save written by this process (not the content world).
+                SaveId = fromSave ? new ContainerId(configuration.SaveName!) : SaveHelper.GetContentSaveId(configuration.Content),
+                OverrideDisplayName = fromSave ? null : "IF-R00-Disposable-" + configuration.RunId,
                 EnableAutosave = false,
                 // Leave PlayMission unset like the -startContent path. An explicit false switches
                 // the content world into mission editing, which logs a vanilla missing-localization
@@ -508,7 +629,14 @@ public sealed class LifecyclePlaytestPlugin : IPlugin, IDisposable
             failureType = Volatile.Read(ref failureType),
             disposed = Volatile.Read(ref disposed) != 0,
             content = configuration.Content,
+            flow = configuration.Flow.ToString(),
+            saveName = configuration.SaveName,
+            identityScheme = StorageIdentity.Scheme,
             storageBlockFilter = configuration.StorageBlock,
+            saveAttempts,
+            save = Volatile.Read(ref saveOutcome),
+            persisted = Volatile.Read(ref persisted) switch { 1 => (bool?)true, 0 => false, _ => null },
+            comparisons = new SortedDictionary<string, StorageComparison>(comparisons),
             identityMatch = Volatile.Read(ref identityMatch) switch { 1 => (bool?)true, 0 => false, _ => null },
             inspectionsMatch = Volatile.Read(ref inspectionsMatch) switch { 1 => (bool?)true, 0 => false, _ => null },
             inspectionAttempts = inspectionAttempts.ToArray(),
