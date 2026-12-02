@@ -4,6 +4,8 @@ A modular industrial, economic and strategic gameplay expansion for Space Engine
 
 **Status:** R00 headless workbench and experimental retail lifecycle plugin source. Game build and launch not yet verified.
 
+**Resuming development?** Start with [AGENTS.md](AGENTS.md) and [the living progress checkpoint](docs/STATUS.md), then refresh the linked PRs and CI results.
+
 [![Build and test](https://github.com/clanker-boi/industrial-frontier/actions/workflows/ci.yml/badge.svg)](https://github.com/clanker-boi/industrial-frontier/actions/workflows/ci.yml)
 
 ## Getting started
@@ -19,6 +21,12 @@ dotnet run --project src/IndustrialFrontier.Workbench
 ```
 
 The interactive workbench supports `status`, `sell <units>`, `advance <ticks>`, `save <path>`, `load <path>`, and `quit`. All cargo and credits in this tool are simulated. The game integration remains a feasibility gate.
+
+## Try a downloaded build
+
+Download the workbench artifact for your OS from a successful Actions run and extract the complete ZIP. With the .NET 10 runtime installed, run `dotnet IndustrialFrontier.Workbench.dll` from that directory. The package includes instructions, source-provenance metadata and a PowerShell 7 regression verifier. See [download and verification instructions](docs/integration/WORKBENCH-ARTIFACT.md).
+
+CI verifies the actual uploaded/downloaded package on fresh Windows/Linux runners without checking out or rebuilding source. Both the build and artifact-verification jobs must pass. This is still a headless developer tool, not an installable game mod.
 
 ## Retail SE2 integration (experimental)
 
