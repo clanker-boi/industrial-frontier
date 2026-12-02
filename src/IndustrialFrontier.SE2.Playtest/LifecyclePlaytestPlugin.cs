@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -26,21 +27,22 @@ public sealed class LifecyclePlaytestPlugin : IPlugin, IDisposable
     {
         AwaitInitialAttachment,
         InitialAttachmentSettling,
-        AwaitFirstDetachment,
-        FirstDetachmentSettling,
+        AwaitFirstReturn,
+        FirstReturnSettling,
         AwaitReload,
         SecondAttachmentSettling,
-        AwaitSecondDetachment,
-        SecondDetachmentSettling,
+        AwaitSecondReturn,
+        SecondReturnSettling,
         ExitRequested
     }
 
-    private sealed record Configuration(string RunId, string AppDataPath, string ResultPath, TimeSpan Timeout);
+    private sealed record Configuration(string RunId, string AppDataPath, string ResultPath, TimeSpan Timeout, bool MenuTransition);
     private sealed record InputConfiguration(
         [property: JsonPropertyName("runId")] string? RunId,
         [property: JsonPropertyName("appDataPath")] string? AppDataPath,
         [property: JsonPropertyName("resultPath")] string? ResultPath,
-        [property: JsonPropertyName("timeoutSeconds")] int? TimeoutSeconds);
+        [property: JsonPropertyName("timeoutSeconds")] int? TimeoutSeconds,
+        [property: JsonPropertyName("transition")] string? Transition);
     private sealed record Event(string Phase, DateTimeOffset Utc);
 
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -68,6 +70,10 @@ public sealed class LifecyclePlaytestPlugin : IPlugin, IDisposable
     private int loadCompleted;
     private bool engineSeen;
     private bool reloadCompletionRecorded;
+    private Entity? menuBeforeReturn;
+    private Entity? reachedMenu;
+    private FieldInfo? transitionFlag;
+    private PropertyInfo? transitionFlagIsSet;
 
     public LifecyclePlaytestPlugin(PluginHost host)
     {
@@ -124,7 +130,13 @@ public sealed class LifecyclePlaytestPlugin : IPlugin, IDisposable
         var timeoutSeconds = input.TimeoutSeconds ?? 120;
         if (timeoutSeconds is < 20 or > 3600)
             throw new InvalidOperationException("Playtest guard: timeout out of range.");
-        return new Configuration(runId.ToString("N"), appData, result, TimeSpan.FromSeconds(timeoutSeconds));
+        var menu = (input.Transition ?? "menu") switch
+        {
+            "menu" => true,
+            "unload" => false,
+            _ => throw new InvalidOperationException("Playtest guard: transition must be menu or unload.")
+        };
+        return new Configuration(runId.ToString("N"), appData, result, TimeSpan.FromSeconds(timeoutSeconds), menu);
     }
 
     private static bool SamePath(string left, string right) =>
@@ -210,6 +222,7 @@ public sealed class LifecyclePlaytestPlugin : IPlugin, IDisposable
         }
         var attached = client is not null && server is not null;
         var detached = client is null && server is null;
+        var mode = configuration.MenuTransition ? "Menu" : "Unload";
         switch ((Phase)Volatile.Read(ref phase))
         {
             case Phase.AwaitInitialAttachment when attached:
@@ -219,17 +232,14 @@ public sealed class LifecyclePlaytestPlugin : IPlugin, IDisposable
                 break;
             case Phase.InitialAttachmentSettling:
                 RequireStableAttachment(client, server);
-                if (PhaseAge >= TimeSpan.FromSeconds(5))
-                {
-                    ChangePhase(Phase.AwaitFirstDetachment, "firstUnloadRequested");
-                    app.Unload();
-                }
+                if (PhaseAge >= TimeSpan.FromSeconds(5) && RequestReturn(scene, "first" + mode + "Requested"))
+                    Volatile.Write(ref phase, (int)Phase.AwaitFirstReturn);
                 break;
-            case Phase.AwaitFirstDetachment when detached:
-                ChangePhase(Phase.FirstDetachmentSettling, "firstDetached");
+            case Phase.AwaitFirstReturn when Returned(scene, detached):
+                ChangePhase(Phase.FirstReturnSettling, configuration.MenuTransition ? "firstMenuReached" : "firstDetached");
                 break;
-            case Phase.FirstDetachmentSettling:
-                RequireDetachment(detached);
+            case Phase.FirstReturnSettling:
+                RequireReturned(scene, detached);
                 if (PhaseAge >= TimeSpan.FromSeconds(3))
                 {
                     ChangePhase(Phase.AwaitReload, "reloadRequested");
@@ -258,17 +268,14 @@ public sealed class LifecyclePlaytestPlugin : IPlugin, IDisposable
                 break;
             case Phase.SecondAttachmentSettling:
                 RequireStableAttachment(client, server);
-                if (PhaseAge >= TimeSpan.FromSeconds(5))
-                {
-                    ChangePhase(Phase.AwaitSecondDetachment, "secondUnloadRequested");
-                    app.Unload();
-                }
+                if (PhaseAge >= TimeSpan.FromSeconds(5) && RequestReturn(scene, "second" + mode + "Requested"))
+                    Volatile.Write(ref phase, (int)Phase.AwaitSecondReturn);
                 break;
-            case Phase.AwaitSecondDetachment when detached:
-                ChangePhase(Phase.SecondDetachmentSettling, "secondDetached");
+            case Phase.AwaitSecondReturn when Returned(scene, detached):
+                ChangePhase(Phase.SecondReturnSettling, configuration.MenuTransition ? "secondMenuReached" : "secondDetached");
                 break;
-            case Phase.SecondDetachmentSettling:
-                RequireDetachment(detached);
+            case Phase.SecondReturnSettling:
+                RequireReturned(scene, detached);
                 if (PhaseAge >= TimeSpan.FromSeconds(3))
                 {
                     Volatile.Write(ref completed, 1);
@@ -277,6 +284,59 @@ public sealed class LifecyclePlaytestPlugin : IPlugin, IDisposable
                 }
                 break;
         }
+    }
+
+    // Menu mode uses the ordinary main-menu transition (IGameApp.Disconnect). Unload mode tears
+    // down the sessions without building a menu.
+    private bool RequestReturn(GameCoreScene scene, string eventName)
+    {
+        if (!configuration.MenuTransition)
+        {
+            phaseStarted = elapsed.Elapsed;
+            Record(eventName);
+            app!.Unload();
+            return true;
+        }
+        // Disconnect throws from an async void method if another transition is still running.
+        if (IsTransitioning()) return false;
+        menuBeforeReturn = scene.MainMenu;
+        reachedMenu = null;
+        phaseStarted = elapsed.Elapsed;
+        Record(eventName);
+        app!.Disconnect();
+        return true;
+    }
+
+    // Menu completion signal: sessions gone, a NEW main-menu entity installed by this transition,
+    // and the game's own transition flag cleared (it is cleared after "Disconnect() - END").
+    private bool Returned(GameCoreScene scene, bool detached)
+    {
+        if (!detached) return false;
+        if (!configuration.MenuTransition) return true;
+        var menu = scene.MainMenu;
+        if (menu is null || ReferenceEquals(menu, menuBeforeReturn) || IsTransitioning()) return false;
+        reachedMenu = menu;
+        return true;
+    }
+
+    private void RequireReturned(GameCoreScene scene, bool detached)
+    {
+        RequireDetachment(detached);
+        if (configuration.MenuTransition && !ReferenceEquals(scene.MainMenu, reachedMenu))
+            throw new InvalidOperationException("Playtest main menu changed before its settle interval.");
+    }
+
+    // Read-only reflection over the retail GameAppComponent's private transition flag. Test-only.
+    private bool IsTransitioning()
+    {
+        if (transitionFlag is null || transitionFlagIsSet is null)
+        {
+            transitionFlag = app!.GetType().GetField("_isTransitioning", BindingFlags.Instance | BindingFlags.NonPublic)
+                ?? throw new MissingFieldException("GameAppComponent transition flag not found.");
+            transitionFlagIsSet = transitionFlag.FieldType.GetProperty("IsSet")
+                ?? throw new MissingMemberException("Transition flag IsSet not found.");
+        }
+        return (bool)transitionFlagIsSet.GetValue(transitionFlag.GetValue(app))!;
     }
 
     private TimeSpan PhaseAge => elapsed.Elapsed - phaseStarted;
