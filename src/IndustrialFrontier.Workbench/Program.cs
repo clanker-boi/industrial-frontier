@@ -1,5 +1,8 @@
 using IndustrialFrontier.Core;
 
+if (args.Contains("--frontier-demo", StringComparer.Ordinal)) return FrontierWorkbench.Run(demo: true);
+if (args.Contains("--frontier", StringComparer.Ordinal)) return FrontierWorkbench.Run(demo: false);
+
 var state = ExchangeState.Fixture();
 void Status() => Console.WriteLine(FormattableString.Invariant(
     $"Tick {state.Tick} | Cargo {state.PlayerCargo} | Player {state.PlayerCredits:F2} CR | Stock {state.StationStock} | Station {state.StationCredits:F2} CR | Quote {Exchange.Quote(state):F2} CR/unit"));
