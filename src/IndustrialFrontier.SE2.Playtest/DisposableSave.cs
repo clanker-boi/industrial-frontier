@@ -8,16 +8,8 @@ using KeenTask = Keen.VRage.Library.Threading;
 
 namespace IndustrialFrontier.SE2.Playtest;
 
-/// <summary>
-/// Test-only manual save of the loaded world to a named disposable save in the private appData.
-/// Verified against retail 4.0.0.3169: the server session's IGameServer is the in-process server
-/// session component, which implements SaveSessionComponent.ISaveShortcut. Its
-/// SaveGameImplementation is the same call the game's own mission save-and-reload path makes and
-/// the server half of the menu's manual save (IGameServer.TrySaveGame moves to the server, then
-/// calls it). It runs WorldSessionComponent.TrySaveWorldSession, which returns SaveResults.Success
-/// only after the container commit. Existence is then re-checked with DoesSaveExistImplementation.
-/// Started on the server scene thread, like the game's own server-side callers.
-/// </summary>
+// Test-only save entry inspected against retail 4.0.0.3169. The caller validates the
+// private appData and IF-R00 run name before reaching this method. Not a normal plugin API.
 internal static class DisposableSave
 {
     public sealed record Outcome(string? Failure, string? Result, bool OnServerSceneThread, string? ThreadName,
@@ -28,58 +20,59 @@ internal static class DisposableSave
         var clock = Stopwatch.StartNew();
         string? threadName = null;
         var onSceneThread = false;
+        var finished = 0;
         void Finish(string? failure, string? result = null, bool? exists = null)
         {
+            if (Interlocked.Exchange(ref finished, 1) != 0) return;
             try { completed(new Outcome(failure, result, onSceneThread, threadName, exists, clock.Elapsed.TotalSeconds)); }
-            catch (Exception) { /* never propagate into the game's continuation queue */ }
+            catch (Exception) { /* observers never escape into the engine queue */ }
         }
-
-        server.Scene.MoveToDCS().OnCompleted(() =>
+        try
         {
-            try
+            if (!System.Text.RegularExpressions.Regex.IsMatch(saveName, "\\AIF-R00-[0-9a-f]{32}\\z"))
+            { Finish("InvalidDisposableSaveName"); return; }
+            server.Scene.MoveToDCS().OnCompleted(() =>
             {
-                threadName = Thread.CurrentThread.Name;
-                if (server.IsUnloading) { Finish("SessionUnloading"); return; }
-                if (!server.Scene.IsCurrentThreadDCS()) { Finish("NotOnServerSceneThread"); return; }
-                onSceneThread = true;
-                if (server.TryGet<IGameServer>() is not SaveSessionComponent.ISaveShortcut shortcut)
+                try
                 {
-                    Finish("NoSaveShortcut");
-                    return;
-                }
-                Then(shortcut.SaveGameImplementation(saveName),
-                    result =>
+                    threadName = Thread.CurrentThread.Name;
+                    if (server.IsUnloading) { Finish("SessionUnloading"); return; }
+                    if (!server.Scene.IsCurrentThreadDCS()) { Finish("NotOnServerSceneThread"); return; }
+                    onSceneThread = true;
+                    if (server.TryGet<IGameServer>() is not SaveSessionComponent.ISaveShortcut shortcut)
+                    { Finish("NoSaveShortcut"); return; }
+                    Then(shortcut.SaveGameImplementation(saveName), result =>
                     {
-                        if (result != SaveResults.Success)
-                        {
-                            Finish(null, result.ToString());
-                            return;
-                        }
+                        if (result != SaveResults.Success) { Finish(null, result.ToString()); return; }
                         Then(shortcut.DoesSaveExistImplementation(new ContainerId(saveName)),
                             exists => Finish(null, result.ToString(), exists),
                             error => Finish(error.GetType().Name, result.ToString()));
-                    },
-                    error => Finish(error.GetType().Name));
-            }
-            catch (Exception ex) { Finish(ex.GetType().Name); }
-        });
+                    }, error => Finish(error.GetType().Name));
+                }
+                catch (Exception ex) { Finish(ex.GetType().Name); }
+            });
+        }
+        catch (Exception ex) { Finish(ex.GetType().Name); }
     }
 
-    private static void Then<T>(KeenTask.Task<T> task, Action<T> next, Action<Exception> failed)
+    // Contain GetAwaiter, IsCompleted, registration, GetResult AND the next continuation.
+    // In particular DoesSaveExistImplementation can throw after asynchronous save completion.
+    internal static void Then<T>(KeenTask.Task<T> task, Action<T> next, Action<Exception> failed)
     {
-        var awaiter = task.GetAwaiter();
-        void Run()
+        var invoked = 0;
+        void Fail(Exception error) { try { failed(error); } catch (Exception) { } }
+        try
         {
-            T value;
-            try { value = awaiter.GetResult(); }
-            catch (Exception ex)
+            var awaiter = task.GetAwaiter();
+            void Run()
             {
-                failed(ex);
-                return;
+                if (Interlocked.Exchange(ref invoked, 1) != 0) return;
+                try { next(awaiter.GetResult()); }
+                catch (Exception ex) { Fail(ex); }
             }
-            next(value);
+            if (awaiter.IsCompleted) Run();
+            else awaiter.OnCompleted(Run);
         }
-        if (awaiter.IsCompleted) Run();
-        else awaiter.OnCompleted(Run);
+        catch (Exception ex) { if (Interlocked.Exchange(ref invoked, 1) == 0) Fail(ex); }
     }
 }

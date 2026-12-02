@@ -1,0 +1,26 @@
+name: Disposable save guards
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  save-guards:
+    name: Save evidence and copy guards (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 7
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Synthetic save fixtures, PowerShell 7
+        shell: pwsh
+        run: ./tests/scripts/Test-SaveGuard.ps1
+      - name: Synthetic save fixtures, Windows PowerShell 5.1
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./tests/scripts/Test-SaveGuard.ps1
