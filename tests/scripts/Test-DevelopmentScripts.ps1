@@ -89,7 +89,8 @@ Assert-True ($summary.counts.engineCallback -eq 1 -and $summary.counts.clientDet
 Assert-True ($summary.counts.probeFailure -eq 1) 'Error evidence was lost.'
 Assert-True (-not $summaryJson.Contains('PRIVATE-PATH-OR-CONTENT')) 'Summary leaked exception content.'
 Assert-True ($summary.acceptance -eq 'requires-manual-review') 'Summary must not certify runtime behavior.'
-Assert-True ($summary.events.Count -eq 9) 'Expected ordered lifecycle events.'
+# This log fixture has eight events; the separate assembly fingerprint now has nine entries.
+Assert-True ($summary.events.Count -eq 8) 'Expected ordered lifecycle events.'
 Assert-True ($summary.events[0].event -eq 'constructed' -and $summary.events[7].event -eq 'disposed') 'Event chronology was lost.'
 $gameLog = Join-Path $fixture 'SpaceEngineers2_261201_070000_000_123.log'
 @(
