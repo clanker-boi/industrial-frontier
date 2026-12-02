@@ -107,8 +107,27 @@ else {
     if (-not $runtimeValid -or $loader.runtime -cne $report.runtime) { $failures.Add('runtime-mismatch') }
     if (-not (Test-Count $loader.steamInitializationFailures) -or $loader.steamInitializationFailures -ne 0 -or
         -not (Test-Count $loader.steamRelaunches) -or $loader.steamRelaunches -ne 0) { $failures.Add('steam-initialization-or-relaunch') }
-    if ($loader.exitCodes -isnot [Array] -or $loader.exitCodes.Count -ne 1 -or
-        -not (Test-Count $loader.exitCodes[0]) -or $loader.exitCodes[0] -ne 0) { $failures.Add('missing-or-ambiguous-normal-exit') }
+    if ($null -ne $loader.PSObject.Properties['diagnosticRestarts'] -and
+        (-not (Test-Count $loader.diagnosticRestarts) -or $loader.diagnosticRestarts -ne 0)) {
+        $failures.Add('diagnostic-restart')
+    }
+    $cleanMarker = $false
+    if ($null -ne $loader.PSObject.Properties['cleanShutdownMarkers']) {
+        if (-not (Test-Count $loader.cleanShutdownMarkers) -or $loader.cleanShutdownMarkers -gt 1) {
+            $failures.Add('ambiguous-shutdown-markers')
+        } else { $cleanMarker = $loader.cleanShutdownMarkers -eq 1 }
+    }
+    $validExitMarkers = $loader.exitCodes -is [Array] -and $loader.exitCodes.Count -le 1
+    $zeroExitMarker = $false
+    if ($validExitMarkers -and $loader.exitCodes.Count -eq 1) {
+        $zeroExitMarker = (Test-Count $loader.exitCodes[0]) -and $loader.exitCodes[0] -eq 0
+        $validExitMarkers = $zeroExitMarker
+    }
+    # Normal engine disposal omits the Terminate/exit-code log entry. Accept its
+    # final disposal marker, but still require external observation of exit.
+    if (-not $validExitMarkers -or (-not $zeroExitMarker -and -not $cleanMarker)) {
+        $failures.Add('missing-or-ambiguous-normal-exit')
+    }
 }
 $unique = @($failures | Sort-Object -Unique)
 [ordered]@{

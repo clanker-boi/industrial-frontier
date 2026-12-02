@@ -89,6 +89,12 @@ if ($GameLog) {
         })
         steamInitializationFailures = @($gameLines | Where-Object { $_ -match 'SteamAPI\.InitEx failed with result' }).Count
         steamRelaunches = @($gameLines | Where-Object { $_ -match 'Game not started through steam\. Closing it and asking steam to start it\.' }).Count
+        # Normal shutdown observed by the local agent omits the Terminate marker.
+        # These remain log observations, not proof of the actual process exit.
+        cleanShutdownMarkers = @($gameLines | Where-Object {
+            $_.Contains('[VRAGE_CORE]: Disposing logs and creating termination log.')
+        }).Count
+        diagnosticRestarts = @($gameLines | Where-Object { $_.Contains('Restarting To Report') }).Count
         exitCodes = $exitCodes
     }
 }
