@@ -8,6 +8,15 @@ A modular industrial, economic and strategic gameplay expansion for Space Engine
 
 [![Build and test](https://github.com/clanker-boi/industrial-frontier/actions/workflows/ci.yml/badge.svg)](https://github.com/clanker-boi/industrial-frontier/actions/workflows/ci.yml)
 
+## Current development candidate
+
+The verified headless two-market preview and disk-backed recovery lab are on main
+(PRs #18/#20). They simulate inventories; neither is physical SE2 trading.
+The integrated native candidate is **PR #22 / chatgpt/r00-device-candidate**.
+Use [the pinned edge handoff](docs/development/EDGE-HANDOFF.md) on that branch for
+one compile-once, seven-case validation window; do not mix the old native PR heads.
+Exact retail compilation/runtime and permission gates remain separate from CI.
+
 ## Getting started
 
 Install the .NET 10 SDK. No game installation or proprietary binaries are required for the headless workbench.
@@ -17,10 +26,16 @@ dotnet restore IndustrialFrontier.slnx
 dotnet build IndustrialFrontier.slnx -c Release --no-restore
 dotnet test IndustrialFrontier.slnx -c Release --no-build --no-restore
 dotnet run --project src/IndustrialFrontier.Workbench -- --demo
+dotnet run --project src/IndustrialFrontier.Workbench -- --frontier-demo
+dotnet run --project src/IndustrialFrontier.Workbench -- --frontier
 dotnet run --project src/IndustrialFrontier.Workbench
 ```
 
 The interactive workbench supports `status`, `sell <units>`, `advance <ticks>`, `save <path>`, `load <path>`, and `quit`. All cargo and credits in this tool are simulated. Complete schema-1 saves remain supported; incomplete saves are rejected without replacing the live session.
+
+The two-market `--frontier` mode adds buying, simulated hauling, demand and receipts.
+The file-backed `--recovery` lab exercises interruption and conservative replay;
+see [its commands and limitations](docs/mechanics/RECOVERY-WORKBENCH.md).
 
 ## Try a downloaded build
 
@@ -32,7 +47,7 @@ CI verifies the actual uploaded/downloaded package on fresh Windows/Linux runner
 
 See [the Windows build and playtest guide](docs/integration/SE2.md). The separate .NET 9 plugin project builds only against your local retail Steam installation; use `scripts/Build-SE2.ps1`. Hosted CI remains game-independent and tests the real plugin source against test doubles. See [hosted-only CI](docs/integration/HOSTED-CI.md) for limitations and routes to a retail build.
 
-Storage inspection is **off by default** in the production plugin. Explicit `IF_R00_STORAGE_BLOCK` configuration opts in; the test-only Cycle driver separately requests diagnostic snapshots. Rounded coordinate keys are not persistent IDs. Read [the storage-inspection contract](docs/mechanics/DEV-002a.md) and [the bounded last-mile packet](docs/development/LAST-MILE-DEV002A.md) before testing. Do not interrupt an existing game or use a valued save.
+Storage inspection is **off by default** in the production plugin. Explicit `IF_R00_STORAGE_BLOCK` configuration opts in; the test-only Cycle driver separately requests diagnostic snapshots. Rounded coordinate keys are not persistent IDs. Read [the storage-inspection contract](docs/mechanics/DEV-002a.md) and [the grouped edge packet](docs/development/EDGE-HANDOFF.md) before testing. Do not interrupt an existing game or use a valued save.
 
 ## Documentation
 

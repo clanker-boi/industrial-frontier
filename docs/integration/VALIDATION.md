@@ -1,8 +1,9 @@
 # R00 validation and manual playtest
 
 Status: DEV-001 lifecycle acceptance observed (see "Unattended isolated validation").
-DEV-002a read-only storage inspection observed within one content world; save/reload
-persistence, ownership and authority are not verified. R00 remains incomplete.
+DEV-002a read-only storage inspection observed; the selected block's positional identity,
+position and contents verified across a disposable save, its reload and a second process.
+Ownership and authority are not verified. R00 remains incomplete.
 
 ## Recorded baseline
 
@@ -224,15 +225,48 @@ Findings and limits:
   re-rolls encounter loot. Name-selected blocks therefore differ across a
   content reload. The fixed station crate above was the reproducible
   exception (5 loads, 3 processes).
-- Identifiers are not persistent entity IDs. Save/reload persistence is
-  untested (candidate API: `SaveSessionComponent.ISaveShortcut.SaveGameImplementation`).
-  Ownership and multiplayer authority are unverified.
+- Identifiers are positional, not entity IDs; retail has no persistent
+  grid/block ID. Persistence across a real save and a second process is
+  verified below. Ownership and multiplayer authority are unverified.
 - The plugin inspects once per GameServer session, after five stable probes.
   A cycle transition can overtake it; that is logged as skipped and is
   accepted.
 - One SurvivalNOFTUE run logged vanilla render "material not assigned" errors
   and streaming assertions on exit, giving exit -1. Retry before treating such
   a failure as a regression.
+
+## DEV-002a identity across save and load
+
+`StorageIdentity.Compare` (contract-tested) requires the key, block and
+inventory definitions and loot flag, the millimetre grid position and block
+orientation, and mass plus every item amount to match. Runtime `DEntity`
+handles are recorded but never decide identity. Each inspection lists the
+component type names of the selected grid and block.
+
+The Save flow loads content, inspects, saves to `IF-R00-<runId>` in the run's
+private appData (`DisposableSave`, Playtest assembly only), inspects, returns
+to the menu, loads that save by `ContainerId`, and inspects again. Acceptance
+requires `SaveResults.Success` on the server scene thread,
+`DoesSaveExistImplementation` true, the container on disk and exactly one
+"[Saving] Finished save ...: Success" log line. LoadSave copies a passing Save
+run's container into a new private appData and starts process B with
+`-start:<save>`.
+
+~~~powershell
+.\scripts\Test-SE2Lifecycle.ps1 -DotNet .\.local\dotnet\dotnet.exe -Run -Content SurvivalNOFTUE -TimeoutSeconds 480 `
+  -Flow Save -RequireStorage -StorageBlock '@loot'
+.\scripts\Test-SE2Lifecycle.ps1 -DotNet .\.local\dotnet\dotnet.exe -Run -Content SurvivalNOFTUE -TimeoutSeconds 360 `
+  -Flow LoadSave -SaveFrom <Save runId>
+~~~
+
+`@loot` selects the first non-empty encounter-loot inventory, state a fresh
+content load re-rolls, so a match after loading the save shows the save, not
+content determinism, restored it. Observed at clean 9dd55ba (exit 0, 0
+warnings): Save a9415d4e and process B 78af5014 matched in every comparison
+(Crate100, 7 stacks, position `7182.114,-14670.906,-274692.179`); a content
+reload 4c5edda0 matched nothing. Runtime handles differed after every load.
+Limits: grids that move change key; ownership, authority, dedicated and
+multiplayer servers are unverified.
 
 ## Manual playtest (optional cross-check)
 

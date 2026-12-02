@@ -141,6 +141,14 @@ namespace Keen.Game2.Game.SessionComponents
     }
 }
 
+namespace Keen.VRage.DCS.Accessors
+{
+    public readonly struct DEntity(int index, uint version)
+    {
+        public override string ToString() => $"{index}:{version}";
+    }
+}
+
 namespace Keen.VRage.DCS.Components
 {
     public class Component
@@ -151,6 +159,7 @@ namespace Keen.VRage.DCS.Components
     public sealed class Entity
     {
         private ImmutableArray<Component> components = [];
+        public Keen.VRage.DCS.Accessors.DEntity DEntity { get; init; }
         public object? Primary { get; set; }
         public Scene? Scene { get; set; }
         public T? TryGet<T>() where T : class => Primary as T;
@@ -220,6 +229,8 @@ namespace Keen.Game2.Simulation.RuntimeSystems.CoreScenes
 {
     public sealed class GameCoreScene
     {
+        public Entity Engine { get; set; } = new();
+        public Entity? MainMenu { get; set; }
         public Entity? GameClient { get; set; }
         public Entity? GameServer { get; set; }
         public List<Entity> Entities { get; } = [];

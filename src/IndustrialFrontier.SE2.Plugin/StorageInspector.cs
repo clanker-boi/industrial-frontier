@@ -1,3 +1,4 @@
+using System.Globalization;
 using Keen.Game2.Simulation.WorldObjects.CubeBlocks;
 using Keen.Game2.Simulation.WorldObjects.CubeGrids;
 using Keen.Game2.Simulation.WorldObjects.Items;
@@ -59,49 +60,96 @@ public static class StorageInspector
             return StorageInspection.Failed(NotOnServerSceneThread, false, threadName);
         if (server.IsUnloading) return StorageInspection.Failed(SessionUnloading, true, threadName);
 
+        var exactKey = blockNameFilter?.Contains('/') == true ? blockNameFilter : null;
+        var keyParts = exactKey?.Split('/');
+        // This is only a conservative prefilter. Final selection always compares the WHOLE key.
+        // An unfamiliar key shape retains the bounded discovery path; it cannot widen a match.
+        var exactGrid = keyParts is { Length: 4 } && keyParts[0].StartsWith("grid[", StringComparison.Ordinal) &&
+            keyParts[0].EndsWith(']') && keyParts[0].IndexOf('@') >= 6 ? keyParts[0] : null;
+        var targetPosition = exactGrid is null ? null : exactGrid[(exactGrid.IndexOf('@') + 1)..];
         var candidates = new List<StorageCandidate>();
+        var entities = new Dictionary<StorageCandidate, (Entity Grid, Entity Block)>(ReferenceEqualityComparer.Instance);
         var gridsVisited = 0;
         var gridCount = 0;
         var blocksCaptured = 0;
         var stacksCaptured = 0;
+        StorageReadStatistics Statistics() => new(exactKey is null ? "Discovery" : "ExactTarget",
+            gridsVisited, gridCount, blocksCaptured, candidates.Count, stacksCaptured);
+        StorageInspection Refused(string budget, int limit, int observed) =>
+            StorageInspection.Failed(LimitExceeded, true, threadName) with
+            {
+                LimitViolation = new StorageLimitViolation(budget, limit, observed),
+                Statistics = Statistics()
+            };
+
         foreach (Entity gridEntity in server.GetEntitiesOfType<CubeGridComponent>())
         {
             if (isCurrent is not null && !isCurrent()) return StorageInspection.Failed(RequestExpired, true, threadName);
             if (server.IsUnloading) return StorageInspection.Failed(SessionUnloading, true, threadName);
-            if (++gridsVisited > limits.MaxGrids) return StorageInspection.Failed(LimitExceeded, true, threadName);
+            if (++gridsVisited > limits.MaxGrids)
+                return Refused(nameof(StorageReadLimits.MaxGrids), limits.MaxGrids, gridsVisited);
+            var world = WorldPosition(gridEntity);
+            if (targetPosition is not null)
+            {
+                var positionKey = StorageSelection.GridKey(0, world);
+                if (!string.Equals(positionKey[(positionKey.IndexOf('@') + 1)..], targetPosition, StringComparison.Ordinal))
+                    continue; // Do not capture blocks or read inventories on unrelated grids.
+            }
             var grid = gridEntity.Get<CubeGridComponent>();
             var blocks = new List<CubeBlockComponent>();
             var remaining = limits.MaxBlocks - blocksCaptured;
             var overLimit = false;
-            // This native visitor has no verified early-stop overload. Do not throw from it merely
-            // to interrupt traversal: retain bounded data and refuse the incomplete snapshot after it.
+            // No verified early-stop overload. Never throw into the native visitor to stop it.
             grid.VisitAllBlocksWithComponent<CubeBlockComponent>(block =>
             {
                 if (blocks.Count < remaining) blocks.Add(block);
                 else overLimit = true;
             }, includeSubgrids: false);
-            if (overLimit) return StorageInspection.Failed(LimitExceeded, true, threadName);
             blocksCaptured += blocks.Count;
+            if (overLimit)
+                return Refused(nameof(StorageReadLimits.MaxBlocks), limits.MaxBlocks, blocksCaptured + 1);
             if (blocks.Count == 0) continue;
+            var gridKey = StorageSelection.GridKey(blocks.Count, world);
+            if (exactGrid is not null && !string.Equals(gridKey, exactGrid, StringComparison.Ordinal)) continue;
             gridCount++;
-            // No enumeration-derived #2/#3 suffix. A collision must remain visible and unselectable.
-            var gridKey = StorageSelection.GridKey(blocks.Count, WorldPosition(gridEntity));
+            var precise = StorageSelection.PrecisePosition(world);
             foreach (var block in blocks)
             {
+                var min = block.AABB.Min;
+                var prefix = $"{gridKey}/{StorageSelection.Position(min.X, min.Y, min.Z)}/{block.Definition.Guid:D}/";
+                if (exactKey is not null && !exactKey.StartsWith(prefix, StringComparison.Ordinal)) continue;
                 var slot = 0;
                 foreach (var component in block.Entity.Components)
                 {
                     if (component is not InventoryComponent inventory) continue;
+                    var inventorySlot = slot++;
+                    if (exactKey is not null && !string.Equals(exactKey,
+                            prefix + inventorySlot.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal)) continue;
                     if (candidates.Count >= limits.MaxInventories)
-                        return StorageInspection.Failed(LimitExceeded, true, threadName);
-                    var candidate = Describe(gridKey, block, slot++, inventory, limits.MaxItemStacks, ref stacksCaptured);
-                    if (candidate is null) return StorageInspection.Failed(LimitExceeded, true, threadName);
+                        return Refused(nameof(StorageReadLimits.MaxInventories), limits.MaxInventories, candidates.Count + 1);
+                    var candidate = Describe(gridKey, precise, gridEntity, block, inventorySlot, inventory, limits.MaxItemStacks, ref stacksCaptured);
+                    if (candidate is null)
+                        return Refused(nameof(StorageReadLimits.MaxItemStacks), limits.MaxItemStacks, stacksCaptured + 1);
                     candidates.Add(candidate);
+                    entities[candidate] = (gridEntity, block.Entity);
                 }
             }
         }
+        // Do not stop at the first match: the rest of the bounded grid scan must rule out collisions.
         if (isCurrent is not null && !isCurrent()) return StorageInspection.Failed(RequestExpired, true, threadName);
-        return StorageSelection.Build(gridCount, candidates, blockNameFilter, threadName);
+        var result = StorageSelection.Build(gridCount, candidates, blockNameFilter, threadName) with { Statistics = Statistics() };
+        return result.Selected is not null && entities.TryGetValue(result.Selected, out var selected)
+            ? result with { SelectedGridComponents = ComponentTypes(selected.Grid), SelectedBlockComponents = ComponentTypes(selected.Block) }
+            : result;
+    }
+
+    private static IReadOnlyList<string> ComponentTypes(Entity entity)
+    {
+        var names = new List<string>();
+        foreach (var component in entity.Components)
+            if (component is not null) names.Add(component.GetType().Name);
+        names.Sort(StringComparer.Ordinal);
+        return names.AsReadOnly();
     }
 
     private static (double X, double Y, double Z)? WorldPosition(Entity entity)
@@ -115,7 +163,7 @@ public static class StorageInspector
         return null;
     }
 
-    private static StorageCandidate? Describe(string gridKey, CubeBlockComponent block, int slot,
+    private static StorageCandidate? Describe(string gridKey, string gridPosition, Entity grid, CubeBlockComponent block, int slot,
         InventoryComponent inventory, int maxStacks, ref int stacksCaptured)
     {
         var items = new List<StorageItem>();
@@ -131,6 +179,7 @@ public static class StorageInspector
         return new StorageCandidate(gridKey, block.Definition.Guid.ToString("D"), block.Definition.DebugNameShort,
             StorageSelection.Position(min.X, min.Y, min.Z), block.BlockOrientation.ToString(), slot,
             inventory.Definition.Guid.ToString("D"), inventory.Definition.DebugNameShort,
-            (decimal)mass.Current, (decimal)mass.Max, inventory.IsLootGenerated, items.AsReadOnly());
+            (decimal)mass.Current, (decimal)mass.Max, inventory.IsLootGenerated, items.AsReadOnly(),
+            gridPosition, grid.DEntity.ToString(), block.Entity.DEntity.ToString());
     }
 }
