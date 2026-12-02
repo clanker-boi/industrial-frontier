@@ -1,0 +1,31 @@
+name: Source snapshot
+
+on:
+  push:
+    branches: [chatgpt/r00-device-candidate]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Bundle tracked public source history only
+        shell: bash
+        run: |
+          set -eu
+          git bundle create "$RUNNER_TEMP/industrial-frontier-source.bundle" --all
+          git bundle verify "$RUNNER_TEMP/industrial-frontier-source.bundle"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: source-review
+          path: ${{ runner.temp }}/industrial-frontier-source.bundle
+          retention-days: 3
+          if-no-files-found: error
