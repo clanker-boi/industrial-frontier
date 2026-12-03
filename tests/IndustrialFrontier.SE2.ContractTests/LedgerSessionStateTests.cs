@@ -347,7 +347,7 @@ public sealed class LedgerSessionStateTests
         Assert.Null(offer.Ledger);
         Assert.Empty(offer.Payload!.Value.ToArray());
         Assert.Equal(string.Empty, offer.Text);
-        Assert.Equal("Restore Industrial Frontier data from backup (revision 9, 2026-12-03 17:30:00Z)", offer.RestoreCommandLabel);
+        Assert.Equal($"Restore Industrial Frontier data from backup (revision 9, 2026-12-03 17:30:00Z, world {World:D})", offer.RestoreCommandLabel);
         Assert.Contains("cargo", LedgerSessionState.BackupRestoreWarning);
         Assert.Equal(LedgerCommandRefusal.NotReady, session.Restore().Refusal);
         session.MarkReady();

@@ -9,6 +9,7 @@
     <!-- The pure ledger state machine is compiled in, so the package stays plugin + Core DLLs
          and the object builder, serializer and component resolve from this one assembly. -->
     <Compile Include="../IndustrialFrontier.SE2/LedgerSessionState.cs" Link="Shared/LedgerSessionState.cs" />
+    <Compile Include="../IndustrialFrontier.SE2/LedgerBackupFile.cs" Link="Shared/LedgerBackupFile.cs" />
     <GameAssembly Include="VRage.Library;VRage.Core;VRage.DCS;VRage.Core.Game;VRage.Game;Game2.Simulation;Game2.Game;Game2.Client" />
     <Reference Include="@(GameAssembly)">
       <HintPath>$(Game2Dir)/%(Identity).dll</HintPath>

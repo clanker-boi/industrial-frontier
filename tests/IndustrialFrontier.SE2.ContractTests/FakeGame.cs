@@ -138,6 +138,8 @@ namespace Keen.Game2.Game.SessionComponents
     public sealed class WorldSessionComponent
     {
         public Session? OwnedSession { get; init; }
+        public Keen.VRage.Library.Filesystem.StorageManagers.ContainerId? SaveContainerId { get; set; }
+        public System.Threading.Tasks.Task WaitForSavingToFinish() => System.Threading.Tasks.Task.CompletedTask;
     }
 }
 
@@ -227,6 +229,8 @@ namespace Keen.Game2.Simulation.WorldObjects.Items
 
 namespace Keen.Game2.Simulation.RuntimeSystems.CoreScenes
 {
+    public interface IWorldLoadedListener { void OnWorldLoaded(); }
+
     public sealed class GameCoreScene
     {
         public Entity Engine { get; set; } = new();

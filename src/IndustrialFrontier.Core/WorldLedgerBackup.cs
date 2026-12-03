@@ -67,7 +67,13 @@ public static class WorldLedgerBackupCodec
         return output.WrittenSpan.ToArray();
     }
 
-    public static WorldLedgerBackupDecodeResult Decode(byte[]? bytes, Guid expectedWorldId)
+    public static WorldLedgerBackupDecodeResult Decode(byte[]? bytes, Guid expectedWorldId) =>
+        DecodeBound(bytes, expectedWorldId);
+
+    /// <summary>For callers that already verified the file belongs to the loaded save container.</summary>
+    public static WorldLedgerBackupDecodeResult DecodeContainerBackup(byte[]? bytes) => DecodeBound(bytes, null);
+
+    private static WorldLedgerBackupDecodeResult DecodeBound(byte[]? bytes, Guid? expectedWorldId)
     {
         if (bytes is null || bytes.Length == 0) return Failure(WorldLedgerBackupStatus.Missing);
         if (bytes.Length > MaxBackupBytes) return Failure(WorldLedgerBackupStatus.Oversize);
@@ -82,7 +88,8 @@ public static class WorldLedgerBackupCodec
             if (version != Version) return Failure(WorldLedgerBackupStatus.Corrupt);
 
             var worldId = root.GetProperty("WorldBindingId").GetGuid();
-            if (worldId == Guid.Empty || worldId != expectedWorldId) return Failure(WorldLedgerBackupStatus.WorldMismatch);
+            if (worldId == Guid.Empty || (expectedWorldId is { } expected && worldId != expected))
+                return Failure(WorldLedgerBackupStatus.WorldMismatch);
             var revision = root.GetProperty("Revision").GetInt64();
             var writtenUtc = root.GetProperty("WrittenUtc").GetDateTimeOffset();
             var payload = Encoding.UTF8.GetBytes(root.GetProperty("Payload").GetRawText());

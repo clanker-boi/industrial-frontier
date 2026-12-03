@@ -18,8 +18,31 @@ namespace Keen.Game2.Simulation.RuntimeSystems.Saves
 }
 namespace Keen.VRage.Library.Filesystem.StorageManagers
 {
-    public sealed record ContainerId(string Name);
+    public readonly record struct ContainerId(string Name);
+    public readonly record struct Container<T>(string Directory, bool IsExternal)
+    {
+        public Keen.VRage.Library.Threading.Task<Keen.VRage.Library.Filesystem.FileHandle> GetFileHandleAsync(string name) =>
+            Keen.VRage.Library.Threading.Task<Keen.VRage.Library.Filesystem.FileHandle>.FromResult(new(Path.Combine(Directory, name)));
+    }
     public enum SaveResults { Success, FailureSaveInProgress, Failure }
+}
+
+namespace Keen.VRage.Library.Filesystem
+{
+    public readonly record struct FileHandle(string Path)
+    {
+        public string GetAbsolutePath() => File.Exists(Path) ? Path : throw new FileNotFoundException();
+    }
+}
+
+namespace Keen.VRage.Library.Diagnostics
+{
+    public enum LogSeverity { Info }
+    public sealed class Log
+    {
+        public static Log Default { get; } = new();
+        public void WriteLine(LogSeverity severity, string text) { }
+    }
 }
 namespace Keen.VRage.Core.Game.Systems
 {

@@ -1,8 +1,16 @@
 using IndustrialFrontier.Core;
+using Keen.Game2.Game.SessionComponents;
+using Keen.Game2.Simulation.RuntimeSystems.CoreScenes;
+using Keen.VRage.Core;
 using Keen.VRage.Core.Game.Components;
 using Keen.VRage.Core.Game.Systems;
+using Keen.VRage.Core.Worlds;
 using Keen.VRage.DCS.Annotations;
+using Keen.VRage.DCS.Components;
+using Keen.VRage.Library.Diagnostics;
+using Keen.VRage.Library.Filesystem.StorageManagers;
 using Keen.VRage.Library.Reflection;
+using Keen.VRage.Library.Utils;
 
 namespace IndustrialFrontier.SE2.Plugin;
 
@@ -127,10 +135,19 @@ public sealed class LedgerSessionIndexer : MetadataIndexerBase<LedgerSessionInde
 /// the saved payload, OnSessionLoaded marks commands ready, [Serializer] writes the pre-encoded
 /// snapshot. Touches no inventory, funds, permissions or other game state.
 /// </summary>
-public sealed class LedgerSessionComponent : SessionComponent
+public sealed class LedgerSessionComponent : SessionComponent, IWorldLoadedListener
 {
-    // Written once in [Init]; read by OnSessionLoaded and the serializer.
+    // Written once in [Init]; commands wait for post-transition file binding.
     private volatile LedgerSessionState? state;
+    private readonly LedgerSidecar sidecar = new(ReportBackup, action => _ = Task.Run(action));
+    private ContainerId? requestedContainer;
+    private volatile string? requestedContainerName;
+    private bool bindingRequested;
+    private bool bindingResolved;
+    private ContainerId? offeredContainer;
+    private int generation;
+    private int loaded;
+    private int unloading;
 
     [Init]
     private void Init(IndustrialFrontierLedgerObjectBuilder ob)
@@ -139,7 +156,9 @@ public sealed class LedgerSessionComponent : SessionComponent
         try
         {
             // The indexer adds this component only to the server session builder.
-            var created = new LedgerSessionState(isServer: true);
+            var created = new LedgerSessionState(true, WorldLedgerCodec.MaxPayloadBytes, sidecar.Published,
+                offer => OfferIsCurrent() && sidecar.Retire(offer),
+                offer => OfferIsCurrent() && sidecar.Confirm(offer));
             var payload = ob?.Payload;
             if (string.IsNullOrEmpty(payload) && LedgerRuntime.Observer is ILedgerFixturePlanter planter)
                 payload = planter.PlantForMissingLedger();
@@ -154,13 +173,156 @@ public sealed class LedgerSessionComponent : SessionComponent
         }
     }
 
-    protected override void OnSessionLoaded()
+    public void OnWorldLoaded()
     {
-        base.OnSessionLoaded();
-        var current = state;
-        if (current is null) return;
+        if (state is null || Interlocked.Exchange(ref loaded, 1) != 0) return;
+        try { RefreshBinding(initial: true); }
+        catch (Exception ex)
+        {
+            sidecar.Unbind();
+            FinishBinding(Volatile.Read(ref generation), true, null, "Unknown", null, ex.GetType().Name);
+        }
+    }
+
+    protected override void OnBeforeSessionUnloaded()
+    {
+        Volatile.Write(ref unloading, 1);
+        Interlocked.Increment(ref generation);
+        sidecar.Unbind();
+        base.OnBeforeSessionUnloaded();
+    }
+
+    private WorldSessionComponent? FindCurrentWorld()
+    {
+        if (Volatile.Read(ref unloading) != 0 || Session is null || Session.IsUnloading || !VRageCore.HasValue) return null;
+        var engine = Singleton<VRageCore>.Instance.Engine;
+        var world = (engine?.Scene?.UserObject as GameCoreScene)?.GameServer?.TryGet<WorldSessionComponent>();
+        return world is not null && ReferenceEquals(world.OwnedSession, Session) ? world : null;
+    }
+
+    private bool OfferIsCurrent()
+    {
+        try { return offeredContainer is { } id && Equals(FindCurrentWorld()?.SaveContainerId, id); }
+        catch (Exception ex)
+        {
+            ReportBackup(new("backupBinding", "Unknown", Result: ex.GetType().Name));
+            return false;
+        }
+    }
+
+    // Called at transition completion or on the engine update queue after snapshot capture.
+    private void RefreshBinding(bool initial)
+    {
+        var world = FindCurrentWorld();
+        var id = world?.SaveContainerId;
+        if (!initial && Equals(id, requestedContainer) && (bindingRequested || (bindingResolved && !sidecar.IsSuspended))) return;
+        requestedContainer = id;
+        requestedContainerName = id?.Name;
+        bindingRequested = true;
+        bindingResolved = false;
+        sidecar.Unbind();
+        var request = Interlocked.Increment(ref generation);
+        if (id is not { } containerId || world is null)
+        {
+            FinishBinding(request, initial, null, "Unbound", null, null);
+            return;
+        }
+        _ = ResolveContainer(world, containerId, request, initial);
+    }
+
+    private async Task ResolveContainer(WorldSessionComponent world, ContainerId id, int request, bool initial)
+    {
+        string? path = null;
+        var kind = "Unknown";
+        WorldLedgerBackupDecodeResult? decoded = null;
+        string? error = null;
+        try
+        {
+            // A new manual save assigns its ID before capture, but the engine's metadata
+            // file may not exist until the save completes. Never await this from [Serializer].
+            if (!initial) await world.WaitForSavingToFinish();
+            var container = await SaveHelper.TryGetSaveAsync(id);
+            if (container is { } save)
+            {
+                kind = save.IsExternal ? "External" : "Local";
+                if (!save.IsExternal)
+                {
+                    // The path resolver requires an existing file. Anchor on the engine's
+                    // container metadata when the sidecar has yet to be created.
+                    var handle = await save.GetFileHandleAsync(".container-info");
+                    var parent = Path.GetDirectoryName(handle.GetAbsolutePath());
+                    path = Path.Combine(parent ?? throw new IOException("Container path unavailable."), LedgerSidecar.FileName);
+                    LedgerSidecar.ValidatePath(path);
+                    if (initial) decoded = WorldLedgerBackupCodec.DecodeContainerBackup(LedgerSidecar.Read(path));
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            path = null;
+            error = ex.GetType().Name;
+        }
+
+        DispatchBackup(() =>
+        {
+            if (request != Volatile.Read(ref generation)) return;
+            var activeWorld = FindCurrentWorld();
+            if (!ReferenceEquals(activeWorld, world) || !Equals(activeWorld?.SaveContainerId, id))
+            {
+                RefreshBinding(initial);
+                return;
+            }
+            FinishBinding(request, initial, path, kind, decoded, error);
+        });
+    }
+
+    private void FinishBinding(int request, bool initial, string? path, string kind,
+        WorldLedgerBackupDecodeResult? decoded, string? error)
+    {
+        if (request != Volatile.Read(ref generation) || Volatile.Read(ref unloading) != 0 ||
+            state is not { } current || Session?.IsUnloading == true) return;
+        bindingRequested = false;
+        bindingResolved = path is not null;
+        ReportBackup(new("backupBinding", kind, Result: bindingResolved ? "Resolved" : error ?? "Unavailable"));
+        if (path is not null) sidecar.Bind(path);
+        if (!initial) return;
+        if (decoded?.Backup is { } backup)
+        {
+            ReportBackup(LedgerSidecar.FromBackup("backupFound", backup));
+            if (current.OfferContainerBackup(backup))
+            {
+                offeredContainer = requestedContainer;
+                ReportBackup(LedgerSidecar.FromBackup("restoreOffered", backup));
+            }
+            else if (current.Capture().Ledger is { } ledger && ledger.WorldBindingId != backup.WorldBindingId)
+                ReportBackup(LedgerSidecar.FromBackup("backupWorldMismatch", backup));
+        }
+        else if (decoded is not null) ReportBackup(new("backupRead", kind, Result: decoded.Status.ToString()));
         current.MarkReady();
         LedgerRuntime.Notify("ledgerReady", o => o.LedgerReady(current, Session));
+    }
+
+    private static void DispatchBackup(Action action)
+    {
+        try
+        {
+            if (VRageCore.HasValue) Singleton<VRageCore>.Instance.UpdateQueue.Enqueue(() =>
+            {
+                try { action(); }
+                catch (Exception ex) { ReportBackup(new("backupDispatchFailed", Result: ex.GetType().Name)); }
+            });
+        }
+        catch (Exception ex) { ReportBackup(new("backupDispatchFailed", Result: ex.GetType().Name)); }
+    }
+
+    private static void ReportBackup(LedgerBackupObservation observation)
+    {
+        LedgerRuntime.Notify(observation.Phase, o => (o as ILedgerBackupObserver)?.LedgerBackupObserved(observation));
+        if (observation.Phase == "backupWorldMismatch")
+        {
+            try { Log.Default.WriteLine(LogSeverity.Info, "Industrial Frontier ignored a backup with a different world ID."); }
+            catch (Exception) { /* Diagnostics must not change load behavior. */ }
+        }
     }
 
     [Serializer]
@@ -172,5 +334,25 @@ public sealed class LedgerSessionComponent : SessionComponent
         var snapshot = current.Capture();
         ob.Payload = snapshot.Text ?? throw new InvalidDataException("Ledger snapshot has no string payload.");
         LedgerRuntime.Notify("captureCalled", o => o.LedgerCaptured(snapshot));
+        if (snapshot.Ledger is null || !current.IsReady) return;
+        try
+        {
+            // Save-as publishes its target before native capture. Pause the old destination
+            // immediately while the update queue resolves the new one.
+            if (FindCurrentWorld() is { } world &&
+                !string.Equals(world.SaveContainerId?.Name, requestedContainerName, StringComparison.Ordinal))
+                sidecar.SuspendWrites();
+        }
+        catch (Exception ex)
+        {
+            sidecar.SuspendWrites();
+            ReportBackup(new("backupBinding", "Unknown", Result: ex.GetType().Name));
+        }
+        DispatchBackup(() =>
+        {
+            if (FindCurrentWorld() is null) return;
+            RefreshBinding(initial: false);
+            sidecar.Captured(snapshot);
+        });
     }
 }

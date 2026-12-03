@@ -35,7 +35,7 @@ foreach ($dir in @('src/IndustrialFrontier.Core', 'src/IndustrialFrontier.SE2.Pl
     $sources += @(Get-ChildItem -LiteralPath (Join-Path $repo $dir) -File -Recurse -Include '*.cs', '*.csproj' |
         Where-Object { $_.FullName -notmatch '[\\/](obj|bin)[\\/]' })
 }
-foreach ($linked in @('src/IndustrialFrontier.SE2/LedgerSessionState.cs', 'src/IndustrialFrontier.SE2.Playtest/DisposableSave.cs',
+foreach ($linked in @('src/IndustrialFrontier.SE2/LedgerSessionState.cs', 'src/IndustrialFrontier.SE2/LedgerBackupFile.cs', 'src/IndustrialFrontier.SE2.Playtest/DisposableSave.cs',
         'src/IndustrialFrontier.SE2.SessionMarker/SessionMarkerSaveTrigger.cs')) {
     $sources += @(Get-Item -LiteralPath (Join-Path $repo $linked))
 }

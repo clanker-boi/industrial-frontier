@@ -32,13 +32,24 @@ an older world against a newer ledger (or the reverse) risks duplication. The
 supported route also gives no save-completed signal without runtime patching,
 so the file could not be written atomically with the save.
 
-## Planned next
+## Backup identity and restore
 
-- A backup sidecar in the save folder, tagged with the world ID and the ledger
-  revision. When the ledger is Missing, Rejected or Quarantined and a matching
-  backup exists, offer "Restore from backup". The backup is never applied
-  silently.
-- Runtime patching stays deferred (ADR-006).
+- A local save container binds the mod-owned `industrial-frontier-ledger.backup.json`
+  at its root. A copied save carries its own sidecar. The backup's world GUID
+  identifies the ledger lineage. A Missing world payload supplies no independent
+  GUID to authenticate the sidecar. The server opens only the fixed file in the
+  current local container reached through the engine's public save APIs.
+- `IWorldLoadedListener` resolves the container after transition and before
+  commands become ready. Unknown, external and unreadable containers leave
+  Missing in Uninitialized. A valid sidecar in that container offers Restore and
+  shows its revision, UTC time, world ID, and the warning that the backup may
+  differ from current cargo. Restore adopts that world ID and advances its
+  revision. Initialize retains the offered file with a `.superseded` suffix and
+  starts a new ledger. Rejected and Quarantined world data retain their existing
+  mode. A different sidecar GUID alongside a valid world ledger is informational.
+- Backup writes follow ledger publication in order after binding. A new save
+  container receives the latest publication once it binds. This file is a
+  best-effort recovery copy. Runtime patching stays deferred (ADR-006).
 
 ## Evidence
 

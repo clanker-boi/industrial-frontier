@@ -44,7 +44,9 @@ internal static class LedgerDriverRuntime
                 ["fill"] = cfg.Fill,
                 ["initialize"] = cfg.Initialize,
                 ["saveName"] = cfg.SaveName,
-                ["plant"] = cfg.Plant
+                ["plant"] = cfg.Plant,
+                ["choose"] = cfg.Choose,
+                ["expectedWorldId"] = cfg.ExpectedWorldId?.ToString("N")
             });
             if (!enabled) return false;
             active = driver;
@@ -73,7 +75,8 @@ internal static class LedgerDriverRuntime
 /// captureCalled carry the SHA-256 and byte length of the exact payload. Messages go to this file
 /// only, never the engine log.
 /// </summary>
-internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessionObserver, ILedgerFixturePlanter, IDisposable
+internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessionObserver, ILedgerFixturePlanter,
+    ILedgerBackupObserver, IDisposable
 {
     private readonly object gate = new();
     private SessionMarkerSaveTrigger? saveTrigger;
@@ -110,7 +113,7 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
             ["sha256"] = sha,
             ["worldId"] = snapshot.Ledger?.WorldBindingId.ToString("N")
         });
-        if (LedgerMessages.For(snapshot.Mode) is { } message)
+        if (snapshot.Mode != LedgerSessionMode.Uninitialized && LedgerMessages.For(snapshot.Mode) is { } message)
             cfg.WriteEvent("userMessage", null, new Dictionary<string, object?>
             {
                 ["mode"] = snapshot.Mode.ToString(),
@@ -120,14 +123,41 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
 
     public void LedgerReady(LedgerSessionState state, Session? server)
     {
-        // OnSessionLoaded may repeat; drive the ledger once per process.
+        // The driver makes one explicit choice after the initial container lookup finishes.
         if (Interlocked.Exchange(ref ready, 1) != 0) return;
+        var snapshot = state.Capture();
+        if (snapshot.RestoreOffer is not null || snapshot.Mode == LedgerSessionMode.Uninitialized)
+            cfg.WriteEvent("userMessage", null, new Dictionary<string, object?>
+            {
+                ["mode"] = snapshot.Mode.ToString(),
+                ["message"] = snapshot.RestoreCommandLabel is { } command
+                    ? $"{command}. {LedgerSessionState.BackupRestoreWarning}" : LedgerMessages.Uninitialized
+            });
         cfg.WriteEvent("ledgerReady", null, new Dictionary<string, object?>
         {
-            ["mode"] = state.Mode.ToString(),
-            ["revision"] = state.Capture().Revision
+            ["mode"] = snapshot.Mode.ToString(),
+            ["revision"] = snapshot.Revision
         });
-        if (state.Mode == LedgerSessionMode.Uninitialized && cfg.Initialize)
+        var observedWorld = snapshot.RestoreOffer?.WorldBindingId ?? snapshot.Ledger?.WorldBindingId;
+        if (cfg.ExpectedWorldId is { } expected)
+            cfg.WriteEvent("worldIdAssertion", null, new Dictionary<string, object?>
+            {
+                ["expectedWorldId"] = expected.ToString("N"),
+                ["worldId"] = observedWorld?.ToString("N"),
+                ["matches"] = observedWorld == expected
+            });
+        if (cfg.Choose == "Restore")
+        {
+            var result = state.Restore();
+            cfg.WriteEvent("restored", result.Accepted ? null : result.Refusal.ToString(), new Dictionary<string, object?>
+            {
+                ["accepted"] = result.Accepted,
+                ["backupRevision"] = snapshot.RestoreOffer?.Revision,
+                ["revision"] = state.Capture().Revision,
+                ["worldId"] = state.Capture().Ledger?.WorldBindingId.ToString("N")
+            });
+        }
+        else if (cfg.Choose == "Initialize" || (state.Mode == LedgerSessionMode.Uninitialized && cfg.Initialize))
         {
             var worldId = Guid.NewGuid();
             var result = state.InitializeForWorld(worldId, LedgerDriverScript.Seed(worldId, cfg.Fill));
@@ -181,6 +211,17 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
 
     public void LedgerFailed(string phase, Exception error) =>
         cfg.WriteEvent("ledgerFailed", error.GetType().Name, new Dictionary<string, object?> { ["failedPhase"] = phase });
+
+    public void LedgerBackupObserved(LedgerBackupObservation observation) =>
+        cfg.WriteEvent(observation.Phase, null, new Dictionary<string, object?>
+        {
+            ["containerKind"] = observation.ContainerKind,
+            ["revision"] = observation.Revision,
+            ["sha256"] = observation.Sha256,
+            ["worldId"] = observation.WorldId?.ToString("N"),
+            ["writtenUtc"] = observation.WrittenUtc,
+            ["result"] = observation.Result
+        });
 
     public void Dispose()
     {
