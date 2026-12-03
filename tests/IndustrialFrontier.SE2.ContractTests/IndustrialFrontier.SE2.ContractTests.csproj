@@ -8,6 +8,8 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
     <PackageReference Include="xunit" Version="2.9.3" />
+    <!-- Actual Harmony API for source compile; the retail game is NOT launched in hosted CI. -->
+    <PackageReference Include="Lib.Harmony" Version="2.4.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5"><PrivateAssets>all</PrivateAssets></PackageReference>
     <ProjectReference Include="../../src/IndustrialFrontier.Core/IndustrialFrontier.Core.csproj" />
     <ProjectReference Include="../../src/IndustrialFrontier.SE2/IndustrialFrontier.SE2.csproj" />

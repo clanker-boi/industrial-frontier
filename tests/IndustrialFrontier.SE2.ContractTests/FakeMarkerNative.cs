@@ -5,26 +5,6 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using Keen.VRage.DCS.Components;
 
-namespace HarmonyLib
-{
-    public sealed class Harmony
-    {
-        public static int PatchCount;
-        public Harmony(string id) { }
-        public MethodInfo? Patch(MethodBase original, HarmonyMethod? prefix = null)
-        {
-            Interlocked.Increment(ref PatchCount);
-            return null;
-        }
-        public void UnpatchSelf() { }
-    }
-
-    public sealed class HarmonyMethod(MethodInfo method)
-    {
-        public MethodInfo Method => method;
-    }
-}
-
 namespace Keen.VRage.Library.Reflection
 {
     [AttributeUsage(AttributeTargets.Assembly)]
