@@ -253,8 +253,9 @@ function Get-SE2ModAbsentSave {
 
 # ---- EDGE-015 (f) UninstalledLoad: a project-touched save loaded with no plugins ----
 
-# Save metadata facts: bundles, SaveKind, whether the project bundle is listed, and how often the
-# project name appears as raw bytes in sessioncomponents.vrb (a plugin-free look at the ledger entry).
+# Save metadata facts: bundles, SaveKind, whether the project bundle is listed, and the size of
+# sessioncomponents.vrb. That file is not plain text (EDGE-015 found no readable type names), so the
+# length is the only plugin-free hint of the ledger entry.
 function Get-SE2LedgerSaveInfo {
     param([string]$SaveDir)
     Assert-SE2NoReparseAncestor $SaveDir
@@ -266,15 +267,12 @@ function Get-SE2LedgerSaveInfo {
         if ($json.PSObject.Properties['$Bundles']) { $bundles = @($json.'$Bundles'.PSObject.Properties | ForEach-Object { $_.Name }) }
         try { $kind = [string]$json.'$Value'.Meta.SaveKind } catch { }
     }
-    $hits = 0
+    $length = $null
     $components = Join-Path $SaveDir 'sessioncomponents.vrb'
-    if (Test-Path -LiteralPath $components -PathType Leaf) {
-        $text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($components))
-        for ($at = $text.IndexOf('IndustrialFrontier', [StringComparison]::Ordinal); $at -ge 0; $at = $text.IndexOf('IndustrialFrontier', $at + 18, [StringComparison]::Ordinal)) { $hits++ }
-    }
+    if (Test-Path -LiteralPath $components -PathType Leaf) { $length = (Get-Item -LiteralPath $components -Force).Length }
     return [pscustomobject][ordered]@{ bundles = $bundles; saveKind = $kind
         projectBundle = (@($bundles | Where-Object { $_ -like 'IndustrialFrontier*' }).Count -gt 0)
-        projectNameInSessionComponents = $hits }
+        sessionComponentsBytes = $length }
 }
 
 # Sorted relative-path/length/SHA-256 list of every file in one save directory (no copy).
@@ -328,7 +326,9 @@ function Get-SE2UninstalledLogDigest {
         warnings = @($plain | Where-Object { $_ -match ' - [^>]*->  (Warning|Error): ' } | Select-Object -First 10 | ForEach-Object { Clip $_ })
         exceptions = @($plain | Where-Object { $_ -match 'Exception' } | Select-Object -First 10 | ForEach-Object { Clip $_ })
         saves = @($plain | Where-Object { $_ -match '\[Saving\] (Starting|Finished)|requesting startup autosave' } | Select-Object -First 20 | ForEach-Object { Clip $_ })
-        loads = @($plain | Where-Object { $_.Contains('Loading save ') -or $_.Contains('LOADING_TIME_FULL|WorldTransitionToGame') } | Select-Object -First 5 | ForEach-Object { Clip $_ })
+        loads = @($plain | Where-Object { $_.Contains('Loading save ') -or $_.Contains('LOADING_TIME_FULL|WorldTransitionToGame') -or $_ -match 'Loading of save .* ended with' } | Select-Object -First 5 | ForEach-Object { Clip $_ })
+        ui = @($plain | Where-Object { $_.Contains('Showing Popup Dialog') } | Select-Object -First 5 | ForEach-Object { Clip $_ })
+        exit = @($plain | Where-Object { $_ -match 'Game Form Closing|First message:|FirstLogMessageException|Restarting To Report|Disposing logs and creating termination log' } | Select-Object -First 8 | ForEach-Object { Clip $_ })
         project = @($plain | Where-Object { $_ -match '(?i)bundle|IndustrialFrontier' -and $_ -notmatch 'Running application with arguments|Environment\.CommandLine|Loaded modules' } |
             Select-Object -First 20 | ForEach-Object { Clip $_ })
     }

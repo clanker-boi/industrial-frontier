@@ -20,16 +20,16 @@ $vanilla = '"Game2":"4.0.0.3169","VRage":"4.0.0.3169"'
 
 $scratch = Join-Path ([IO.Path]::GetTempPath()) ('if-uninstalled-policy-' + [Guid]::NewGuid().ToString('N'))
 try {
-    # ---- save metadata and the raw project name in session components ----
+    # ---- save metadata and the session-components size ----
     $seed = Join-Path $scratch 'seed'
     New-Save $seed $modded 'Manual' 'xx IndustrialFrontier:LedgerObjectBuilder yy IndustrialFrontier zz'
     $info = Get-SE2LedgerSaveInfo $seed
-    Assert-True ($info.projectBundle -and $info.saveKind -ceq 'Manual' -and $info.projectNameInSessionComponents -eq 2) 'Modded save facts.'
+    Assert-True ($info.projectBundle -and $info.saveKind -ceq 'Manual' -and $info.sessionComponentsBytes -gt 0) 'Modded save facts.'
     $plain = Join-Path $scratch 'plain'
     New-Save $plain $vanilla 'Autosave' 'no project here'
     $info = Get-SE2LedgerSaveInfo $plain
-    Assert-True (-not $info.projectBundle -and $info.saveKind -ceq 'Autosave' -and $info.projectNameInSessionComponents -eq 0) 'Vanilla save facts.'
-    Write-Host 'PASS: save facts report the project bundle, the save kind and the raw project name in session components.'
+    Assert-True (-not $info.projectBundle -and $info.saveKind -ceq 'Autosave' -and $info.sessionComponentsBytes -gt 0) 'Vanilla save facts.'
+    Write-Host 'PASS: save facts report the project bundle, the save kind and the session-components size.'
 
     # ---- manifests: an in-place rewrite is visible, .backups alone is not a rewrite ----
     $before = Get-SE2LedgerSaveManifest $seed
@@ -71,11 +71,16 @@ $lines = @(
     '2026-12-03 13:00:01.000 - Main Thread ->  Loading save IF-R00-x - version: 4.0.0.3169 ',
     '2026-12-03 13:00:02.000 - Main Thread ->  Warning: Unknown bundle IndustrialFrontier',
     '2026-12-03 13:00:03.000 - In-Process Server Thread ->  [Saving] Starting autosave IF-R00-x',
-    '2026-12-03 13:00:04.000 - Main Thread ->  [Saving] Finished autosave IF-R00-x: Success')
+    '2026-12-03 13:00:04.000 - Main Thread ->  [Saving] Finished autosave IF-R00-x: Success',
+    '2026-12-03 13:00:05.000 - Main Thread ->  Error: Loading of save ''IF-R00-x'' ended with exception.',
+    '2026-12-03 13:00:05.100 - Main Thread ->  Info: [UI] Showing Popup Dialog: Loading Failed (x.def)',
+    '2026-12-03 13:00:09.000 - Main Thread ->  Exception occurred: Keen.VRage.Core.Platform.CrashReporting.FirstLogMessageException: Error: line 4',
+    '2026-12-03 13:00:09.100 - Main Thread ->  [Crash Handler]: Restarting To Report')
 $digest = Get-SE2UninstalledLogDigest -Lines $lines
-Assert-True (@($digest.warnings).Count -eq 1 -and @($digest.saves).Count -eq 2 -and @($digest.loads).Count -eq 1) 'Digest buckets.'
+Assert-True (@($digest.warnings).Count -eq 2 -and @($digest.saves).Count -eq 2 -and @($digest.loads).Count -eq 2) 'Digest buckets.'
+Assert-True (@($digest.ui).Count -eq 1 -and @($digest.exit).Count -eq 2 -and @($digest.exceptions).Count -eq 2) 'Digest must keep the popup and the report exit path.'
 Assert-True (@($digest.project).Count -eq 1 -and $digest.project[0].Contains('Unknown bundle')) 'Digest must keep project lines but drop config JSON and command lines.'
-Write-Host 'PASS: the uninstalled-load digest keeps warnings, save/load lines and project lines only.'
+Write-Host 'PASS: the uninstalled-load digest keeps warnings, save/load/failure lines, popups, the exit path and project lines only.'
 
 # ---- verdict ----
 $loadedSaved = [ordered]@{ timedOut = $false; worldLoadObserved = $true }
@@ -110,7 +115,7 @@ Write-Host 'PASS: the verdict passes only predicted loss or a clean refusal with
 $launcher = Get-Content -LiteralPath (Join-Path $repo 'scripts/Test-SE2Lifecycle.ps1') -Raw
 Assert-True ($launcher.Contains("'ModAbsent', 'UninstalledLoad')][string[]]`$LedgerCase = @('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad')")) 'UninstalledLoad must be a default ledger case.'
 Assert-True ($launcher.Contains("Invoke-SE2LedgerLaunch 'uninstalled' `$null ('-start:' + `$save) '' @{ Observe = `$true")) 'The uninstalled load must start the copied save with no plugins.'
-Assert-True ($launcher.Contains("CloseAfterEngineLog = '\[Saving\] Finished (autosave|save) .*: Success'") -and $launcher.Contains('NoLoadCloseSeconds = 150')) 'The uninstalled load must wait for the engine autosave and close a world that never loads.'
+Assert-True ($launcher.Contains("CloseAfterEngineLog = '\[Saving\] Finished (autosave|save) .*: Success|Loading of save .* ended with exception'") -and $launcher.Contains('NoLoadCloseSeconds = 150')) 'The uninstalled load must wait for the engine autosave and close a world that never loads.'
 Assert-True ($launcher.Contains("Invoke-SE2LedgerStep 'reload-with-plugin' (New-SE2LedgerProbe -RunId `$runId -Steps 1) ('-start:' + `$reloadSave)")) 'The result save must be reloaded with the plugins.'
 Assert-True ($launcher.Contains("Invoke-SE2LedgerStep 'original-reload' (New-SE2LedgerProbe -RunId `$seedRun) ('-start:' + `$seedSave)")) 'The original seed save must be reloaded in place.'
 Assert-True ($launcher.Contains('LoadedSha = $seed.facts.savedSha') -and $launcher.Contains('Get-SE2UninstalledLoadVerdict -Uninstalled $plain.Check')) 'Original hash check or verdict not wired.'
@@ -118,6 +123,9 @@ Assert-True ($launcher.Contains('if (-not $seedInfo.projectBundle)')) 'The seed 
 # Observe never relaxes isolation: a Steam relaunch or foreign process still throws.
 Assert-True ($launcher.Contains('if ($timedOut -and -not $Observe)') -and $launcher.Contains('if (($reportRestartLogged -or $reporters.Count) -and -not $Observe)')) 'Observe must only relax timeout and report-path throws.'
 Assert-True ($launcher -match "if \(\`$relaunchLogged -or \`$foreign\.Count\) \{\r?\n\s+throw") 'Steam relaunch/foreign process must still abort under Observe.'
+# A failed load still logs LOADING_TIME_FULL|WorldTransitionToGame (EDGE-015 first run): observe must check the failure line.
+Assert-True ($launcher.Contains('WorldLoadObserved = ($null -ne $worldLoadedAt -and -not $loadFailed)') -and $launcher.Contains("-Pattern 'Loading of save .* ended with exception' -Quiet")) 'A failed load must not count as a loaded world.'
+Assert-True ($launcher.Contains('Enter-SE2LedgerRun $seedRun -Reenter') -and $launcher.Contains("'ledger run re-entry'")) 'Re-entry must be explicit and accept only this suite''s marked folder.'
 $observeUses = ([regex]::Matches($launcher, 'Observe = \$true')).Count
 Assert-True ($observeUses -eq 1) 'Only the uninstalled load may observe instead of asserting.'
 Write-Host 'PASS: UninstalledLoad is wired: seed with plugins, plugin-free observe load, plugin reload and in-place original reload.'

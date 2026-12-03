@@ -356,7 +356,12 @@ function Invoke-SE2OwnedLaunch {
             Where-Object { $_.Name -match '^SpaceEngineers2_[0-9_]+_(\d+)\.log$' -and $owned.Contains([int]$Matches[1]) } | Sort-Object LastWriteTimeUtc)
         if ($ownedLogs.Count) { $null = $ownedLogs[-1].Name -match '_(\d+)\.log$'; $enginePid = [int]$Matches[1] }
     }
-    $observed = @{ TimedOut = $timedOut; WorldLoadObserved = ($null -ne $worldLoadedAt); ReportRestartLogged = $reportRestartLogged
+    # The engine logs LOADING_TIME_FULL|WorldTransitionToGame even when the save fails to load, so
+    # an observed launch also looks for the load-failure line (EDGE-015 first run).
+    $loadFailed = $Observe -and [bool]$loadedEngineLog -and
+        [bool](Select-String -LiteralPath $loadedEngineLog -Pattern 'Loading of save .* ended with exception' -Quiet)
+    $observed = @{ TimedOut = $timedOut; WorldLoadObserved = ($null -ne $worldLoadedAt -and -not $loadFailed); LoadFailed = $loadFailed
+        ReportRestartLogged = $reportRestartLogged
         CrashReporterCount = $reporters.Count; NoLoadClose = ($null -ne $noLoadClosedAt)
         CloseAfterLoadSeconds = $(if ($closeRequestedAt -and $worldLoadedAt) { [Math]::Round(($closeRequestedAt - $worldLoadedAt).TotalSeconds, 1) } else { $null }) }
     if ($Observe -and $null -eq $enginePid) {
@@ -448,9 +453,18 @@ if ($Mode -eq 'Ledger') {
     $pluginArgument = '-plugins:' + (Join-Path $deploy 'IndustrialFrontier.SE2.Plugin.dll') + ';' + (Join-Path $deploy 'IndustrialFrontier.SE2.LedgerDriver.dll')
     $ledgerSummary = [ordered]@{ mode = $Mode; status = 'failed'; failure = $null; suiteRunId = $suiteRunId
         markerSourceRevision = $MarkerSource; files = $buildInfo.files; cases = [ordered]@{} }
-    function Enter-SE2LedgerRun([string]$Id) {
-        # Re-point the shared launch at this case's private run folder.
-        $caseRoot = Get-SE2StagePath -StageDir (Join-Path $repo ('artifacts/se2-playtests/' + $Id)) -GameRoot $installation.GameRoot
+    function Enter-SE2LedgerRun([string]$Id, [switch]$Reenter) {
+        # Re-point the shared launch at this case's private run folder. -Reenter (case f's in-place
+        # original reload) accepts only a folder this suite created: its disposable marker names $Id.
+        if ($Reenter) {
+            $caseRoot = [IO.Path]::GetFullPath((Join-Path $repo ('artifacts/se2-playtests/' + $Id))).TrimEnd('\', '/')
+            Assert-SE2NoReparseAncestor $caseRoot
+            $marker = Join-Path $caseRoot 'disposable.marker'
+            Assert-SE2SaveCondition ((Test-Path -LiteralPath $marker -PathType Leaf) -and
+                (Get-Content -LiteralPath $marker -Raw).Trim() -ceq $Id) 'ledger run re-entry'
+        } else {
+            $caseRoot = Get-SE2StagePath -StageDir (Join-Path $repo ('artifacts/se2-playtests/' + $Id)) -GameRoot $installation.GameRoot
+        }
         foreach ($dir in @($caseRoot, (Join-Path $caseRoot 'appdata'), (Join-Path $caseRoot 'plugin-logs'))) {
             Assert-SE2NoReparseAncestor $dir
             New-Item -ItemType Directory -Path $dir -Force | Out-Null
@@ -505,7 +519,7 @@ if ($Mode -eq 'Ledger') {
         }
         if ($Options.ContainsKey('Observe')) {
             # Record what the engine did; nothing here decides acceptance (Get-SE2UninstalledLoadVerdict does).
-            foreach ($key in @('TimedOut', 'WorldLoadObserved', 'ReportRestartLogged', 'CrashReporterCount', 'NoLoadClose', 'CloseAfterLoadSeconds')) {
+            foreach ($key in @('TimedOut', 'WorldLoadObserved', 'LoadFailed', 'ReportRestartLogged', 'CrashReporterCount', 'NoLoadClose', 'CloseAfterLoadSeconds')) {
                 $check[$key.Substring(0, 1).ToLowerInvariant() + $key.Substring(1)] = $launch.$key
             }
             $check['observedLines'] = Get-SE2UninstalledLogDigest -Lines $lines
@@ -654,7 +668,7 @@ if ($Mode -eq 'Ledger') {
                 $save = 'IF-R00-' + $runId
                 $before = Copy-SE2LedgerSave -Source $seedCopy -Destination (Get-SE2LedgerSaveDir $save)
                 $plain = Invoke-SE2LedgerLaunch 'uninstalled' $null ('-start:' + $save) '' @{ Observe = $true
-                    CloseAfterEngineLog = '\[Saving\] Finished (autosave|save) .*: Success'; CloseCapSeconds = 420
+                    CloseAfterEngineLog = '\[Saving\] Finished (autosave|save) .*: Success|Loading of save .* ended with exception'; CloseCapSeconds = 420
                     LaunchTimeoutSeconds = 560; NoLoadCloseSeconds = 150 }
                 $result = Select-SE2UninstalledResultSave -SaveGames (Join-Path $appData 'AppData/SaveGames') -LoadedName $save -Before $before
                 $case['resultSave'] = [ordered]@{ kind = $result.kind; name = $(if ($result.path) { Split-Path -Leaf $result.path }); save = $null
@@ -675,7 +689,7 @@ if ($Mode -eq 'Ledger') {
                 }
 
                 # The original seed save, never exposed to the plugin-free load, reloaded in place.
-                Enter-SE2LedgerRun $seedRun
+                Enter-SE2LedgerRun $seedRun -Reenter
                 $original = Invoke-SE2LedgerStep 'original-reload' (New-SE2LedgerProbe -RunId $seedRun) ('-start:' + $seedSave) @{
                     Status = 'Valid'; Mode = 'Active'; Steps = 0; Save = $false; LoadedSha = $seed.facts.savedSha
                     LoadedRevision = $seed.facts.savedRevision; WorldId = $seed.facts.worldId }
