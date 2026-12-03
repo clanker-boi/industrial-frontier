@@ -24,11 +24,28 @@ $gameIdentity = Get-SE2BuildInfo -Installation $installation
 $names = @('IndustrialFrontier.SE2.MarkerPlaytest.dll', 'IndustrialFrontier.SE2.dll',
     'IndustrialFrontier.Core.dll', '0Harmony.dll')
 $project = Join-Path $repo 'src/IndustrialFrontier.SE2.MarkerPlaytest/IndustrialFrontier.SE2.MarkerPlaytest.csproj'
+# Lock the exact trusted NuGet package BY CONTENT, not merely its version.
+# A local/ignored package cache avoids changing the user's global NuGet cache.
+$expectedHarmonySha512 = 'L2tOzbr2fiCEkI1vZRDi10zOT7AWCkoOIGqOC/SLsTVwPSYTjgroNge90aiZSaQBfqrc/nvqNX0e9VZpM1adaw=='
+$privatePackages = Join-Path $repo '.local/nuget-packages'
+$priorPackages = $env:NUGET_PACKAGES
+$env:NUGET_PACKAGES = $privatePackages
 Push-Location $repo
 try {
-    & $DotNet build $project -c Release "-p:Game2Dir=$($installation.Game2Dir)" -o $build --no-incremental
+    & $DotNet restore $project "-p:Game2Dir=$($installation.Game2Dir)" --packages $privatePackages
+    if ($LASTEXITCODE -ne 0) { throw 'Isolated marker NuGet restore failed.' }
+    $receipt = Join-Path $privatePackages 'lib.harmony/2.4.3/lib.harmony.2.4.3.nupkg.sha512'
+    if (-not (Test-Path -LiteralPath $receipt -PathType Leaf) -or
+        (Get-Content -LiteralPath $receipt -Raw).Trim() -cne $expectedHarmonySha512) {
+        throw 'The restored Harmony package content hash differs from the pinned fixture version. No build or launch.'
+    }
+    & $DotNet build $project -c Release "-p:Game2Dir=$($installation.Game2Dir)" -o $build --no-incremental --no-restore
     if ($LASTEXITCODE -ne 0) { throw 'Marker playtest retail compile failed. This does NOT authorize a game launch.' }
-} finally { Pop-Location }
+} finally {
+    Pop-Location
+    if ([string]::IsNullOrEmpty($priorPackages)) { Remove-Item Env:NUGET_PACKAGES -ErrorAction SilentlyContinue }
+    else { $env:NUGET_PACKAGES = $priorPackages }
+}
 $builtDlls = @(Get-ChildItem -LiteralPath $build -Filter '*.dll' -File)
 if (@($builtDlls | Where-Object { $names -cnotcontains $_.Name }).Count -gt 0) {
     throw 'Unknown dependency found in compiled marker output. No deploy package created.'

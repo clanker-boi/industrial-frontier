@@ -35,5 +35,8 @@ $contentHash = Join-Path $packages 'lib.harmony/2.4.3/lib.harmony.2.4.3.nupkg.sh
 AssertTrue (Test-Path -LiteralPath $contentHash -PathType Leaf) 'Pinned Harmony package content hash missing.'
 $hash = (Get-Content -LiteralPath $contentHash -Raw).Trim()
 AssertTrue ($hash.Length -eq 88 -and [Convert]::FromBase64String($hash).Length -eq 64) 'Unexpected NuGet package hash representation.'
+$expectedHarmonySha512 = 'L2tOzbr2fiCEkI1vZRDi10zOT7AWCkoOIGqOC/SLsTVwPSYTjgroNge90aiZSaQBfqrc/nvqNX0e9VZpM1adaw=='
+AssertTrue ($hash -ceq $expectedHarmonySha512) 'Restored NuGet Harmony package has changed.'
+AssertTrue ($build.Contains($expectedHarmonySha512)) 'Local marker compile must pin the same NuGet package content.'
 Write-Host "LIB_HARMONY_2_4_3_CONTENT_SHA512=$hash"
 Write-Host 'PASS: isolated marker listener and compile-only safety checks.'
