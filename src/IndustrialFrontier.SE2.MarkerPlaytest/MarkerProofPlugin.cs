@@ -175,37 +175,55 @@ internal sealed class MarkerProofConfig
             !Guid.TryParseExact(Path.GetFileName(root), "N", out var folderRunId))
             throw new InvalidOperationException("Only an artifacts/se2-playtests/<run-guid>/marker-probe.json fixture is permitted.");
 
-        // No reparse/relative path aliases: never follow links into personal save roots.
-        for (string? scan = configPath; scan is not null; scan = Path.GetDirectoryName(scan))
+        // Validate all paths separately, including the appData child, not merely
+        // the config path's ancestors. A linked appData folder could otherwise
+        // silently redirect writes to a personal Steam profile.
+        RejectReparseAncestors(configPath);
+        var disposableMarker = Path.Combine(root, "disposable.marker");
+        var reportFile = Path.Combine(root, "marker-observations.jsonl");
+        var appData = Path.GetFullPath(Path.Combine(root, "appdata"));
+        RejectReparseAncestors(disposableMarker);
+        RejectReparseAncestors(reportFile);
+        RejectReparseAncestors(appData);
+        if (!Directory.Exists(appData))
+            throw new InvalidOperationException("Private appData directory must already exist.");
+        var input = JsonSerializer.Deserialize<Input>(File.ReadAllText(configPath), Strict)
+            ?? throw new InvalidOperationException("Invalid private marker config.");
+        if (input.RunId != folderRunId) throw new InvalidOperationException("Marker run directory mismatch.");
+        _ = MarkerFixtureCodec.New(input.FixtureId, input.Nonce, input.SaveSequence);
+        if (!Guid.TryParseExact(File.ReadAllText(disposableMarker).Trim(),
+                "N", out var markerRunId) || markerRunId != folderRunId)
+            throw new InvalidOperationException("Disposable run marker mismatch.");
+
+        var args = Environment.GetCommandLineArgs();
+        var starts = args.Where(a => a.StartsWith("-startContent:", StringComparison.Ordinal) ||
+            a.StartsWith("-start:", StringComparison.Ordinal) ||
+            a.Equals("-startLast", StringComparison.Ordinal)).ToArray();
+        if (!args.Contains("-allowMultiple", StringComparer.Ordinal) ||
+            !args.Contains("-hiddenWindow", StringComparer.Ordinal) ||
+            !args.Contains("-forceDisableCrashReporting", StringComparer.Ordinal) ||
+            starts.Length != 1 ||
+            !(starts[0] == "-startContent:EmptyWorld" ||
+                (starts[0].StartsWith("-start:IF-R00-", StringComparison.Ordinal) &&
+                 starts[0].Length == "-start:IF-R00-".Length + 32 &&
+                 starts[0]["-start:IF-R00-".Length..].All(Uri.IsHexDigit))) ||
+            args.Count(a => a.StartsWith("-appData:", StringComparison.Ordinal)) != 1 ||
+            !args.Where(a => a.StartsWith("-appData:", StringComparison.Ordinal)).Any(a =>
+                string.Equals(Path.GetFullPath(a["-appData:".Length..].Trim('"')), appData,
+                    StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidOperationException("Marker probe requires the exact guarded private game launch.");
+        return new MarkerProofConfig(input, reportFile);
+    }
+
+    private static void RejectReparseAncestors(string path)
+    {
+        for (string? scan = path; scan is not null; scan = Path.GetDirectoryName(scan))
         {
             if ((File.Exists(scan) || Directory.Exists(scan)) &&
                 (File.GetAttributes(scan) & FileAttributes.ReparsePoint) != 0)
                 throw new InvalidOperationException("Marker probe paths must be physical.");
             if (Path.GetDirectoryName(scan) is null) break;
         }
-        var input = JsonSerializer.Deserialize<Input>(File.ReadAllText(configPath), Strict)
-            ?? throw new InvalidOperationException("Invalid private marker config.");
-        if (input.RunId != folderRunId) throw new InvalidOperationException("Marker run directory mismatch.");
-        _ = MarkerFixtureCodec.New(input.FixtureId, input.Nonce, input.SaveSequence);
-        if (!Guid.TryParseExact(File.ReadAllText(Path.Combine(root, "disposable.marker")).Trim(),
-                "N", out var markerRunId) || markerRunId != folderRunId)
-            throw new InvalidOperationException("Disposable run marker mismatch.");
-
-        var appData = Path.GetFullPath(Path.Combine(root, "appdata"));
-        var args = Environment.GetCommandLineArgs();
-        if (!args.Contains("-allowMultiple", StringComparer.Ordinal) ||
-            !args.Contains("-hiddenWindow", StringComparer.Ordinal) ||
-            !args.Contains("-forceDisableCrashReporting", StringComparer.Ordinal) ||
-            !args.Any(a => a == "-startContent:EmptyWorld" ||
-                (a.StartsWith("-start:IF-R00-", StringComparison.Ordinal) &&
-                 a.Length == "-start:IF-R00-".Length + 32 &&
-                 a["-start:IF-R00-".Length..].All(Uri.IsHexDigit))) ||
-            args.Count(a => a.StartsWith("-appData:", StringComparison.Ordinal)) != 1 ||
-            !args.Where(a => a.StartsWith("-appData:", StringComparison.Ordinal)).Any(a =>
-                string.Equals(Path.GetFullPath(a["-appData:".Length..].Trim('"')), appData,
-                    StringComparison.OrdinalIgnoreCase)))
-            throw new InvalidOperationException("Marker probe requires the exact guarded private game launch.");
-        return new MarkerProofConfig(input, Path.Combine(root, "marker-observations.jsonl"));
     }
 
 #if IF_CONTRACT_TESTS
