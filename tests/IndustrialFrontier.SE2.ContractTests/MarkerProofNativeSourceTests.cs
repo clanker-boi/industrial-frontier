@@ -127,4 +127,51 @@ public sealed class MarkerProofNativeSourceTests
         }
         finally { MarkerProofPlugin.ClearForContract(); }
     }
+
+    [Fact]
+    public async Task LateReadFromPriorLoadCannotReplaceNextWorldOrDisposedStatus()
+    {
+        MarkerProofPlugin.SetForContract(Fixture, Nonce);
+        try
+        {
+            var previous = new Keen.VRage.Library.Threading.Task<Stream?>();
+            var oldContainer = new FakeMarkerContainer { PendingRead = previous };
+            var first = new MarkerProofListener().OnGameLoading(
+                new EntityContainerDeserializer<WorldSessionSaveGameMetaData>(oldContainer));
+            Assert.Equal("ReadPending", MarkerProofPlugin.LastReadStatus);
+            var payload = MarkerFixtureCodec.Freeze(MarkerFixtureCodec.New(Fixture, Nonce, 1));
+            var newContainer = new FakeMarkerContainer { ReadFile = payload };
+            await new MarkerProofListener().OnGameLoading(
+                new EntityContainerDeserializer<WorldSessionSaveGameMetaData>(newContainer));
+            Assert.Equal("Matched", MarkerProofPlugin.LastReadStatus);
+            // Old async completion returns after new world has already loaded.
+            previous.Awaiter.Complete(new MemoryStream(System.Text.Encoding.UTF8.GetBytes("{broken")));
+            await first;
+            Assert.Equal("Matched", MarkerProofPlugin.LastReadStatus);
+        }
+        finally { MarkerProofPlugin.ClearForContract(); }
+
+        MarkerProofPlugin.SetForContract(Fixture, Nonce);
+        var delayed = new Keen.VRage.Library.Threading.Task<Stream?>();
+        var port = new FakeMarkerContainer { PendingRead = delayed };
+        var pending = new MarkerProofListener().OnGameLoading(
+            new EntityContainerDeserializer<WorldSessionSaveGameMetaData>(port));
+        Assert.Equal("ReadPending", MarkerProofPlugin.LastReadStatus);
+        MarkerProofPlugin.ClearForContract();
+        delayed.Awaiter.Complete(new MemoryStream(MarkerFixtureCodec.Freeze(
+            MarkerFixtureCodec.New(Fixture, Nonce, 1))));
+        await pending;
+        Assert.Null(MarkerProofPlugin.LastReadStatus);
+    }
+
+    [Fact]
+    public void MarkerListenerEntrypointsDoNotCaptureComponentInstanceAcrossAwait()
+    {
+        foreach (var methodName in new[] { "OnGameSaving", "OnGameLoading" })
+        {
+            var m = typeof(MarkerProofListener).GetMethod(methodName)!;
+            Assert.Empty(m.GetCustomAttributes(typeof(System.Runtime.CompilerServices.AsyncStateMachineAttribute), false));
+            Assert.Equal(typeof(Keen.VRage.Library.Threading.Task), m.ReturnType);
+        }
+    }
 }

@@ -37,6 +37,8 @@ public sealed class MarkerProofPlugin : IPlugin, IDisposable
             active = cfg;
             disposed = 0;
             serverBuilderAttached = 0;
+            lastReadStatus = null;
+            readGeneration++;
         }
         try
         {
@@ -87,8 +89,33 @@ public sealed class MarkerProofPlugin : IPlugin, IDisposable
 
     public static int ServerBuilderAttachments => Volatile.Read(ref serverBuilderAttached);
     private static string? lastReadStatus;
-    public static string? LastReadStatus => Volatile.Read(ref lastReadStatus);
-    internal static void PublishReadStatus(string status) => Volatile.Write(ref lastReadStatus, status);
+    private static long readGeneration;
+    public static string? LastReadStatus
+    {
+        get { lock (Gate) return disposed == 0 ? lastReadStatus : null; }
+    }
+
+    internal static long BeginRead()
+    {
+        lock (Gate)
+        {
+            if (disposed != 0 || active is null) return -1;
+            var ticket = ++readGeneration;
+            lastReadStatus = "ReadPending";
+            return ticket;
+        }
+    }
+
+    internal static bool PublishReadStatus(long ticket, string status)
+    {
+        lock (Gate)
+        {
+            if (disposed != 0 || active is null || ticket < 0 || ticket != readGeneration)
+                return false;
+            lastReadStatus = status;
+            return true;
+        }
+    }
 
 #if IF_CONTRACT_TESTS
     internal static void SetForContract(Guid fixture, Guid nonce)
@@ -99,12 +126,13 @@ public sealed class MarkerProofPlugin : IPlugin, IDisposable
             disposed = 0;
             serverBuilderAttached = 0;
             lastReadStatus = null;
+            readGeneration++;
         }
     }
 
     internal static void ClearForContract()
     {
-        lock (Gate) { active = null; disposed = 1; lastReadStatus = null; }
+        lock (Gate) { active = null; disposed = 1; lastReadStatus = null; readGeneration++; }
     }
 
     internal static void AttachForContract(ref EntityBuilder builder, bool server) =>
@@ -123,7 +151,12 @@ public sealed class MarkerProofPlugin : IPlugin, IDisposable
     public void Dispose()
     {
         Interlocked.Exchange(ref disposed, 1);
-        lock (Gate) { active = null; }
+        lock (Gate)
+        {
+            active = null;
+            lastReadStatus = null;
+            readGeneration++;
+        }
         try
         {
             // Remove precisely this test-only prefix, not other plugin patches.

@@ -110,6 +110,7 @@ namespace Keen.Game2.Simulation.RuntimeSystems.Serialization
         public byte[]? ReadFile;
         public bool FailWrite;
         public bool FailRead;
+        public Keen.VRage.Library.Threading.Task<Stream?>? PendingRead;
         public string? WriteName;
         public string? ReadName;
 
@@ -124,6 +125,7 @@ namespace Keen.Game2.Simulation.RuntimeSystems.Serialization
         {
             ReadName = name;
             if (FailRead) throw new IOException("Synthetic native read failure.");
+            if (PendingRead is not null) return PendingRead;
             return Keen.VRage.Library.Threading.Task<Stream?>.FromResult(
                 ReadFile is null ? null : new MemoryStream(ReadFile));
         }

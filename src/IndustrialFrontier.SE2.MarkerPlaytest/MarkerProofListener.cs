@@ -63,13 +63,13 @@ public sealed class MarkerProofListener : Component, IWorldSessionSaveGameListen
         if (cfg is null) return default;
         // A previous world's Matched/Rejected observation must never be mistaken for
         // a completion from this world. The controller may inspect only AFTER ready.
-        MarkerProofPlugin.PublishReadStatus("ReadPending");
-        return ReadFixtureAsync(deserializer, cfg);
+        var ticket = MarkerProofPlugin.BeginRead();
+        return ticket < 0 ? default : ReadFixtureAsync(deserializer, cfg, ticket);
     }
 
     private static async KeenTask ReadFixtureAsync(
         EntityContainerDeserializer<WorldSessionSaveGameMetaData> deserializer,
-        MarkerProofConfig cfg)
+        MarkerProofConfig cfg, long ticket)
     {
         try
         {
@@ -78,21 +78,21 @@ public sealed class MarkerProofListener : Component, IWorldSessionSaveGameListen
             using var stream = await deserializer.Container.TryOpenReadStream(SaveFile);
             if (stream is null)
             {
-                MarkerProofPlugin.PublishReadStatus(nameof(MarkerFixtureReadStatus.Missing));
-                cfg.WriteEvent("loadMissing", null);
+                if (MarkerProofPlugin.PublishReadStatus(ticket, nameof(MarkerFixtureReadStatus.Missing)))
+                    cfg.WriteEvent("loadMissing", null);
                 return;
             }
             var bytes = MarkerFixtureCodec.ReadBounded(stream);
             var status = MarkerFixtureCodec.Read(bytes, cfg.FixtureId, cfg.Nonce);
-            MarkerProofPlugin.PublishReadStatus(status.Status.ToString());
-            cfg.WriteEvent("load" + status.Status, null);
+            if (MarkerProofPlugin.PublishReadStatus(ticket, status.Status.ToString()))
+                cfg.WriteEvent("load" + status.Status, null);
         }
         catch (Exception ex)
         {
             // Never throw from a plugin's load listener: malformed project data must
             // not brick the native world.
-            MarkerProofPlugin.PublishReadStatus("Rejected");
-            cfg.WriteEvent("loadRejected", ex.GetType().Name);
+            if (MarkerProofPlugin.PublishReadStatus(ticket, "Rejected"))
+                cfg.WriteEvent("loadRejected", ex.GetType().Name);
         }
     }
 }
