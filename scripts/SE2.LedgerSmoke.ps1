@@ -250,3 +250,111 @@ function Get-SE2ModAbsentSave {
     return [pscustomobject]@{ ok = ($bundles.Count -gt 0 -and $ours.Count -eq 0); reason = $(if ($ours.Count) { 'projectBundle' } elseif (-not $bundles.Count) { 'noBundles' } else { $null })
         path = $dirs[0].FullName; bundles = $bundles; saveKind = $kind }
 }
+
+# ---- EDGE-015 (f) UninstalledLoad: a project-touched save loaded with no plugins ----
+
+# Save metadata facts: bundles, SaveKind, whether the project bundle is listed, and how often the
+# project name appears as raw bytes in sessioncomponents.vrb (a plugin-free look at the ledger entry).
+function Get-SE2LedgerSaveInfo {
+    param([string]$SaveDir)
+    Assert-SE2NoReparseAncestor $SaveDir
+    $bundles = @()
+    $kind = $null
+    $info = Join-Path $SaveDir '.container-info'
+    if (Test-Path -LiteralPath $info -PathType Leaf) {
+        $json = Get-Content -LiteralPath $info -Raw | ConvertFrom-Json
+        if ($json.PSObject.Properties['$Bundles']) { $bundles = @($json.'$Bundles'.PSObject.Properties | ForEach-Object { $_.Name }) }
+        try { $kind = [string]$json.'$Value'.Meta.SaveKind } catch { }
+    }
+    $hits = 0
+    $components = Join-Path $SaveDir 'sessioncomponents.vrb'
+    if (Test-Path -LiteralPath $components -PathType Leaf) {
+        $text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($components))
+        for ($at = $text.IndexOf('IndustrialFrontier', [StringComparison]::Ordinal); $at -ge 0; $at = $text.IndexOf('IndustrialFrontier', $at + 18, [StringComparison]::Ordinal)) { $hits++ }
+    }
+    return [pscustomobject][ordered]@{ bundles = $bundles; saveKind = $kind
+        projectBundle = (@($bundles | Where-Object { $_ -like 'IndustrialFrontier*' }).Count -gt 0)
+        projectNameInSessionComponents = $hits }
+}
+
+# Sorted relative-path/length/SHA-256 list of every file in one save directory (no copy).
+function Get-SE2LedgerSaveManifest {
+    param([string]$SaveDir)
+    Assert-SE2NoReparseAncestor $SaveDir
+    $sourceRoot = (Resolve-Path -LiteralPath $SaveDir).Path.TrimEnd('\', '/')
+    return @(Get-ChildItem -LiteralPath $SaveDir -Recurse -Force | Where-Object { -not $_.PSIsContainer } | Sort-Object FullName | ForEach-Object {
+        [ordered]@{ path = $_.FullName.Substring($sourceRoot.Length + 1).Replace('\', '/'); length = $_.Length
+            sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash } })
+}
+
+# Which files changed, appeared or vanished. 'rewritten' ignores the engine's own .backups copies.
+function Compare-SE2LedgerSaveManifest {
+    param([object[]]$Before, [object[]]$After)
+    $b = @{}; foreach ($e in @($Before)) { $b[[string]$e.path] = [string]$e.sha256 }
+    $a = @{}; foreach ($e in @($After)) { $a[[string]$e.path] = [string]$e.sha256 }
+    $changed = @($a.Keys | Where-Object { $b.ContainsKey($_) -and $b[$_] -cne $a[$_] } | Sort-Object)
+    $added = @($a.Keys | Where-Object { -not $b.ContainsKey($_) } | Sort-Object)
+    $removed = @($b.Keys | Where-Object { -not $a.ContainsKey($_) } | Sort-Object)
+    $rewritten = @(@($changed) + @($added) + @($removed) | Where-Object { $_ -and $_ -notlike '.backups/*' }).Count -gt 0
+    return [pscustomobject][ordered]@{ changed = $changed; added = $added; removed = $removed; rewritten = $rewritten }
+}
+
+# The save a plugin-free load left behind: exactly one other save folder (an autosave written
+# beside the loaded one), else the loaded folder itself if the engine rewrote it in place.
+function Select-SE2UninstalledResultSave {
+    param([string]$SaveGames, [string]$LoadedName, [object[]]$Before)
+    Assert-SE2NoReparseAncestor $SaveGames
+    $dirs = @(Get-ChildItem -LiteralPath $SaveGames -Directory -Force -ErrorAction SilentlyContinue)
+    $loaded = @($dirs | Where-Object { $_.Name -ceq $LoadedName })
+    $others = @($dirs | Where-Object { $_.Name -cne $LoadedName } | ForEach-Object { $_.Name } | Sort-Object)
+    $diff = $null
+    if ($loaded.Count -eq 1) { $diff = Compare-SE2LedgerSaveManifest -Before $Before -After (Get-SE2LedgerSaveManifest $loaded[0].FullName) }
+    $rewritten = $null -ne $diff -and $diff.rewritten
+    $kind = 'none'
+    $path = $null
+    if ($others.Count -gt 1) { $kind = 'ambiguous' }
+    elseif ($others.Count -eq 1) { $kind = $(if ($rewritten) { 'both' } else { 'separate' }); $path = Join-Path $SaveGames $others[0] }
+    elseif ($rewritten) { $kind = 'inPlace'; $path = $loaded[0].FullName }
+    return [pscustomobject][ordered]@{ kind = $kind; path = $path; loadedPresent = ($loaded.Count -eq 1); loadedDiff = $diff; otherSaves = $others }
+}
+
+# The engine-log lines worth keeping from the plugin-free load (local evidence only): warnings and
+# errors, exceptions, save/load lines, and any non-JSON line naming a bundle or the project.
+function Get-SE2UninstalledLogDigest {
+    param([string[]]$Lines)
+    function Clip([string]$s) { if ($s.Length -gt 600) { return $s.Substring(0, 600) } return $s }
+    $plain = @($Lines | Where-Object { $_ -and $_ -notmatch '^\s*\{' })
+    return [ordered]@{
+        warnings = @($plain | Where-Object { $_ -match ' - [^>]*->  (Warning|Error): ' } | Select-Object -First 10 | ForEach-Object { Clip $_ })
+        exceptions = @($plain | Where-Object { $_ -match 'Exception' } | Select-Object -First 10 | ForEach-Object { Clip $_ })
+        saves = @($plain | Where-Object { $_ -match '\[Saving\] (Starting|Finished)|requesting startup autosave' } | Select-Object -First 20 | ForEach-Object { Clip $_ })
+        loads = @($plain | Where-Object { $_.Contains('Loading save ') -or $_.Contains('LOADING_TIME_FULL|WorldTransitionToGame') } | Select-Object -First 5 | ForEach-Object { Clip $_ })
+        project = @($plain | Where-Object { $_ -match '(?i)bundle|IndustrialFrontier' -and $_ -notmatch 'Running application with arguments|Environment\.CommandLine|Loaded modules' } |
+            Select-Object -First 20 | ForEach-Object { Clip $_ })
+    }
+}
+
+# Case (f) verdict from what happened. Outcomes:
+#   Blocked         the plugin-free launch timed out (a prompt or hang the hidden launch cannot pass)
+#   Refused         it never reached the world and closed on window close (a valid finding)
+#   LoadedNoSave    it loaded but left no save, so the data-loss reload cannot run (blocked)
+#   LoadedAndSaved  it loaded and saved; the plugin reload must be Missing -> Uninitialized with the
+#                   warning (ADR-007's predicted loss). Valid there means the ledger survived (failed).
+# In every outcome the original seed save must still reload Valid/Active with its saved SHA-256.
+function Get-SE2UninstalledLoadVerdict {
+    param($Uninstalled, $ResultSave, $Reload, $Original)
+    $failures = New-Object 'Collections.Generic.List[string]'
+    if ($null -eq $Original -or -not $Original.ok) { $failures.Add('originalNotIntact') }
+    $blocked = $false
+    if ($Uninstalled.timedOut) { $outcome = 'Blocked'; $blocked = $true }
+    elseif (-not $Uninstalled.worldLoadObserved) { $outcome = 'Refused' }
+    elseif (-not $ResultSave.path) { $outcome = 'LoadedNoSave'; $blocked = $true }
+    else {
+        $outcome = 'LoadedAndSaved'
+        if ($null -eq $Reload) { $failures.Add('noReload') }
+        elseif ($Reload.facts.status -ceq 'Valid') { $outcome = 'LoadedAndSavedLedgerSurvived'; $failures.Add('ledgerSurvivedPluginFreeSave') }
+        elseif (-not $Reload.ok) { $failures.Add('reloadNotMissingUninitialized') }
+    }
+    $status = $(if ($failures.Count) { 'failed' } elseif ($blocked) { 'blocked' } else { 'passed' })
+    return [pscustomobject]@{ status = $status; outcome = $outcome; failures = @($failures) }
+}

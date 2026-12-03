@@ -15,8 +15,8 @@ param(
     [ValidatePattern('^([0-9a-f]{32})?$')][string]$PreparedBuild = '',
     [string]$MarkerBuildInfo,
     [ValidatePattern('^[0-9a-f]{40}$')][string]$MarkerSource,
-    # -Mode Ledger only (EDGE-013): which cases to run. Transfer reuses Roundtrip's final save.
-    [ValidateSet('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent')][string[]]$LedgerCase = @('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent'),
+    # -Mode Ledger only (EDGE-013, EDGE-015): which cases to run. Transfer reuses Roundtrip's final save.
+    [ValidateSet('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad')][string[]]$LedgerCase = @('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'),
     [switch]$Run,
     [switch]$AllowExistingInstances
 )
@@ -197,19 +197,28 @@ public static class IFWindowClose
 $isolatedLogs = Join-Path $appData 'Temp/Logs'
 $closeObservationName = $(if ($Mode -eq 'Ledger') { 'ledger-observations.jsonl' } else { 'marker-observations.jsonl' })
 # Window close waits, when asked, for a named private observation (SessionMarker run A: its one
-# disposable save finished or failed); a hard cap still closes cleanly so evidence is kept.
-function Test-SE2CloseReady([string]$Pattern, [DateTimeOffset]$LoadedAt) {
-    if (-not $Pattern) { return $true }
-    if (([DateTimeOffset]::UtcNow - $LoadedAt).TotalSeconds -ge 100) { return $true }
-    $observed = Join-Path $root $closeObservationName
-    return (Test-Path -LiteralPath $observed -PathType Leaf) -and
-        [bool](Select-String -LiteralPath $observed -Pattern $Pattern -Quiet)
+# disposable save finished or failed), or for an engine-log line (EDGE-015's plugin-free load waits
+# for the engine's own autosave); a hard cap still closes cleanly so evidence is kept.
+function Test-SE2CloseReady([string]$Pattern, [DateTimeOffset]$LoadedAt, [int]$CapSeconds = 100, [string]$EngineLogPattern = '', [string]$EngineLog = '') {
+    if (-not $Pattern -and -not $EngineLogPattern) { return $true }
+    if (([DateTimeOffset]::UtcNow - $LoadedAt).TotalSeconds -ge $CapSeconds) { return $true }
+    if ($Pattern) {
+        $observed = Join-Path $root $closeObservationName
+        if ((Test-Path -LiteralPath $observed -PathType Leaf) -and [bool](Select-String -LiteralPath $observed -Pattern $Pattern -Quiet)) { return $true }
+    }
+    if ($EngineLogPattern -and $EngineLog) { return [bool](Select-String -LiteralPath $EngineLog -Pattern $EngineLogPattern -Quiet) }
+    return $false
 }
 # One owned, isolated launch: start, track owned/foreign/report processes, window-close-only
 # shutdown for non-Cycle modes, then the crash-report, Steam-relaunch and engine-log checks.
+# -Observe (EDGE-015 only) records instead of throwing for a timeout, the crash/diagnostic report
+# path or a world that never loads; a Steam relaunch or foreign process still aborts. With
+# -NoLoadCloseSeconds it window-closes owned processes that never reach the world (menu/prompt).
 function Invoke-SE2OwnedLaunch {
     param([string[]]$LaunchArguments, [string]$MarkerConfigPath, [string]$ControllerResultName = 'controller-result.json',
-        [string]$CloseAfterObservation, [string]$LedgerConfigPath)
+        [string]$CloseAfterObservation, [string]$LedgerConfigPath, [switch]$Observe, [string]$CloseAfterEngineLog = '',
+        [ValidateRange(10, 560)][int]$CloseCapSeconds = 100, [ValidateRange(0, 600)][int]$LaunchTimeoutSeconds = 0,
+        [ValidateRange(0, 600)][int]$NoLoadCloseSeconds = 0)
     $start = [Diagnostics.ProcessStartInfo]::new()
     $start.FileName = Join-Path $installation.Game2Dir 'SpaceEngineers2.exe'
     $start.WorkingDirectory = $root
@@ -232,7 +241,7 @@ function Invoke-SE2OwnedLaunch {
     $foreign = [Collections.Generic.HashSet[int]]::new()
     $reporters = [Collections.Generic.HashSet[int]]::new()
     $reporterImages = [Collections.Generic.HashSet[string]]::new()
-    $deadline = $started.AddSeconds($TimeoutSeconds)
+    $deadline = $started.AddSeconds($(if ($LaunchTimeoutSeconds -gt 0) { $LaunchTimeoutSeconds } else { $TimeoutSeconds }))
     $driverResult = $null
     $timedOut = $false
     $loopFinished = $false
@@ -243,6 +252,8 @@ function Invoke-SE2OwnedLaunch {
     $closeRequestedAt = $null
     $closedWindowCount = 0
     $loadedEnginePid = $null
+    $loadedEngineLog = ''
+    $noLoadClosedAt = $null
     try {
         try { $process.PriorityClass = [Diagnostics.ProcessPriorityClass]::BelowNormal } catch { }
         do {
@@ -278,11 +289,18 @@ function Invoke-SE2OwnedLaunch {
                         if ($mainLog.Count -eq 1 -and (Select-String -LiteralPath $mainLog[0].FullName -SimpleMatch -Quiet 'LOADING_TIME_FULL|WorldTransitionToGame')) {
                             $worldLoadedAt = [DateTimeOffset]::UtcNow
                             $loadedEnginePid = $candidateId
+                            $loadedEngineLog = $mainLog[0].FullName
                             break
                         }
                     }
+                    if ($Observe -and $NoLoadCloseSeconds -gt 0 -and $null -eq $worldLoadedAt -and $null -eq $noLoadClosedAt -and
+                        ([DateTimeOffset]::UtcNow - $started).TotalSeconds -ge $NoLoadCloseSeconds) {
+                        $noLoadCount = 0
+                        foreach ($candidate in $running) { $noLoadCount += [IFWindowClose]::CloseGameWindows([int]$candidate.ProcessId) }
+                        if ($noLoadCount -gt 0) { $noLoadClosedAt = [DateTimeOffset]::UtcNow; $closedWindowCount += $noLoadCount }
+                    }
                 } elseif ($null -eq $closeRequestedAt -and ([DateTimeOffset]::UtcNow - $worldLoadedAt).TotalSeconds -ge 10 -and
-                    (Test-SE2CloseReady $CloseAfterObservation $worldLoadedAt)) {
+                    (Test-SE2CloseReady $CloseAfterObservation $worldLoadedAt $CloseCapSeconds $CloseAfterEngineLog $loadedEngineLog)) {
                     $closedWindowCount = [IFWindowClose]::CloseGameWindows($loadedEnginePid)
                     if ($closedWindowCount -gt 0) { $closeRequestedAt = [DateTimeOffset]::UtcNow }
                 }
@@ -310,15 +328,17 @@ function Invoke-SE2OwnedLaunch {
         if ($process.HasExited) { $exitCode = $process.ExitCode }
         [ordered]@{ runId = $runId; mode = $Mode; timedOut = $timedOut; finished = $loopFinished; exitCode = $exitCode
             processId = $process.Id; loadedEnginePid = $loadedEnginePid; worldLoadObserved = ($null -ne $worldLoadedAt); closeWindowCount = $closedWindowCount
+            noLoadClose = ($null -ne $noLoadClosedAt)
+            closeAfterLoadSeconds = $(if ($closeRequestedAt -and $worldLoadedAt) { [Math]::Round(($closeRequestedAt - $worldLoadedAt).TotalSeconds, 1) } else { $null })
             ownedProcessCount = $owned.Count; stoppedProcessCount = $stoppedCount
             foreignProcessCount = $foreign.Count; crashReporterCount = $reporters.Count
             crashReporterImages = @($reporterImages); protectedProcessCount = $protected.Count } | ConvertTo-Json |
             Set-Content -LiteralPath (Join-Path $root $ControllerResultName) -Encoding utf8
     }
-    if ($timedOut) { throw 'Owned test process timed out and was stopped. This is NOT a clean-shutdown pass.' }
+    if ($timedOut -and -not $Observe) { throw 'Owned test process timed out and was stopped. This is NOT a clean-shutdown pass.' }
     $reportRestartLogged = @(Get-ChildItem -LiteralPath $isolatedLogs -Filter 'SpaceEngineers2_*.log' -File -ErrorAction SilentlyContinue |
         Select-String -SimpleMatch 'Restarting To Report' -List).Count
-    if ($reportRestartLogged -or $reporters.Count) {
+    if (($reportRestartLogged -or $reporters.Count) -and -not $Observe) {
         throw ("Owned process exited through the crash/diagnostic report path (logged: $reportRestartLogged, " +
             "report sender PIDs stopped: " + (@($reporters) -join ', ') + ' image: ' + (@($reporterImages) -join ', ') +
             '). This is NOT a pass; inspect the first logged warning in the isolated engine log.')
@@ -330,6 +350,19 @@ function Invoke-SE2OwnedLaunch {
             (@($foreign) -join ', ') + '). Plugin/isolation arguments were dropped. Those processes were NOT stopped; this is NOT a pass.')
     }
     $enginePid = $loadedEnginePid
+    if ($Observe -and $null -eq $enginePid) {
+        # The world never loaded: keep this launch's own main engine log (owned PID, never Render).
+        $ownedLogs = @(Get-ChildItem -LiteralPath $isolatedLogs -Filter 'SpaceEngineers2_*.log' -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '^SpaceEngineers2_[0-9_]+_(\d+)\.log$' -and $owned.Contains([int]$Matches[1]) } | Sort-Object LastWriteTimeUtc)
+        if ($ownedLogs.Count) { $null = $ownedLogs[-1].Name -match '_(\d+)\.log$'; $enginePid = [int]$Matches[1] }
+    }
+    $observed = @{ TimedOut = $timedOut; WorldLoadObserved = ($null -ne $worldLoadedAt); ReportRestartLogged = $reportRestartLogged
+        CrashReporterCount = $reporters.Count; NoLoadClose = ($null -ne $noLoadClosedAt)
+        CloseAfterLoadSeconds = $(if ($closeRequestedAt -and $worldLoadedAt) { [Math]::Round(($closeRequestedAt - $worldLoadedAt).TotalSeconds, 1) } else { $null }) }
+    if ($Observe -and $null -eq $enginePid) {
+        return [pscustomobject](@{ Process = $process; ExitCode = $exitCode; Owned = $owned; StoppedCount = $stoppedCount
+            ClosedWindowCount = $closedWindowCount; DriverResult = $null; EnginePid = $null; GameLog = @(); GameLines = @() } + $observed)
+    }
     if ($Mode -ne 'Cycle' -and $null -eq $enginePid) { throw 'No owned engine log reached world load.' }
     if ($Mode -eq 'Cycle') {
         if ($null -eq $driverResult) { throw 'Owned process exited without a driver result; inspect its isolated logs.' }
@@ -338,9 +371,9 @@ function Invoke-SE2OwnedLaunch {
     if (-not $owned.Contains($enginePid) -or $protected -contains $enginePid) { throw 'Engine PID is not an owned test process.' }
     $gameLog = @(Get-ChildItem -LiteralPath $isolatedLogs -Filter ('SpaceEngineers2_*_' + $enginePid + '.log') -File)
     if ($gameLog.Count -ne 1) { throw 'One matching isolated engine log is required.' }
-    return [pscustomobject]@{ Process = $process; ExitCode = $exitCode; Owned = $owned; StoppedCount = $stoppedCount
+    return [pscustomobject](@{ Process = $process; ExitCode = $exitCode; Owned = $owned; StoppedCount = $stoppedCount
         ClosedWindowCount = $closedWindowCount; DriverResult = $driverResult; EnginePid = $enginePid
-        GameLog = $gameLog; GameLines = @(Get-Content -LiteralPath $gameLog[0].FullName) }
+        GameLog = $gameLog; GameLines = @(Get-Content -LiteralPath $gameLog[0].FullName) } + $observed)
 }
 if ($Mode -eq 'SessionMarker') {
     # Run A saves EmptyWorld as IF-R00-<runId> through the probe's linked EDGE-003 save entry;
@@ -435,8 +468,9 @@ if ($Mode -eq 'Ledger') {
         $script:config = Join-Path $caseRoot 'control.json'
     }
     function Get-SE2LedgerSaveDir([string]$Name) { Join-Path $appData ('AppData/SaveGames/' + $Name) }
-    # One owned launch. $Probe $null means no plugins at all (the mod-absent save).
-    function Invoke-SE2LedgerLaunch([string]$Label, $Probe, [string]$Start, [string]$CloseAfter) {
+    # One owned launch. $Probe $null means no plugins at all (the mod-absent save). $Options is
+    # splatted into Invoke-SE2OwnedLaunch (EDGE-015's observe-only uninstalled load).
+    function Invoke-SE2LedgerLaunch([string]$Label, $Probe, [string]$Start, [string]$CloseAfter, [hashtable]$Options = @{}) {
         if (@(Get-Process SpaceEngineers2 -ErrorAction SilentlyContinue).Count) {
             throw "Not launching ledger launch ${Label}: a SpaceEngineers2 process not started by this launch is running."
         }
@@ -452,7 +486,7 @@ if ($Mode -eq 'Ledger') {
         }
         if (@($launchArguments | Where-Object { $_.Contains('"') }).Count) { throw 'Unexpected quote in launch arguments.' }
         $launch = Invoke-SE2OwnedLaunch -LaunchArguments $launchArguments -LedgerConfigPath $(if ($Probe) { $probePath } else { '' }) `
-            -ControllerResultName ('controller-result-' + $Label + '.json') -CloseAfterObservation $CloseAfter
+            -ControllerResultName ('controller-result-' + $Label + '.json') -CloseAfterObservation $CloseAfter @Options
         $kept = Join-Path $root ('ledger-observations-' + $Label + '.jsonl')
         if (Test-Path -LiteralPath $observed -PathType Leaf) { Move-Item -LiteralPath $observed -Destination $kept }
         if ($Probe) { Move-Item -LiteralPath $probePath -Destination (Join-Path $root ('ledger-probe-' + $Label + '.json')) }
@@ -468,6 +502,13 @@ if ($Mode -eq 'Ledger') {
         if ($Probe -and $Probe.Contains('SaveName')) {
             $check['saveContainerOnDisk'] = Test-Path -LiteralPath (Get-SE2LedgerSaveDir $Probe.SaveName) -PathType Container
             $check['saveFinishedLogLines'] = @($lines | Where-Object { $_.Contains('[Saving] Finished save ' + $Probe.SaveName + ': Success') }).Count
+        }
+        if ($Options.ContainsKey('Observe')) {
+            # Record what the engine did; nothing here decides acceptance (Get-SE2UninstalledLoadVerdict does).
+            foreach ($key in @('TimedOut', 'WorldLoadObserved', 'ReportRestartLogged', 'CrashReporterCount', 'NoLoadClose', 'CloseAfterLoadSeconds')) {
+                $check[$key.Substring(0, 1).ToLowerInvariant() + $key.Substring(1)] = $launch.$key
+            }
+            $check['observedLines'] = Get-SE2UninstalledLogDigest -Lines $lines
         }
         return @{ Events = $events; Check = $check }
     }
@@ -487,7 +528,8 @@ if ($Mode -eq 'Ledger') {
         $case = [ordered]@{ status = 'failed'; runId = $null; failure = $null; launches = @() }
         $ledgerSummary.cases[$Name] = $case
         & $Body $case
-        if (-not $case.failure) { $case.status = 'passed' }
+        # A body may settle its own status (not-run, blocked); otherwise no failure means passed.
+        if (-not $case.failure -and $case.status -eq 'failed') { $case.status = 'passed' }
         Write-Host "Ledger case ${Name}: $($case.status)$(if ($case.failure) { ' - ' + $case.failure })"
     }
     $final = $null
@@ -581,6 +623,69 @@ if ($Mode -eq 'Ledger') {
                     Status = 'Missing'; Mode = 'Uninitialized'; Steps = 1; Save = $false; Message = 'saved without the mod' }
                 $case.launches += $step.check
                 if (-not $step.ok) { $case.failure = 'load-with-plugin acceptance: ' + ($step.check.failures -join ', ') }
+            }
+        }
+        if ($LedgerCase -contains 'UninstalledLoad') {
+            Invoke-SE2LedgerCase 'UninstalledLoad' {
+                param($case)
+                # (f) EDGE-015: a save the mod HAS touched (metadata lists the project bundle, session components
+                # hold the ledger) loaded with the mod UNINSTALLED. 1: seed it with the plugins. 2: load a copy in
+                # a fresh run folder with NO plugins and only observe - load, refusal, prompt, crash, warnings and
+                # the exit path. Nothing can request a save without the plugin, so wait for the engine's own
+                # periodic autosave (SaveSessionComponentDefinition AutosaveTime, 5 min). 3: reload whatever that
+                # left with the plugins, then reload the untouched original in place.
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $seedRun = $runId
+                $case.runId = $seedRun
+                $case['runIds'] = [ordered]@{ seed = $seedRun; uninstalled = $null; reload = $null }
+                $seedSave = 'IF-R00-' + $seedRun
+                $seed = Invoke-SE2LedgerStep 'seed' (New-SE2LedgerProbe -RunId $seedRun -Steps 8 -Initialize -SaveName $seedSave) '-startContent:EmptyWorld' @{
+                    Status = 'Missing'; Mode = 'Uninitialized'; Initialize = $true; Steps = 8; Save = $true; Message = 'saved without the mod' }
+                $case.launches += $seed.check
+                if (-not $seed.ok) { $case.failure = 'seed acceptance: ' + ($seed.check.failures -join ', '); return }
+                $seedCopy = Join-Path $root 'saves/seed'
+                $seedInfo = Get-SE2LedgerSaveInfo $seedCopy
+                $case['seed'] = [ordered]@{ sha = $seed.facts.savedSha; bytes = $seed.facts.savedBytes; revision = $seed.facts.savedRevision
+                    worldId = $seed.facts.worldId; save = $seedInfo }
+                if (-not $seedInfo.projectBundle) { $case.failure = 'the seed save metadata does not list the project bundle'; return }
+
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case.runIds.uninstalled = $runId
+                $save = 'IF-R00-' + $runId
+                $before = Copy-SE2LedgerSave -Source $seedCopy -Destination (Get-SE2LedgerSaveDir $save)
+                $plain = Invoke-SE2LedgerLaunch 'uninstalled' $null ('-start:' + $save) '' @{ Observe = $true
+                    CloseAfterEngineLog = '\[Saving\] Finished (autosave|save) .*: Success'; CloseCapSeconds = 420
+                    LaunchTimeoutSeconds = 560; NoLoadCloseSeconds = 150 }
+                $result = Select-SE2UninstalledResultSave -SaveGames (Join-Path $appData 'AppData/SaveGames') -LoadedName $save -Before $before
+                $case['resultSave'] = [ordered]@{ kind = $result.kind; name = $(if ($result.path) { Split-Path -Leaf $result.path }); save = $null
+                    loadedPresent = $result.loadedPresent; loadedDiff = $result.loadedDiff; otherSaves = $result.otherSaves }
+                $case.launches += $plain.Check
+                $reload = $null
+                if ($result.path) {
+                    $snapshot = Join-Path $root 'saves/uninstalled'
+                    $null = Copy-SE2LedgerSave -Source $result.path -Destination $snapshot
+                    $case.resultSave.save = Get-SE2LedgerSaveInfo $snapshot
+                    Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                    $case.runIds.reload = $runId
+                    $reloadSave = 'IF-R00-' + $runId
+                    $null = Copy-SE2LedgerSave -Source $snapshot -Destination (Get-SE2LedgerSaveDir $reloadSave)
+                    $reload = Invoke-SE2LedgerStep 'reload-with-plugin' (New-SE2LedgerProbe -RunId $runId -Steps 1) ('-start:' + $reloadSave) @{
+                        Status = 'Missing'; Mode = 'Uninitialized'; Steps = 1; Save = $false; Message = 'saved without the mod' }
+                    $case.launches += $reload.check
+                }
+
+                # The original seed save, never exposed to the plugin-free load, reloaded in place.
+                Enter-SE2LedgerRun $seedRun
+                $original = Invoke-SE2LedgerStep 'original-reload' (New-SE2LedgerProbe -RunId $seedRun) ('-start:' + $seedSave) @{
+                    Status = 'Valid'; Mode = 'Active'; Steps = 0; Save = $false; LoadedSha = $seed.facts.savedSha
+                    LoadedRevision = $seed.facts.savedRevision; WorldId = $seed.facts.worldId }
+                $case.launches += $original.check
+                $verdict = Get-SE2UninstalledLoadVerdict -Uninstalled $plain.Check -ResultSave $result -Reload $reload -Original $original
+                $case['outcome'] = $verdict.outcome
+                if ($verdict.status -ne 'passed') {
+                    $case.status = $verdict.status
+                    $case.failure = $verdict.outcome + ': ' + ($verdict.failures -join ', ')
+                }
             }
         }
         $failed = @($ledgerSummary.cases.Keys | Where-Object { $ledgerSummary.cases[$_].status -ne 'passed' })
