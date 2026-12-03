@@ -1,5 +1,35 @@
 # Industrial Frontier — DEV-003 native marker compile checkpoint
 
+## Local Codex handoff, December 2 evening
+
+Local Codex is acting in the cloud role. Local Claude runs quick unit and
+contract tests and the installed-game checks. Hosted Windows/Linux builds
+and downloaded-package checks continue on integration PRs.
+
+EDGE-007 failed at source `41a6625` against Steam build 26536832. Four CS0246
+errors traced to the namespace of `WorldSessionSaveGameMetaData`. The source
+and its test double now use `Keen.VRage.Core.Worlds` in `cf2c561`. The retry
+packet for that exact source went to the local test agent via LAN-mail.
+[Retail failure report](https://github.com/clanker-boi/industrial-frontier/issues/3#issuecomment-7363219791).
+[Fix PR #30, targeting draft #29](https://github.com/clanker-boi/industrial-frontier/pull/30).
+
+Claude ran 162 core and 156 contract tests at `cf2c561`; all passed. The
+retail compile succeeded but staging lacked Harmony. At `1fa0535` all four
+DLLs copied, then the fingerprint comparison failed on its capture timestamp.
+At `1d47841f1c0cb31d655b6e7b0c1ba5eea649d528` the corrected compile and stage
+passed with zero warnings and errors on Steam 26536832, assemblies 4.0.0.3169,
+SDK 10.0.404. The package receipt matched Lib.Harmony 2.4.3. Claude retained
+the manifest and package locally. SHA-256 prefixes are MarkerPlaytest
+`28751FC355EC`, SE2 `77083F743EAE`, Core `DE527FA5849E` and 0Harmony
+`DA13884801BE`. All four hosted jobs passed at the final executable source.
+[Windows/Linux checks](https://github.com/clanker-boi/industrial-frontier/actions/runs/47009472973).
+
+Next, review PR #30 into #29 and prepare the guarded disposable-world listener
+registration and save/reload packet. The compile-only run did not launch SE2.
+Runtime registration and marker persistence remain open.
+
+The earlier checkpoint below describes the candidate before the compile retry.
+
 Date: December 2, 2026 (US Eastern; UTC jobs may fall on December 3).
 This is the **temporary-chat durable handoff** on PR #29 branch
 `chatgpt/dev003-retail-marker-listener`. Start at AGENTS.md, refresh

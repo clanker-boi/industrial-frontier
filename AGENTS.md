@@ -2,6 +2,12 @@
 
 ## Resume and current evidence
 
+Local Codex currently fills the cloud implementation role. Coordinate quick
+unit and contract runs with the local Claude test agent over LAN-mail at an
+exact commit. Keep hosted Windows/Linux builds and downloaded-package checks
+on integration PRs. The cloud role and handoff remain available when local
+Codex tokens run out. See the latest entry in docs/STATUS.md for active work.
+
 Start with docs/STATUS.md; refresh live branches/PRs/issues and exact-SHA Actions.
 Read DESIGN.md and ARCHITECTURE.md for product/boundaries. Repository evidence,
 not an old temporary chat, is the source of truth. Record actual commits, tests,
