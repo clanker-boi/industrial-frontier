@@ -289,4 +289,109 @@ public sealed class LedgerSessionStateTests
         Assert.Equal(LedgerCommandRefusal.NotReady, session.Advance(1).Refusal);
         Assert.Throws<ArgumentOutOfRangeException>(() => new LedgerSessionState(true, WorldLedgerCodec.MaxPayloadBytes + 1));
     }
+
+    private static byte[] Backup(WorldLedger ledger) =>
+        WorldLedgerBackupCodec.Encode(WorldLedgerCodec.Encode(ledger),
+            new DateTimeOffset(2026, 12, 3, 17, 30, 0, TimeSpan.Zero));
+
+    [Fact]
+    public void ExplicitRestorePublishesTheNextRevisionAndRoundTripsThroughTheWorldSave()
+    {
+        var ledger = WorldLedger.Create(9, Traded());
+        var backup = Backup(ledger);
+        var session = new LedgerSessionState(true);
+        Assert.Equal(WorldLedgerDecodeStatus.Missing, session.Init((string?)null, World, backup));
+        Array.Clear(backup);
+        var offer = session.Capture();
+        Assert.Equal(LedgerSessionMode.RestoreOffered, offer.Mode);
+        Assert.Null(offer.Ledger);
+        Assert.Empty(offer.Payload!.Value.ToArray());
+        Assert.Equal(string.Empty, offer.Text);
+        Assert.Equal("Restore Industrial Frontier data from backup (revision 9, 2026-12-03 17:30:00Z)", offer.RestoreCommandLabel);
+        Assert.Contains("cargo", LedgerSessionState.BackupRestoreWarning);
+        Assert.Equal(LedgerCommandRefusal.NotReady, session.Restore().Refusal);
+        session.MarkReady();
+        Assert.Equal(LedgerCommandRefusal.RestoreOffered, session.Advance(1).Refusal);
+        Assert.Same(offer, session.Capture());
+
+        var restored = session.Restore();
+        Assert.True(restored.Accepted);
+        Assert.Null(restored.Snapshot!.RestoreOffer);
+        Assert.Equal(10, restored.Snapshot.Revision);
+        Assert.Equal(FrontierSaveCodec.Encode(ledger.State), FrontierSaveCodec.Encode(restored.Snapshot.Ledger!.State));
+        Assert.Equal(LedgerCommandRefusal.AlreadyInitialized, session.Restore().Refusal);
+
+        var reloaded = Loaded(restored.Snapshot.Text);
+        Assert.Equal(LedgerSessionMode.Active, reloaded.Mode);
+        Assert.Equal(restored.Snapshot.Text, reloaded.Capture().Text);
+        Assert.Equal(10, reloaded.Capture().Revision);
+    }
+
+    [Fact]
+    public void HostCanInitializeFreshInsteadOfRestoring()
+    {
+        var session = new LedgerSessionState(true);
+        session.Init((byte[]?)null, World, Backup(WorldLedger.Create(9, Traded())));
+        session.MarkReady();
+        Assert.Equal(LedgerCommandRefusal.InvalidWorld, session.InitializeForWorld(Guid.NewGuid()).Refusal);
+        Assert.True(session.InitializeForWorld(World).Accepted);
+        Assert.Equal(0, session.Capture().Revision);
+        Assert.Null(session.Capture().RestoreOffer);
+        Assert.Equal(0, session.Capture().Ledger!.State.Cargo);
+    }
+
+    [Theory]
+    [InlineData("active", LedgerSessionMode.Active, LedgerCommandRefusal.AlreadyInitialized)]
+    [InlineData("quarantined", LedgerSessionMode.Quarantined, LedgerCommandRefusal.Quarantined)]
+    [InlineData("rejected", LedgerSessionMode.Rejected, LedgerCommandRefusal.Rejected)]
+    [InlineData("missing", LedgerSessionMode.Client, LedgerCommandRefusal.NotServer)]
+    public void RestoreNeverOverridesExistingPayloadOrGrantsClientAuthority(string input, LedgerSessionMode mode, LedgerCommandRefusal refusal)
+    {
+        var text = input switch
+        {
+            "active" => Valid(),
+            "quarantined" => Payload(WorldLedger.Create(2, Traded(), mode: WorldLedgerMode.Quarantined)),
+            "rejected" => "{}",
+            _ => null
+        };
+        var session = new LedgerSessionState(isServer: mode != LedgerSessionMode.Client);
+        session.Init(text, World, Backup(WorldLedger.Create(9, Traded())));
+        session.MarkReady();
+        var before = session.Capture();
+        Assert.Equal(mode, before.Mode);
+        Assert.Null(before.RestoreOffer);
+        Assert.Equal(refusal, session.Restore().Refusal);
+        Assert.Same(before, session.Capture());
+    }
+
+    [Theory]
+    [InlineData(9, LedgerCommandRefusal.PayloadTooLarge)]
+    [InlineData(long.MaxValue, LedgerCommandRefusal.RevisionExhausted)]
+    public void FailedRestoreKeepsTheOffer(long revision, LedgerCommandRefusal refusal)
+    {
+        var ledger = WorldLedger.Create(revision, Traded());
+        var session = new LedgerSessionState(true, WorldLedgerCodec.Encode(ledger).Length);
+        session.Init((string?)null, World, Backup(ledger));
+        session.MarkReady();
+        var before = session.Capture();
+        Assert.Equal(refusal, session.Restore().Refusal);
+        Assert.Same(before, session.Capture());
+    }
+
+    [Fact]
+    public void RestoringAPendingBackupStaysQuarantinedWithoutReplayingTheEffect()
+    {
+        var state = Traded();
+        var ledger = WorldLedger.Create(9, state, Journal(state, begin: true));
+        var session = new LedgerSessionState(true);
+        session.Init((string?)null, World, Backup(ledger));
+        session.MarkReady();
+        Assert.True(session.Restore().Accepted);
+        var restored = session.Capture();
+        Assert.Equal(LedgerSessionMode.Quarantined, restored.Mode);
+        Assert.Equal(10, restored.Revision);
+        Assert.Equal(RecoveryPhase.Quarantined, restored.Ledger!.Pending!.Phase);
+        Assert.Equal(FrontierSaveCodec.Encode(state), FrontierSaveCodec.Encode(restored.Ledger.State));
+        Assert.Equal(restored.Text, Loaded(restored.Text).Capture().Text);
+    }
 }
