@@ -16,6 +16,7 @@ AssertTrue ($normal -notmatch 'Harmony|MarkerPlaytest') 'The normal plugin must 
 AssertTrue ($private -match 'Game2Dir') 'Retail build must require explicit game reference.'
 AssertTrue ($build -match 'sourceDirty|clean exact checkout') 'Compile-only staging must require a clean source.'
 AssertTrue ($build -match 'Get-SE2StagePath') 'Build stage must be separate from game installation.'
+AssertTrue ($build -match 'Assert-MarkerPhysicalPath \$privatePackages' -and $build -match 'Assert-MarkerPhysicalPath \$deploy') 'Private NuGet and compiled artifact paths must reject reparse points.'
 AssertTrue ($build -match "0Harmony.dll") 'The pinned test-only dependency must be checked.'
 AssertTrue ($build -match 'Game2Dir') 'Installed game version must be checked.'
 AssertTrue ($build -notmatch 'Start-Process|Process\]::Start|Test-SE2Lifecycle|Test-DeviceWindow') 'Build script must never launch game.'

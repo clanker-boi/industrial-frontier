@@ -10,6 +10,16 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'SE2.Common.ps1')
 $repo = Split-Path $PSScriptRoot -Parent
+function Assert-MarkerPhysicalPath {
+    param([string]$Path)
+    for ($part = [IO.Path]::GetFullPath($Path); $part; $part = [IO.Path]::GetDirectoryName($part)) {
+        if (([IO.File]::Exists($part) -or [IO.Directory]::Exists($part)) -and
+            (([IO.File]::GetAttributes($part) -band [IO.FileAttributes]::ReparsePoint) -ne 0)) {
+            throw 'Marker stage/cache paths must not follow reparse points.'
+        }
+        if (-not [IO.Path]::GetDirectoryName($part)) { break }
+    }
+}
 if ($env:OS -ne 'Windows_NT') { throw 'Retail plugin compilation requires Windows.' }
 $installation = Resolve-SE2Installation -Game2Dir $Game2Dir -SteamDir $SteamDir
 $revision = (& git -C $repo rev-parse HEAD)
@@ -19,6 +29,8 @@ if ($LASTEXITCODE -ne 0 -or $dirty.Count -ne 0) { throw 'A clean exact checkout 
 $root = Get-SE2StagePath -StageDir (Join-Path $repo ('artifacts/se2-marker-builds/' + [Guid]::NewGuid().ToString('N'))) -GameRoot $installation.GameRoot
 $build = Join-Path $root 'build'
 $deploy = Join-Path $root 'deploy'
+Assert-MarkerPhysicalPath $build
+Assert-MarkerPhysicalPath $deploy
 New-Item -ItemType Directory -Path $build, $deploy -Force | Out-Null
 $gameIdentity = Get-SE2BuildInfo -Installation $installation
 $names = @('IndustrialFrontier.SE2.MarkerPlaytest.dll', 'IndustrialFrontier.SE2.dll',
@@ -28,6 +40,7 @@ $project = Join-Path $repo 'src/IndustrialFrontier.SE2.MarkerPlaytest/Industrial
 # A local/ignored package cache avoids changing the user's global NuGet cache.
 $expectedHarmonySha512 = 'L2tOzbr2fiCEkI1vZRDi10zOT7AWCkoOIGqOC/SLsTVwPSYTjgroNge90aiZSaQBfqrc/nvqNX0e9VZpM1adaw=='
 $privatePackages = Join-Path $repo '.local/nuget-packages'
+Assert-MarkerPhysicalPath $privatePackages
 $priorPackages = $env:NUGET_PACKAGES
 $env:NUGET_PACKAGES = $privatePackages
 Push-Location $repo
