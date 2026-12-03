@@ -36,6 +36,7 @@
          driver. Their AssemblyMetadata.cs is NOT linked, for the same collision reason. -->
     <Compile Include="../../src/IndustrialFrontier.SE2.Plugin/IndustrialFrontierLedgerObjectBuilder.cs" Link="Ledger/IndustrialFrontierLedgerObjectBuilder.cs" />
     <Compile Include="../../src/IndustrialFrontier.SE2.Plugin/LedgerSessionComponent.cs" Link="Ledger/LedgerSessionComponent.cs" />
+    <Compile Include="../../src/IndustrialFrontier.SE2.Plugin/LedgerSidecar.cs" Link="Ledger/LedgerSidecar.cs" />
     <Compile Include="../../src/IndustrialFrontier.SE2.LedgerDriver/LedgerDriverConfig.cs" Link="Ledger/LedgerDriverConfig.cs" />
     <Compile Include="../../src/IndustrialFrontier.SE2.LedgerDriver/LedgerDriverScript.cs" Link="Ledger/LedgerDriverScript.cs" />
     <Compile Include="../../src/IndustrialFrontier.SE2.LedgerDriver/LedgerDriverPlugin.cs" Link="Ledger/LedgerDriverPlugin.cs" />

@@ -22,7 +22,7 @@ internal sealed class LedgerDriverConfig
     // or Initialize: the fresh world's Missing payload is replaced by a deterministic fixture
     // (LedgerDriverPlants) through ILedgerFixturePlanter, so no binary save is ever edited.
     private sealed record Input(Guid RunId, int Steps, bool Fill, bool Initialize, string? SaveName = null,
-        string? Plant = null);
+        string? Plant = null, string? Choose = null, Guid? ExpectedWorldId = null);
     private static readonly JsonSerializerOptions Strict = new()
     {
         RespectRequiredConstructorParameters = true,
@@ -35,6 +35,8 @@ internal sealed class LedgerDriverConfig
     public bool Initialize { get; }
     public string? SaveName { get; }
     public string? Plant { get; }
+    public string? Choose { get; }
+    public Guid? ExpectedWorldId { get; }
     private readonly string reportFile;
     private readonly object eventGate = new();
 
@@ -46,6 +48,8 @@ internal sealed class LedgerDriverConfig
         Initialize = input.Initialize;
         SaveName = input.SaveName;
         Plant = input.Plant;
+        Choose = input.Choose;
+        ExpectedWorldId = input.ExpectedWorldId;
         this.reportFile = reportFile;
     }
 
@@ -84,6 +88,7 @@ internal sealed class LedgerDriverConfig
             return null;
         if (!IsGuardedLaunch(args, appData) || !IsRunBoundStart(args, input.RunId, input.SaveName)) return null;
         if (!IsValidPlant(args, input.Plant, input.Fill, input.Initialize)) return null;
+        if (!IsValidChoice(input.Choose, input.Initialize, input.Fill, input.Plant)) return null;
         return new LedgerDriverConfig(input, reportFile);
     }
 
@@ -133,6 +138,10 @@ internal sealed class LedgerDriverConfig
         return starts.Length == 1 && starts[0] == "-startContent:EmptyWorld";
     }
 
+    internal static bool IsValidChoice(string? choose, bool initialize, bool fill, string? plant) =>
+        choose is null || (!initialize && plant is null &&
+            (choose == "Initialize" || (choose == "Restore" && !fill)));
+
     private static bool HasReparseAncestor(string path)
     {
         for (string? scan = path; scan is not null; scan = Path.GetDirectoryName(scan))
@@ -147,8 +156,9 @@ internal sealed class LedgerDriverConfig
 
 #if IF_CONTRACT_TESTS
     internal static LedgerDriverConfig ForContract(string reportFile, int steps, bool fill = false,
-        bool initialize = true, string? saveName = null, string? plant = null, Guid? runId = null) =>
-        new(new Input(runId ?? Guid.NewGuid(), steps, fill, initialize, saveName, plant), reportFile);
+        bool initialize = true, string? saveName = null, string? plant = null, Guid? runId = null,
+        string? choose = null, Guid? expectedWorldId = null) =>
+        new(new Input(runId ?? Guid.NewGuid(), steps, fill, initialize, saveName, plant, choose, expectedWorldId), reportFile);
 
     internal static LedgerDriverConfig? ParseForContract(string json, string reportFile)
     {

@@ -24,5 +24,8 @@ namespace Keen.VRage.Core.Worlds
     public static class SaveHelper
     {
         public static ContainerId GetContentSaveId(string content) => new(content);
+        public static Func<ContainerId, Container<WorldSessionSaveGameMetaData>?>? Lookup { get; set; }
+        public static Keen.VRage.Library.Threading.Task<Container<WorldSessionSaveGameMetaData>?> TryGetSaveAsync(ContainerId id) =>
+            Keen.VRage.Library.Threading.Task<Container<WorldSessionSaveGameMetaData>?>.FromResult(Lookup?.Invoke(id));
     }
 }

@@ -5,13 +5,21 @@ using System.Text.RegularExpressions;
 using IndustrialFrontier.Core;
 using IndustrialFrontier.SE2.LedgerDriver;
 using IndustrialFrontier.SE2.Plugin;
+using Keen.Game2.Game.SessionComponents;
+using Keen.Game2.Simulation.RuntimeSystems.CoreScenes;
+using Keen.VRage.Core;
 using Keen.VRage.Core.Game.Systems;
+using Keen.VRage.Core.Worlds;
 using Keen.VRage.DCS.Annotations;
+using Keen.VRage.DCS.Components;
+using Keen.VRage.DCS.Scenes;
+using Keen.VRage.Library.Filesystem.StorageManagers;
 using Keen.VRage.Library.Serialization;
 using Keen.VRage.Library.Serialization.Binary;
 using Keen.VRage.Library.Serialization.Generic;
 using Keen.VRage.Library.Serialization.Json;
 using Keen.VRage.Library.Utils.Cloning;
+using Keen.VRage.Library.Utils;
 using Xunit;
 
 namespace IndustrialFrontier.SE2.ContractTests;
@@ -32,6 +40,8 @@ public sealed class LedgerPluginSourceTests(Xunit.Abstractions.ITestOutputHelper
     public void Dispose()
     {
         LedgerRuntime.Disable();
+        VRageCore.HasValue = false;
+        SaveHelper.Lookup = null;
         try { File.Delete(report); } catch (IOException) { }
     }
 
@@ -71,6 +81,7 @@ public sealed class LedgerPluginSourceTests(Xunit.Abstractions.ITestOutputHelper
         var component = new LedgerSessionComponent { AssignedSession = new Session() };
         Invoke<InitAttribute>(component, new IndustrialFrontierLedgerObjectBuilder { Payload = payload });
         component.MarkReadyForSimulation();
+        component.OnWorldLoaded();
         var saved = new IndustrialFrontierLedgerObjectBuilder();
         Invoke<SerializerAttribute>(component, saved);
         return (component, saved.Payload);
@@ -133,9 +144,9 @@ public sealed class LedgerPluginSourceTests(Xunit.Abstractions.ITestOutputHelper
         var (component, saved) = LoadAndSave(null);
         Assert.Equal(1, component.BaseInitCalls);
         Assert.Equal(string.Empty, saved);
-        Assert.Equal(new[] { "ledgerInit", "userMessage", "ledgerReady", "commandRefused", "commandRefused", "commandRefused", "captureCalled" }, Phases());
-        Assert.Equal(LedgerMessages.Uninitialized, Events()[1].GetProperty("message").GetString());
-        Assert.Equal("Uninitialized", Events()[3].GetProperty("errorType").GetString());
+        Assert.Equal(new[] { "ledgerInit", "backupBinding", "userMessage", "ledgerReady", "commandRefused", "commandRefused", "commandRefused", "captureCalled" }, Phases());
+        Assert.Equal(LedgerMessages.Uninitialized, Events()[2].GetProperty("message").GetString());
+        Assert.Equal("Uninitialized", Events()[4].GetProperty("errorType").GetString());
         Assert.Equal(WorldLedgerDecodeStatus.Missing, WorldLedgerCodec.Decode(Encoding.UTF8.GetBytes(saved!)).Status);
     }
 
@@ -145,7 +156,7 @@ public sealed class LedgerPluginSourceTests(Xunit.Abstractions.ITestOutputHelper
         Enable(8);
         var (_, saved) = LoadAndSave(null);
         var phases = Phases();
-        Assert.Equal(new[] { "ledgerInit", "userMessage", "ledgerReady", "initialized" }, phases[..4]);
+        Assert.Equal(new[] { "ledgerInit", "backupBinding", "userMessage", "ledgerReady", "initialized" }, phases[..5]);
         Assert.Equal(8, phases.Count(p => p == "commandApplied"));
         Assert.Equal("captureCalled", phases[^1]);
         var capture = Events()[^1];
@@ -187,6 +198,121 @@ public sealed class LedgerPluginSourceTests(Xunit.Abstractions.ITestOutputHelper
     private static string Sha(string text) =>
         Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(text)));
 
+    [Theory]
+    [InlineData("Restore")]
+    [InlineData("Initialize")]
+    public void BoundMissingWorldOffersThenAppliesTheConfiguredChoice(string choice)
+    {
+        using var folder = new TemporaryContainer();
+        var worldId = Guid.NewGuid();
+        var original = SeedBackup(folder.Path, worldId);
+        var driver = new LedgerScriptDriver(LedgerDriverConfig.ForContract(report, 0, initialize: false,
+            choose: choice, expectedWorldId: Guid.NewGuid()));
+        Assert.True(LedgerRuntime.TryEnable(driver));
+        var (component, engine, _) = AttachContainer(folder.Path);
+        component.MarkReadyForSimulation();
+        Assert.Equal(new[] { "ledgerInit" }, Phases());
+        component.OnWorldLoaded();
+        engine.UpdateQueue.Drain();
+
+        var events = Events();
+        var ready = events.Single(e => e.GetProperty("phase").GetString() == "ledgerReady");
+        Assert.Equal("RestoreOffered", ready.GetProperty("mode").GetString());
+        Assert.Equal("Local", events.Single(e => e.GetProperty("phase").GetString() == "backupBinding").GetProperty("containerKind").GetString());
+        var found = events.Single(e => e.GetProperty("phase").GetString() == "backupFound");
+        Assert.Equal(7, found.GetProperty("revision").GetInt64());
+        Assert.NotNull(found.GetProperty("sha256").GetString());
+        Assert.False(events.Single(e => e.GetProperty("phase").GetString() == "worldIdAssertion").GetProperty("matches").GetBoolean());
+        var decision = events.Single(e => e.GetProperty("phase").GetString() == (choice == "Restore" ? "restored" : "initialized"));
+        Assert.True(decision.GetProperty("accepted").GetBoolean());
+        var saved = new IndustrialFrontierLedgerObjectBuilder();
+        Invoke<SerializerAttribute>(component, saved);
+        var ledger = WorldLedgerCodec.Decode(Encoding.UTF8.GetBytes(saved.Payload!)).Ledger!;
+        Assert.Equal(choice == "Restore" ? 8 : 0, ledger.Revision);
+        Assert.Equal(choice == "Restore", ledger.WorldBindingId == worldId);
+        if (choice == "Initialize") Assert.Equal(original, File.ReadAllBytes(folder.Sidecar + ".superseded"));
+        WaitForBackup(folder.Sidecar, ledger);
+        engine.UpdateQueue.Drain();
+    }
+
+    [Fact]
+    public void ExternalContainerNeverOffersOrOverwritesItsBackup()
+    {
+        using var folder = new TemporaryContainer();
+        var original = SeedBackup(folder.Path, Guid.NewGuid());
+        var driver = new LedgerScriptDriver(LedgerDriverConfig.ForContract(report, 0, initialize: false, choose: "Restore"));
+        Assert.True(LedgerRuntime.TryEnable(driver));
+        var (component, engine, _) = AttachContainer(folder.Path, external: true);
+        component.OnWorldLoaded();
+        engine.UpdateQueue.Drain();
+        Assert.DoesNotContain("restoreOffered", Phases());
+        Assert.Equal("External", Events().Single(e => e.GetProperty("phase").GetString() == "backupBinding").GetProperty("containerKind").GetString());
+        Assert.Equal(original, File.ReadAllBytes(folder.Sidecar));
+    }
+
+    [Fact]
+    public void SaveAsMirrorsTheLatestRevisionToTheNewContainer()
+    {
+        using var first = new TemporaryContainer();
+        using var second = new TemporaryContainer();
+        var original = SeedBackup(first.Path, Guid.NewGuid());
+        Enable(0, initialize: false);
+        var ledger = WorldLedger.Create(22, FrontierState.Fixture(Guid.NewGuid()));
+        var (component, engine, world) = AttachContainer(first.Path, Encoding.UTF8.GetString(WorldLedgerCodec.Encode(ledger)));
+        component.OnWorldLoaded();
+        engine.UpdateQueue.Drain();
+        Assert.Contains("backupWorldMismatch", Phases());
+        Assert.DoesNotContain("restoreOffered", Phases());
+
+        world.SaveContainerId = new ContainerId("second");
+        SaveHelper.Lookup = id => id.Name == "second" ? new(second.Path, false) : null;
+        Invoke<SerializerAttribute>(component, new IndustrialFrontierLedgerObjectBuilder());
+        engine.UpdateQueue.Drain();
+        WaitForBackup(second.Sidecar, ledger);
+        Assert.Equal(original, File.ReadAllBytes(first.Sidecar));
+    }
+
+    private static byte[] SeedBackup(string directory, Guid worldId)
+    {
+        var ledger = WorldLedger.Create(7, FrontierState.Fixture(worldId));
+        var bytes = WorldLedgerBackupCodec.Encode(WorldLedgerCodec.Encode(ledger), DateTimeOffset.UnixEpoch);
+        File.WriteAllBytes(Path.Combine(directory, LedgerSidecar.FileName), bytes);
+        return bytes;
+    }
+
+    private static (LedgerSessionComponent Component, VRageCore Engine, WorldSessionComponent World) AttachContainer(
+        string directory, string? payload = null, bool external = false)
+    {
+        var session = new Session();
+        var world = new WorldSessionComponent { OwnedSession = session, SaveContainerId = new ContainerId("first") };
+        var scene = new GameCoreScene { GameServer = new Entity { Primary = world } };
+        var engine = new VRageCore { Engine = new Entity { Scene = new Scene { UserObject = scene } } };
+        Singleton<VRageCore>.Instance = engine;
+        VRageCore.HasValue = true;
+        SaveHelper.Lookup = id => id.Name == "first" ? new(directory, external) : null;
+        var component = new LedgerSessionComponent { AssignedSession = session };
+        Invoke<InitAttribute>(component, new IndustrialFrontierLedgerObjectBuilder { Payload = payload });
+        return (component, engine, world);
+    }
+
+    private static void WaitForBackup(string path, WorldLedger ledger)
+    {
+        Assert.True(SpinWait.SpinUntil(() =>
+        {
+            var backup = WorldLedgerBackupCodec.DecodeContainerBackup(LedgerSidecar.Read(path)).Backup;
+            return backup?.Revision == ledger.Revision && backup.WorldBindingId == ledger.WorldBindingId;
+        }, TimeSpan.FromSeconds(5)), "Expected revision was not written to the container.");
+    }
+
+    private sealed class TemporaryContainer : IDisposable
+    {
+        private readonly DirectoryInfo directory = Directory.CreateTempSubdirectory("if-ledger-container-");
+        public TemporaryContainer() => File.WriteAllText(System.IO.Path.Combine(Path, ".container-info"), "container fixture");
+        public string Path => directory.FullName;
+        public string Sidecar => System.IO.Path.Combine(Path, LedgerSidecar.FileName);
+        public void Dispose() => directory.Delete(recursive: true);
+    }
+
     [Fact]
     public void PlantedFutureVersionIsRejectedSavedBackUnchangedAndReloadsIdentically()
     {
@@ -197,7 +323,7 @@ public sealed class LedgerPluginSourceTests(Xunit.Abstractions.ITestOutputHelper
         Assert.Equal(expected, LedgerDriverPlants.Build(LedgerDriverPlants.FutureVersion, run)); // deterministic per run
         Assert.Equal(expected, saved);
         Assert.Equal(WorldLedgerDecodeStatus.FutureVersion, WorldLedgerCodec.Decode(Encoding.UTF8.GetBytes(saved!)).Status);
-        Assert.Equal(new[] { "planted", "ledgerInit", "userMessage", "ledgerReady", "commandRefused", "commandRefused", "captureCalled" }, Phases());
+        Assert.Equal(new[] { "planted", "ledgerInit", "userMessage", "backupBinding", "ledgerReady", "commandRefused", "commandRefused", "captureCalled" }, Phases());
         var events = Events();
         Assert.Equal(Sha(expected), events[0].GetProperty("sha256").GetString());
         Assert.Equal("FutureVersion", events[1].GetProperty("status").GetString());
