@@ -56,7 +56,8 @@ public sealed class LedgerDebugMenuTests : IDisposable
             GameServer = new Entity
             {
                 Primary = new WorldSessionComponent { OwnedSession = server },
-                Components = [new GameSessionHostComponent()]
+                // Retail tags: the host component is reachable only under its provider tags.
+                Tagged = { [LedgerDebugMenu.HostedProviderTag] = new GameSessionHostComponent() }
             },
             GameClient = new Entity { Primary = new WorldSessionComponent { OwnedSession = client } }
         };
@@ -153,6 +154,44 @@ public sealed class LedgerDebugMenuTests : IDisposable
         menu.Update(scene);
         Assert.Same(other, Assert.Single(registry.GetRegisteredObjects()).Instance);
         Assert.Equal(1, registry.Registrations);
+    }
+
+    [Fact]
+    public void HostLookupUsesTheRetailProviderTagAndLogsEachCheck()
+    {
+        // EDGE-016 (h): retail adds GameSessionHostComponent with explicit provider tags only, so a
+        // default-tag lookup finds nothing and the entry never registered.
+        var log = new List<string>();
+        using var menu = new LedgerDebugMenu(log.Add);
+        var ownServer = scene.GameServer!;
+        scene.GameServer = new Entity
+        {
+            Primary = ownServer.TryGet<WorldSessionComponent>(),
+            Components = [new GameSessionHostComponent()]
+        };
+        Assert.Equal(LedgerDebugMenu.HostGate.NoHostComponent, LedgerDebugMenu.Diagnose(scene));
+        menu.Update(scene);
+        Assert.Empty(registry.GetRegisteredObjects());
+        var blocked = Assert.Single(log, line => line.StartsWith("Ledger debug host gate NoHostComponent:", StringComparison.Ordinal));
+        Assert.Contains("hostTagged=False hostDefaultTag=True", blocked);
+
+        // A different component under the provider tag is still not a host.
+        scene.GameServer.Tagged[LedgerDebugMenu.HostedProviderTag] = new Component();
+        Assert.Equal(LedgerDebugMenu.HostGate.NoHostComponent, LedgerDebugMenu.Diagnose(scene));
+
+        scene.GameServer = ownServer;
+        Assert.Equal(LedgerDebugMenu.HostGate.Ready, LedgerDebugMenu.Diagnose(scene));
+        menu.Update(scene);
+        menu.Update(scene);
+        Assert.Single(registry.GetRegisteredObjects());
+        var ready = Assert.Single(log, line => line.StartsWith("Ledger debug host gate Ready:", StringComparison.Ordinal));
+        Assert.Contains("hostTagged=True", ready);
+        Assert.Contains("clientDebugMenu=True ledgerComponent=True ledgerReady=True", ready);
+        Assert.Equal(2, log.Count(line => line.StartsWith("Ledger debug host gate", StringComparison.Ordinal)));
+
+        GameFeatureConfig.MultiplayerEnabled = true;
+        Assert.Equal(LedgerDebugMenu.HostGate.Multiplayer, LedgerDebugMenu.Diagnose(scene));
+        GameFeatureConfig.MultiplayerEnabled = false;
     }
 
     [Fact]

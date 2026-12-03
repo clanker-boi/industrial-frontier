@@ -36,5 +36,7 @@
     <Compile Include="../../src/IndustrialFrontier.SE2.LedgerDriver/LedgerDriverScript.cs" Link="Ledger/LedgerDriverScript.cs" />
     <Compile Include="../../src/IndustrialFrontier.SE2.LedgerDriver/LedgerDriverPlugin.cs" Link="Ledger/LedgerDriverPlugin.cs" />
     <Compile Include="../../src/IndustrialFrontier.SE2.LedgerDriver/LedgerPanelProbe.cs" Link="Ledger/LedgerPanelProbe.cs" />
+    <!-- EDGE-017: frame statistics only; the retail LedgerUiProbe is never linked here. -->
+    <Compile Include="../../src/IndustrialFrontier.SE2.LedgerDriver/LedgerPngStats.cs" Link="Ledger/LedgerPngStats.cs" />
   </ItemGroup>
 </Project>

@@ -47,7 +47,8 @@ internal static class LedgerDriverRuntime
                 ["initialize"] = cfg.Initialize,
                 ["saveName"] = cfg.SaveName,
                 ["plant"] = cfg.Plant,
-                ["panel"] = cfg.Panel
+                ["panel"] = cfg.Panel,
+                ["ui"] = cfg.Ui
             });
             if (!enabled) return false;
             active = driver;
@@ -81,6 +82,7 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
     private readonly object gate = new();
     private SessionMarkerSaveTrigger? saveTrigger;
     private LedgerPanelProbe? panelProbe;
+    private ILedgerUiProbe? uiProbe;
     private int ready;
     private int planted;
 
@@ -131,6 +133,16 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
             ["mode"] = state.Mode.ToString(),
             ["revision"] = state.Capture().Revision
         });
+        if (cfg.Ui is not null)
+        {
+            // The guard forbids Steps, Initialize, Fill, a save, a plant and a panel probe alongside it:
+            // the UI probe drives the ledger only through the real Debug Menu buttons.
+            ILedgerUiProbe? probe;
+            lock (gate) probe = uiProbe ??= LedgerUiProbes.Create(cfg, state);
+            if (probe is null) cfg.WriteEvent("uiFailed", "UiProbeUnavailable");
+            else probe.Start();
+            return;
+        }
         if (cfg.Panel is not null)
         {
             // The guard already forbids Steps, Initialize and a save alongside a panel probe.
@@ -198,6 +210,7 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
     public void Dispose()
     {
         SessionMarkerSaveTrigger? trigger;
+        ILedgerUiProbe? ui;
         LedgerPanelProbe? probe;
         lock (gate)
         {
@@ -205,8 +218,32 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
             saveTrigger = null;
             probe = panelProbe;
             panelProbe = null;
+            ui = uiProbe;
+            uiProbe = null;
         }
         trigger?.Dispose();
         probe?.Dispose();
+        ui?.Dispose();
     }
+}
+
+/// <summary>EDGE-017 (i): the retail Debug Menu UI probe, started at ledgerReady for a "Ui" config.</summary>
+internal interface ILedgerUiProbe : IDisposable
+{
+    void Start();
+}
+
+/// <summary>
+/// The UI probe needs the retail Avalonia and render assemblies, so the contract tests compile a
+/// replaceable factory instead of linking LedgerUiProbe.
+/// </summary>
+internal static class LedgerUiProbes
+{
+#if IF_CONTRACT_TESTS
+    public static Func<LedgerDriverConfig, LedgerSessionState, ILedgerUiProbe?> Factory { get; set; } = (_, _) => null;
+
+    public static ILedgerUiProbe? Create(LedgerDriverConfig cfg, LedgerSessionState state) => Factory(cfg, state);
+#else
+    public static ILedgerUiProbe? Create(LedgerDriverConfig cfg, LedgerSessionState state) => new LedgerUiProbe(cfg, state);
+#endif
 }

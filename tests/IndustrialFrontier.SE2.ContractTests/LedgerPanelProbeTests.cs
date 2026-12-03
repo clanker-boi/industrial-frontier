@@ -62,7 +62,8 @@ public sealed class LedgerPanelProbeTests : IDisposable
             GameServer = new Entity
             {
                 Primary = new WorldSessionComponent { OwnedSession = server },
-                Components = [new GameSessionHostComponent()]
+                // Retail tags: the host component is reachable only under its provider tags.
+                Tagged = { [LedgerDebugMenu.HostedProviderTag] = new GameSessionHostComponent() }
             },
             GameClient = new Entity { Primary = new WorldSessionComponent { OwnedSession = client } }
         };
@@ -196,6 +197,49 @@ public sealed class LedgerPanelProbeTests : IDisposable
         Assert.Contains(Events(), e => Phase(e) == "ledgerReady");
         Assert.DoesNotContain(Events(), e => Phase(e) is "initialized" or "commandApplied" or "commandRefused" or "saveRequested");
         Assert.Single(Events(), e => Phase(e) == "panelDisposed");
+    }
+
+    private sealed class RecordingUiProbe : ILedgerUiProbe
+    {
+        public int Started;
+        public int Disposed;
+        public void Start() => Started++;
+        public void Dispose() => Disposed++;
+    }
+
+    [Fact]
+    public void UiConfigLeavesTheLedgerToTheMenuButtons()
+    {
+        var probe = new RecordingUiProbe();
+        LedgerSessionState? seen = null;
+        LedgerUiProbes.Factory = (cfg, state) =>
+        {
+            Assert.Equal(LedgerDriverConfig.UiProbe, cfg.Ui);
+            seen = state;
+            return probe;
+        };
+        try
+        {
+            var driver = new LedgerScriptDriver(LedgerDriverConfig.ForContract(report, 0, initialize: false,
+                ui: LedgerDriverConfig.UiProbe));
+            driver.LedgerReady(ledger.ReadyState!, server);
+            driver.LedgerReady(ledger.ReadyState!, server);
+            Assert.Same(ledger.ReadyState, seen);
+            Assert.Equal((1, 0), (probe.Started, probe.Disposed));
+            driver.Dispose();
+            Assert.Equal((1, 1), (probe.Started, probe.Disposed));
+            Assert.Equal(LedgerSessionMode.Uninitialized, ledger.ReadyState!.Mode);
+            Assert.Contains(Events(), e => Phase(e) == "ledgerReady");
+            Assert.DoesNotContain(Events(), e => Phase(e) is "initialized" or "commandApplied" or "commandRefused" or "saveRequested" or "panelObserve");
+
+            LedgerUiProbes.Factory = (_, _) => null;
+            var unavailable = new LedgerScriptDriver(LedgerDriverConfig.ForContract(report, 0, initialize: false,
+                ui: LedgerDriverConfig.UiProbe));
+            unavailable.LedgerReady(ledger.ReadyState!, server);
+            unavailable.Dispose();
+            Assert.Single(Events(), e => Phase(e) == "uiFailed" && e.GetProperty("errorType").GetString() == "UiProbeUnavailable");
+        }
+        finally { LedgerUiProbes.Factory = (_, _) => null; }
     }
 
     [Fact]

@@ -183,9 +183,9 @@ Assert-True ($launcher.Contains('Copy-SE2LedgerSave -Source (Get-SE2LedgerSaveDi
 Assert-True ($launcher.Contains("Invoke-SE2LedgerLaunch 'no-plugins' `$null '-startContent:EmptyWorld'")) 'The mod-absent save must come from a launch with no plugins.'
 Assert-True ($launcher.Contains('ledger-smoke-summary.json') -and $launcher.Contains("Roundtrip did not pass in this invocation.")) 'Summary or Transfer dependency missing.'
 $enters = @([regex]::Matches($launcher, 'Enter-SE2LedgerRun (\S.*)') | ForEach-Object { $_.Groups[1].Value.Trim() })
-# The original seven sites, two rollback sites and the per-probe DebugPanel site all allocate fresh folders.
+# The original seven sites, two rollback sites, the per-probe DebugPanel site and the UiProbe site all allocate fresh folders.
 # The only re-entry is (f) reloading its own seed save in place.
-Assert-True (@($enters | Where-Object { $_ -ceq "([Guid]::NewGuid().ToString('N'))" }).Count -eq 10 -and
+Assert-True (@($enters | Where-Object { $_ -ceq "([Guid]::NewGuid().ToString('N'))" }).Count -eq 11 -and
     (@($enters | Where-Object { $_ -cne "([Guid]::NewGuid().ToString('N'))" }) -join ';') -ceq '$seedRun -Reenter') 'Every ledger case must use a fresh run folder (the suite folder already exists).'
 foreach ($forbidden in @('-startLast', 'AllowExistingInstances = $true', 'Stop-Process -Name')) {
     Assert-True (-not $launcher.Contains($forbidden)) "Forbidden launcher construct: $forbidden"

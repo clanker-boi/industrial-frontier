@@ -42,7 +42,7 @@ function Copy-SE2LedgerSmokeBuild {
 # ledger-probe.json for LedgerDriverConfig. Explicit 'D' strings keep PS5.1 and PS7 JSON identical.
 function New-SE2LedgerProbe {
     param([string]$RunId, [int]$Steps = 0, [switch]$Fill, [switch]$Initialize, [string]$SaveName, [string]$Plant,
-        [ValidateSet('Absent', 'Exercise')][string]$Panel)
+        [ValidateSet('Absent', 'Exercise')][string]$Panel, [ValidateSet('Probe')][string]$Ui)
     Assert-SE2SaveCondition ($Steps -ge 0 -and $Steps -le 256) 'ledger steps'
     $probe = [ordered]@{ RunId = [Guid]::ParseExact($RunId, 'N').ToString('D'); Steps = $Steps
         Fill = [bool]$Fill; Initialize = [bool]$Initialize }
@@ -57,6 +57,12 @@ function New-SE2LedgerProbe {
     if ($Panel) {
         Assert-SE2SaveCondition ($Steps -eq 0 -and -not $Fill -and -not $Initialize -and -not $SaveName -and -not $Plant) 'ledger panel'
         $probe['Panel'] = $Panel
+    }
+    if ($Ui) {
+        # Same exclusions as the driver's IsValidUi: the menu buttons are the only ledger route.
+        Assert-SE2SaveCondition ($Ui -ceq 'Probe' -and $Steps -eq 0 -and -not $Fill -and -not $Initialize -and
+            -not $SaveName -and -not $Plant -and -not $Panel) 'ledger ui probe'
+        $probe['Ui'] = $Ui
     }
     return $probe
 }
@@ -80,6 +86,9 @@ function Get-SE2LedgerLaunchFailures {
     if ($Check.closeWindowCount -lt 1) { $failures.Add('closeWindowCount') }
     if ($Check.stoppedProcessCount -ne 0) { $failures.Add('stoppedProcessCount') }
     if ($Check.protectedProcessCount -ne 0) { $failures.Add('protectedProcessCount') }
+    # EDGE-017: any foreground sample on an owned PID is a constraint violation (popped up / took focus).
+    $focusOwned = $(if ($Check -is [Collections.IDictionary]) { $Check['focusOwnedSamples'] } else { Get-SE2EventValue $Check 'focusOwnedSamples' })
+    if ($null -ne $focusOwned -and $focusOwned -ne 0) { $failures.Add('focusOwnedSamples') }
     if ($NoPlugins) {
         if ($Check.pluginLoadedTags -ne 0) { $failures.Add('pluginLoadedTags') }
         if (@($Events).Count -ne 0) { $failures.Add('unexpectedEvents') }
@@ -296,6 +305,91 @@ function Test-SE2LedgerPanel {
     if ($status -eq 'blocked') { $failures.Add('Debug Menu entry did not register in the hidden-window run') }
     return [pscustomobject]@{ status = $status; failures = @($failures); registrations = $Check.panelRegistrationLogs
         values = @($values | ForEach-Object { [ordered]@{ stage = $_.stage; displayed = $_.values } }) }
+}
+
+# EDGE-017 (i): the UI probe's own files under one run's appdata (frames and tree dumps only), by
+# relative path, size and SHA-256. They stay in the ignored run folder and are never committed.
+function Get-SE2LedgerUiFiles {
+    param([string]$AppData)
+    if (-not $AppData -or -not (Test-Path -LiteralPath $AppData -PathType Container)) { return @() }
+    $base = [IO.Path]::GetFullPath($AppData).TrimEnd('\', '/')
+    return @(Get-ChildItem -LiteralPath $AppData -Recurse -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Directory.Name -ceq 'ui' -and $_.Name -cmatch '^(frame[0-2]\.png|tree[12]\.json)$' } |
+        Sort-Object FullName | ForEach-Object {
+            [ordered]@{ path = $_.FullName.Substring($base.Length + 1).Replace('\', '/'); bytes = $_.Length
+                sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash }
+        })
+}
+
+# EDGE-017 (i) verdict. passed: the menu opened, both buttons were pressed through their automation
+# peers and the ledger went Active at revision 0 and then to revision 1, with frames 0-2 and both
+# trees. blocked: ONLY the retail developer-mode gate keeping the menu closed (uiFailed
+# DeveloperModeGate at openMenu, openAfterToggle false), with frames 0-1, tree 1 and no press at
+# all. Everything else, including any focus sample on an owned PID, fails.
+function Test-SE2LedgerUiProbe {
+    param([object[]]$Events, [string]$RunId, $Check)
+    $failed = @($Events | Where-Object { $_.phase -ceq 'uiFailed' })
+    $done = @($Events | Where-Object { $_.phase -ceq 'uiDone' })
+    $menu = @($Events | Where-Object { $_.phase -ceq 'uiMenu' })
+    $frames = @($Events | Where-Object { $_.phase -ceq 'uiFrame' })
+    $trees = @($Events | Where-Object { $_.phase -ceq 'uiTree' })
+    $invokes = @($Events | Where-Object { $_.phase -ceq 'uiInvoke' })
+    $ledger = @($Events | Where-Object { $_.phase -ceq 'uiLedger' })
+    $observe = @($Events | Where-Object { $_.phase -ceq 'uiObserve' })
+    $disposed = @($Events | Where-Object { $_.phase -ceq 'uiDisposed' })
+    $init = @($Events | Where-Object { $_.phase -ceq 'ledgerInit' })
+    $ready = @($Events | Where-Object { $_.phase -ceq 'ledgerReady' })
+    $plugins = @($Events | Where-Object { $_.phase -ceq 'pluginLoaded' })
+    $gate = $failed.Count -eq 1 -and $failed[0].errorType -ceq 'DeveloperModeGate' -and $failed[0].stage -ceq 'openMenu' -and
+        $done.Count -eq 0 -and $menu.Count -eq 1 -and $menu[0].openAfterToggle -eq $false
+    $validEvents = @($Events | Where-Object { -not ($gate -and $_.phase -ceq 'uiFailed') })
+    $failures = New-Object 'Collections.Generic.List[string]'
+    foreach ($f in @(Get-SE2LedgerLaunchFailures -Check $Check -Events $validEvents -RunId $RunId)) { $failures.Add($f) }
+    if ($plugins.Count -ne 1 -or $plugins[0].ledgerEnabled -ne $true -or $plugins[0].ui -cne 'Probe' -or $null -ne $plugins[0].panel -or
+        $init.Count -ne 1 -or $init[0].status -cne 'Missing' -or $init[0].mode -cne 'Uninitialized' -or
+        $ready.Count -ne 1 -or $ready[0].mode -cne 'Uninitialized') { $failures.Add('uiFixture') }
+    $terminal = $(if ($gate) { $failed[0] } elseif ($done.Count -eq 1 -and $failed.Count -eq 0) { $done[0] })
+    if ($observe.Count -ne 1 -or $disposed.Count -ne 1 -or $disposed[0].finished -ne $true -or $null -eq $terminal -or
+        [array]::IndexOf($Events, $terminal) -ge [array]::IndexOf($Events, $disposed[0])) { $failures.Add('uiLifecycle') }
+    if ($menu.Count -ne 1 -or -not $menu[0].componentTag -or $null -ne $menu[0].selectTabError -or $null -ne $menu[0].toggleError -or
+        $menu[0].openBefore -ne $false -or $menu[0].screenCaptured -ne $true) { $failures.Add('uiMenu') }
+    $expectedFrames = $(if ($gate) { 'frame0,frame1' } else { 'frame0,frame1,frame2' })
+    $badFrames = @($frames | Where-Object { $null -ne $_.errorType -or -not ($_.width -gt 0) -or -not ($_.height -gt 0) -or
+        $_.width -gt 1280 -or $_.height -gt 720 })
+    if ((@($frames | ForEach-Object { $_.frame }) -join ',') -cne $expectedFrames -or $badFrames.Count) { $failures.Add('uiFrames') }
+    $files = @($Check.uiFiles | ForEach-Object { [string]$_.path })
+    $pngs = @($files | Where-Object { $_ -cmatch '(^|/)ui/frame[0-2]\.png$' })
+    $missingFiles = 0
+    foreach ($frame in $frames) {
+        $pattern = '(^|/)ui/' + [regex]::Escape([string]$frame.frame) + '\.png$'
+        if (@($pngs | Where-Object { $_ -cmatch $pattern }).Count -ne 1) { $missingFiles++ }
+    }
+    if ($pngs.Count -gt 3 -or $missingFiles) { $failures.Add('uiFrameFiles') }
+    $expectedTrees = $(if ($gate) { 'tree1' } else { 'tree1,tree2' })
+    if ((@($trees | ForEach-Object { $_.tree }) -join ',') -cne $expectedTrees -or
+        @($trees | Where-Object { $_.screenCaptured -ne $true -or $null -ne $_.writeError -or -not ($_.nodes -gt 0) }).Count) { $failures.Add('uiTrees') }
+    if ($gate) {
+        if ($invokes.Count -or $ledger.Count -or $failed[0].mode -cne 'Uninitialized') { $failures.Add('unexpectedUiActions') }
+    } else {
+        if ($trees.Count -lt 1 -or $trees[0].initializeButton -ne $true) { $failures.Add('uiInitializeButton') }
+        if ($invokes.Count -ne 2 -or $invokes[0].button -cne 'Initialize world ledger' -or $invokes[1].button -cne 'Advance one tick' -or
+            @($invokes | Where-Object { $_.route -cne 'automationPeer' -or $null -ne $_.errorType }).Count) { $failures.Add('uiInvoke') }
+        if ($ledger.Count -ne 2 -or $ledger[0].step -cne 'initialize' -or $ledger[0].mode -cne 'Active' -or $ledger[0].revision -ne 0 -or
+            $ledger[1].step -cne 'advance' -or $ledger[1].mode -cne 'Active' -or $ledger[1].revision -ne 1 -or
+            @($ledger | Where-Object { $null -ne $_.errorType }).Count) { $failures.Add('uiLedger') }
+    }
+    $status = $(if ($failures.Count) { 'failed' } elseif ($gate) { 'blocked' } else { 'passed' })
+    if ($status -eq 'blocked') {
+        $failures.Add('retail developer-mode gate kept the Debug Menu closed (dev key chord + confirmation dialog); not bypassed')
+    }
+    $frameStats = @($frames | ForEach-Object { [ordered]@{ frame = $_.frame; width = $_.width; height = $_.height
+        mean = $_.mean; variance = $_.variance; minLuma = $_.minLuma; maxLuma = $_.maxLuma; menuOpen = $_.menuOpen } })
+    return [pscustomobject]@{ status = $status; failures = @($failures); frames = $frameStats
+        allFramesBlack = ($frames.Count -gt 0 -and @($frames | Where-Object { -not ($_.maxLuma -lt 1) }).Count -eq 0)
+        trees = @($trees | ForEach-Object { [ordered]@{ tree = $_.tree; nodes = $_.nodes; attachedToTopLevel = $_.attachedToTopLevel
+            isVisible = $_.isVisible; buttons = $_.buttons; ledgerTabText = $_.ledgerTabText; initializeButton = $_.initializeButton } })
+        revisions = @($ledger | ForEach-Object { [ordered]@{ step = $_.step; mode = $_.mode; revision = $_.revision } })
+        focusOwnedSamples = $Check.focusOwnedSamples; focusSamples = $Check.focusSamples }
 }
 
 # A copy of one disposable save directory: physical paths only, destination must not exist, and

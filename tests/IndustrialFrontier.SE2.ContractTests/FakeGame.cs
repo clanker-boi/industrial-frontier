@@ -25,6 +25,12 @@ namespace Keen.VRage.Library.Utils
     {
         public static T Instance { get; set; } = new();
     }
+
+    /// <summary>Original shape of the retail interned tag (public static Get(string)).</summary>
+    public readonly record struct StringId(string Value)
+    {
+        public static StringId Get(string? str) => new(str ?? "");
+    }
 }
 
 namespace Keen.VRage.Library.Definitions
@@ -163,7 +169,12 @@ namespace Keen.VRage.DCS.Components
         public Keen.VRage.DCS.Accessors.DEntity DEntity { get; init; }
         public object? Primary { get; set; }
         public Scene? Scene { get; set; }
+        // Retail TryGet<T>() looks up only the default tag; a component added with explicit tags
+        // (Tagged here) is reachable only through TryGet<T>(StringId tag).
         public T? TryGet<T>() where T : class => Primary as T ?? components.OfType<T>().FirstOrDefault();
+        public T? TryGet<T>(Keen.VRage.Library.Utils.StringId tag) where T : class =>
+            Tagged.TryGetValue(tag.Value, out var component) ? component as T : null;
+        public Dictionary<string, Component> Tagged { get; } = new(StringComparer.Ordinal);
         public T Get<T>() where T : Component => (T)components.Single(c => c is T);
 
         public ImmutableArray<Component> Components

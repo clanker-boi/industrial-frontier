@@ -12,6 +12,8 @@
   <ItemGroup>
     <ProjectReference Include="../IndustrialFrontier.SE2.Plugin/IndustrialFrontier.SE2.Plugin.csproj" />
     <GameAssembly Include="VRage.Library;VRage.Core;VRage.DCS;VRage.Core.Game;VRage.Multiplayer;Game2.Simulation" />
+    <!-- EDGE-017 (i) UI probe only: the public Debug Menu screen, render screenshot and Avalonia automation API. -->
+    <GameAssembly Include="VRage.UI;VRage.UI.Shared;VRage.Render;Avalonia.Base;Avalonia.Controls" />
     <Reference Include="@(GameAssembly)">
       <HintPath>$(Game2Dir)/%(Identity).dll</HintPath>
       <Private>false</Private>
