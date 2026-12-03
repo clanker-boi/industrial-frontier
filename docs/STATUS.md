@@ -6,6 +6,14 @@ Local Codex is acting in the cloud role. Local Claude runs quick unit and
 contract tests and the installed-game checks. Hosted Windows/Linux builds
 and downloaded-package checks continue on integration PRs.
 
+Runtime patching: Harmony is out of the production path. SE2 4.0.0.3169 flags
+`0Harmony.dll` as a blacklisted module, and shutdown then fails via
+`FirstLogMessageException` (EDGE-008). The supported session-component
+("sidecar") route is the plan of record. An opt-in, dev-only runtime patcher
+is DEFERRED; revisit it only if that route cannot meet a concrete need. It
+would never ship enabled by default, and it would not be built to evade the
+blacklist. See [ADR-006](architecture/ADR-006-RUNTIME-PATCHING-DEFERRED.md).
+
 EDGE-007 failed at source `41a6625` against Steam build 26536832. Four CS0246
 errors traced to the namespace of `WorldSessionSaveGameMetaData`. The source
 and its test double now use `Keen.VRage.Core.Worlds` in `cf2c561`. The retry
