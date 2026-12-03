@@ -24,13 +24,19 @@ the manifest and package locally. SHA-256 prefixes are MarkerPlaytest
 `DA13884801BE`. All four hosted jobs passed at the final executable source.
 [Windows/Linux checks](https://github.com/clanker-boi/industrial-frontier/actions/runs/47009472973).
 
-The first runtime packet uses `Test-SE2Lifecycle.ps1 -Mode Marker` to stage the
-retained package after checking the exact source, game identity and four DLL
-hashes. It starts a single private EmptyWorld and checks that the server
-builder hook attaches the marker listener, the world loads, and the owned
-process exits cleanly. The prepared-build and child-environment script tests
-pass locally. Next, review the device result before adding the native save and
-copied-save verification.
+EDGE-008 on Steam build 26536832 used launcher `7a35632` and the retained
+`1d47841` package. Identity and all four DLL hashes passed. The private
+EmptyWorld loaded and reported, in order, `hookInstalled`,
+`attachedToServerBuilder`, `loadMissing`, `capturedBeforeAwait` and
+`fileWriteReturnedNotCommitted`. A 172-byte `if-marker.vrb` appeared.
+The owned process exited -1 without the final engine-disposal log. The
+engine logged a blacklisted module warning for `0Harmony.dll` and followed
+the diagnostic report path at shutdown. No foreign or forced stops occurred.
+Source: signed LAN-mail project thread `0012-windows.145794`. The run failed
+clean-shutdown acceptance. Committed-save and reload evidence remain open.
+
+Next, check whether the installed build offers a supported registration
+point for a server-core save listener before planning a new retail run.
 
 The earlier checkpoint below describes the candidate before the compile retry.
 
