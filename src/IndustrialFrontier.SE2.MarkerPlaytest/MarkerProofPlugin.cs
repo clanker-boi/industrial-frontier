@@ -17,6 +17,8 @@ namespace IndustrialFrontier.SE2.MarkerPlaytest;
 public sealed class MarkerProofPlugin : IPlugin, IDisposable
 {
     private readonly Harmony? harmony;
+    private readonly MethodInfo? patchedMethod;
+    private readonly MethodInfo? patchPrefix;
     private static readonly object Gate = new();
     private static MarkerProofConfig? active;
     private static int disposed;
@@ -50,6 +52,8 @@ public sealed class MarkerProofPlugin : IPlugin, IDisposable
             var prefix = typeof(MarkerProofPlugin).GetMethod(nameof(BeforeCreateBaseGame),
                 BindingFlags.Static | BindingFlags.NonPublic)!;
             harmony.Patch(target, prefix: new HarmonyMethod(prefix));
+            patchedMethod = target;
+            patchPrefix = prefix;
             cfg.WriteEvent("hookInstalled", null);
         }
         catch (Exception ex)
@@ -120,7 +124,12 @@ public sealed class MarkerProofPlugin : IPlugin, IDisposable
     {
         Interlocked.Exchange(ref disposed, 1);
         lock (Gate) { active = null; }
-        try { harmony?.UnpatchSelf(); }
+        try
+        {
+            // Remove precisely this test-only prefix, not other plugin patches.
+            if (harmony is not null && patchedMethod is not null && patchPrefix is not null)
+                harmony.Unpatch(patchedMethod, patchPrefix);
+        }
         catch { /* Never propagate test-only cleanup errors to the game shutdown path. */ }
     }
 }

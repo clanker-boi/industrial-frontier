@@ -24,6 +24,7 @@ namespace Keen.VRage.DCS.Internal
     {
         public Type IndexAttribute => indexAttribute;
         public Type[] Types => types;
+        public string[] PrivateTypes => privateTypes;
     }
 }
 
