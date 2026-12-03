@@ -34,7 +34,6 @@ $packages = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $H
 $contentHash = Join-Path $packages 'lib.harmony/2.4.3/lib.harmony.2.4.3.nupkg.sha512'
 AssertTrue (Test-Path -LiteralPath $contentHash -PathType Leaf) 'Pinned Harmony package content hash missing.'
 $hash = (Get-Content -LiteralPath $contentHash -Raw).Trim()
-AssertTrue ($hash -match '^[A-Za-z0-9+/]{86}==
-) 'Unexpected NuGet package hash representation.'
+AssertTrue ($hash.Length -eq 88 -and [Convert]::FromBase64String($hash).Length -eq 64) 'Unexpected NuGet package hash representation.'
 Write-Host "LIB_HARMONY_2_4_3_CONTENT_SHA512=$hash"
 Write-Host 'PASS: isolated marker listener and compile-only safety checks.'
