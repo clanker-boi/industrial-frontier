@@ -28,4 +28,13 @@ AssertTrue ($metadata -match 'IndexMetadata' -and $metadata -match 'ModuleIndexe
 AssertTrue ($listener -match 'OpenWriteStream' -and $listener -match 'TryOpenReadStream') 'The listener must use the native container.'
 AssertTrue ($listener -match 'MarkerFixtureCodec\.ReadBounded') 'Reader must cap input bytes.'
 AssertTrue ($listener -notmatch '\bInventoryComponent\b|\bPlayerCreditsData\b|\bTransferBy') 'No inventory or payment access in marker.'
+# NuGet's package content hash is printed once on trusted hosted runners, so
+# the local build script can subsequently be pinned to the exact package bytes.
+$packages = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $HOME '.nuget/packages' }
+$contentHash = Join-Path $packages 'lib.harmony/2.4.3/lib.harmony.2.4.3.nupkg.sha512'
+AssertTrue (Test-Path -LiteralPath $contentHash -PathType Leaf) 'Pinned Harmony package content hash missing.'
+$hash = (Get-Content -LiteralPath $contentHash -Raw).Trim()
+AssertTrue ($hash -match '^[A-Za-z0-9+/]{86}==
+) 'Unexpected NuGet package hash representation.'
+Write-Host "LIB_HARMONY_2_4_3_CONTENT_SHA512=$hash"
 Write-Host 'PASS: isolated marker listener and compile-only safety checks.'
