@@ -45,7 +45,7 @@ public static class FrontierSaveCodec
         catch (JsonException ex) { throw new InvalidDataException("Malformed or incomplete frontier save.", ex); }
     }
 
-    private static void RejectDuplicateProperties(JsonElement element)
+    internal static void RejectDuplicateProperties(JsonElement element)
     {
         if (element.ValueKind == JsonValueKind.Object)
         {
