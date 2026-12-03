@@ -1,5 +1,35 @@
 # Industrial Frontier — DEV-003 native marker compile checkpoint
 
+## Local Claude lead, December 3 early
+
+Local Claude is now the project lead. Local Codex handed off on December 3
+(user-signed LAN-mail); its later work is on `codex/frontier-lead-handoff`.
+
+EDGE-012, the Harmony-free SessionMarker save/reload smoke, PASSED once on
+Steam 26536832 (assemblies 4.0.0.3169), at source `a4a66bf` on branch
+`local/r00-session-marker`. The package is one DLL, SHA-256 prefix
+`FF1ACA24DD64`, with no Harmony. The plugin registers through `IndexMetadata`,
+`MetadataDependencies`, `ModuleMetadataIndexers` (an `ISessionConfigurator`
+indexer), `ModuleIndexedAttributes` and `ModuleCustomSerializers` (a
+hand-written string serializer).
+
+- Run A (EmptyWorld): the phases were pluginLoaded, indexerActive (server),
+  sessionConfigured, componentInit (loadedFromSave=false) and serializerCalled
+  (seq 1). The disposable save then returned Success and the save directory
+  existed.
+- Run B (`-start:` that save): componentInit reported loadedFromSave=true.
+  The restored fixture, nonce and seq 1 matched exactly what run A wrote.
+- Both runs exited 0 with the engine-disposal log line and zero logged
+  warnings. Process counts were 0 forced, 0 foreign and 0 crash reporters.
+
+The raw evidence is kept locally.
+
+This is the first observed project-owned state that survives a native save
+and reload. It is a fixed test fixture only: it carries no gameplay state and
+no native writes, and save-time writer exclusion is still unproven. Next:
+hosted CI on the integration PR, then move the production persistence design
+onto the session-component route.
+
 ## Local Codex handoff, December 2 evening
 
 Local Codex is acting in the cloud role. Local Claude runs quick unit and
