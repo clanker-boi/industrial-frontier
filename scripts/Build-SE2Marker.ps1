@@ -1,0 +1,69 @@
+# Compile-only private marker listener. NEVER launches SE2, installs a game plugin, or
+# copies any engine assemblies. Lib.Harmony 2.4.3 is a new pinned TEST-ONLY NuGet
+# dependency: do not run on the user's PC until the dependency restore is authorized.
+param(
+    [string]$Game2Dir = $env:SE2_GAME2_DIR,
+    [string]$SteamDir,
+    [string]$DotNet = 'dotnet'
+)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot 'SE2.Common.ps1')
+$repo = Split-Path $PSScriptRoot -Parent
+if ($env:OS -ne 'Windows_NT') { throw 'Retail plugin compilation requires Windows.' }
+$installation = Resolve-SE2Installation -Game2Dir $Game2Dir -SteamDir $SteamDir
+$revision = (& git -C $repo rev-parse HEAD)
+if ($LASTEXITCODE -ne 0 -or $revision -notmatch '^[0-9a-f]{40}$') { throw 'Source revision unavailable.' }
+$dirty = @(& git -C $repo status --porcelain)
+if ($LASTEXITCODE -ne 0 -or $dirty.Count -ne 0) { throw 'A clean exact checkout is required for marker compilation.' }
+$root = Get-SE2StagePath -StageDir (Join-Path $repo ('artifacts/se2-marker-builds/' + [Guid]::NewGuid().ToString('N'))) -GameRoot $installation.GameRoot
+$build = Join-Path $root 'build'
+$deploy = Join-Path $root 'deploy'
+New-Item -ItemType Directory -Path $build, $deploy -Force | Out-Null
+$gameIdentity = Get-SE2BuildInfo -Installation $installation
+$names = @('IndustrialFrontier.SE2.MarkerPlaytest.dll', 'IndustrialFrontier.SE2.dll',
+    'IndustrialFrontier.Core.dll', '0Harmony.dll')
+$project = Join-Path $repo 'src/IndustrialFrontier.SE2.MarkerPlaytest/IndustrialFrontier.SE2.MarkerPlaytest.csproj'
+Push-Location $repo
+try {
+    & $DotNet build $project -c Release "-p:Game2Dir=$($installation.Game2Dir)" -o $build --no-incremental
+    if ($LASTEXITCODE -ne 0) { throw 'Marker playtest retail compile failed. This does NOT authorize a game launch.' }
+} finally { Pop-Location }
+$builtDlls = @(Get-ChildItem -LiteralPath $build -Filter '*.dll' -File)
+if (@($builtDlls | Where-Object { $names -cnotcontains $_.Name }).Count -gt 0) {
+    throw 'Unknown dependency found in compiled marker output. No deploy package created.'
+}
+foreach ($name in $names) {
+    $path = Join-Path $build $name
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        throw "Expected test-only dependency missing: $name. No deploy package created."
+    }
+    Copy-Item -LiteralPath $path -Destination (Join-Path $deploy $name) -ErrorAction Stop
+}
+if ((Get-SE2BuildInfo -Installation $installation | ConvertTo-Json -Depth 12 -Compress) -cne
+    ($gameIdentity | ConvertTo-Json -Depth 12 -Compress)) {
+    throw 'Installed game changed during the test-only build.'
+}
+$manifest = [ordered]@{
+    schema = 1
+    kind = 'compile-only-private-marker'
+    sourceRevision = $revision
+    sourceDirty = $false
+    game = $gameIdentity
+    package = 'Lib.Harmony/2.4.3'
+    noLaunch = $true
+    files = @($names | ForEach-Object {
+        $a = Join-Path $build $_; $b = Join-Path $deploy $_
+        $hash = (Get-FileHash -LiteralPath $a -Algorithm SHA256).Hash
+        if ((Get-FileHash -LiteralPath $b -Algorithm SHA256).Hash -cne $hash) {
+            throw 'The staged test file hash does not match its compiled source.'
+        }
+        [ordered]@{ name = $_; sha256 = $hash }
+    })
+}
+$manifest | ConvertTo-Json -Depth 16 | Set-Content -LiteralPath (Join-Path $root 'marker-build-info.json') -Encoding utf8
+Write-Host 'Private marker source compiled against the installed retail game; NO LAUNCH occurred.'
+Write-Host "Source SHA: $revision"
+Write-Host "Manifest: $(Join-Path $root 'marker-build-info.json')"
+Write-Host "Staged files: $deploy"
+Write-Host 'This is NOT evidence that a plugin registered or a marker survived Save/Reload.'
