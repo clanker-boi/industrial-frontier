@@ -43,10 +43,20 @@ content and session configurators supply no server-core component entry.
 This is a bounded static result. Source: signed LAN-mail
 `0015-windows.145794`. The Harmony-backed marker stays a test candidate.
 
-Investigate the engine's session-component snapshot path as a separate
-persistence candidate. First verify plugin `ISessionConfigurator` discovery
-and registration of a plugin-owned serializable object builder. Those two
-links remain open in BRIDGE-FACTS-004. Keep game launches on hold pending review.
+EDGE-010 traced a separate persistence candidate. Plugin metadata
+`ModuleMetadataIndexers` can supply an `ISessionConfigurator`, and
+`ConfigureSession` runs before the server deserializes its snapshot.
+Each snapshot archive builds its own type table. Load resolves the
+polymorphic object builder through the active metadata context, which
+retains the plugin assembly. This narrows the registration questions in
+BRIDGE-FACTS-004. Source: signed LAN-mail `0017-windows.145794`.
+
+The next gate is a supported `ISerializable<T>` implementation for an
+original plugin-owned object builder, including the file serializer and
+its metadata. Verify the shipped generator or a documented equivalent
+before writing a fixed-fixture prototype. Runtime snapshot restoration,
+serializer versioning and the default metadata context order still need
+evidence. Keep game launches on hold pending review.
 
 The earlier checkpoint below describes the candidate before the compile retry.
 
