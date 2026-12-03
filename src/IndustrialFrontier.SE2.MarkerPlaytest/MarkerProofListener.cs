@@ -16,23 +16,34 @@ public sealed class MarkerProofListener : Component, IWorldSessionSaveGameListen
     // The adapter appends ".vrb". Never use a relative path or user-provided filename.
     public const string SaveFile = "if-marker";
 
-    public async KeenTask OnGameSaving(EntityContainerSerializer<WorldSessionSaveGameMetaData> serializer)
+    // Interface entrypoint is deliberately NOT async. When invoked by Keen's listener scan,
+    // capture the immutable payload before returning a task. The async continuation is a
+    // STATIC helper retaining only the private fixture and the serializer, never "this".
+    // This avoids depending on unproven Component lifetime-adapter metadata across awaits.
+    public KeenTask OnGameSaving(EntityContainerSerializer<WorldSessionSaveGameMetaData> serializer)
     {
         var cfg = MarkerProofPlugin.Current;
-        if (cfg is null) return;
+        if (cfg is null) return default;
         byte[] captured;
         try
         {
-            // Synchronous prefix, BEFORE first await. Captures TEST-OWNED fields only.
-            // Native inventory/marker concurrency and save barrier remain UNKNOWN.
+            // Synchronous prefix, BEFORE any async suspension. Test-owned values ONLY.
+            // Native inventory writer exclusion remains unverified and is NOT used here.
             captured = cfg.Capture();
             cfg.WriteEvent("capturedBeforeAwait", null);
         }
         catch (Exception ex)
         {
             cfg.WriteEvent("captureFailed", ex.GetType().Name);
-            throw; // private save must not be silently accepted without its fixture
+            throw; // private save must not silently omit its fixture
         }
+        return WriteFixtureAsync(serializer, cfg, captured);
+    }
+
+    private static async KeenTask WriteFixtureAsync(
+        EntityContainerSerializer<WorldSessionSaveGameMetaData> serializer,
+        MarkerProofConfig cfg, byte[] captured)
+    {
         try
         {
             using var stream = await serializer.Container.OpenWriteStream(SaveFile);
@@ -42,18 +53,28 @@ public sealed class MarkerProofListener : Component, IWorldSessionSaveGameListen
         catch (Exception ex)
         {
             cfg.WriteEvent("fileWriteFailed", ex.GetType().Name);
-            throw; // native save must fail; test still verifies committed bytes separately
+            throw; // private fixture save must fail; commit acceptance is checked separately
         }
     }
 
-    public async KeenTask OnGameLoading(EntityContainerDeserializer<WorldSessionSaveGameMetaData> deserializer)
+    public KeenTask OnGameLoading(EntityContainerDeserializer<WorldSessionSaveGameMetaData> deserializer)
     {
         var cfg = MarkerProofPlugin.Current;
-        if (cfg is null) return;
+        if (cfg is null) return default;
+        // A previous world's Matched/Rejected observation must never be mistaken for
+        // a completion from this world. The controller may inspect only AFTER ready.
+        MarkerProofPlugin.PublishReadStatus("ReadPending");
+        return ReadFixtureAsync(deserializer, cfg);
+    }
+
+    private static async KeenTask ReadFixtureAsync(
+        EntityContainerDeserializer<WorldSessionSaveGameMetaData> deserializer,
+        MarkerProofConfig cfg)
+    {
         try
         {
-            // Loading is allowed to overlap native entity/session restoration.
-            // This is ONLY a staged proof, never an application of gameplay state.
+            // Loading may overlap entity/session restoration. No gameplay state is
+            // applied in this callback; the result is a diagnostic fixture only.
             using var stream = await deserializer.Container.TryOpenReadStream(SaveFile);
             if (stream is null)
             {
@@ -68,7 +89,8 @@ public sealed class MarkerProofListener : Component, IWorldSessionSaveGameListen
         }
         catch (Exception ex)
         {
-            // Never throw while loading; an invalid plugin file must not brick a world.
+            // Never throw from a plugin's load listener: malformed project data must
+            // not brick the native world.
             MarkerProofPlugin.PublishReadStatus("Rejected");
             cfg.WriteEvent("loadRejected", ex.GetType().Name);
         }
