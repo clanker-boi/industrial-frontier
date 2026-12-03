@@ -35,8 +35,18 @@ the diagnostic report path at shutdown. No foreign or forced stops occurred.
 Source: signed LAN-mail project thread `0012-windows.145794`. The run failed
 clean-shutdown acceptance. Committed-save and reload evidence remain open.
 
-Next, check whether the installed build offers a supported registration
-point for a server-core save listener before planning a new retail run.
+EDGE-009 found no supported server-core listener registration path in the
+inspected 4.0.0.3169 surfaces. The native core builder composes a fixed list.
+The listener scan walks only that core entity, during creation on load and
+again at each save. The plugin-host hooks, transition listeners, definition
+content and session configurators supply no server-core component entry.
+This is a bounded static result. Source: signed LAN-mail
+`0015-windows.145794`. The Harmony-backed marker stays a test candidate.
+
+Investigate the engine's session-component snapshot path as a separate
+persistence candidate. First verify plugin `ISessionConfigurator` discovery
+and registration of a plugin-owned serializable object builder. Those two
+links remain open in BRIDGE-FACTS-004. Keep game launches on hold pending review.
 
 The earlier checkpoint below describes the candidate before the compile retry.
 
