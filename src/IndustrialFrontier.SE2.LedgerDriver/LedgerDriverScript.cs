@@ -1,6 +1,50 @@
+using System.Security.Cryptography;
+using System.Text;
 using IndustrialFrontier.Core;
 
 namespace IndustrialFrontier.SE2.LedgerDriver;
+
+/// <summary>
+/// Deterministic fixture payloads for EDGE-013 cases (c) and (d). Pure strings: no game state.
+/// FutureVersion is a canonical v1 ledger for the run's world with "Version":2, so it decodes as
+/// FutureVersion. Oversize is a ledger-shaped string 64 KiB over the 4 MiB cap; it is never parsed.
+/// </summary>
+internal static class LedgerDriverPlants
+{
+    public const string FutureVersion = nameof(FutureVersion);
+    public const string Oversize = nameof(Oversize);
+    public const int OversizeChars = WorldLedgerCodec.MaxPayloadBytes + 65_536;
+
+    public static bool IsKnown(string? plant) => plant is FutureVersion or Oversize;
+
+    public static string Build(string plant, Guid runId)
+    {
+        switch (plant)
+        {
+            case FutureVersion:
+                var v1 = Encoding.UTF8.GetString(WorldLedgerCodec.Encode(WorldLedger.Create(0, FrontierState.Fixture(runId))));
+                var future = v1.Replace("\"Version\":1,", "\"Version\":2,", StringComparison.Ordinal);
+                if (future == v1) throw new InvalidDataException("Version field not found.");
+                return future;
+            case Oversize:
+                const string head = "{\"Kind\":\"industrial-frontier-world\",\"Version\":1,\"Pad\":\"";
+                const string tail = "\"}";
+                return head + new string('o', OversizeChars - head.Length - tail.Length) + tail;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(plant));
+        }
+    }
+
+    /// <summary>
+    /// SHA-256 (upper-case hex) and byte length of exactly what the serializer writes: the UTF-8
+    /// payload bytes, or, when the snapshot has no byte form (Oversize text), the UTF-8 of its text.
+    /// </summary>
+    public static (string? Sha256, int? Bytes) Digest(ReadOnlyMemory<byte>? payload, string? text)
+    {
+        byte[]? bytes = payload?.ToArray() ?? (text is null ? null : Encoding.UTF8.GetBytes(text));
+        return bytes is null ? (null, null) : (Convert.ToHexString(SHA256.HashData(bytes)), bytes.Length);
+    }
+}
 
 /// <summary>
 /// Deterministic SIMULATED commands against Core's model markets. Nothing here reads or writes

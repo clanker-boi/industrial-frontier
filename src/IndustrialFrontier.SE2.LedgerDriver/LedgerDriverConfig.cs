@@ -18,7 +18,11 @@ internal sealed class LedgerDriverConfig
     // Initialize: perform the explicit InitializeForWorld when the save has no ledger (Missing).
     // SaveName: optional, only IF-R00-<RunId>. A loading launch may save under it again, which
     // overwrites the loaded disposable save (the launcher snapshots it between cycles).
-    private sealed record Input(Guid RunId, int Steps, bool Fill, bool Initialize, string? SaveName = null);
+    // Plant: optional, FutureVersion or Oversize. Only with -startContent:EmptyWorld, without Fill
+    // or Initialize: the fresh world's Missing payload is replaced by a deterministic fixture
+    // (LedgerDriverPlants) through ILedgerFixturePlanter, so no binary save is ever edited.
+    private sealed record Input(Guid RunId, int Steps, bool Fill, bool Initialize, string? SaveName = null,
+        string? Plant = null);
     private static readonly JsonSerializerOptions Strict = new()
     {
         RespectRequiredConstructorParameters = true,
@@ -30,6 +34,7 @@ internal sealed class LedgerDriverConfig
     public bool Fill { get; }
     public bool Initialize { get; }
     public string? SaveName { get; }
+    public string? Plant { get; }
     private readonly string reportFile;
     private readonly object eventGate = new();
 
@@ -40,6 +45,7 @@ internal sealed class LedgerDriverConfig
         Fill = input.Fill;
         Initialize = input.Initialize;
         SaveName = input.SaveName;
+        Plant = input.Plant;
         this.reportFile = reportFile;
     }
 
@@ -77,6 +83,7 @@ internal sealed class LedgerDriverConfig
             markerRunId != folderRunId)
             return null;
         if (!IsGuardedLaunch(args, appData) || !IsRunBoundStart(args, input.RunId, input.SaveName)) return null;
+        if (!IsValidPlant(args, input.Plant, input.Fill, input.Initialize)) return null;
         return new LedgerDriverConfig(input, reportFile);
     }
 
@@ -113,6 +120,19 @@ internal sealed class LedgerDriverConfig
         return starts[0] == "-startContent:EmptyWorld" || starts[0] == "-start:" + own;
     }
 
+    /// <summary>
+    /// A plant is a known fixture name, only on a fresh EmptyWorld start and never combined with
+    /// Fill or Initialize, so it can only ever stand in for a Missing payload of a new world.
+    /// </summary>
+    internal static bool IsValidPlant(IReadOnlyList<string> args, string? plant, bool fill, bool initialize)
+    {
+        if (plant is null) return true;
+        if (!LedgerDriverPlants.IsKnown(plant) || fill || initialize) return false;
+        var starts = args.Where(a => a.StartsWith("-startContent:", StringComparison.Ordinal) ||
+            a.StartsWith("-start:", StringComparison.Ordinal)).ToArray();
+        return starts.Length == 1 && starts[0] == "-startContent:EmptyWorld";
+    }
+
     private static bool HasReparseAncestor(string path)
     {
         for (string? scan = path; scan is not null; scan = Path.GetDirectoryName(scan))
@@ -127,8 +147,14 @@ internal sealed class LedgerDriverConfig
 
 #if IF_CONTRACT_TESTS
     internal static LedgerDriverConfig ForContract(string reportFile, int steps, bool fill = false,
-        bool initialize = true, string? saveName = null) =>
-        new(new Input(Guid.NewGuid(), steps, fill, initialize, saveName), reportFile);
+        bool initialize = true, string? saveName = null, string? plant = null, Guid? runId = null) =>
+        new(new Input(runId ?? Guid.NewGuid(), steps, fill, initialize, saveName, plant), reportFile);
+
+    internal static LedgerDriverConfig? ParseForContract(string json, string reportFile)
+    {
+        var input = JsonSerializer.Deserialize<Input>(json, Strict);
+        return input is null ? null : new(input, reportFile);
+    }
 #endif
 
     /// <summary>
