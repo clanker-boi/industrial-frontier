@@ -22,7 +22,7 @@ public static class WorldLedgerCodec
 {
     public const string Kind = "industrial-frontier-world";
     public const int Version = 1;
-    public const int MaxPayloadBytes = 1_048_576;
+    public const int MaxPayloadBytes = 4_194_304;
 
     // Ordered and contiguous: Migrations[i].FromVersion == i + 1, ending at Version - 1.
     public static IReadOnlyList<WorldLedgerMigration> Migrations { get; } = [];
@@ -43,11 +43,15 @@ public static class WorldLedgerCodec
     };
 
     /// <summary>Throws InvalidDataException for an invalid ledger or a payload over the cap; never truncates.</summary>
-    public static byte[] Encode(WorldLedger ledger)
+    public static byte[] Encode(WorldLedger ledger) => Encode(ledger, MaxPayloadBytes);
+
+    /// <summary>A host may impose a TIGHTER publish limit; it can never raise the decode cap.</summary>
+    public static byte[] Encode(WorldLedger ledger, int maxPayloadBytes)
     {
+        if (maxPayloadBytes is < 1 or > MaxPayloadBytes) throw new ArgumentOutOfRangeException(nameof(maxPayloadBytes));
         Validate(ledger);
         var payload = JsonSerializer.SerializeToUtf8Bytes(ledger, Options);
-        if (payload.Length > MaxPayloadBytes) throw new InvalidDataException("World ledger payload exceeds limit.");
+        if (payload.Length > maxPayloadBytes) throw new InvalidDataException("World ledger payload exceeds limit.");
         return payload;
     }
 

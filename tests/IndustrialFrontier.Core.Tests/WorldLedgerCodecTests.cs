@@ -86,23 +86,51 @@ public sealed class WorldLedgerCodecTests(ITestOutputHelper output)
     {
         var state = MaxState();
         var bytes = WorldLedgerCodec.Encode(WorldLedger.Create(long.MaxValue, state));
-        // Measured 1,034,937 bytes (13,639 under the 1,048,576 cap) with MaxReceipts receipts, 32 stations.
+        // Measured 1,034,937 bytes with MaxReceipts receipts and 32 stations (cap 4,194,304).
         output.WriteLine($"Max-state world ledger payload: {bytes.Length} bytes of {WorldLedgerCodec.MaxPayloadBytes}.");
         Assert.True(bytes.Length <= WorldLedgerCodec.MaxPayloadBytes);
         Assert.Equal(WorldLedgerDecodeStatus.Valid, WorldLedgerCodec.Decode(bytes).Status);
     }
 
     [Fact]
-    public void OversizeLedgerThrowsOnEncodeInsteadOfTruncating()
+    public void NearMaximumStateWithSourcePendingJournalEncodesUnderTheCap()
     {
-        // Pending carries a full Before snapshot, so a near-max state plus a journal exceeds the cap.
+        // Pending carries a full Before snapshot, roughly doubling the payload.
         var before = MaxState(FrontierMarket.MaxReceipts - 1) with { Cargo = 0 };
         before = before with { Stations = [before.Stations[0] with { Credits = 0m }, .. before.Stations[1..]] };
-        var journal = FrontierRecovery.Prepare(before, before.WorldId,
-            new(Pending, before.Location, TradeSide.Buy, 1), Binding);
-        var ledger = WorldLedger.Create(1, MaxState(), journal);
+        var journal = FrontierRecovery.BeginNext(FrontierRecovery.Prepare(before, before.WorldId,
+            new(Pending, before.Location, TradeSide.Buy, 1), Binding));
+        Assert.Equal(RecoveryPhase.SourcePending, journal.Phase);
+        var bytes = WorldLedgerCodec.Encode(WorldLedger.Create(long.MaxValue, MaxState(), journal, WorldLedgerMode.Quarantined));
+        // Measured 2,069,879 bytes (cap 4,194,304).
+        output.WriteLine($"Max-state + SourcePending world ledger payload: {bytes.Length} bytes of {WorldLedgerCodec.MaxPayloadBytes}.");
+        Assert.True(bytes.Length <= WorldLedgerCodec.MaxPayloadBytes);
+        var decoded = WorldLedgerCodec.Decode(bytes);
+        Assert.Equal(WorldLedgerDecodeStatus.Valid, decoded.Status);
+        Assert.Equal(bytes, WorldLedgerCodec.Encode(decoded.Ledger!));
+    }
 
-        Assert.Throws<InvalidDataException>(() => WorldLedgerCodec.Encode(ledger));
+    [Fact]
+    public void OversizeLedgerThrowsOnEncodeInsteadOfTruncating()
+    {
+        // No valid ledger reaches 4 MiB, so exercise the cap with a tighter host publish limit.
+        var ledger = WorldLedger.Create(3, Traded());
+        var size = WorldLedgerCodec.Encode(ledger).Length;
+        Assert.Equal(size, WorldLedgerCodec.Encode(ledger, size).Length);
+        Assert.Throws<InvalidDataException>(() => WorldLedgerCodec.Encode(ledger, size - 1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => WorldLedgerCodec.Encode(ledger, WorldLedgerCodec.MaxPayloadBytes + 1));
+    }
+
+    [Fact]
+    public void TrailingZeroDecimalKeepsItsScaleAndStaysByteExact()
+    {
+        // NOT rejected: System.Decimal keeps scale, so 75.860 decodes as a valid amount and
+        // re-encodes as 75.860. Money validation is deliberately unchanged; this pins it.
+        var json = Text(WorldLedger.Create(3, Traded())).Replace("\"Total\":75.86}", "\"Total\":75.860}");
+        var bytes = Encoding.UTF8.GetBytes(json);
+        var decoded = WorldLedgerCodec.Decode(bytes);
+        Assert.Equal(WorldLedgerDecodeStatus.Valid, decoded.Status);
+        Assert.Equal(bytes, WorldLedgerCodec.Encode(decoded.Ledger!));
     }
 
     [Fact]
