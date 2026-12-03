@@ -1,5 +1,29 @@
 # Industrial Frontier — DEV-003 native marker compile checkpoint
 
+## EDGE-016 retail ledger rollback and Debug Menu, December 3
+
+The device run used clean source `7b0142a`, on the authority work from PR #39,
+with Steam build 26536832 and assemblies 4.0.0.3169. The compile-only package
+built with zero warnings or errors. SHA-256 prefixes for Plugin, Core and
+LedgerDriver were `9D635707F611`, `69E53CBBF9D1` and `9FCA78AF0615`.
+
+- **(a) Roundtrip passed.** The four native saves advanced through revisions
+  128, 144, 160 and 176 (`EA8FBAA4663E`, `5AC0640C5F99`, `A195797AA750`,
+  `5A121EDE9BF7`). Each reload matched the previous payload hash exactly.
+- **(g) Rollback passed.** The preserved revision 8 save (`114C9F0B5AA6`)
+  was copied into a fresh isolated save container after revision 16
+  (`89547254862B`) was written in the original. The copied save loaded Active at
+  revision 8 with the same payload hash, advanced three steps, and reloaded
+  Active at revision 11 with the new payload hash (`D63B98B86F67`).
+- **(h) DebugPanel BLOCKED.** The run without IF_R00_LEDGER_DEBUG confirmed the panel
+  is absent. The Exercise run loaded the world and exited cleanly (exit 0, no
+  warnings), but the Debug Menu entry never registered in the hidden-window run,
+  probably because the client Debug Menu component is not present. Real rendering,
+  registration and clicks still need a hands-on check in a visible, disposable world.
+- Every launch exited 0 with a clean engine shutdown, no logged warnings and no
+  foreign processes. Codex ran out of credits right after this run, so the lead
+  finished these notes from the local summary. Raw evidence stays local.
+
 ## Local Claude lead, December 3 early
 
 Local Claude is now the project lead. Local Codex handed off on December 3
