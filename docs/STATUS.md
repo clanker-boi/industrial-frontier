@@ -95,6 +95,12 @@ logs `LOADING_TIME_FULL|WorldTransitionToGame` even on failure. It then
 waited 420 s on the popup. The fix is in `1a2614e`; the game's behaviour was
 the same in both runs.
 
+Owner decision (December 3): the backup sidecar (draft #37) is parked, and the in-game EDGE-015b is not run.
+Low-priority backlog: a way off the mod. Either a host "Prepare this world for mod removal" command, or a
+periodic vanilla-compatible parallel save, written occasionally rather than on every save to limit compute, so
+players who drop the mod keep their world. This needs research into skipping the ledger's session-component
+entry on request without patching.
+
 ## Local Codex handoff, December 2 evening
 
 Local Codex is acting in the cloud role. Local Claude runs quick unit and
