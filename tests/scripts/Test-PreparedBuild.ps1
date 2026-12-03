@@ -3,6 +3,7 @@ $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot '../../scripts/SE2.Common.ps1')
 . (Join-Path $PSScriptRoot '../../scripts/SE2.SaveGuard.ps1')
 . (Join-Path $PSScriptRoot '../../scripts/SE2.PreparedBuild.ps1')
+. (Join-Path $PSScriptRoot '../../scripts/SE2.MarkerSmoke.ps1')
 function Check-Prepared([bool]$condition,[string]$why) { if (-not $condition) { throw $why } }
 function Refuses-Prepared([scriptblock]$action) {
     $caught=$false; try { $null=& $action } catch { $caught=$true }
@@ -82,6 +83,27 @@ try {
     $roundTrip=$live | ConvertTo-Json -Depth 8 | ConvertFrom-Json
     Check-Prepared ((Get-SE2PreparedIdentity $live) -ceq (Get-SE2PreparedIdentity $roundTrip)) 'Dictionary and JSON build identities differ.'
     Check-Prepared ((Get-SE2PreparedIdentity $live).IndexOf('Game2.Client.dll') -lt (Get-SE2PreparedIdentity $live).IndexOf('VRage.Library.dll')) 'Dictionary assemblies were not sorted.'
+    $markerRoot = Join-Path $base 'marker'
+    $markerDeploy = Join-Path $markerRoot 'deploy'
+    $markerStage = Join-Path $base 'marker-stage'
+    New-Item -ItemType Directory -Path $markerDeploy, $markerStage | Out-Null
+    $markerFiles = foreach ($name in @('IndustrialFrontier.SE2.MarkerPlaytest.dll',
+            'IndustrialFrontier.SE2.dll', 'IndustrialFrontier.Core.dll', '0Harmony.dll')) {
+        $file = Join-Path $markerDeploy $name
+        Set-Content -LiteralPath $file -Value "synthetic $name"
+        @{ name=$name; sha256=(Get-FileHash -LiteralPath $file).Hash }
+    }
+    $manifestPath = Join-Path $markerRoot 'marker-build-info.json'
+    @{ schema=1; kind='compile-only-private-marker'; sourceRevision=$revision; sourceDirty=$false
+        noLaunch=$true; package='Lib.Harmony/2.4.3'; game=$roundTrip; files=@($markerFiles) } |
+        ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $manifestPath
+    $identity = Get-SE2PreparedIdentity $live
+    Refuses-Prepared { Copy-SE2MarkerSmokeBuild $manifestPath ('b'*40) $identity $markerStage }
+    Refuses-Prepared { Copy-SE2MarkerSmokeBuild $manifestPath $revision 'wrong-game' $markerStage }
+    Check-Prepared (@(Copy-SE2MarkerSmokeBuild $manifestPath $revision $identity $markerStage).Count -eq 4) 'Marker stage must contain four verified DLLs.'
+    Add-Content -LiteralPath (Join-Path $markerDeploy '0Harmony.dll') -Value 'changed'
+    Refuses-Prepared { Copy-SE2MarkerSmokeBuild $manifestPath $revision $identity $markerStage }
+    Write-Host 'PASS: marker manifest pins source, game identity and all four DLL hashes.'
     $windowSource=Get-Content -LiteralPath (Join-Path $PSScriptRoot '../../scripts/Test-DeviceWindow.ps1') -Raw
     Check-Prepared (-not ($windowSource -match 'File\]::Replace\([^)]*\$null\)')) 'File.Replace receives $null, which PowerShell converts to an empty path.'
     $replaceProbe=Join-Path $base 'replace-probe'

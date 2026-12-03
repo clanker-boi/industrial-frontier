@@ -24,9 +24,13 @@ the manifest and package locally. SHA-256 prefixes are MarkerPlaytest
 `DA13884801BE`. All four hosted jobs passed at the final executable source.
 [Windows/Linux checks](https://github.com/clanker-boi/industrial-frontier/actions/runs/47009472973).
 
-Next, review PR #30 into #29 and prepare the guarded disposable-world listener
-registration and save/reload packet. The compile-only run did not launch SE2.
-Runtime registration and marker persistence remain open.
+The first runtime packet uses `Test-SE2Lifecycle.ps1 -Mode Marker` to stage the
+retained package after checking the exact source, game identity and four DLL
+hashes. It starts a single private EmptyWorld and checks that the server
+builder hook attaches the marker listener, the world loads, and the owned
+process exits cleanly. The prepared-build and child-environment script tests
+pass locally. Next, review the device result before adding the native save and
+copied-save verification.
 
 The earlier checkpoint below describes the candidate before the compile retry.
 
