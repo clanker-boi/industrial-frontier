@@ -56,6 +56,34 @@ public sealed class SessionMarkerComponent : SessionComponent
         }
     }
 
+    /// <summary>
+    /// Saving launch only: once the server session is ready for simulation, request the one
+    /// disposable save (see <see cref="SessionMarkerSaveTrigger"/>). A loading launch, a
+    /// component that failed to initialize, or a launch without opt-in does nothing here.
+    /// </summary>
+    protected override void OnSessionLoaded()
+    {
+        base.OnSessionLoaded();
+        var cfg = SessionMarkerRuntime.Current;
+        if (cfg?.SaveName is null) return;
+        bool ready;
+        lock (gate) ready = current is not null;
+        try
+        {
+            var server = Session;
+            if (!ready || server is null)
+            {
+                cfg.WriteEvent("saveFailed", "SessionMarkerNotInitialized");
+                return;
+            }
+            SessionMarkerRuntime.TryStartSave(cfg, server);
+        }
+        catch (Exception ex)
+        {
+            cfg.WriteEvent("saveFailed", ex.GetType().Name);
+        }
+    }
+
     [Serializer]
     private void Serialize(SessionMarkerObjectBuilder ob)
     {

@@ -11,7 +11,9 @@ namespace IndustrialFrontier.SE2.SessionMarker;
 /// </summary>
 internal sealed class SessionMarkerConfig
 {
-    private sealed record Input(Guid RunId, Guid FixtureId, Guid Nonce, int SaveSequence);
+    // SaveName is optional: present only for the saving launch (run A), and then only as
+    // IF-R00-<this RunId> from -startContent:EmptyWorld. The loading launch (run B) omits it.
+    private sealed record Input(Guid RunId, Guid FixtureId, Guid Nonce, int SaveSequence, string? SaveName = null);
     private static readonly JsonSerializerOptions Strict = new()
     {
         RespectRequiredConstructorParameters = true,
@@ -22,6 +24,8 @@ internal sealed class SessionMarkerConfig
     public Guid FixtureId { get; }
     public Guid Nonce { get; }
     public int SaveSequence { get; }
+    /// <summary>Disposable save this launch must write, or null when it must not save.</summary>
+    public string? SaveName { get; }
     private readonly string reportFile;
     private readonly object eventGate = new();
 
@@ -31,6 +35,7 @@ internal sealed class SessionMarkerConfig
         FixtureId = input.FixtureId;
         Nonce = input.Nonce;
         SaveSequence = input.SaveSequence;
+        SaveName = input.SaveName;
         this.reportFile = reportFile;
     }
 
@@ -71,7 +76,7 @@ internal sealed class SessionMarkerConfig
         if (!Guid.TryParseExact(File.ReadAllText(disposableMarker).Trim(), "N", out var markerRunId) ||
             markerRunId != folderRunId)
             return null;
-        if (!IsGuardedLaunch(args, appData)) return null;
+        if (!IsGuardedLaunch(args, appData) || !IsRunBoundStart(args, input.RunId, input.SaveName)) return null;
         return new SessionMarkerConfig(input, reportFile);
     }
 
@@ -94,6 +99,23 @@ internal sealed class SessionMarkerConfig
                 StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>
+    /// Binds the single start argument to this run directory: a saving launch starts the
+    /// EmptyWorld content and names exactly IF-R00-&lt;RunId&gt;; a loading launch starts exactly
+    /// that save and must not save again under its own name.
+    /// </summary>
+    internal static bool IsRunBoundStart(IReadOnlyList<string> args, Guid runId, string? saveName)
+    {
+        var own = "IF-R00-" + runId.ToString("N");
+        var starts = args.Where(a => a.StartsWith("-startContent:", StringComparison.Ordinal) ||
+            a.StartsWith("-start:", StringComparison.Ordinal)).ToArray();
+        if (starts.Length != 1) return false;
+        if (saveName is not null)
+            return string.Equals(saveName, own, StringComparison.Ordinal) &&
+                starts[0] == "-startContent:EmptyWorld";
+        return starts[0] == "-startContent:EmptyWorld" || starts[0] == "-start:" + own;
+    }
+
     private static bool HasReparseAncestor(string path)
     {
         for (string? scan = path; scan is not null; scan = Path.GetDirectoryName(scan))
@@ -107,8 +129,8 @@ internal sealed class SessionMarkerConfig
     }
 
 #if IF_CONTRACT_TESTS
-    internal static SessionMarkerConfig ForContract(Guid fixture, Guid nonce, string reportFile) =>
-        new(new Input(Guid.NewGuid(), fixture, nonce, 1), reportFile);
+    internal static SessionMarkerConfig ForContract(Guid fixture, Guid nonce, string reportFile, string? saveName = null) =>
+        new(new Input(Guid.NewGuid(), fixture, nonce, 1, saveName), reportFile);
 #endif
 
     /// <summary>

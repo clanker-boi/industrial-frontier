@@ -39,5 +39,10 @@ AssertTrue ($metadata -match '\[assembly: IndexMetadata\]' -and $metadata -match
 AssertTrue ($build -match 'clean exact checkout' -and $build -match 'Get-SE2StagePath') 'Compile-only staging must require a clean source outside the game.'
 AssertTrue ($build.Contains('(Get-SE2PreparedIdentity $currentBuild) -cne (Get-SE2PreparedIdentity $gameIdentity)')) 'Compare the stable game identity across compilation.'
 AssertTrue ($build -match "\`$names = @\('IndustrialFrontier\.SE2\.SessionMarker\.dll'\)") 'Exactly one project DLL may be staged.'
+$trigger = ReadText 'src/IndustrialFrontier.SE2.SessionMarker/SessionMarkerSaveTrigger.cs'
+AssertTrue ($csproj -match 'Include="\.\./IndustrialFrontier\.SE2\.Playtest/DisposableSave\.cs"' -and
+    $build.Contains("'src/IndustrialFrontier.SE2.Playtest/DisposableSave.cs'")) 'The shared EDGE-003 save entry must be linked verbatim and scanned by the build guard.'
+AssertTrue ($trigger -match 'DisposableSave\.Schedule' -and $trigger -match 'FailureSaveInProgress' -and $trigger -match 'done\.Exists == true') 'Run A save reuses the disposable-save acceptance rule.'
+AssertTrue ($config -match 'IsRunBoundStart' -and $config -match '"IF-R00-" \+ runId\.ToString\("N"\)') 'The save name and reload start must be bound to the run directory.'
 AssertTrue ($build -notmatch 'Start-Process|Process\]::Start|Test-SE2Lifecycle|Test-DeviceWindow') 'Build script must never launch game.'
 Write-Host 'PASS: isolated session marker static safety checks.'

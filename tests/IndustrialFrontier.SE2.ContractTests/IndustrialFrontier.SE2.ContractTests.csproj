@@ -31,5 +31,6 @@
     <Compile Include="../../src/IndustrialFrontier.SE2.SessionMarker/SessionMarkerIndexer.cs" Link="SessionMarker/SessionMarkerIndexer.cs" />
     <Compile Include="../../src/IndustrialFrontier.SE2.SessionMarker/SessionMarkerComponent.cs" Link="SessionMarker/SessionMarkerComponent.cs" />
     <Compile Include="../../src/IndustrialFrontier.SE2.SessionMarker/SessionMarkerObjectBuilder.cs" Link="SessionMarker/SessionMarkerObjectBuilder.cs" />
+    <Compile Include="../../src/IndustrialFrontier.SE2.SessionMarker/SessionMarkerSaveTrigger.cs" Link="SessionMarker/SessionMarkerSaveTrigger.cs" />
   </ItemGroup>
 </Project>

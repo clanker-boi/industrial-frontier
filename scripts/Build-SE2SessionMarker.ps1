@@ -32,6 +32,8 @@ $project = Join-Path $projectDir 'IndustrialFrontier.SE2.SessionMarker.csproj'
 # Defence in depth: the probe must stay patch-free.
 $sources = @(Get-ChildItem -LiteralPath $projectDir -File -Recurse -Include '*.cs', '*.csproj' |
     Where-Object { $_.FullName -notmatch '[\\/](obj|bin)[\\/]' })
+# The linked EDGE-003 disposable-save source is compiled in too, so it is scanned too.
+$sources += @(Get-Item -LiteralPath (Join-Path $repo 'src/IndustrialFrontier.SE2.Playtest/DisposableSave.cs'))
 if (@($sources | Where-Object { (Get-Content -LiteralPath $_.FullName -Raw) -match 'HarmonyLib|Lib\.Harmony|0Harmony|PackageReference|MonoMod' }).Count) {
     throw 'The session marker must not reference Harmony or any package. No build.'
 }

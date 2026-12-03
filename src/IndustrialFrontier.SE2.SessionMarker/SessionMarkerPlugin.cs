@@ -1,3 +1,4 @@
+using Keen.VRage.Core.Game.Systems;
 using Keen.VRage.Core.Plugins;
 
 namespace IndustrialFrontier.SE2.SessionMarker;
@@ -35,6 +36,7 @@ internal static class SessionMarkerRuntime
 {
     private static readonly object Gate = new();
     private static SessionMarkerConfig? active;
+    private static SessionMarkerSaveTrigger? saveTrigger;
     private static int indexerConstructed;
 
     public static bool IndexerConstructed => Volatile.Read(ref indexerConstructed) != 0;
@@ -56,15 +58,48 @@ internal static class SessionMarkerRuntime
         }
     }
 
+    /// <summary>
+    /// Saving launch only: at most one disposable save per process, of the server session
+    /// whose marker component just finished loading. Returns false when none is configured.
+    /// </summary>
+    public static bool TryStartSave(SessionMarkerConfig cfg, Session server)
+    {
+        lock (Gate)
+        {
+            if (!ReferenceEquals(active, cfg) || cfg.SaveName is null || saveTrigger is not null) return false;
+            saveTrigger = SessionMarkerSaveTrigger.Start(cfg, cfg.SaveName, server);
+            return true;
+        }
+    }
+
     public static void Deactivate()
     {
-        lock (Gate) active = null;
+        SessionMarkerSaveTrigger? trigger;
+        lock (Gate)
+        {
+            active = null;
+            trigger = saveTrigger;
+            saveTrigger = null;
+        }
+        trigger?.Dispose();
     }
 
 #if IF_CONTRACT_TESTS
     internal static void SetForContract(SessionMarkerConfig? cfg)
     {
-        lock (Gate) active = cfg;
+        SessionMarkerSaveTrigger? trigger;
+        lock (Gate)
+        {
+            active = cfg;
+            trigger = saveTrigger;
+            saveTrigger = null;
+        }
+        trigger?.Dispose();
+    }
+
+    internal static bool SaveStarted
+    {
+        get { lock (Gate) return saveTrigger is not null; }
     }
 #endif
 }

@@ -10,11 +10,15 @@
     <PathMap>$(MSBuildProjectDirectory)=/_/IndustrialFrontier.SE2.SessionMarker</PathMap>
   </PropertyGroup>
   <ItemGroup>
-    <GameAssembly Include="VRage.Library;VRage.Core;VRage.DCS;VRage.Core.Game" />
+    <GameAssembly Include="VRage.Library;VRage.Core;VRage.DCS;VRage.Core.Game;VRage.Multiplayer;Game2.Simulation" />
     <Reference Include="@(GameAssembly)">
       <HintPath>$(Game2Dir)/%(Identity).dll</HintPath>
       <Private>false</Private>
     </Reference>
+  </ItemGroup>
+  <ItemGroup>
+    <!-- The EDGE-003 disposable-save entry, shared verbatim with the Cycle driver (no fork). -->
+    <Compile Include="../IndustrialFrontier.SE2.Playtest/DisposableSave.cs" Link="Shared/DisposableSave.cs" />
   </ItemGroup>
   <Target Name="CheckRetailGame" BeforeTargets="ResolveAssemblyReferences">
     <Error Condition="'$(Game2Dir)' == '' Or !Exists('$(Game2Dir)/SpaceEngineers2.exe') Or !Exists('$(Game2Dir)/Game2.Simulation.dll')" Text="Retail-only SessionMarker requires an explicit installed Steam Game2Dir. Not a production plugin." />

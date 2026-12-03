@@ -25,6 +25,13 @@ namespace Keen.VRage.Core.Game.Components
 
         [Keen.VRage.DCS.Annotations.Init]
         protected void Init() => BaseInitCalls++;
+
+        // Retail: protected Session set by Init(); OnSessionLoaded is protected internal virtual
+        // (protected across the assembly boundary), called by SessionMarshal.MarkReadyForSimulation.
+        public Keen.VRage.Core.Game.Systems.Session? AssignedSession { get; set; }
+        protected Keen.VRage.Core.Game.Systems.Session? Session => AssignedSession;
+        protected virtual void OnSessionLoaded() { }
+        public void MarkReadyForSimulation() => OnSessionLoaded();
     }
 }
 

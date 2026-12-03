@@ -5,7 +5,7 @@ param(
     [string]$SteamDir,
     [string]$DotNet = 'dotnet',
     [ValidateRange(30, 600)][int]$TimeoutSeconds = 180,
-    [ValidateSet('Cycle', 'Plain', 'PluginOnly', 'Marker')][string]$Mode = 'Cycle',
+    [ValidateSet('Cycle', 'Plain', 'PluginOnly', 'Marker', 'SessionMarker')][string]$Mode = 'Cycle',
     [ValidateSet('Menu', 'Unload')][string]$Transition = 'Menu',
     [ValidateSet('EmptyWorld', 'SurvivalNOFTUE', 'ClassicSurvival')][string]$Content = 'EmptyWorld',
     [ValidatePattern('^[A-Za-z0-9_,@#/\[\]-]{0,200}$')][string]$StorageBlock = '',
@@ -26,13 +26,14 @@ $repo = Split-Path $PSScriptRoot -Parent
 if ($env:OS -ne 'Windows_NT') { throw 'The retail lifecycle fixture requires Windows.' }
 $installation = Resolve-SE2Installation -Game2Dir $Game2Dir -SteamDir $SteamDir
 if ($Flow -ne 'Reload' -and $Mode -ne 'Cycle') { throw 'Save flows need the Cycle driver.' }
-if ($Mode -eq 'Marker') {
+$markerMode = $Mode -eq 'Marker' -or $Mode -eq 'SessionMarker'
+if ($markerMode) {
     if (-not $MarkerBuildInfo -or -not $MarkerSource -or $Content -ne 'EmptyWorld' -or
         $AllowExistingInstances -or $PreparedBuild -or $StorageBlock -or $RequireStorage) {
         throw 'Marker smoke requires a pinned marker manifest, EmptyWorld and exclusive process isolation.'
     }
 } elseif ($MarkerBuildInfo -or $MarkerSource) {
-    throw 'Marker build arguments require -Mode Marker.'
+    throw 'Marker build arguments require -Mode Marker or -Mode SessionMarker.'
 }
 if ($Flow -eq 'Save' -and -not $RequireStorage) { throw 'The save flow requires -RequireStorage.' }
 if (($Flow -eq 'LoadSave') -ne [bool]$SaveFrom) { throw '-SaveFrom is required by, and only valid with, -Flow LoadSave.' }
@@ -44,7 +45,7 @@ if ($Flow -ne 'Reload' -and ($sourceDirty -or $AllowExistingInstances)) {
     throw 'Save fixtures require a clean checkout and exclusive process isolation.'
 }
 if ($PreparedBuild -and $sourceDirty) { throw 'Prepared builds require a clean checkout.' }
-if ($Mode -eq 'Marker' -and $sourceDirty) { throw 'Marker smoke requires a clean launcher checkout.' }
+if ($markerMode -and $sourceDirty) { throw 'Marker smoke requires a clean launcher checkout.' }
 $saveName = $null
 $baseline = $null
 $acceptedSource = $null
@@ -91,6 +92,16 @@ if ($Mode -eq 'Marker') {
     [ordered]@{ RunId = [Guid]::ParseExact($runId, 'N'); FixtureId = [Guid]::NewGuid()
         Nonce = [Guid]::NewGuid(); SaveSequence = 1 } |
         ConvertTo-Json | Set-Content -LiteralPath $markerConfig -Encoding ascii
+} elseif ($Mode -eq 'SessionMarker') {
+    # Run A (this probe) saves EmptyWorld as IF-R00-<runId>; run B reloads it in the same appData.
+    . (Join-Path $PSScriptRoot 'SE2.MarkerSmoke.ps1')
+    $names = @(Copy-SE2SessionMarkerSmokeBuild -ManifestPath $MarkerBuildInfo -ExpectedSource $MarkerSource -GameIdentity $compileIdentity -Destination $deploy)
+    $saveName = 'IF-R00-' + $runId
+    $sessionFixture = [Guid]::NewGuid()
+    $sessionNonce = [Guid]::NewGuid()
+    $markerConfig = Join-Path $root 'marker-probe.json'
+    New-SE2SessionMarkerProbe -RunId $runId -FixtureId $sessionFixture -Nonce $sessionNonce -SaveName $saveName |
+        ConvertTo-Json | Set-Content -LiteralPath $markerConfig -Encoding ascii
 } elseif ($PreparedBuild) {
     $prepared = Read-SE2PreparedBuild -RepositoryRoot $repo -RunId $PreparedBuild -ExpectedRevision $sourceRevision -CurrentBuild (Get-SE2BuildInfo -Installation $installation)
     Copy-SE2PreparedBuild -Source $prepared -Destination $deploy
@@ -116,8 +127,9 @@ if ($SaveFrom) { $buildInfo['saveFrom'] = $SaveFrom }
 $buildInfo['transition'] = $(if ($Mode -eq 'Cycle') { $Transition.ToLowerInvariant() } else { 'window-close' })
 $buildInfo['sourceRevision'] = (& git -C $repo rev-parse HEAD)
 $buildInfo['sourceDirty'] = [bool]@(& git -C $repo status --porcelain)
-if ($Mode -eq 'Marker') { $buildInfo['markerSourceRevision'] = $MarkerSource }
-if (($Flow -ne 'Reload' -or $PreparedBuild -or $Mode -eq 'Marker') -and ($buildInfo.sourceRevision -cne $sourceRevision -or $buildInfo.sourceDirty)) {
+if ($markerMode) { $buildInfo['markerSourceRevision'] = $MarkerSource }
+if ($Mode -eq 'SessionMarker') { $buildInfo['saveName'] = $saveName }
+if (($Flow -ne 'Reload' -or $PreparedBuild -or $markerMode) -and ($buildInfo.sourceRevision -cne $sourceRevision -or $buildInfo.sourceDirty)) {
     throw 'Source changed during preparation; no save fixture will launch.'
 }
 $buildInfo['files'] = @($names | ForEach-Object {
@@ -141,6 +153,7 @@ switch ($Mode) {
     'Cycle' { $arguments += @('-automated', ('-plugins:' + $plugin + ';' + $driver)) }
     'PluginOnly' { $arguments += ('-plugins:' + $plugin) }
     'Marker' { $arguments += ('-plugins:' + (Join-Path $deploy 'IndustrialFrontier.SE2.MarkerPlaytest.dll')) }
+    'SessionMarker' { $arguments += ('-plugins:' + (Join-Path $deploy 'IndustrialFrontier.SE2.SessionMarker.dll')) }
 }
 if (@($arguments | Where-Object { $_.Contains('"') }).Count) { throw 'Unexpected quote in launch arguments.' }
 # WM_CLOSE is sent only to an owned process's game window, never by process name.
@@ -179,133 +192,223 @@ public static class IFWindowClose
 }
 '@
 }
-$start = [Diagnostics.ProcessStartInfo]::new()
-$start.FileName = Join-Path $installation.Game2Dir 'SpaceEngineers2.exe'
-$start.WorkingDirectory = $root
-$start.UseShellExecute = $false
-$start.CreateNoWindow = $true
-$start.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
-$start.Arguments = ($arguments | ForEach-Object { '"' + $_ + '"' }) -join ' '
-foreach ($name in @('DOTNET_ROOT', 'DOTNET_ROOT(x86)', 'DOTNET_ROOT_X64', 'DOTNET_ROOT_X86')) {
-    if ($start.EnvironmentVariables.ContainsKey($name)) { $start.EnvironmentVariables.Remove($name) }
-}
-$environmentMode = if ($Mode -eq 'Marker') { 'Plain' } else { $Mode }
-Set-SE2PlaytestEnvironment -StartInfo $start -Mode $environmentMode -ConfigPath $config -PluginLogDirectory $pluginLogs -StorageBlock $StorageBlock
-if ($Mode -eq 'Marker') { $start.EnvironmentVariables['IF_R00_MARKER_CONFIG'] = $markerConfig }
 $isolatedLogs = Join-Path $appData 'Temp/Logs'
-$started = [DateTimeOffset]::UtcNow
-$process = [Diagnostics.Process]::Start($start)
-$owned = [Collections.Generic.HashSet[int]]::new()
-$null = $owned.Add($process.Id)
-$foreign = [Collections.Generic.HashSet[int]]::new()
-$reporters = [Collections.Generic.HashSet[int]]::new()
-$reporterImages = [Collections.Generic.HashSet[string]]::new()
-$deadline = $started.AddSeconds($TimeoutSeconds)
-$driverResult = $null
-$timedOut = $false
-$loopFinished = $false
-$stoppedCount = 0
-$exitCode = $null
-$lastOwnedSeen = $started
-$worldLoadedAt = $null
-$closeRequestedAt = $null
-$closedWindowCount = 0
-$loadedEnginePid = $null
-try {
-    try { $process.PriorityClass = [Diagnostics.ProcessPriorityClass]::BelowNormal } catch { }
-    do {
-        $all = @(Get-CimInstance Win32_Process -Filter "Name = 'SpaceEngineers2.exe'")
-        $running = @($all | Where-Object {
-            $_.CommandLine -and $_.CommandLine.IndexOf($root, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
-            ($owned.Contains([int]$_.ProcessId) -or $owned.Contains([int]$_.ParentProcessId))
-        })
-        foreach ($child in $running) { $null = $owned.Add([int]$child.ProcessId) }
-        foreach ($other in $all) {
-            $otherId = [int]$other.ProcessId
-            if ($owned.Contains($otherId) -or ($protected -contains $otherId)) { continue }
-            if ($owned.Contains([int]$other.ParentProcessId) -and $other.CommandLine -and
-                $other.CommandLine.Contains('-forceEnableCrashReporting')) {
-                if ($reporters.Add($otherId)) {
-                    $null = $reporterImages.Add([string]$other.Name)
-                    Stop-Process -Id $otherId -ErrorAction SilentlyContinue
-                    $stoppedCount++
-                }
-                continue
-            }
-            $null = $foreign.Add($otherId)
-        }
-        if ($running.Count -gt 0) { $lastOwnedSeen = [DateTimeOffset]::UtcNow }
-        if (Test-Path -LiteralPath $resultPath -PathType Leaf) {
-            try { $driverResult = Get-Content -LiteralPath $resultPath -Raw | ConvertFrom-Json } catch { }
-        }
-        if ($Mode -ne 'Cycle' -and $running.Count -gt 0) {
-            if ($null -eq $worldLoadedAt) {
-                foreach ($candidate in $running) {
-                    $candidateId = [int]$candidate.ProcessId
-                    $mainLog = @(Get-ChildItem -LiteralPath $isolatedLogs -Filter ('SpaceEngineers2_*_' + $candidateId + '.log') -File -ErrorAction SilentlyContinue)
-                    if ($mainLog.Count -eq 1 -and (Select-String -LiteralPath $mainLog[0].FullName -SimpleMatch -Quiet 'LOADING_TIME_FULL|WorldTransitionToGame')) {
-                        $worldLoadedAt = [DateTimeOffset]::UtcNow
-                        $loadedEnginePid = $candidateId
-                        break
-                    }
-                }
-            } elseif ($null -eq $closeRequestedAt -and ([DateTimeOffset]::UtcNow - $worldLoadedAt).TotalSeconds -ge 10) {
-                $closedWindowCount = [IFWindowClose]::CloseGameWindows($loadedEnginePid)
-                if ($closedWindowCount -gt 0) { $closeRequestedAt = [DateTimeOffset]::UtcNow }
-            }
-        }
-        if ($running.Count -eq 0 -and $process.HasExited -and
-            ([DateTimeOffset]::UtcNow - $lastOwnedSeen).TotalSeconds -ge 10) { $loopFinished = $true; break }
-        if ([DateTimeOffset]::UtcNow -ge $deadline) { $timedOut = $true; break }
-        Start-Sleep -Milliseconds 500
-    } while ($true)
-} finally {
-    if (-not $loopFinished) {
-        $remaining = @(Get-CimInstance Win32_Process -Filter "Name = 'SpaceEngineers2.exe'" | Where-Object {
-            $owned.Contains([int]$_.ProcessId) -and $_.CommandLine -and
-            $_.CommandLine.IndexOf($root, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
-            -not ($protected -contains [int]$_.ProcessId)
-        })
-        foreach ($child in $remaining) {
-            Stop-Process -Id $child.ProcessId -ErrorAction SilentlyContinue
-            $stoppedCount++
-        }
-        foreach ($child in $remaining) {
-            try { $null = (Get-Process -Id $child.ProcessId -ErrorAction Stop).WaitForExit(15000) } catch { }
-        }
+# Window close waits, when asked, for a named private observation (SessionMarker run A: its one
+# disposable save finished or failed); a hard cap still closes cleanly so evidence is kept.
+function Test-SE2CloseReady([string]$Pattern, [DateTimeOffset]$LoadedAt) {
+    if (-not $Pattern) { return $true }
+    if (([DateTimeOffset]::UtcNow - $LoadedAt).TotalSeconds -ge 100) { return $true }
+    $observed = Join-Path $root 'marker-observations.jsonl'
+    return (Test-Path -LiteralPath $observed -PathType Leaf) -and
+        [bool](Select-String -LiteralPath $observed -Pattern $Pattern -Quiet)
+}
+# One owned, isolated launch: start, track owned/foreign/report processes, window-close-only
+# shutdown for non-Cycle modes, then the crash-report, Steam-relaunch and engine-log checks.
+function Invoke-SE2OwnedLaunch {
+    param([string[]]$LaunchArguments, [string]$MarkerConfigPath, [string]$ControllerResultName = 'controller-result.json',
+        [string]$CloseAfterObservation)
+    $start = [Diagnostics.ProcessStartInfo]::new()
+    $start.FileName = Join-Path $installation.Game2Dir 'SpaceEngineers2.exe'
+    $start.WorkingDirectory = $root
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
+    $start.Arguments = ($LaunchArguments | ForEach-Object { '"' + $_ + '"' }) -join ' '
+    foreach ($name in @('DOTNET_ROOT', 'DOTNET_ROOT(x86)', 'DOTNET_ROOT_X64', 'DOTNET_ROOT_X86')) {
+        if ($start.EnvironmentVariables.ContainsKey($name)) { $start.EnvironmentVariables.Remove($name) }
     }
-    if ($process.HasExited) { $exitCode = $process.ExitCode }
-    [ordered]@{ runId = $runId; mode = $Mode; timedOut = $timedOut; finished = $loopFinished; exitCode = $exitCode
-        processId = $process.Id; loadedEnginePid = $loadedEnginePid; worldLoadObserved = ($null -ne $worldLoadedAt); closeWindowCount = $closedWindowCount
-        ownedProcessCount = $owned.Count; stoppedProcessCount = $stoppedCount
-        foreignProcessCount = $foreign.Count; crashReporterCount = $reporters.Count
-        crashReporterImages = @($reporterImages); protectedProcessCount = $protected.Count } | ConvertTo-Json |
-        Set-Content -LiteralPath (Join-Path $root 'controller-result.json') -Encoding utf8
+    $environmentMode = if ($markerMode) { 'Plain' } else { $Mode }
+    Set-SE2PlaytestEnvironment -StartInfo $start -Mode $environmentMode -ConfigPath $config -PluginLogDirectory $pluginLogs -StorageBlock $StorageBlock
+    if ($MarkerConfigPath) { $start.EnvironmentVariables['IF_R00_MARKER_CONFIG'] = $MarkerConfigPath }
+    $started = [DateTimeOffset]::UtcNow
+    $process = [Diagnostics.Process]::Start($start)
+    $owned = [Collections.Generic.HashSet[int]]::new()
+    $null = $owned.Add($process.Id)
+    $foreign = [Collections.Generic.HashSet[int]]::new()
+    $reporters = [Collections.Generic.HashSet[int]]::new()
+    $reporterImages = [Collections.Generic.HashSet[string]]::new()
+    $deadline = $started.AddSeconds($TimeoutSeconds)
+    $driverResult = $null
+    $timedOut = $false
+    $loopFinished = $false
+    $stoppedCount = 0
+    $exitCode = $null
+    $lastOwnedSeen = $started
+    $worldLoadedAt = $null
+    $closeRequestedAt = $null
+    $closedWindowCount = 0
+    $loadedEnginePid = $null
+    try {
+        try { $process.PriorityClass = [Diagnostics.ProcessPriorityClass]::BelowNormal } catch { }
+        do {
+            $all = @(Get-CimInstance Win32_Process -Filter "Name = 'SpaceEngineers2.exe'")
+            $running = @($all | Where-Object {
+                $_.CommandLine -and $_.CommandLine.IndexOf($root, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
+                ($owned.Contains([int]$_.ProcessId) -or $owned.Contains([int]$_.ParentProcessId))
+            })
+            foreach ($child in $running) { $null = $owned.Add([int]$child.ProcessId) }
+            foreach ($other in $all) {
+                $otherId = [int]$other.ProcessId
+                if ($owned.Contains($otherId) -or ($protected -contains $otherId)) { continue }
+                if ($owned.Contains([int]$other.ParentProcessId) -and $other.CommandLine -and
+                    $other.CommandLine.Contains('-forceEnableCrashReporting')) {
+                    if ($reporters.Add($otherId)) {
+                        $null = $reporterImages.Add([string]$other.Name)
+                        Stop-Process -Id $otherId -ErrorAction SilentlyContinue
+                        $stoppedCount++
+                    }
+                    continue
+                }
+                $null = $foreign.Add($otherId)
+            }
+            if ($running.Count -gt 0) { $lastOwnedSeen = [DateTimeOffset]::UtcNow }
+            if (Test-Path -LiteralPath $resultPath -PathType Leaf) {
+                try { $driverResult = Get-Content -LiteralPath $resultPath -Raw | ConvertFrom-Json } catch { }
+            }
+            if ($Mode -ne 'Cycle' -and $running.Count -gt 0) {
+                if ($null -eq $worldLoadedAt) {
+                    foreach ($candidate in $running) {
+                        $candidateId = [int]$candidate.ProcessId
+                        $mainLog = @(Get-ChildItem -LiteralPath $isolatedLogs -Filter ('SpaceEngineers2_*_' + $candidateId + '.log') -File -ErrorAction SilentlyContinue)
+                        if ($mainLog.Count -eq 1 -and (Select-String -LiteralPath $mainLog[0].FullName -SimpleMatch -Quiet 'LOADING_TIME_FULL|WorldTransitionToGame')) {
+                            $worldLoadedAt = [DateTimeOffset]::UtcNow
+                            $loadedEnginePid = $candidateId
+                            break
+                        }
+                    }
+                } elseif ($null -eq $closeRequestedAt -and ([DateTimeOffset]::UtcNow - $worldLoadedAt).TotalSeconds -ge 10 -and
+                    (Test-SE2CloseReady $CloseAfterObservation $worldLoadedAt)) {
+                    $closedWindowCount = [IFWindowClose]::CloseGameWindows($loadedEnginePid)
+                    if ($closedWindowCount -gt 0) { $closeRequestedAt = [DateTimeOffset]::UtcNow }
+                }
+            }
+            if ($running.Count -eq 0 -and $process.HasExited -and
+                ([DateTimeOffset]::UtcNow - $lastOwnedSeen).TotalSeconds -ge 10) { $loopFinished = $true; break }
+            if ([DateTimeOffset]::UtcNow -ge $deadline) { $timedOut = $true; break }
+            Start-Sleep -Milliseconds 500
+        } while ($true)
+    } finally {
+        if (-not $loopFinished) {
+            $remaining = @(Get-CimInstance Win32_Process -Filter "Name = 'SpaceEngineers2.exe'" | Where-Object {
+                $owned.Contains([int]$_.ProcessId) -and $_.CommandLine -and
+                $_.CommandLine.IndexOf($root, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
+                -not ($protected -contains [int]$_.ProcessId)
+            })
+            foreach ($child in $remaining) {
+                Stop-Process -Id $child.ProcessId -ErrorAction SilentlyContinue
+                $stoppedCount++
+            }
+            foreach ($child in $remaining) {
+                try { $null = (Get-Process -Id $child.ProcessId -ErrorAction Stop).WaitForExit(15000) } catch { }
+            }
+        }
+        if ($process.HasExited) { $exitCode = $process.ExitCode }
+        [ordered]@{ runId = $runId; mode = $Mode; timedOut = $timedOut; finished = $loopFinished; exitCode = $exitCode
+            processId = $process.Id; loadedEnginePid = $loadedEnginePid; worldLoadObserved = ($null -ne $worldLoadedAt); closeWindowCount = $closedWindowCount
+            ownedProcessCount = $owned.Count; stoppedProcessCount = $stoppedCount
+            foreignProcessCount = $foreign.Count; crashReporterCount = $reporters.Count
+            crashReporterImages = @($reporterImages); protectedProcessCount = $protected.Count } | ConvertTo-Json |
+            Set-Content -LiteralPath (Join-Path $root $ControllerResultName) -Encoding utf8
+    }
+    if ($timedOut) { throw 'Owned test process timed out and was stopped. This is NOT a clean-shutdown pass.' }
+    $reportRestartLogged = @(Get-ChildItem -LiteralPath $isolatedLogs -Filter 'SpaceEngineers2_*.log' -File -ErrorAction SilentlyContinue |
+        Select-String -SimpleMatch 'Restarting To Report' -List).Count
+    if ($reportRestartLogged -or $reporters.Count) {
+        throw ("Owned process exited through the crash/diagnostic report path (logged: $reportRestartLogged, " +
+            "report sender PIDs stopped: " + (@($reporters) -join ', ') + ' image: ' + (@($reporterImages) -join ', ') +
+            '). This is NOT a pass; inspect the first logged warning in the isolated engine log.')
+    }
+    $relaunchLogged = @(Get-ChildItem -LiteralPath $isolatedLogs -Filter 'SpaceEngineers2_*.log' -File -ErrorAction SilentlyContinue |
+        Select-String -SimpleMatch 'Game not started through steam. Closing it and asking steam to start it.' -List).Count
+    if ($relaunchLogged -or $foreign.Count) {
+        throw ("Steam relaunch suspected (logged: $relaunchLogged, new unowned SpaceEngineers2 PIDs: " +
+            (@($foreign) -join ', ') + '). Plugin/isolation arguments were dropped. Those processes were NOT stopped; this is NOT a pass.')
+    }
+    $enginePid = $loadedEnginePid
+    if ($Mode -ne 'Cycle' -and $null -eq $enginePid) { throw 'No owned engine log reached world load.' }
+    if ($Mode -eq 'Cycle') {
+        if ($null -eq $driverResult) { throw 'Owned process exited without a driver result; inspect its isolated logs.' }
+        $enginePid = [int]$driverResult.processId
+    }
+    if (-not $owned.Contains($enginePid) -or $protected -contains $enginePid) { throw 'Engine PID is not an owned test process.' }
+    $gameLog = @(Get-ChildItem -LiteralPath $isolatedLogs -Filter ('SpaceEngineers2_*_' + $enginePid + '.log') -File)
+    if ($gameLog.Count -ne 1) { throw 'One matching isolated engine log is required.' }
+    return [pscustomobject]@{ Process = $process; ExitCode = $exitCode; Owned = $owned; StoppedCount = $stoppedCount
+        ClosedWindowCount = $closedWindowCount; DriverResult = $driverResult; EnginePid = $enginePid
+        GameLog = $gameLog; GameLines = @(Get-Content -LiteralPath $gameLog[0].FullName) }
 }
-if ($timedOut) { throw 'Owned test process timed out and was stopped. This is NOT a clean-shutdown pass.' }
-$reportRestartLogged = @(Get-ChildItem -LiteralPath $isolatedLogs -Filter 'SpaceEngineers2_*.log' -File -ErrorAction SilentlyContinue |
-    Select-String -SimpleMatch 'Restarting To Report' -List).Count
-if ($reportRestartLogged -or $reporters.Count) {
-    throw ("Owned process exited through the crash/diagnostic report path (logged: $reportRestartLogged, " +
-        "report sender PIDs stopped: " + (@($reporters) -join ', ') + ' image: ' + (@($reporterImages) -join ', ') +
-        '). This is NOT a pass; inspect the first logged warning in the isolated engine log.')
+if ($Mode -eq 'SessionMarker') {
+    # Run A saves EmptyWorld as IF-R00-<runId> through the probe's linked EDGE-003 save entry;
+    # run B starts that save in the SAME private appData with A's FixtureId. B runs only if A passed.
+    $observations = Join-Path $root 'marker-observations.jsonl'
+    $sessionSummary = [ordered]@{ mode = $Mode; status = 'failed'; failure = $null; runId = $runId; saveName = $saveName
+        markerSourceRevision = $MarkerSource; fixtureId = $sessionFixture.ToString('N'); save = $null; load = $null }
+    function Read-SE2SessionMarkerLaunch($Launch, [string]$Suffix) {
+        # The probe always writes the same names; keep each launch's files apart.
+        $kept = Join-Path $root ('marker-observations-' + $Suffix + '.jsonl')
+        Assert-SE2NoReparseAncestor $observations
+        Assert-SE2NoReparseAncestor $kept
+        if (Test-Path -LiteralPath $observations -PathType Leaf) { Move-Item -LiteralPath $observations -Destination $kept }
+        Move-Item -LiteralPath $markerConfig -Destination (Join-Path $root ('marker-probe-' + $Suffix + '.json'))
+        $events = @(Get-Content -LiteralPath $kept -ErrorAction SilentlyContinue | ForEach-Object { ConvertFrom-Json -InputObject $_ })
+        $lines = @($Launch.GameLines)
+        $check = [ordered]@{ enginePid = $Launch.EnginePid; exitCode = $Launch.ExitCode
+            cleanEngineShutdown = (@($lines | Where-Object { $_.Contains('[VRAGE_CORE]: Disposing logs and creating termination log.') }).Count -eq 1)
+            loggedWarningsOrErrors = @($lines | Where-Object { $_ -match ' - [^>]*->  (Warning|Error): ' }).Count
+            pluginLoadedTags = @($lines | Where-Object { $_.Contains('[Process Tag Added] : PluginLoaded') }).Count
+            worldLoads = @($lines | Where-Object { $_.Contains('LOADING_TIME_FULL|WorldTransitionToGame') }).Count
+            closeWindowCount = $Launch.ClosedWindowCount; stoppedProcessCount = $Launch.StoppedCount
+            protectedProcessCount = $protected.Count; phases = @($events | ForEach-Object { Get-SE2EventValue $_ 'phase' }) }
+        return @{ Events = $events; Check = $check }
+    }
+    try {
+        $saveLaunch = Invoke-SE2OwnedLaunch -LaunchArguments $arguments -MarkerConfigPath $markerConfig `
+            -ControllerResultName 'controller-result-save.json' -CloseAfterObservation '"phase":"save(Completed|Failed)"'
+        $saveRead = Read-SE2SessionMarkerLaunch $saveLaunch 'save'
+        $saveRead.Check['saveContainerOnDisk'] = Test-Path -LiteralPath (Join-Path $appData ('AppData/SaveGames/' + $saveName)) -PathType Container
+        $saveRead.Check['saveFinishedLogLines'] = @($saveLaunch.GameLines | Where-Object { $_.Contains('[Saving] Finished save ' + $saveName + ': Success') }).Count
+        $saveResult = Test-SE2SessionMarkerSaveRun -Events $saveRead.Events -RunId $runId -FixtureId $sessionFixture.ToString('N') `
+            -Nonce $sessionNonce.ToString('N') -Check $saveRead.Check
+        $saveRead.Check['written'] = $saveResult.written
+        $saveRead.Check['serializerCalls'] = $saveResult.serializerCalls
+        $saveRead.Check['failures'] = $saveResult.failures
+        $sessionSummary.save = $saveRead.Check
+        if (-not $saveResult.ok) {
+            throw ('SessionMarker run A (save) acceptance failed: ' + ($saveResult.failures -join ', ') + '. Run B was NOT launched.')
+        }
+        if (@(Get-Process SpaceEngineers2 -ErrorAction SilentlyContinue).Count) {
+            throw 'Not launching run B: a SpaceEngineers2 process is still running after run A.'
+        }
+        New-SE2SessionMarkerProbe -RunId $runId -FixtureId $sessionFixture -Nonce ([Guid]::NewGuid()) |
+            ConvertTo-Json | Set-Content -LiteralPath $markerConfig -Encoding ascii
+        $loadArguments = @($arguments | ForEach-Object { if ($_ -ceq ('-startContent:' + $Content)) { '-start:' + $saveName } else { $_ } })
+        $loadLaunch = Invoke-SE2OwnedLaunch -LaunchArguments $loadArguments -MarkerConfigPath $markerConfig `
+            -ControllerResultName 'controller-result-load.json'
+        $loadRead = Read-SE2SessionMarkerLaunch $loadLaunch 'load'
+        $loadResult = Test-SE2SessionMarkerLoadRun -Events $loadRead.Events -RunId $runId -Written $saveResult.written -Check $loadRead.Check
+        $loadRead.Check['failures'] = $loadResult.failures
+        $sessionSummary.load = $loadRead.Check
+        if (-not $loadResult.ok) { throw ('SessionMarker run B (load) acceptance failed: ' + ($loadResult.failures -join ', ') + '.') }
+        $sessionSummary.status = 'passed'
+    } catch {
+        $sessionSummary.failure = $_.Exception.Message
+        throw
+    } finally {
+        $sessionSummary | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $root 'session-marker-smoke-summary.json') -Encoding utf8
+    }
+    Write-Host "SessionMarker smoke passed: $saveName written by PID $($saveLaunch.EnginePid) and restored (nonce, seq, fixture) by PID $($loadLaunch.EnginePid); both exited cleanly."
+    return
 }
-$relaunchLogged = @(Get-ChildItem -LiteralPath $isolatedLogs -Filter 'SpaceEngineers2_*.log' -File -ErrorAction SilentlyContinue |
-    Select-String -SimpleMatch 'Game not started through steam. Closing it and asking steam to start it.' -List).Count
-if ($relaunchLogged -or $foreign.Count) {
-    throw ("Steam relaunch suspected (logged: $relaunchLogged, new unowned SpaceEngineers2 PIDs: " +
-        (@($foreign) -join ', ') + '). Plugin/isolation arguments were dropped. Those processes were NOT stopped; this is NOT a pass.')
-}
-$enginePid = $loadedEnginePid
-if ($Mode -ne 'Cycle' -and $null -eq $enginePid) { throw 'No owned engine log reached world load.' }
-if ($Mode -eq 'Cycle') {
-    if ($null -eq $driverResult) { throw 'Owned process exited without a driver result; inspect its isolated logs.' }
-    $enginePid = [int]$driverResult.processId
-}
-if (-not $owned.Contains($enginePid) -or $protected -contains $enginePid) { throw 'Engine PID is not an owned test process.' }
-$gameLog = @(Get-ChildItem -LiteralPath $isolatedLogs -Filter ('SpaceEngineers2_*_' + $enginePid + '.log') -File)
-if ($gameLog.Count -ne 1) { throw 'One matching isolated engine log is required.' }
-$gameLines = @(Get-Content -LiteralPath $gameLog[0].FullName)
+$launch = Invoke-SE2OwnedLaunch -LaunchArguments $arguments -MarkerConfigPath $(if ($Mode -eq 'Marker') { $markerConfig } else { '' })
+$process = $launch.Process
+$exitCode = $launch.ExitCode
+$owned = $launch.Owned
+$stoppedCount = $launch.StoppedCount
+$closedWindowCount = $launch.ClosedWindowCount
+$driverResult = $launch.DriverResult
+$enginePid = $launch.EnginePid
+$gameLog = $launch.GameLog
+$gameLines = $launch.GameLines
 function Get-LineCount([string]$Text) { @($gameLines | Where-Object { $_.Contains($Text) }).Count }
 $cleanEngineShutdown = (Get-LineCount '[VRAGE_CORE]: Disposing logs and creating termination log.') -eq 1
 $warnings = @($gameLines | Where-Object { $_ -match ' - [^>]*->  (Warning|Error): ' }).Count
