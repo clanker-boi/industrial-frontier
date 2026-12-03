@@ -3,6 +3,7 @@
 // Never deploy this test assembly, treat game signatures as retail-confirmed, or grant effects.
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using Keen.VRage.Core.Worlds;
 using Keen.VRage.DCS.Components;
 
 namespace Keen.VRage.Library.Reflection
@@ -90,9 +91,13 @@ namespace Keen.VRage.Library.Threading
     }
 }
 
-namespace Keen.Game2.Simulation.RuntimeSystems.Saves
+namespace Keen.VRage.Core.Worlds
 {
     public readonly record struct WorldSessionSaveGameMetaData();
+}
+
+namespace Keen.Game2.Simulation.RuntimeSystems.Saves
+{
     public interface IWorldSessionSaveGameListener
     {
         Keen.VRage.Library.Threading.Task OnGameSaving(
