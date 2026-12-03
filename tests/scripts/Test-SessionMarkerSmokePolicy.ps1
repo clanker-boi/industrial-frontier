@@ -115,6 +115,6 @@ Assert-True ($launcher.Contains('Run B was NOT launched.')) 'Run B must depend o
 $definition = $launcher.IndexOf('function Invoke-SE2OwnedLaunch')
 Assert-True ($definition -ge 0 -and $definition -lt $launcher.IndexOf('Invoke-SE2OwnedLaunch -LaunchArguments')) 'Shared launch must be defined before use.'
 $launchCalls = ([regex]::Matches($launcher, 'Invoke-SE2OwnedLaunch -LaunchArguments')).Count
-Assert-True ($launchCalls -eq 3) 'Expected one shared launch call for existing modes and two for SessionMarker.'
+Assert-True ($launchCalls -eq 4) 'Expected one shared launch call for existing modes, two for SessionMarker and one for Ledger.'
 Assert-True ($launcher -match "Set-SE2PlaytestEnvironment -StartInfo \`$start" -and $launcher.Contains("if (`$markerMode) { 'Plain' }")) 'Marker modes must use the plain child environment.'
 Write-Host 'PASS: SessionMarker smoke is wired through the shared owned-process launch.'

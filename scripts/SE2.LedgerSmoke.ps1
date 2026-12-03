@@ -1,0 +1,252 @@
+# EDGE-013 ledger save/reload helpers for Test-SE2Lifecycle.ps1 -Mode Ledger. Everything below the
+# package check is pure and synthetic-testable (tests/scripts/Test-LedgerSmokePolicy.ps1); no game
+# lookup, DLL load or native process. Requires SE2.Common.ps1, SE2.SaveGuard.ps1 and
+# SE2.MarkerSmoke.ps1 (Get-SE2EventValue, Test-SE2EventSequence). PowerShell 5.1 and 7 compatible.
+
+$script:SE2LedgerNames = @('IndustrialFrontier.SE2.Plugin.dll', 'IndustrialFrontier.Core.dll', 'IndustrialFrontier.SE2.LedgerDriver.dll')
+$script:SE2LedgerPlugins = @('IndustrialFrontier.SE2.Plugin.dll', 'IndustrialFrontier.SE2.LedgerDriver.dll')
+
+# The compile-only ledger package (Build-SE2Ledger.ps1): exactly the three allowlisted DLLs, no
+# package, full-hash pinned, production plugin loaded before the test driver.
+function Copy-SE2LedgerSmokeBuild {
+    param([string]$ManifestPath, [string]$ExpectedSource, [string]$GameIdentity, [string]$Destination)
+    Assert-SE2NoReparseAncestor $ManifestPath
+    $manifest = Read-SE2GuardJson $ManifestPath
+    Assert-SE2SaveCondition ($manifest.schema -eq 1 -and $manifest.kind -ceq 'compile-only-ledger-plugin' -and
+        $manifest.sourceRevision -ceq $ExpectedSource -and (Test-SE2False $manifest.sourceDirty) -and
+        (Test-SE2True $manifest.noLaunch) -and $null -eq $manifest.package -and
+        (Get-SE2PreparedIdentity $manifest.game) -ceq $GameIdentity) 'ledger build provenance'
+    Assert-SE2SaveCondition ((@($manifest.plugins) -join ';') -ceq ($script:SE2LedgerPlugins -join ';')) 'ledger plugin load order'
+    $directory = Join-Path (Split-Path -Parent (Resolve-Path -LiteralPath $ManifestPath).Path) 'deploy'
+    Assert-SE2NoReparseAncestor $directory
+    Assert-SE2NoReparseAncestor $Destination
+    $entries = @(Get-ChildItem -LiteralPath $directory -Force)
+    Assert-SE2SaveCondition ($entries.Count -eq $script:SE2LedgerNames.Count -and @($manifest.files).Count -eq $script:SE2LedgerNames.Count) 'ledger file count'
+    foreach ($name in $script:SE2LedgerNames) {
+        $entry = @($entries | Where-Object { $_.Name -ceq $name })
+        $record = @($manifest.files | Where-Object { $_.name -ceq $name })
+        Assert-SE2SaveCondition ($entry.Count -eq 1 -and -not $entry[0].PSIsContainer -and $record.Count -eq 1 -and
+            [string]$record[0].sha256 -cmatch '^[0-9A-F]{64}$') 'ledger file allowlist'
+        Assert-SE2NoReparseAncestor $entry[0].FullName
+        Assert-SE2SaveCondition ((Get-FileHash -LiteralPath $entry[0].FullName -Algorithm SHA256).Hash -ceq $record[0].sha256) 'ledger source bytes changed'
+    }
+    foreach ($name in $script:SE2LedgerNames) {
+        $target = Join-Path $Destination $name
+        Copy-Item -LiteralPath (Join-Path $directory $name) -Destination $target -ErrorAction Stop
+        $record = @($manifest.files | Where-Object { $_.name -ceq $name })
+        Assert-SE2SaveCondition ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ceq $record[0].sha256) 'ledger staged bytes changed'
+    }
+    return $script:SE2LedgerNames
+}
+
+# ledger-probe.json for LedgerDriverConfig. Explicit 'D' strings keep PS5.1 and PS7 JSON identical.
+function New-SE2LedgerProbe {
+    param([string]$RunId, [int]$Steps = 0, [switch]$Fill, [switch]$Initialize, [string]$SaveName, [string]$Plant)
+    Assert-SE2SaveCondition ($Steps -ge 0 -and $Steps -le 256) 'ledger steps'
+    $probe = [ordered]@{ RunId = [Guid]::ParseExact($RunId, 'N').ToString('D'); Steps = $Steps
+        Fill = [bool]$Fill; Initialize = [bool]$Initialize }
+    if ($SaveName) {
+        Assert-SE2SaveCondition ($SaveName -ceq ('IF-R00-' + $RunId)) 'ledger save name'
+        $probe['SaveName'] = $SaveName
+    }
+    if ($Plant) {
+        Assert-SE2SaveCondition (($Plant -ceq 'FutureVersion' -or $Plant -ceq 'Oversize') -and -not $Fill -and -not $Initialize) 'ledger plant'
+        $probe['Plant'] = $Plant
+    }
+    return $probe
+}
+
+# Per-launch gate shared by every ledger launch: exit 0, the engine-disposal line, zero logged
+# warnings (the FirstLogMessageException trap), a window-close-only shutdown, no forced stop, no
+# pre-existing process, and no failed phase or foreign-run event.
+function Get-SE2LedgerLaunchFailures {
+    param($Check, [object[]]$Events, [string]$RunId, [switch]$NoPlugins)
+    $failures = New-Object 'Collections.Generic.List[string]'
+    if ($Check.exitCode -ne 0) { $failures.Add('exitCode') }
+    if (-not $Check.cleanEngineShutdown) { $failures.Add('cleanEngineShutdown') }
+    if ($Check.loggedWarningsOrErrors -ne 0) { $failures.Add('loggedWarningsOrErrors') }
+    if ($Check.worldLoads -lt 1) { $failures.Add('worldLoads') }
+    if ($Check.closeWindowCount -lt 1) { $failures.Add('closeWindowCount') }
+    if ($Check.stoppedProcessCount -ne 0) { $failures.Add('stoppedProcessCount') }
+    if ($Check.protectedProcessCount -ne 0) { $failures.Add('protectedProcessCount') }
+    if ($NoPlugins) {
+        if ($Check.pluginLoadedTags -ne 0) { $failures.Add('pluginLoadedTags') }
+        if (@($Events).Count -ne 0) { $failures.Add('unexpectedEvents') }
+        return @($failures)
+    }
+    if (@($Events).Count -eq 0) { $failures.Add('noEvents') }
+    if (@($Events | Where-Object { (Get-SE2EventValue $_ 'runId') -cne $RunId }).Count) { $failures.Add('foreignRunEvent') }
+    if (@($Events | Where-Object { [string](Get-SE2EventValue $_ 'phase') -match 'Failed$' }).Count) { $failures.Add('failedPhase') }
+    return @($failures)
+}
+
+# One ledger launch against explicit expectations. Expect keys:
+#   Status, Mode            ledgerInit decode status and session mode
+#   Initialize              an accepted explicit InitializeForWorld is required (else none at all)
+#   Steps                   scripted commands: all applied when Active, all refused otherwise
+#   Save                    exactly one saveRequested -> saveCompleted, on disk and in the engine log
+#   LoadedSha, LoadedRevision, WorldId   optional: must equal the previous launch's saved values
+#   Planted                 a 'planted' event is required and the loaded payload must equal it
+#   Message                 required userMessage substring, or $null for no userMessage
+# Capture rules: every capture before ledgerReady equals the loaded payload; every capture after
+# saveRequested equals the saved payload; a non-Active session only ever captures the loaded bytes.
+function Test-SE2LedgerLaunch {
+    param([object[]]$Events, [string]$RunId, $Check, [hashtable]$Expect)
+    # Strict mode: give every optional key an explicit default so property reads never throw.
+    $Expect = $Expect.Clone()
+    foreach ($key in @('Status', 'Mode', 'Initialize', 'Steps', 'Save', 'LoadedSha', 'LoadedRevision', 'WorldId', 'Planted', 'Message')) {
+        if (-not $Expect.ContainsKey($key)) { $Expect[$key] = $null }
+    }
+    $failures = New-Object 'Collections.Generic.List[string]'
+    foreach ($f in @(Get-SE2LedgerLaunchFailures -Check $Check -Events $Events -RunId $RunId)) { $failures.Add($f) }
+    $Events = @($Events)
+    function Phase($e) { [string](Get-SE2EventValue $e 'phase') }
+    $index = @{}
+    for ($i = 0; $i -lt $Events.Count; $i++) {
+        $p = Phase $Events[$i]
+        if (-not $index.ContainsKey($p)) { $index[$p] = New-Object 'Collections.Generic.List[int]' }
+        $index[$p].Add($i)
+    }
+    function At([string]$p) { if ($index.ContainsKey($p)) { return @($index[$p]) } return @() }
+    $facts = [ordered]@{ status = $null; mode = $null; loadedSha = $null; loadedBytes = $null; loadedRevision = $null
+        worldId = $null; plantedSha = $null; plantedBytes = $null; initialized = $false; applied = 0; refused = 0
+        captures = 0; savedSha = $null; savedBytes = $null; savedRevision = $null; savedMode = $null; messages = @() }
+
+    $loaded = @(At 'pluginLoaded')
+    if ($loaded.Count -ne 1 -or $loaded[0] -ne 0 -or (Get-SE2EventValue $Events[0] 'ledgerEnabled') -ne $true) { $failures.Add('pluginLoaded') }
+    $inits = @(At 'ledgerInit')
+    $readies = @(At 'ledgerReady')
+    if ($inits.Count -ne 1) { $failures.Add('ledgerInitCount') }
+    if ($readies.Count -ne 1) { $failures.Add('ledgerReadyCount') }
+    if ($inits.Count -ne 1 -or $readies.Count -ne 1) {
+        return [pscustomobject]@{ ok = $false; failures = @($failures); facts = $facts }
+    }
+    $init = $Events[$inits[0]]
+    $readyAt = $readies[0]
+    if ($readyAt -lt $inits[0]) { $failures.Add('readyBeforeInit') }
+    $facts.status = Get-SE2EventValue $init 'status'
+    $facts.mode = Get-SE2EventValue $init 'mode'
+    $facts.loadedSha = Get-SE2EventValue $init 'sha256'
+    $facts.loadedBytes = Get-SE2EventValue $init 'bytes'
+    $facts.loadedRevision = Get-SE2EventValue $init 'revision'
+    $facts.worldId = Get-SE2EventValue $init 'worldId'
+    if ($facts.status -cne $Expect.Status) { $failures.Add('status') }
+    if ($facts.mode -cne $Expect.Mode) { $failures.Add('mode') }
+    if ([string]$facts.loadedSha -cnotmatch '^[0-9A-F]{64}$') { $failures.Add('loadedSha') }
+    if ($Expect.ContainsKey('LoadedSha') -and $null -ne $Expect.LoadedSha -and $facts.loadedSha -cne $Expect.LoadedSha) { $failures.Add('loadedShaMismatch') }
+    if ($Expect.ContainsKey('LoadedRevision') -and $null -ne $Expect.LoadedRevision -and $facts.loadedRevision -ne $Expect.LoadedRevision) { $failures.Add('loadedRevisionMismatch') }
+    if ($Expect.ContainsKey('WorldId') -and $null -ne $Expect.WorldId -and $facts.worldId -cne $Expect.WorldId) { $failures.Add('worldIdMismatch') }
+
+    $plants = @(At 'planted')
+    if ($Expect.Planted) {
+        if ($plants.Count -ne 1 -or $plants[0] -gt $inits[0]) { $failures.Add('planted') }
+        else {
+            $facts.plantedSha = Get-SE2EventValue $Events[$plants[0]] 'sha256'
+            $facts.plantedBytes = Get-SE2EventValue $Events[$plants[0]] 'bytes'
+            if ($facts.plantedSha -cne $facts.loadedSha) { $failures.Add('plantedNotLoaded') }
+        }
+    } elseif ($plants.Count) { $failures.Add('unexpectedPlant') }
+
+    $messages = @(At 'userMessage' | ForEach-Object { [string](Get-SE2EventValue $Events[$_] 'message') })
+    $facts.messages = $messages
+    if ($Expect.Message) {
+        if ($messages.Count -ne 1 -or -not $messages[0].Contains($Expect.Message)) { $failures.Add('userMessage') }
+    } elseif ($messages.Count) { $failures.Add('unexpectedUserMessage') }
+
+    $initialized = @(At 'initialized')
+    if ($Expect.Initialize) {
+        if ($initialized.Count -ne 1 -or (Get-SE2EventValue $Events[$initialized[0]] 'accepted') -ne $true -or $initialized[0] -lt $readyAt) {
+            $failures.Add('initialized')
+        } else {
+            $facts.initialized = $true
+            $facts.worldId = Get-SE2EventValue $Events[$initialized[0]] 'worldId'
+        }
+    } elseif ($initialized.Count) { $failures.Add('unexpectedInitialize') }
+    $active = $facts.mode -ceq 'Active' -or $facts.initialized
+    $facts.applied = @(At 'commandApplied').Count
+    $facts.refused = @(At 'commandRefused').Count
+    $steps = [int]$Expect.Steps
+    if ($active -and ($facts.applied -ne $steps -or $facts.refused -ne 0)) { $failures.Add('commandsApplied') }
+    if (-not $active -and ($facts.refused -ne $steps -or $facts.applied -ne 0)) { $failures.Add('commandsRefused') }
+
+    $captures = @(At 'captureCalled')
+    $facts.captures = $captures.Count
+    $requested = @(At 'saveRequested')
+    $completed = @(At 'saveCompleted')
+    foreach ($c in $captures) {
+        if ($c -lt $readyAt -and (Get-SE2EventValue $Events[$c] 'sha256') -cne $facts.loadedSha) { $failures.Add('preReadyCaptureChanged'); break }
+    }
+    if (-not $active) {
+        if (@($captures | Where-Object { (Get-SE2EventValue $Events[$_] 'sha256') -cne $facts.loadedSha }).Count) { $failures.Add('passthroughChanged') }
+    }
+    if ($Expect.Save) {
+        if ($requested.Count -ne 1 -or $completed.Count -ne 1 -or $completed[0] -lt $requested[0] -or $requested[0] -lt $readyAt) { $failures.Add('saveSequence') }
+        if (-not $Check.saveContainerOnDisk) { $failures.Add('saveContainerOnDisk') }
+        if ($Check.saveFinishedLogLines -lt 1) { $failures.Add('saveFinishedLogLines') }
+        if ($requested.Count -eq 1 -and $completed.Count -eq 1) {
+            $window = @($captures | Where-Object { $_ -gt $requested[0] -and $_ -lt $completed[0] })
+            $after = @($captures | Where-Object { $_ -gt $requested[0] })
+            if ($window.Count -lt 1) { $failures.Add('noCaptureInSaveWindow') }
+            else {
+                $saved = $Events[$window[-1]]
+                $facts.savedSha = Get-SE2EventValue $saved 'sha256'
+                $facts.savedBytes = Get-SE2EventValue $saved 'bytes'
+                $facts.savedRevision = Get-SE2EventValue $saved 'revision'
+                $facts.savedMode = Get-SE2EventValue $saved 'mode'
+                if (@($after | Where-Object { (Get-SE2EventValue $Events[$_] 'sha256') -cne $facts.savedSha }).Count) { $failures.Add('savedCapturesDiffer') }
+                if ($active) {
+                    $base = $(if ($facts.initialized) { 0 } else { [long]$facts.loadedRevision })
+                    if ($facts.savedRevision -ne ($base + $facts.applied)) { $failures.Add('savedRevision') }
+                    if ($facts.savedMode -cne 'Active') { $failures.Add('savedMode') }
+                    if ($null -ne $facts.worldId -and (Get-SE2EventValue $saved 'worldId') -cne $facts.worldId) { $failures.Add('savedWorldId') }
+                } elseif ($facts.savedSha -cne $facts.loadedSha -or $facts.savedMode -cne $facts.mode) { $failures.Add('savedNotPassthrough') }
+            }
+        }
+    } elseif ($requested.Count -or $completed.Count) { $failures.Add('unexpectedSave') }
+    return [pscustomobject]@{ ok = ($failures.Count -eq 0); failures = @($failures); facts = $facts }
+}
+
+# A copy of one disposable save directory: physical paths only, destination must not exist, and
+# every file's SHA-256 must match after the copy. Returns the sorted file manifest.
+function Copy-SE2LedgerSave {
+    param([string]$Source, [string]$Destination)
+    Assert-SE2NoReparseAncestor $Source
+    Assert-SE2NoReparseAncestor $Destination
+    Assert-SE2SaveCondition (Test-Path -LiteralPath $Source -PathType Container) 'ledger save source'
+    Assert-SE2SaveCondition (-not (Test-Path -LiteralPath $Destination)) 'ledger save destination exists'
+    $files = @(Get-ChildItem -LiteralPath $Source -Recurse -Force | Where-Object { -not $_.PSIsContainer })
+    Assert-SE2SaveCondition ($files.Count -ge 1 -and @(Get-ChildItem -LiteralPath $Source -Recurse -Force |
+        Where-Object { ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 }).Count -eq 0) 'ledger save content'
+    New-Item -ItemType Directory -Path $Destination -Force | Out-Null
+    $manifest = @()
+    $sourceRoot = (Resolve-Path -LiteralPath $Source).Path.TrimEnd('\', '/')
+    foreach ($file in ($files | Sort-Object FullName)) {
+        $relative = $file.FullName.Substring($sourceRoot.Length + 1)
+        $target = Join-Path $Destination $relative
+        New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
+        Copy-Item -LiteralPath $file.FullName -Destination $target -ErrorAction Stop
+        $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+        Assert-SE2SaveCondition ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ceq $hash) 'ledger save copy changed'
+        $manifest += [ordered]@{ path = $relative.Replace('\', '/'); length = $file.Length; sha256 = $hash }
+    }
+    return $manifest
+}
+
+# The single save a no-plugin EmptyWorld launch leaves behind (the engine's start autosave) and the
+# proof it is mod-absent: its .container-info lists no IndustrialFrontier bundle.
+function Get-SE2ModAbsentSave {
+    param([string]$SaveGames)
+    Assert-SE2NoReparseAncestor $SaveGames
+    $dirs = @(Get-ChildItem -LiteralPath $SaveGames -Directory -Force -ErrorAction SilentlyContinue)
+    if ($dirs.Count -ne 1) { return [pscustomobject]@{ ok = $false; reason = 'saveCount=' + $dirs.Count; path = $null; bundles = @(); saveKind = $null } }
+    $info = Join-Path $dirs[0].FullName '.container-info'
+    if (-not (Test-Path -LiteralPath $info -PathType Leaf)) { return [pscustomobject]@{ ok = $false; reason = 'noContainerInfo'; path = $dirs[0].FullName; bundles = @(); saveKind = $null } }
+    $json = Get-Content -LiteralPath $info -Raw | ConvertFrom-Json
+    $bundles = @()
+    if ($json.PSObject.Properties['$Bundles']) { $bundles = @($json.'$Bundles'.PSObject.Properties | ForEach-Object { $_.Name }) }
+    $kind = $null
+    try { $kind = [string]$json.'$Value'.Meta.SaveKind } catch { }
+    $ours = @($bundles | Where-Object { $_ -like 'IndustrialFrontier*' })
+    return [pscustomobject]@{ ok = ($bundles.Count -gt 0 -and $ours.Count -eq 0); reason = $(if ($ours.Count) { 'projectBundle' } elseif (-not $bundles.Count) { 'noBundles' } else { $null })
+        path = $dirs[0].FullName; bundles = $bundles; saveKind = $kind }
+}

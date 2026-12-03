@@ -30,6 +30,16 @@ no native writes, and save-time writer exclusion is still unproven. Next:
 hosted CI on the integration PR, then move the production persistence design
 onto the session-component route.
 
+World ledger persistence (ADR-007): the whole WorldLedger v1 snapshot is one
+session-component string payload in the world save (4 MiB cap, server-only).
+Valid loads as Active. Missing loads as Uninitialized and waits for an explicit
+initialize, with a lost-data warning. Corrupt, FutureVersion, WrongKind and
+WorldMismatch load as Rejected; Oversize loads as Quarantined. Both are
+read-only and save the original bytes back unchanged. A mod-owned primary
+file was rejected. A world-tagged backup sidecar is the planned next step.
+EDGE-013 (`Test-SE2Lifecycle.ps1 -Mode Ledger`) covers it in game; the result
+follows below once run.
+
 ## Local Codex handoff, December 2 evening
 
 Local Codex is acting in the cloud role. Local Claude runs quick unit and

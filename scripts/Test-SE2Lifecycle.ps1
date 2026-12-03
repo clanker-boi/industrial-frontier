@@ -5,7 +5,7 @@ param(
     [string]$SteamDir,
     [string]$DotNet = 'dotnet',
     [ValidateRange(30, 600)][int]$TimeoutSeconds = 180,
-    [ValidateSet('Cycle', 'Plain', 'PluginOnly', 'SessionMarker')][string]$Mode = 'Cycle',
+    [ValidateSet('Cycle', 'Plain', 'PluginOnly', 'SessionMarker', 'Ledger')][string]$Mode = 'Cycle',
     [ValidateSet('Menu', 'Unload')][string]$Transition = 'Menu',
     [ValidateSet('EmptyWorld', 'SurvivalNOFTUE', 'ClassicSurvival')][string]$Content = 'EmptyWorld',
     [ValidatePattern('^[A-Za-z0-9_,@#/\[\]-]{0,200}$')][string]$StorageBlock = '',
@@ -15,6 +15,8 @@ param(
     [ValidatePattern('^([0-9a-f]{32})?$')][string]$PreparedBuild = '',
     [string]$MarkerBuildInfo,
     [ValidatePattern('^[0-9a-f]{40}$')][string]$MarkerSource,
+    # -Mode Ledger only (EDGE-013): which cases to run. Transfer reuses Roundtrip's final save.
+    [ValidateSet('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent')][string[]]$LedgerCase = @('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent'),
     [switch]$Run,
     [switch]$AllowExistingInstances
 )
@@ -26,14 +28,15 @@ $repo = Split-Path $PSScriptRoot -Parent
 if ($env:OS -ne 'Windows_NT') { throw 'The retail lifecycle fixture requires Windows.' }
 $installation = Resolve-SE2Installation -Game2Dir $Game2Dir -SteamDir $SteamDir
 if ($Flow -ne 'Reload' -and $Mode -ne 'Cycle') { throw 'Save flows need the Cycle driver.' }
-$markerMode = $Mode -eq 'SessionMarker'
+# Ledger (EDGE-013) reuses the SessionMarker isolation rules: pinned manifest, EmptyWorld, exclusive.
+$markerMode = $Mode -eq 'SessionMarker' -or $Mode -eq 'Ledger'
 if ($markerMode) {
     if (-not $MarkerBuildInfo -or -not $MarkerSource -or $Content -ne 'EmptyWorld' -or
         $AllowExistingInstances -or $PreparedBuild -or $StorageBlock -or $RequireStorage) {
         throw 'Marker smoke requires a pinned marker manifest, EmptyWorld and exclusive process isolation.'
     }
 } elseif ($MarkerBuildInfo -or $MarkerSource) {
-    throw 'Marker build arguments require -Mode SessionMarker.'
+    throw 'Marker build arguments require -Mode SessionMarker or Ledger.'
 }
 if ($Flow -eq 'Save' -and -not $RequireStorage) { throw 'The save flow requires -RequireStorage.' }
 if (($Flow -eq 'LoadSave') -ne [bool]$SaveFrom) { throw '-SaveFrom is required by, and only valid with, -Flow LoadSave.' }
@@ -95,6 +98,11 @@ if ($Mode -eq 'SessionMarker') {
     $markerConfig = Join-Path $root 'marker-probe.json'
     New-SE2SessionMarkerProbe -RunId $runId -FixtureId $sessionFixture -Nonce $sessionNonce -SaveName $saveName |
         ConvertTo-Json | Set-Content -LiteralPath $markerConfig -Encoding ascii
+} elseif ($Mode -eq 'Ledger') {
+    # -MarkerBuildInfo/-MarkerSource pin the Build-SE2Ledger.ps1 manifest (3 allowlisted DLLs).
+    . (Join-Path $PSScriptRoot 'SE2.MarkerSmoke.ps1')
+    . (Join-Path $PSScriptRoot 'SE2.LedgerSmoke.ps1')
+    $names = @(Copy-SE2LedgerSmokeBuild -ManifestPath $MarkerBuildInfo -ExpectedSource $MarkerSource -GameIdentity $compileIdentity -Destination $deploy)
 } elseif ($PreparedBuild) {
     $prepared = Read-SE2PreparedBuild -RepositoryRoot $repo -RunId $PreparedBuild -ExpectedRevision $sourceRevision -CurrentBuild (Get-SE2BuildInfo -Installation $installation)
     Copy-SE2PreparedBuild -Source $prepared -Destination $deploy
@@ -146,6 +154,8 @@ switch ($Mode) {
     'Cycle' { $arguments += @('-automated', ('-plugins:' + $plugin + ';' + $driver)) }
     'PluginOnly' { $arguments += ('-plugins:' + $plugin) }
     'SessionMarker' { $arguments += ('-plugins:' + (Join-Path $deploy 'IndustrialFrontier.SE2.SessionMarker.dll')) }
+    # Production plugin first, then the test-only driver (the manifest's pinned load order).
+    'Ledger' { $arguments += ('-plugins:' + (Join-Path $deploy 'IndustrialFrontier.SE2.Plugin.dll') + ';' + (Join-Path $deploy 'IndustrialFrontier.SE2.LedgerDriver.dll')) }
 }
 if (@($arguments | Where-Object { $_.Contains('"') }).Count) { throw 'Unexpected quote in launch arguments.' }
 # WM_CLOSE is sent only to an owned process's game window, never by process name.
@@ -185,12 +195,13 @@ public static class IFWindowClose
 '@
 }
 $isolatedLogs = Join-Path $appData 'Temp/Logs'
+$closeObservationName = $(if ($Mode -eq 'Ledger') { 'ledger-observations.jsonl' } else { 'marker-observations.jsonl' })
 # Window close waits, when asked, for a named private observation (SessionMarker run A: its one
 # disposable save finished or failed); a hard cap still closes cleanly so evidence is kept.
 function Test-SE2CloseReady([string]$Pattern, [DateTimeOffset]$LoadedAt) {
     if (-not $Pattern) { return $true }
     if (([DateTimeOffset]::UtcNow - $LoadedAt).TotalSeconds -ge 100) { return $true }
-    $observed = Join-Path $root 'marker-observations.jsonl'
+    $observed = Join-Path $root $closeObservationName
     return (Test-Path -LiteralPath $observed -PathType Leaf) -and
         [bool](Select-String -LiteralPath $observed -Pattern $Pattern -Quiet)
 }
@@ -198,7 +209,7 @@ function Test-SE2CloseReady([string]$Pattern, [DateTimeOffset]$LoadedAt) {
 # shutdown for non-Cycle modes, then the crash-report, Steam-relaunch and engine-log checks.
 function Invoke-SE2OwnedLaunch {
     param([string[]]$LaunchArguments, [string]$MarkerConfigPath, [string]$ControllerResultName = 'controller-result.json',
-        [string]$CloseAfterObservation)
+        [string]$CloseAfterObservation, [string]$LedgerConfigPath)
     $start = [Diagnostics.ProcessStartInfo]::new()
     $start.FileName = Join-Path $installation.Game2Dir 'SpaceEngineers2.exe'
     $start.WorkingDirectory = $root
@@ -209,9 +220,11 @@ function Invoke-SE2OwnedLaunch {
     foreach ($name in @('DOTNET_ROOT', 'DOTNET_ROOT(x86)', 'DOTNET_ROOT_X64', 'DOTNET_ROOT_X86')) {
         if ($start.EnvironmentVariables.ContainsKey($name)) { $start.EnvironmentVariables.Remove($name) }
     }
-    $environmentMode = if ($markerMode) { 'Plain' } else { $Mode }
+    # Ledger loads the production plugin, whose lifecycle log must stay in the private run folder.
+    $environmentMode = if ($Mode -eq 'Ledger') { 'PluginOnly' } elseif ($markerMode) { 'Plain' } else { $Mode }
     Set-SE2PlaytestEnvironment -StartInfo $start -Mode $environmentMode -ConfigPath $config -PluginLogDirectory $pluginLogs -StorageBlock $StorageBlock
     if ($MarkerConfigPath) { $start.EnvironmentVariables['IF_R00_MARKER_CONFIG'] = $MarkerConfigPath }
+    if ($LedgerConfigPath) { $start.EnvironmentVariables['IF_R00_LEDGER_CONFIG'] = $LedgerConfigPath }
     $started = [DateTimeOffset]::UtcNow
     $process = [Diagnostics.Process]::Start($start)
     $owned = [Collections.Generic.HashSet[int]]::new()
@@ -389,6 +402,197 @@ if ($Mode -eq 'SessionMarker') {
         $sessionSummary | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $root 'session-marker-smoke-summary.json') -Encoding utf8
     }
     Write-Host "SessionMarker smoke passed: $saveName written by PID $($saveLaunch.EnginePid) and restored (nonce, seq, fixture) by PID $($loadLaunch.EnginePid); both exited cleanly."
+    return
+}
+if ($Mode -eq 'Ledger') {
+    # EDGE-013. Every launch is one Invoke-SE2OwnedLaunch of an owned, hidden, isolated process.
+    # Each case gets its own run folder (artifacts/se2-playtests/<guid>) because the driver binds
+    # the save name to IF-R00-<runId> and allows no suffix; saves are copied aside between cycles.
+    # A launcher/isolation exception aborts the whole suite; an acceptance failure fails only its
+    # case (and Transfer, which needs Roundtrip's save).
+    $suiteRunId = $runId
+    $suiteRoot = $root
+    $pluginArgument = '-plugins:' + (Join-Path $deploy 'IndustrialFrontier.SE2.Plugin.dll') + ';' + (Join-Path $deploy 'IndustrialFrontier.SE2.LedgerDriver.dll')
+    $ledgerSummary = [ordered]@{ mode = $Mode; status = 'failed'; failure = $null; suiteRunId = $suiteRunId
+        markerSourceRevision = $MarkerSource; files = $buildInfo.files; cases = [ordered]@{} }
+    function Enter-SE2LedgerRun([string]$Id) {
+        # Re-point the shared launch at this case's private run folder.
+        $caseRoot = Get-SE2StagePath -StageDir (Join-Path $repo ('artifacts/se2-playtests/' + $Id)) -GameRoot $installation.GameRoot
+        foreach ($dir in @($caseRoot, (Join-Path $caseRoot 'appdata'), (Join-Path $caseRoot 'plugin-logs'))) {
+            Assert-SE2NoReparseAncestor $dir
+            New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        }
+        if (-not (Test-Path -LiteralPath (Join-Path $caseRoot 'disposable.marker'))) {
+            $Id | Set-Content -LiteralPath (Join-Path $caseRoot 'disposable.marker') -Encoding ascii
+            '1133870' | Set-Content -LiteralPath (Join-Path $caseRoot 'steam_appid.txt') -Encoding ascii
+        }
+        $script:runId = $Id
+        $script:root = $caseRoot
+        $script:appData = Join-Path $caseRoot 'appdata'
+        $script:pluginLogs = Join-Path $caseRoot 'plugin-logs'
+        $script:isolatedLogs = Join-Path $script:appData 'Temp/Logs'
+        $script:resultPath = Join-Path $caseRoot 'driver-result.json'
+        $script:config = Join-Path $caseRoot 'control.json'
+    }
+    function Get-SE2LedgerSaveDir([string]$Name) { Join-Path $appData ('AppData/SaveGames/' + $Name) }
+    # One owned launch. $Probe $null means no plugins at all (the mod-absent save).
+    function Invoke-SE2LedgerLaunch([string]$Label, $Probe, [string]$Start, [string]$CloseAfter) {
+        if (@(Get-Process SpaceEngineers2 -ErrorAction SilentlyContinue).Count) {
+            throw "Not launching ledger launch ${Label}: a SpaceEngineers2 process not started by this launch is running."
+        }
+        $probePath = Join-Path $root 'ledger-probe.json'
+        $observed = Join-Path $root 'ledger-observations.jsonl'
+        Assert-SE2NoReparseAncestor $probePath
+        Assert-SE2NoReparseAncestor $observed
+        Assert-SE2SaveCondition (-not (Test-Path -LiteralPath $observed) -and -not (Test-Path -LiteralPath $probePath)) 'stale ledger launch files'
+        $launchArguments = @('-allowMultiple', '-hiddenWindow', '-nosplash', '-windowed', '-forceDisableCrashReporting', $Start, ('-appData:' + $appData))
+        if ($Probe) {
+            $launchArguments += $pluginArgument
+            $Probe | ConvertTo-Json | Set-Content -LiteralPath $probePath -Encoding ascii
+        }
+        if (@($launchArguments | Where-Object { $_.Contains('"') }).Count) { throw 'Unexpected quote in launch arguments.' }
+        $launch = Invoke-SE2OwnedLaunch -LaunchArguments $launchArguments -LedgerConfigPath $(if ($Probe) { $probePath } else { '' }) `
+            -ControllerResultName ('controller-result-' + $Label + '.json') -CloseAfterObservation $CloseAfter
+        $kept = Join-Path $root ('ledger-observations-' + $Label + '.jsonl')
+        if (Test-Path -LiteralPath $observed -PathType Leaf) { Move-Item -LiteralPath $observed -Destination $kept }
+        if ($Probe) { Move-Item -LiteralPath $probePath -Destination (Join-Path $root ('ledger-probe-' + $Label + '.json')) }
+        $events = @(Get-Content -LiteralPath $kept -ErrorAction SilentlyContinue | ForEach-Object { ConvertFrom-Json -InputObject $_ })
+        $lines = @($launch.GameLines)
+        $check = [ordered]@{ label = $Label; runId = $runId; enginePid = $launch.EnginePid; exitCode = $launch.ExitCode
+            cleanEngineShutdown = (@($lines | Where-Object { $_.Contains('[VRAGE_CORE]: Disposing logs and creating termination log.') }).Count -eq 1)
+            loggedWarningsOrErrors = @($lines | Where-Object { $_ -match ' - [^>]*->  (Warning|Error): ' }).Count
+            pluginLoadedTags = @($lines | Where-Object { $_.Contains('[Process Tag Added] : PluginLoaded') }).Count
+            worldLoads = @($lines | Where-Object { $_.Contains('LOADING_TIME_FULL|WorldTransitionToGame') }).Count
+            closeWindowCount = $launch.ClosedWindowCount; stoppedProcessCount = $launch.StoppedCount
+            protectedProcessCount = $protected.Count; phases = @($events | ForEach-Object { Get-SE2EventValue $_ 'phase' }) }
+        if ($Probe -and $Probe.Contains('SaveName')) {
+            $check['saveContainerOnDisk'] = Test-Path -LiteralPath (Get-SE2LedgerSaveDir $Probe.SaveName) -PathType Container
+            $check['saveFinishedLogLines'] = @($lines | Where-Object { $_.Contains('[Saving] Finished save ' + $Probe.SaveName + ': Success') }).Count
+        }
+        return @{ Events = $events; Check = $check }
+    }
+    function Invoke-SE2LedgerStep([string]$Label, $Probe, [string]$Start, [hashtable]$Expect) {
+        $close = $(if ($Probe.Contains('SaveName')) { '"phase":"save(Completed|Failed)"' } else { '"phase":"(ledgerReady|ledgerFailed)"' })
+        $read = Invoke-SE2LedgerLaunch $Label $Probe $Start $close
+        $result = Test-SE2LedgerLaunch -Events $read.Events -RunId $runId -Check $read.Check -Expect $Expect
+        $read.Check['facts'] = $result.facts
+        $read.Check['failures'] = $result.failures
+        if ($Probe.Contains('SaveName') -and $read.Check.saveContainerOnDisk) {
+            # Snapshot the save aside: the next cycle saves under the same (suffix-free) name.
+            $read.Check['saveCopy'] = Copy-SE2LedgerSave -Source (Get-SE2LedgerSaveDir $Probe.SaveName) -Destination (Join-Path $root ('saves/' + $Label))
+        }
+        return [pscustomobject]@{ ok = $result.ok; check = $read.Check; facts = $result.facts }
+    }
+    function Invoke-SE2LedgerCase([string]$Name, [scriptblock]$Body) {
+        $case = [ordered]@{ status = 'failed'; runId = $null; failure = $null; launches = @() }
+        $ledgerSummary.cases[$Name] = $case
+        & $Body $case
+        if (-not $case.failure) { $case.status = 'passed' }
+        Write-Host "Ledger case ${Name}: $($case.status)$(if ($case.failure) { ' - ' + $case.failure })"
+    }
+    $final = $null
+    try {
+        if ($LedgerCase -contains 'Roundtrip') {
+            Invoke-SE2LedgerCase 'Roundtrip' {
+                param($case)
+                # (a) Initialize + Fill near the size the driver allows, save, then 3 load/advance/save cycles.
+                Enter-SE2LedgerRun $suiteRunId
+                $case.runId = $runId
+                $save = 'IF-R00-' + $runId
+                $previous = $null
+                for ($cycle = 1; $cycle -le 4; $cycle++) {
+                    if ($cycle -eq 1) {
+                        $probe = New-SE2LedgerProbe -RunId $runId -Steps 128 -Fill -Initialize -SaveName $save
+                        $expect = @{ Status = 'Missing'; Mode = 'Uninitialized'; Initialize = $true; Steps = 128; Save = $true; Message = 'saved without the mod' }
+                        $start = '-startContent:EmptyWorld'
+                    } else {
+                        $probe = New-SE2LedgerProbe -RunId $runId -Steps 16 -SaveName $save
+                        $expect = @{ Status = 'Valid'; Mode = 'Active'; Steps = 16; Save = $true; LoadedSha = $previous.savedSha
+                            LoadedRevision = $previous.savedRevision; WorldId = $previous.worldId }
+                        $start = '-start:' + $save
+                    }
+                    $step = Invoke-SE2LedgerStep ('cycle' + $cycle) $probe $start $expect
+                    $case.launches += $step.check
+                    if (-not $step.ok) { $case.failure = "cycle $cycle acceptance: " + ($step.check.failures -join ', '); return }
+                    $previous = $step.facts
+                }
+                $script:final = [ordered]@{ sha = $previous.savedSha; bytes = $previous.savedBytes; revision = $previous.savedRevision
+                    worldId = $previous.worldId; save = (Join-Path $root 'saves/cycle4') }
+            }
+        }
+        if ($LedgerCase -contains 'Transfer') {
+            Invoke-SE2LedgerCase 'Transfer' {
+                param($case)
+                # (b) The final Roundtrip save, renamed into a fresh run folder, loaded by process B.
+                if (-not $final) { $case.status = 'not-run'; $case.failure = 'Roundtrip did not pass in this invocation.'; return }
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case.runId = $runId
+                $save = 'IF-R00-' + $runId
+                $case['copy'] = Copy-SE2LedgerSave -Source $final.save -Destination (Get-SE2LedgerSaveDir $save)
+                $step = Invoke-SE2LedgerStep 'transfer' (New-SE2LedgerProbe -RunId $runId) ('-start:' + $save) @{ Status = 'Valid'
+                    Mode = 'Active'; Steps = 0; Save = $false; LoadedSha = $final.sha; LoadedRevision = $final.revision; WorldId = $final.worldId }
+                $case.launches += $step.check
+                if (-not $step.ok) { $case.failure = 'transfer acceptance: ' + ($step.check.failures -join ', ') }
+            }
+        }
+        foreach ($plant in @('FutureVersion', 'Oversize')) {
+            if ($LedgerCase -notcontains $plant) { continue }
+            Invoke-SE2LedgerCase $plant {
+                param($case)
+                # (c)/(d) Plant through the driver (no binary edit), save, reload+save, reload: always these bytes.
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case.runId = $runId
+                $save = 'IF-R00-' + $runId
+                $mode = $(if ($plant -eq 'Oversize') { 'Quarantined' } else { 'Rejected' })
+                $message = $(if ($plant -eq 'Oversize') { 'quarantine' } else { 'could not read' })
+                $first = Invoke-SE2LedgerStep 'plant' (New-SE2LedgerProbe -RunId $runId -SaveName $save -Plant $plant) '-startContent:EmptyWorld' @{
+                    Status = $plant; Mode = $mode; Steps = 0; Save = $true; Planted = $true; Message = $message }
+                $case.launches += $first.check
+                if (-not $first.ok) { $case.failure = 'plant acceptance: ' + ($first.check.failures -join ', '); return }
+                $second = Invoke-SE2LedgerStep 'reload-save' (New-SE2LedgerProbe -RunId $runId -Steps 2 -SaveName $save) ('-start:' + $save) @{
+                    Status = $plant; Mode = $mode; Steps = 2; Save = $true; LoadedSha = $first.facts.plantedSha; Message = $message }
+                $case.launches += $second.check
+                if (-not $second.ok) { $case.failure = 'reload-save acceptance: ' + ($second.check.failures -join ', '); return }
+                $third = Invoke-SE2LedgerStep 'reload' (New-SE2LedgerProbe -RunId $runId) ('-start:' + $save) @{
+                    Status = $plant; Mode = $mode; Steps = 0; Save = $false; LoadedSha = $first.facts.plantedSha; Message = $message }
+                $case.launches += $third.check
+                if (-not $third.ok) { $case.failure = 'reload acceptance: ' + ($third.check.failures -join ', ') }
+            }
+        }
+        if ($LedgerCase -contains 'ModAbsent') {
+            Invoke-SE2LedgerCase 'ModAbsent' {
+                param($case)
+                # (e) No plugins at all: the engine's EmptyWorld start autosave is the mod-absent save.
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case.runId = $runId
+                $save = 'IF-R00-' + $runId
+                $plain = Invoke-SE2LedgerLaunch 'no-plugins' $null '-startContent:EmptyWorld' ''
+                $plainFailures = @(Get-SE2LedgerLaunchFailures -Check $plain.Check -Events $plain.Events -RunId $runId -NoPlugins)
+                $absent = Get-SE2ModAbsentSave -SaveGames (Join-Path $appData 'AppData/SaveGames')
+                $plain.Check['failures'] = $plainFailures
+                $plain.Check['modAbsentSave'] = [ordered]@{ ok = $absent.ok; reason = $absent.reason; bundles = $absent.bundles; saveKind = $absent.saveKind }
+                $case.launches += $plain.Check
+                if ($plainFailures.Count -or -not $absent.ok) {
+                    $case.failure = 'no-plugin save: ' + (@($plainFailures) + @($absent.reason) -join ', ')
+                    return
+                }
+                $case['copy'] = Copy-SE2LedgerSave -Source $absent.path -Destination (Get-SE2LedgerSaveDir $save)
+                $step = Invoke-SE2LedgerStep 'load-with-plugin' (New-SE2LedgerProbe -RunId $runId -Steps 1) ('-start:' + $save) @{
+                    Status = 'Missing'; Mode = 'Uninitialized'; Steps = 1; Save = $false; Message = 'saved without the mod' }
+                $case.launches += $step.check
+                if (-not $step.ok) { $case.failure = 'load-with-plugin acceptance: ' + ($step.check.failures -join ', ') }
+            }
+        }
+        $failed = @($ledgerSummary.cases.Keys | Where-Object { $ledgerSummary.cases[$_].status -ne 'passed' })
+        if ($failed.Count) { throw ('Ledger smoke case(s) not passed: ' + ($failed -join ', ') + '.') }
+        $ledgerSummary.status = 'passed'
+    } catch {
+        $ledgerSummary.failure = $_.Exception.Message
+        throw
+    } finally {
+        $ledgerSummary | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $suiteRoot 'ledger-smoke-summary.json') -Encoding utf8
+    }
+    Write-Host "Ledger smoke passed: $(@($ledgerSummary.cases.Keys) -join ', '); summary $(Join-Path $suiteRoot 'ledger-smoke-summary.json')."
     return
 }
 $launch = Invoke-SE2OwnedLaunch -LaunchArguments $arguments -MarkerConfigPath ''
