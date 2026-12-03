@@ -32,7 +32,7 @@ public sealed class SessionMarkerSaveTriggerTests : IDisposable
         SessionMarkerConfig.ForContract(Fixture, Nonce, report, saveName);
 
     private SessionMarkerSaveTrigger Trigger(bool throwOnSchedule = false) =>
-        new(Config(), SaveName, (name, completed) =>
+        new(Config().WriteEvent, SaveName, (name, completed) =>
         {
             Assert.Equal(SaveName, name);
             if (throwOnSchedule) throw new IOException("schedule");

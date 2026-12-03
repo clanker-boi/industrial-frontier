@@ -67,7 +67,7 @@ internal static class SessionMarkerRuntime
         lock (Gate)
         {
             if (!ReferenceEquals(active, cfg) || cfg.SaveName is null || saveTrigger is not null) return false;
-            saveTrigger = SessionMarkerSaveTrigger.Start(cfg, cfg.SaveName, server);
+            saveTrigger = SessionMarkerSaveTrigger.Start(cfg.WriteEvent, cfg.SaveName, server);
             return true;
         }
     }
