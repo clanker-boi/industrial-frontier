@@ -39,7 +39,9 @@ public enum LedgerSessionMode { Unloaded, Uninitialized, Active, Quarantined, Re
 public enum LedgerCommandRefusal
 {
     None, NotLoaded, NotServer, NotReady, Uninitialized, Rejected, Quarantined, AlreadyInitialized,
-    InvalidWorld, DomainRejected, PayloadTooLarge, RevisionExhausted
+    InvalidWorld, DomainRejected, PayloadTooLarge, RevisionExhausted,
+    UnknownCaller, UnauthenticatedCaller, RemoteCallerUnsupported, DedicatedRemoteUnsupported, DedicatedServerUnsupported,
+    MultiplayerUnsupported, UnknownAuthorityEnvironment, StaleSessionGeneration, StaleRevision
 }
 
 /// <summary>
@@ -89,7 +91,8 @@ public sealed record LedgerCommandResult(LedgerCommandRefusal Refusal, string? E
 /// journal is recovered WITHOUT evidence (never re-running its effect) and the quarantine is
 /// published. Quarantine is sticky here, with or without a journal; clearing it requires an
 /// explicit reviewed restoration this class does not provide. No command here creates a journal.
-/// This proves nothing about native save ordering, writer exclusion or authority.
+/// Command authority applies to the simulated ledger. Native save ordering, writer exclusion
+/// and physical-effect authority require separate evidence.
 /// </summary>
 public sealed class LedgerSessionState
 {
@@ -99,19 +102,27 @@ public sealed class LedgerSessionState
     private readonly object writer = new();
     private readonly bool server;
     private readonly int maxPayloadBytes;
+    private readonly Func<LedgerAuthorityEnvironment> authorityEnvironment;
     private volatile LedgerSnapshot? current;
     private volatile bool ready;
+    private bool ended;
 
-    public LedgerSessionState(bool isServer, int maxPayloadBytes = WorldLedgerCodec.MaxPayloadBytes)
+    public LedgerSessionState(bool isServer, int maxPayloadBytes = WorldLedgerCodec.MaxPayloadBytes,
+        LedgerAuthorityEnvironment environment = LedgerAuthorityEnvironment.Unknown)
+        : this(isServer, maxPayloadBytes, () => environment) { }
+
+    internal LedgerSessionState(bool isServer, int maxPayloadBytes, Func<LedgerAuthorityEnvironment> authorityEnvironment)
     {
         if (maxPayloadBytes is < 1 or > WorldLedgerCodec.MaxPayloadBytes)
             throw new ArgumentOutOfRangeException(nameof(maxPayloadBytes));
         server = isServer;
         this.maxPayloadBytes = maxPayloadBytes;
+        this.authorityEnvironment = authorityEnvironment;
     }
 
     public LedgerSessionMode Mode => current?.Mode ?? LedgerSessionMode.Unloaded;
     public bool IsReady => ready;
+    public Guid SessionGeneration { get; } = Guid.NewGuid();
 
     /// <summary>From [Init] with the object builder's string payload. Runs once; a second call throws.</summary>
     public WorldLedgerDecodeStatus Init(string? text)
@@ -131,8 +142,22 @@ public sealed class LedgerSessionState
     /// <summary>From OnSessionLoaded. Commands are refused before this, even on a valid ledger.</summary>
     public void MarkReady()
     {
-        if (current is null) throw new InvalidOperationException("Ledger session state was never initialized.");
-        ready = true;
+        lock (writer)
+        {
+            if (current is null) throw new InvalidOperationException("Ledger session state was never initialized.");
+            if (ended) throw new InvalidOperationException("Ledger session has ended.");
+            ready = true;
+        }
+    }
+
+    /// <summary>Invalidate queued commands while retaining the last snapshot for capture.</summary>
+    public void EndSession()
+    {
+        lock (writer)
+        {
+            ended = true;
+            ready = false;
+        }
     }
 
     /// <summary>
@@ -143,12 +168,12 @@ public sealed class LedgerSessionState
         current ?? throw new InvalidOperationException("Ledger session state was never initialized.");
 
     /// <summary>The explicit user choice after MissingLedgerWarning: mint a fresh ledger at revision 0.</summary>
-    public LedgerCommandResult InitializeForWorld(Guid worldId, FrontierState? seed = null)
+    public LedgerCommandResult InitializeForWorld(LedgerCommandContext context, Guid worldId, FrontierState? seed = null)
     {
         lock (writer)
         {
             var snapshot = current;
-            var refusal = Gate(snapshot, LedgerSessionMode.Uninitialized);
+            var refusal = Gate(snapshot, LedgerSessionMode.Uninitialized, context);
             if (refusal != LedgerCommandRefusal.None) return Refuse(refusal, snapshot);
             WorldLedger ledger;
             try
@@ -162,19 +187,21 @@ public sealed class LedgerSessionState
         }
     }
 
-    public LedgerCommandResult Trade(FrontierTrade intent) =>
-        Execute(state => FrontierMarket.Trade(state, state.WorldId, intent));
+    public LedgerCommandResult Trade(LedgerCommandContext context, FrontierTrade intent) =>
+        Execute(context, state => FrontierMarket.Trade(state, state.WorldId, intent));
 
-    public LedgerCommandResult Travel(string destination) => Execute(state => FrontierMarket.Travel(state, destination));
+    public LedgerCommandResult Travel(LedgerCommandContext context, string destination) =>
+        Execute(context, state => FrontierMarket.Travel(state, destination));
 
-    public LedgerCommandResult Advance(long ticks) => Execute(state => FrontierMarket.Advance(state, ticks));
+    public LedgerCommandResult Advance(LedgerCommandContext context, long ticks) =>
+        Execute(context, state => FrontierMarket.Advance(state, ticks));
 
-    private LedgerCommandResult Execute(Func<FrontierState, FrontierResult> transition)
+    private LedgerCommandResult Execute(LedgerCommandContext context, Func<FrontierState, FrontierResult> transition)
     {
         lock (writer)
         {
             var snapshot = current;
-            var refusal = Gate(snapshot, LedgerSessionMode.Active);
+            var refusal = Gate(snapshot, LedgerSessionMode.Active, context);
             if (refusal != LedgerCommandRefusal.None) return Refuse(refusal, snapshot);
             var ledger = snapshot!.Ledger!;
             FrontierResult result;
@@ -214,11 +241,14 @@ public sealed class LedgerSessionState
         catch (InvalidDataException) { return null; }
     }
 
-    private LedgerCommandRefusal Gate(LedgerSnapshot? snapshot, LedgerSessionMode required)
+    private LedgerCommandRefusal Gate(LedgerSnapshot? snapshot, LedgerSessionMode required, LedgerCommandContext context)
     {
         if (snapshot is null) return LedgerCommandRefusal.NotLoaded;
         if (!server) return LedgerCommandRefusal.NotServer;
+        if (ended) return LedgerCommandRefusal.StaleSessionGeneration;
         if (!ready) return LedgerCommandRefusal.NotReady;
+        var authority = LedgerCommandAuthority.Check(context, authorityEnvironment(), SessionGeneration, snapshot.Revision);
+        if (authority != LedgerCommandRefusal.None) return authority;
         if (snapshot.Mode == required) return LedgerCommandRefusal.None;
         return snapshot.Mode switch
         {
@@ -253,7 +283,8 @@ public sealed class LedgerSessionState
 
     private LedgerSnapshot Loaded(WorldLedger ledger, byte[] bytes, string? text)
     {
-        if (ledger.Pending is null) return new(ModeOf(ledger), WorldLedgerDecodeStatus.Valid, ledger, bytes, text);
+        if (ledger.Pending is null || authorityEnvironment() != LedgerAuthorityEnvironment.SinglePlayer)
+            return new(ModeOf(ledger), WorldLedgerDecodeStatus.Valid, ledger, bytes, text);
         // The journal travelled in the same snapshot, so its own save epoch is the checkpoint.
         // No evidence is supplied: a Pending effect is quarantined, never re-run.
         var recovered = FrontierRecovery.Recover(ledger.Pending, ledger.WorldBindingId, ledger.Pending.Binding.SaveEpoch);

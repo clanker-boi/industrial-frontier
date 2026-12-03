@@ -31,7 +31,9 @@ namespace Keen.VRage.Core.Game.Components
         public Keen.VRage.Core.Game.Systems.Session? AssignedSession { get; set; }
         protected Keen.VRage.Core.Game.Systems.Session? Session => AssignedSession;
         protected virtual void OnSessionLoaded() { }
+        protected virtual void OnBeforeSessionUnloaded() { }
         public void MarkReadyForSimulation() => OnSessionLoaded();
+        public void BeforeUnload() => OnBeforeSessionUnloaded();
     }
 }
 

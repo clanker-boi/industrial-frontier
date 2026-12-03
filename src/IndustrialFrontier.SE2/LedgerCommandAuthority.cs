@@ -1,0 +1,40 @@
+namespace IndustrialFrontier.SE2;
+
+public enum LedgerCallerSource { Unknown, LocalHost, Server, RemoteClient }
+
+public enum LedgerAuthorityEnvironment { Unknown, SinglePlayer, ListenServer, DedicatedServer, Multiplayer }
+
+/// <summary>Evidence supplied by a trusted in-process adapter, never by a client request.</summary>
+public readonly record struct LedgerCaller(LedgerCallerSource Source, bool Authenticated,
+    long? LocalIdentity = null, ulong? RemoteClientId = null)
+{
+    public static LedgerCaller AuthenticatedServer => new(LedgerCallerSource.Server, true);
+}
+
+/// <summary>A command is bound to the live session and to the revision observed before it was queued.</summary>
+public readonly record struct LedgerCommandContext(LedgerCaller Caller, Guid SessionGeneration, long ExpectedRevision);
+
+public static class LedgerCommandAuthority
+{
+    public static LedgerCommandRefusal Check(LedgerCommandContext context, LedgerAuthorityEnvironment environment,
+        Guid sessionGeneration, long currentRevision)
+    {
+        if (sessionGeneration == Guid.Empty || context.SessionGeneration != sessionGeneration)
+            return LedgerCommandRefusal.StaleSessionGeneration;
+        if (context.Caller.Source == LedgerCallerSource.RemoteClient)
+            return environment == LedgerAuthorityEnvironment.DedicatedServer
+                ? LedgerCommandRefusal.DedicatedRemoteUnsupported : LedgerCommandRefusal.RemoteCallerUnsupported;
+        if (context.Caller.Source is not (LedgerCallerSource.LocalHost or LedgerCallerSource.Server))
+            return LedgerCommandRefusal.UnknownCaller;
+        if (environment is LedgerAuthorityEnvironment.ListenServer or LedgerAuthorityEnvironment.Multiplayer)
+            return LedgerCommandRefusal.MultiplayerUnsupported;
+        if (environment == LedgerAuthorityEnvironment.DedicatedServer)
+            return LedgerCommandRefusal.DedicatedServerUnsupported;
+        if (environment != LedgerAuthorityEnvironment.SinglePlayer)
+            return LedgerCommandRefusal.UnknownAuthorityEnvironment;
+        if (!context.Caller.Authenticated ||
+            (context.Caller.Source == LedgerCallerSource.LocalHost && (context.Caller.LocalIdentity is null or 0)))
+            return LedgerCommandRefusal.UnauthenticatedCaller;
+        return context.ExpectedRevision == currentRevision ? LedgerCommandRefusal.None : LedgerCommandRefusal.StaleRevision;
+    }
+}

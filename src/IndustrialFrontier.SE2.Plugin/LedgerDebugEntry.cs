@@ -7,10 +7,10 @@ using Keen.VRage.Library.UI.PropertyInspector;
 namespace IndustrialFrontier.SE2.Plugin;
 
 /// <summary>Read-only inspector properties and two buttons using metadata for our own public members.</summary>
-internal sealed class LedgerDebugEntry(Action<LedgerDebugAction> command) : IAccessible
+internal sealed class LedgerDebugEntry(Action<LedgerDebugAction, long> command) : IAccessible
 {
-    private sealed record View(string Mode, string Revision, string Station, string Balances, string Warning, string Status);
-    private volatile View view = new("Unloaded", "—", "—", "—", "", "");
+    private sealed record View(string Mode, string Revision, string Station, string Balances, string Warning, string Status, long ObservedRevision);
+    private volatile View view = new("Unloaded", "—", "—", "—", "", "", -1);
 
     public string Mode => view.Mode;
     public string Revision => view.Revision;
@@ -19,8 +19,8 @@ internal sealed class LedgerDebugEntry(Action<LedgerDebugAction> command) : IAcc
     public string Warning => view.Warning;
     public string Status => view.Status;
 
-    public void Initialize() => command(LedgerDebugAction.Initialize);
-    public void AdvanceOneTick() => command(LedgerDebugAction.Advance);
+    public void Initialize() => command(LedgerDebugAction.Initialize, view.ObservedRevision);
+    public void AdvanceOneTick() => command(LedgerDebugAction.Advance, view.ObservedRevision);
 
     public bool UpdateValues(LedgerSnapshot snapshot, string? feedback = null)
     {
@@ -34,7 +34,7 @@ internal sealed class LedgerDebugEntry(Action<LedgerDebugAction> command) : IAcc
             snapshot.Mode == LedgerSessionMode.Uninitialized
                 ? "This save has no Industrial Frontier ledger. Select Initialize to start a new ledger."
                 : LedgerMessages.For(snapshot.Mode) ?? "",
-            feedback ?? view.Status);
+            feedback ?? view.Status, snapshot.Revision);
         if (next == view) return false;
         view = next;
         return true;
