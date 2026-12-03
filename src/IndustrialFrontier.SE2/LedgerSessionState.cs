@@ -29,15 +29,16 @@ public static class LedgerPayloadText
 
 /// <summary>
 /// Unloaded: Init has not run. Uninitialized: no ledger in the save; waits for an explicit
-/// InitializeForWorld. Rejected: unreadable payload, read-only, captured unchanged. Client: never
+/// InitializeForWorld. RestoreOffered: missing world payload with a matching backup. Rejected:
+/// unreadable payload, read-only, captured unchanged. Client: never
 /// authoritative, read-only, captured unchanged.
 /// </summary>
-public enum LedgerSessionMode { Unloaded, Uninitialized, Active, Quarantined, Rejected, Client }
+public enum LedgerSessionMode { Unloaded, Uninitialized, Active, Quarantined, Rejected, Client, RestoreOffered }
 
 public enum LedgerCommandRefusal
 {
     None, NotLoaded, NotServer, NotReady, Uninitialized, Rejected, Quarantined, AlreadyInitialized,
-    InvalidWorld, DomainRejected, PayloadTooLarge, RevisionExhausted
+    InvalidWorld, DomainRejected, PayloadTooLarge, RevisionExhausted, RestoreOffered
 }
 
 /// <summary>
@@ -51,13 +52,14 @@ public sealed class LedgerSnapshot
     private readonly byte[]? payload;
 
     internal LedgerSnapshot(LedgerSessionMode mode, WorldLedgerDecodeStatus initStatus, WorldLedger? ledger,
-        byte[]? payload, string? text)
+        byte[]? payload, string? text, WorldLedgerBackup? restoreOffer = null)
     {
         Mode = mode;
         InitStatus = initStatus;
         Ledger = ledger;
         this.payload = payload;
         Text = text;
+        RestoreOffer = restoreOffer;
     }
 
     public LedgerSessionMode Mode { get; }
@@ -66,6 +68,10 @@ public sealed class LedgerSnapshot
     public ReadOnlyMemory<byte>? Payload => payload is null ? null : payload;
     public string? Text { get; }
     public long Revision => Ledger?.Revision ?? -1;
+    public WorldLedgerBackup? RestoreOffer { get; }
+    public string? RestoreCommandLabel => RestoreOffer is { } backup
+        ? FormattableString.Invariant($"Restore Industrial Frontier data from backup (revision {backup.Revision}, {backup.WrittenUtc:u})")
+        : null;
 }
 
 public sealed record LedgerCommandResult(LedgerCommandRefusal Refusal, string? Error, LedgerSnapshot? Snapshot,
@@ -92,6 +98,7 @@ public sealed class LedgerSessionState
 {
     public const string MissingLedgerWarning =
         "If this world used Industrial Frontier before, its data was lost when it was saved without the mod; load a save made with it.";
+    public const string BackupRestoreWarning = "The backup may not match the world's current cargo exactly.";
 
     private readonly object writer = new();
     private readonly bool server;
@@ -111,18 +118,22 @@ public sealed class LedgerSessionState
     public bool IsReady => ready;
 
     /// <summary>From [Init] with the object builder's string payload. Runs once; a second call throws.</summary>
-    public WorldLedgerDecodeStatus Init(string? text)
+    public WorldLedgerDecodeStatus Init(string? text) => Init(text, Guid.Empty, null);
+
+    public WorldLedgerDecodeStatus Init(string? text, Guid expectedWorldId, byte[]? backupBytes)
     {
         if (!LedgerPayloadText.TryGetBytes(text, out var bytes))
             return Load(text!.Length > WorldLedgerCodec.MaxPayloadBytes
                 ? WorldLedgerDecodeStatus.Oversize : WorldLedgerDecodeStatus.Corrupt, null, text);
-        return Load(null, bytes, text ?? string.Empty);
+        return Load(null, bytes, text ?? string.Empty, expectedWorldId, backupBytes);
     }
 
-    public WorldLedgerDecodeStatus Init(byte[]? bytes)
+    public WorldLedgerDecodeStatus Init(byte[]? bytes) => Init(bytes, Guid.Empty, null);
+
+    public WorldLedgerDecodeStatus Init(byte[]? bytes, Guid expectedWorldId, byte[]? backupBytes)
     {
         var copy = bytes?.ToArray() ?? [];
-        return Load(null, copy, LedgerPayloadText.TryGetText(copy, out var text) ? text : null);
+        return Load(null, copy, LedgerPayloadText.TryGetText(copy, out var text) ? text : null, expectedWorldId, backupBytes);
     }
 
     /// <summary>From OnSessionLoaded. Commands are refused before this, even on a valid ledger.</summary>
@@ -145,17 +156,35 @@ public sealed class LedgerSessionState
         lock (writer)
         {
             var snapshot = current;
-            var refusal = Gate(snapshot, LedgerSessionMode.Uninitialized);
+            var required = snapshot?.Mode == LedgerSessionMode.RestoreOffered
+                ? LedgerSessionMode.RestoreOffered : LedgerSessionMode.Uninitialized;
+            var refusal = Gate(snapshot, required);
             if (refusal != LedgerCommandRefusal.None) return Refuse(refusal, snapshot);
             WorldLedger ledger;
             try
             {
                 var state = seed ?? FrontierState.Fixture(worldId);
-                if (worldId == Guid.Empty || state.WorldId != worldId) throw new InvalidDataException("Wrong world.");
+                if (worldId == Guid.Empty || state.WorldId != worldId ||
+                    (snapshot!.RestoreOffer is { } offer && offer.WorldBindingId != worldId))
+                    throw new InvalidDataException("Wrong world.");
                 ledger = WorldLedger.Create(0, state);
             }
             catch (InvalidDataException) { return Refuse(LedgerCommandRefusal.InvalidWorld, snapshot); }
             return Publish(snapshot!, ledger, null);
+        }
+    }
+
+    /// <summary>Accepts the offered backup explicitly and publishes its next revision.</summary>
+    public LedgerCommandResult Restore()
+    {
+        lock (writer)
+        {
+            var snapshot = current;
+            var refusal = Gate(snapshot, LedgerSessionMode.RestoreOffered);
+            if (refusal != LedgerCommandRefusal.None) return Refuse(refusal, snapshot);
+            var ledger = snapshot!.RestoreOffer!.Ledger;
+            if (ledger.Revision == long.MaxValue) return Refuse(LedgerCommandRefusal.RevisionExhausted, snapshot);
+            return Publish(snapshot, RecoverPending(ledger) with { Revision = ledger.Revision + 1 }, null);
         }
     }
 
@@ -221,22 +250,31 @@ public sealed class LedgerSessionState
         {
             LedgerSessionMode.Rejected => LedgerCommandRefusal.Rejected,
             LedgerSessionMode.Uninitialized => LedgerCommandRefusal.Uninitialized,
-            LedgerSessionMode.Quarantined when required == LedgerSessionMode.Active => LedgerCommandRefusal.Quarantined,
+            LedgerSessionMode.RestoreOffered => LedgerCommandRefusal.RestoreOffered,
+            LedgerSessionMode.Quarantined when required != LedgerSessionMode.Uninitialized => LedgerCommandRefusal.Quarantined,
             _ => LedgerCommandRefusal.AlreadyInitialized
         };
     }
 
-    private WorldLedgerDecodeStatus Load(WorldLedgerDecodeStatus? forced, byte[]? bytes, string? text)
+    private WorldLedgerDecodeStatus Load(WorldLedgerDecodeStatus? forced, byte[]? bytes, string? text,
+        Guid expectedWorldId = default, byte[]? backupBytes = null)
     {
         lock (writer)
         {
             if (current is not null) throw new InvalidOperationException("Ledger session state is already initialized.");
             var decoded = forced is null ? WorldLedgerCodec.Decode(bytes) : new(forced.Value, null);
             var status = decoded.Status;
-            current = !server ? new(LedgerSessionMode.Client, status, decoded.Ledger, bytes, text) : status switch
+            if (!server)
             {
-                WorldLedgerDecodeStatus.Missing => new(LedgerSessionMode.Uninitialized, status, null, [], string.Empty),
-                WorldLedgerDecodeStatus.Valid => Loaded(decoded.Ledger!, bytes!, text),
+                current = new(LedgerSessionMode.Client, status, decoded.Ledger, bytes, text);
+                return status;
+            }
+            var decision = WorldLedgerLoadPolicy.Select(decoded, expectedWorldId, backupBytes);
+            current = decision.Source switch
+            {
+                WorldLedgerLoadSource.Uninitialized => new(LedgerSessionMode.Uninitialized, status, null, [], string.Empty),
+                WorldLedgerLoadSource.RestoreOffered => new(LedgerSessionMode.RestoreOffered, status, null, [], string.Empty, decision.RestoreOffer),
+                WorldLedgerLoadSource.WorldPayload => Loaded(decoded.Ledger!, bytes!, text),
                 _ => new(LedgerSessionMode.Rejected, status, null, bytes, text)
             };
             return status;
@@ -246,16 +284,21 @@ public sealed class LedgerSessionState
     private LedgerSnapshot Loaded(WorldLedger ledger, byte[] bytes, string? text)
     {
         if (ledger.Pending is null) return new(ModeOf(ledger), WorldLedgerDecodeStatus.Valid, ledger, bytes, text);
-        // The journal travelled in the same snapshot, so its own save epoch is the checkpoint.
-        // No evidence is supplied: a Pending effect is quarantined, never re-run.
-        var recovered = FrontierRecovery.Recover(ledger.Pending, ledger.WorldBindingId, ledger.Pending.Binding.SaveEpoch);
-        var quarantined = ledger with { Pending = recovered, Mode = WorldLedgerMode.Quarantined };
+        var quarantined = RecoverPending(ledger);
         if (quarantined == ledger) return new(LedgerSessionMode.Quarantined, WorldLedgerDecodeStatus.Valid, ledger, bytes, text);
         // Persist the quarantine at the next revision. If that cannot be encoded, keep the original
         // bytes: the next load recovers the same journal into the same quarantine again.
         var next = ledger.Revision < long.MaxValue
             ? TryEncode(quarantined with { Revision = ledger.Revision + 1 }, WorldLedgerDecodeStatus.Valid) : null;
         return next ?? new(LedgerSessionMode.Quarantined, WorldLedgerDecodeStatus.Valid, ledger, bytes, text);
+    }
+
+    private static WorldLedger RecoverPending(WorldLedger ledger)
+    {
+        if (ledger.Pending is not { } pending) return ledger;
+        // No native evidence is supplied. Preserve quarantine without re-running a pending effect.
+        var recovered = FrontierRecovery.Recover(pending, ledger.WorldBindingId, pending.Binding.SaveEpoch);
+        return ledger with { Pending = recovered, Mode = WorldLedgerMode.Quarantined };
     }
 
     private static LedgerSessionMode ModeOf(WorldLedger ledger) =>
