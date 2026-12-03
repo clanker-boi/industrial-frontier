@@ -57,8 +57,43 @@ zero forced stops and zero foreign processes.
   in the save metadata) loaded as Missing, then Uninitialized, with the
   lost-data warning, and was never initialized silently.
 
-Raw evidence is kept locally. Not yet covered: loading a save that lists the
-project bundle without the plugin, and multiplayer.
+Raw evidence is kept locally. Not yet covered: multiplayer.
+
+EDGE-015 added ledger case (f) UninstalledLoad. It loads a save the mod has
+touched with the mod uninstalled. It PASSED once, with outcome **Refused**, at
+source `1a2614e` (Plugin SHA-256 prefix `3F0D9B083E82`, LedgerDriver
+`7F7D05816F2C`, Core `71D93AE8D451`). Case (e) ModAbsent was re-run as a
+regression and passed.
+
+1. Seed, with the plugins: Missing, then an explicit Initialize and 8 steps,
+   saved as revision 8 (1,360-byte payload, SHA-256 prefix `53F5E2F93382`).
+   The save metadata lists the `IndustrialFrontier` bundle.
+2. A copy loaded in a fresh run folder with NO plugins: the game refuses the
+   world. Deserializing `SessionComponentsSnapshot` throws
+   `NotSupportedException: Missing type
+   IndustrialFrontier:...IndustrialFrontierLedgerObjectBuilder` ("VRage
+   serialization is not forwards compatible"). The engine logs `Error: Loading
+   of save ... ended with exception` and shows the "Loading Failed" popup
+   dialog. There is no missing-bundle prompt and no crash at load, and nothing
+   was saved: every file in the copy stayed byte-identical. Window close
+   worked from that dialog, but the exit path is not clean. The logged error
+   became `FirstLogMessageException` at shutdown, which went to "Restarting To
+   Report", with exit code -1 and no engine-disposal line. No crash-reporter
+   process appeared.
+3. No save resulted from step 2, so the "reload the plugin-free save" step
+   did not apply. The original seed save, reloaded in place with the plugins,
+   was Valid/Active with the same SHA-256, revision 8 and world ID. The seed
+   and original-reload launches both exited 0 with a clean disposal and zero
+   warnings.
+
+For players: removing the mod makes the touched world unloadable, but leaves
+it intact. Reinstalling the mod restores the world and its ledger. The game
+does not silently strip the data. ADR-007's "data lost when saved without the
+mod" path happens only for saves the mod never touched. In the first run at
+`c78ca1e`, the launcher counted the failed load as loaded, because the engine
+logs `LOADING_TIME_FULL|WorldTransitionToGame` even on failure. It then
+waited 420 s on the popup. The fix is in `1a2614e`; the game's behaviour was
+the same in both runs.
 
 ## Local Codex handoff, December 2 evening
 
