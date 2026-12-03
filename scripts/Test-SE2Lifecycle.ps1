@@ -496,7 +496,7 @@ if ($Mode -eq 'Ledger') {
             Invoke-SE2LedgerCase 'Roundtrip' {
                 param($case)
                 # (a) Initialize + Fill near the size the driver allows, save, then 3 load/advance/save cycles.
-                Enter-SE2LedgerRun $suiteRunId
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
                 $case.runId = $runId
                 $save = 'IF-R00-' + $runId
                 $previous = $null

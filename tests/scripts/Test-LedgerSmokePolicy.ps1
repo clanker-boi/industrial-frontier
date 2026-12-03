@@ -182,6 +182,8 @@ Assert-True ($launcher.Contains('Invoke-SE2OwnedLaunch -LaunchArguments $launchA
 Assert-True ($launcher.Contains('Copy-SE2LedgerSave -Source (Get-SE2LedgerSaveDir $Probe.SaveName)')) 'Saves must be copied aside between cycles.'
 Assert-True ($launcher.Contains("Invoke-SE2LedgerLaunch 'no-plugins' `$null '-startContent:EmptyWorld'")) 'The mod-absent save must come from a launch with no plugins.'
 Assert-True ($launcher.Contains('ledger-smoke-summary.json') -and $launcher.Contains("Roundtrip did not pass in this invocation.")) 'Summary or Transfer dependency missing.'
+$enters = [regex]::Matches($launcher, 'Enter-SE2LedgerRun (\S.*)')
+Assert-True ($enters.Count -eq 4 -and @($enters | Where-Object { $_.Groups[1].Value.Trim() -cne "([Guid]::NewGuid().ToString('N'))" }).Count -eq 0) 'Every ledger case must use a fresh run folder (the suite folder already exists).'
 foreach ($forbidden in @('-startLast', 'AllowExistingInstances = $true', 'Stop-Process -Name')) {
     Assert-True (-not $launcher.Contains($forbidden)) "Forbidden launcher construct: $forbidden"
 }
