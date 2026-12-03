@@ -1,0 +1,167 @@
+using IndustrialFrontier.Core;
+using IndustrialFrontier.SE2.Plugin;
+using IndustrialFrontier.SE2.SessionMarker;
+using Keen.VRage.Core.Game.Systems;
+using Keen.VRage.Core.Plugins;
+
+namespace IndustrialFrontier.SE2.LedgerDriver;
+
+/// <summary>
+/// SEPARATE, opt-in, isolated test IPlugin loaded beside the production plugin. Without an exact
+/// private-run match it does nothing, and the production ledger stays default-off. With one, it
+/// enables the ledger and drives it through <see cref="LedgerScriptDriver"/>. No Harmony, no patching.
+/// </summary>
+public sealed class LedgerDriverPlugin : IPlugin, IDisposable
+{
+    public LedgerDriverPlugin(PluginHost host)
+    {
+        var cfg = LedgerDriverConfig.TryLoadGuarded(
+            Environment.GetEnvironmentVariable("IF_R00_LEDGER_CONFIG"), Environment.GetCommandLineArgs());
+        if (cfg is null) return;
+        LedgerDriverRuntime.TryActivate(cfg);
+    }
+
+    public void Dispose() => LedgerDriverRuntime.Deactivate();
+}
+
+/// <summary>Process-wide opt-in state; at most one driver per process.</summary>
+internal static class LedgerDriverRuntime
+{
+    private static readonly object Gate = new();
+    private static LedgerScriptDriver? active;
+
+    public static bool TryActivate(LedgerDriverConfig cfg)
+    {
+        lock (Gate)
+        {
+            if (active is not null) return false;
+            var driver = new LedgerScriptDriver(cfg);
+            var enabled = LedgerRuntime.TryEnable(driver);
+            cfg.WriteEvent("pluginLoaded", enabled ? null : "LedgerAlreadyEnabled", new Dictionary<string, object?>
+            {
+                ["ledgerEnabled"] = enabled,
+                ["steps"] = cfg.Steps,
+                ["fill"] = cfg.Fill,
+                ["initialize"] = cfg.Initialize,
+                ["saveName"] = cfg.SaveName
+            });
+            if (!enabled) return false;
+            active = driver;
+            return true;
+        }
+    }
+
+    public static void Deactivate()
+    {
+        LedgerScriptDriver? driver;
+        lock (Gate)
+        {
+            driver = active;
+            active = null;
+        }
+        if (driver is null) return;
+        LedgerRuntime.Disable();
+        driver.Dispose();
+    }
+}
+
+/// <summary>
+/// Observations (ledger-observations.jsonl): ledgerInit, userMessage, ledgerReady, initialized,
+/// commandApplied / commandRefused, captureCalled, ledgerFailed, then the linked save trigger's
+/// saveRequested and saveCompleted / saveFailed. Messages go to this file only, never the engine log.
+/// </summary>
+internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessionObserver, IDisposable
+{
+    private readonly object gate = new();
+    private SessionMarkerSaveTrigger? saveTrigger;
+    private int ready;
+
+    public void LedgerInitialized(LedgerSessionState state, WorldLedgerDecodeStatus status)
+    {
+        var snapshot = state.Capture();
+        cfg.WriteEvent("ledgerInit", null, new Dictionary<string, object?>
+        {
+            ["status"] = status.ToString(),
+            ["mode"] = snapshot.Mode.ToString(),
+            ["revision"] = snapshot.Revision,
+            ["bytes"] = snapshot.Payload?.Length,
+            ["worldId"] = snapshot.Ledger?.WorldBindingId.ToString("N")
+        });
+        if (LedgerMessages.For(snapshot.Mode) is { } message)
+            cfg.WriteEvent("userMessage", null, new Dictionary<string, object?>
+            {
+                ["mode"] = snapshot.Mode.ToString(),
+                ["message"] = message
+            });
+    }
+
+    public void LedgerReady(LedgerSessionState state, Session? server)
+    {
+        // OnSessionLoaded may repeat; drive the ledger once per process.
+        if (Interlocked.Exchange(ref ready, 1) != 0) return;
+        cfg.WriteEvent("ledgerReady", null, new Dictionary<string, object?>
+        {
+            ["mode"] = state.Mode.ToString(),
+            ["revision"] = state.Capture().Revision
+        });
+        if (state.Mode == LedgerSessionMode.Uninitialized && cfg.Initialize)
+        {
+            var worldId = Guid.NewGuid();
+            var result = state.InitializeForWorld(worldId, LedgerDriverScript.Seed(worldId, cfg.Fill));
+            cfg.WriteEvent("initialized", result.Accepted ? null : result.Refusal.ToString(), new Dictionary<string, object?>
+            {
+                ["accepted"] = result.Accepted,
+                ["worldId"] = worldId.ToString("N"),
+                ["fill"] = cfg.Fill,
+                ["revision"] = state.Capture().Revision,
+                ["bytes"] = state.Capture().Payload?.Length
+            });
+        }
+        for (var step = 0; step < cfg.Steps; step++)
+        {
+            var (command, result) = LedgerDriverScript.Run(state, step);
+            var detail = new Dictionary<string, object?>
+            {
+                ["step"] = step,
+                ["command"] = command,
+                ["revision"] = state.Capture().Revision
+            };
+            if (result.Accepted) cfg.WriteEvent("commandApplied", null, detail);
+            else
+            {
+                detail["error"] = result.Error;
+                cfg.WriteEvent("commandRefused", result.Refusal.ToString(), detail);
+            }
+        }
+        if (cfg.SaveName is null) return;
+        if (server is null)
+        {
+            cfg.WriteEvent("saveFailed", "NoServerSession");
+            return;
+        }
+        lock (gate) saveTrigger ??= SessionMarkerSaveTrigger.Start(cfg.WriteEvent, cfg.SaveName, server);
+    }
+
+    public void LedgerCaptured(LedgerSnapshot snapshot) =>
+        cfg.WriteEvent("captureCalled", null, new Dictionary<string, object?>
+        {
+            ["revision"] = snapshot.Revision,
+            ["mode"] = snapshot.Mode.ToString(),
+            ["bytes"] = snapshot.Payload?.Length ?? -1,
+            ["chars"] = snapshot.Text?.Length ?? -1
+        });
+
+    public void LedgerFailed(string phase, Exception error) =>
+        cfg.WriteEvent("ledgerFailed", error.GetType().Name, new Dictionary<string, object?> { ["failedPhase"] = phase });
+
+    public void Dispose()
+    {
+        SessionMarkerSaveTrigger? trigger;
+        lock (gate)
+        {
+            trigger = saveTrigger;
+            saveTrigger = null;
+        }
+        trigger?.Dispose();
+    }
+}

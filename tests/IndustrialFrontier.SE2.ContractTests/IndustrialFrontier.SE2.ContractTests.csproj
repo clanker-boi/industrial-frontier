@@ -32,5 +32,12 @@
     <Compile Include="../../src/IndustrialFrontier.SE2.SessionMarker/SessionMarkerComponent.cs" Link="SessionMarker/SessionMarkerComponent.cs" />
     <Compile Include="../../src/IndustrialFrontier.SE2.SessionMarker/SessionMarkerObjectBuilder.cs" Link="SessionMarker/SessionMarkerObjectBuilder.cs" />
     <Compile Include="../../src/IndustrialFrontier.SE2.SessionMarker/SessionMarkerSaveTrigger.cs" Link="SessionMarker/SessionMarkerSaveTrigger.cs" />
+    <!-- Production ledger session-component sources (default-off) and the test-only ledger
+         driver. Their AssemblyMetadata.cs is NOT linked, for the same collision reason. -->
+    <Compile Include="../../src/IndustrialFrontier.SE2.Plugin/IndustrialFrontierLedgerObjectBuilder.cs" Link="Ledger/IndustrialFrontierLedgerObjectBuilder.cs" />
+    <Compile Include="../../src/IndustrialFrontier.SE2.Plugin/LedgerSessionComponent.cs" Link="Ledger/LedgerSessionComponent.cs" />
+    <Compile Include="../../src/IndustrialFrontier.SE2.LedgerDriver/LedgerDriverConfig.cs" Link="Ledger/LedgerDriverConfig.cs" />
+    <Compile Include="../../src/IndustrialFrontier.SE2.LedgerDriver/LedgerDriverScript.cs" Link="Ledger/LedgerDriverScript.cs" />
+    <Compile Include="../../src/IndustrialFrontier.SE2.LedgerDriver/LedgerDriverPlugin.cs" Link="Ledger/LedgerDriverPlugin.cs" />
   </ItemGroup>
 </Project>
