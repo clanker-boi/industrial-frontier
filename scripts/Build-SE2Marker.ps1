@@ -9,6 +9,7 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'SE2.Common.ps1')
+. (Join-Path $PSScriptRoot 'SE2.PreparedBuild.ps1')
 $repo = Split-Path $PSScriptRoot -Parent
 function Assert-MarkerPhysicalPath {
     param([string]$Path)
@@ -69,12 +70,12 @@ foreach ($name in $names) {
         throw "Expected test-only dependency missing: $name. No deploy package created."
     }
 }
+$currentBuild = Get-SE2BuildInfo -Installation (Resolve-SE2Installation -Game2Dir $installation.Game2Dir -SteamDir $SteamDir)
+if ((Get-SE2PreparedIdentity $currentBuild) -cne (Get-SE2PreparedIdentity $gameIdentity)) {
+    throw 'Installed game changed during the test-only build.'
+}
 foreach ($name in $names) {
     Copy-Item -LiteralPath (Join-Path $build $name) -Destination (Join-Path $deploy $name) -ErrorAction Stop
-}
-if ((Get-SE2BuildInfo -Installation $installation | ConvertTo-Json -Depth 12 -Compress) -cne
-    ($gameIdentity | ConvertTo-Json -Depth 12 -Compress)) {
-    throw 'Installed game changed during the test-only build.'
 }
 $manifest = [ordered]@{
     schema = 1

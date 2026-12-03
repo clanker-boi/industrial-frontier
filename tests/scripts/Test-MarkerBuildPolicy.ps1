@@ -11,6 +11,7 @@ $build = ReadText 'scripts/Build-SE2Marker.ps1'
 $listener = ReadText 'src/IndustrialFrontier.SE2.MarkerPlaytest/MarkerProofListener.cs'
 $hooks = ReadText 'src/IndustrialFrontier.SE2.MarkerPlaytest/MarkerProofPlugin.cs'
 $metadata = ReadText 'src/IndustrialFrontier.SE2.MarkerPlaytest/AssemblyMetadata.cs'
+AssertTrue ($build.Contains('(Get-SE2PreparedIdentity $currentBuild) -cne (Get-SE2PreparedIdentity $gameIdentity)')) 'Compare the stable game identity across compilation, excluding the observation timestamp.'
 $copyPackages = ([xml]$private).SelectSingleNode('/Project/PropertyGroup[not(@Condition)]/CopyLocalLockFileAssemblies[not(@Condition)]')
 AssertTrue ($null -ne $copyPackages -and $copyPackages.InnerText -ceq 'true') 'The marker class library must copy its runtime package dependencies for staging.'
 AssertTrue ($private -match 'Lib.Harmony.*2\.4\.3') 'Private project must pin Harmony.'
