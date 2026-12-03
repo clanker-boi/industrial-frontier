@@ -7,6 +7,7 @@ using Keen.Game2.Simulation.GameSystems.Identities;
 using Keen.Game2.Simulation.RuntimeSystems.CoreScenes;
 using Keen.VRage.Core;
 using Keen.VRage.Core.DebugMenu;
+using Keen.VRage.Core.Game.Components;
 using Keen.VRage.Core.Game.Systems;
 using Keen.VRage.DCS.Components;
 using Keen.VRage.Library.Utils;
