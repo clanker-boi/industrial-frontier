@@ -50,7 +50,7 @@ public sealed class LedgerSessionStateTests
             { "{not json", WorldLedgerDecodeStatus.Corrupt, LedgerSessionMode.Rejected },
             { valid + " ", WorldLedgerDecodeStatus.Corrupt, LedgerSessionMode.Rejected },
             { valid[..^5] + "\ud800" + valid[^5..], WorldLedgerDecodeStatus.Corrupt, LedgerSessionMode.Rejected },
-            { new string(' ', WorldLedgerCodec.MaxPayloadBytes + 1), WorldLedgerDecodeStatus.Oversize, LedgerSessionMode.Rejected },
+            { new string(' ', WorldLedgerCodec.MaxPayloadBytes + 1), WorldLedgerDecodeStatus.Oversize, LedgerSessionMode.Quarantined },
             { valid.Replace("\"Version\":1,", "\"Version\":2,"), WorldLedgerDecodeStatus.FutureVersion, LedgerSessionMode.Rejected },
             { FrontierSaveCodec.Encode(Traded()), WorldLedgerDecodeStatus.WrongKind, LedgerSessionMode.Rejected },
             { valid.Replace($"\"WorldBindingId\":\"{World}\"", $"\"WorldBindingId\":\"{Guid.NewGuid()}\""),
@@ -90,6 +90,30 @@ public sealed class LedgerSessionStateTests
         var raw = new LedgerSessionState(isServer: true);
         raw.Init(bytes);
         Assert.Equal(LedgerSessionMode.Rejected, raw.Mode);
+        Assert.Equal(bytes, raw.Capture().Payload!.Value.ToArray());
+    }
+
+    [Fact]
+    public void OversizeIsQuarantinedReadOnlyAndCapturesTheOriginalUnchanged()
+    {
+        // ADR-007: Oversize is held, not rejected; either way the original payload is never lost.
+        var text = "{\"Kind\":\"industrial-frontier-world\",\"Version\":1,\"Pad\":\"" +
+            new string('o', WorldLedgerCodec.MaxPayloadBytes) + "\"}";
+        var session = Loaded(text);
+        Assert.Equal(LedgerSessionMode.Quarantined, session.Mode);
+        Assert.Equal(WorldLedgerDecodeStatus.Oversize, session.Capture().InitStatus);
+        Assert.Null(session.Capture().Ledger);
+        Assert.Equal(-1, session.Capture().Revision);
+        Assert.Equal(LedgerCommandRefusal.Quarantined, session.Advance(1).Refusal);
+        Assert.Equal(LedgerCommandRefusal.Quarantined, session.Trade(new(Guid.NewGuid(), "quarry", TradeSide.Buy, 1)).Refusal);
+        Assert.Equal(LedgerCommandRefusal.Quarantined, session.InitializeForWorld(World).Refusal);
+        Assert.Same(text, session.Capture().Text);
+        Assert.Null(session.Capture().Payload); // never converted, so never truncated
+
+        var bytes = Encoding.UTF8.GetBytes(text);
+        var raw = new LedgerSessionState(isServer: true);
+        Assert.Equal(WorldLedgerDecodeStatus.Oversize, raw.Init(bytes));
+        Assert.Equal(LedgerSessionMode.Quarantined, raw.Mode);
         Assert.Equal(bytes, raw.Capture().Payload!.Value.ToArray());
     }
 
