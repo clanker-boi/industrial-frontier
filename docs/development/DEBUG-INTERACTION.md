@@ -29,7 +29,7 @@ interaction check. The driver enables the ledger but issues no commands.
 The Debug Menu entry is `Industrial Frontier → World ledger`.
 
 On a fresh disposable world, expect Uninitialized, an empty revision and
-the existing missing-ledger warning. Advance before Initialize should
+an instruction to select Initialize for a new ledger. Advance before Initialize should
 refuse. Initialize should show Active at revision 0 with the current
 station and simulated balances. Advance should show tick and revision 1.
 The plugin diagnostic log records registration and the action results.

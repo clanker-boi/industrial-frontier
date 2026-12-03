@@ -31,7 +31,9 @@ internal sealed class LedgerDebugEntry(Action<LedgerDebugAction> command) : IAcc
             station is null ? "—" : FormattableString.Invariant($"{station.Name} · stock {station.Stock}/{station.Capacity}"),
             data is null || station is null ? "—" : FormattableString.Invariant(
                 $"Player credits {data.Credits:0.00} · cargo {data.Cargo}/{data.CargoCapacity} · station credits {station.Credits:0.00} · tick {data.Tick}"),
-            LedgerMessages.For(snapshot.Mode) ?? "",
+            snapshot.Mode == LedgerSessionMode.Uninitialized
+                ? "This save has no Industrial Frontier ledger. Select Initialize to start a new ledger."
+                : LedgerMessages.For(snapshot.Mode) ?? "",
             feedback ?? view.Status);
         if (next == view) return false;
         view = next;

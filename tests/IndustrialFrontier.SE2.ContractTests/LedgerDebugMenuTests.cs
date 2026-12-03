@@ -77,7 +77,7 @@ public sealed class LedgerDebugMenuTests : IDisposable
         engine.UpdateQueue.Drain();
         Assert.Equal(1, registry.Registrations);
         var panel = Assert.IsType<LedgerDebugEntry>(Assert.Single(registry.GetRegisteredObjects()).Instance);
-        Assert.Contains("lost", panel.Warning);
+        Assert.Contains("Select Initialize", panel.Warning);
         Assert.All(panel.GetTypeInfo().Members, member => Assert.False(member.Accessor.CanWrite));
         Assert.Equal(2, panel.GetTypeInfo().Attributes.Count(pair => pair.Value.Values.Any(a => a is ButtonAttribute)));
 
