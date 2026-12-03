@@ -6,6 +6,13 @@ The device run used clean source `8b49bcd`, on draft PR #40, with Steam build
 26536832. SHA-256 prefixes for Plugin, Core and LedgerDriver were
 `B2E88167C392`, `6CD1FEB2FFA6` and `2B8F5C94C229`.
 
+Follow-up static review: there is NO supported, persisted way to enable the retail Debug Menu in
+an isolated profile. The enable flag is internal and not persisted. The developer chord is a hash
+compiled into the engine. Replacing `IDebugMenuComponent.Confirmer` would bypass the user's
+confirmation, so it is not used. The hidden unattended Debug Menu lane therefore stays BLOCKED by
+design. A real menu press needs a person to press the chord in a visible, disposable world. Note
+that menu use marks the save with `UsedDebugMenu`.
+
 - **Root cause of the EDGE-016 (h) block.** Retail adds the game-session host
   component only under its provider tags, so the plugin's untagged lookup never
   found a host. The plugin now looks it up under `IHostedGameSessionProvider`,
