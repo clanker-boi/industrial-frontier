@@ -57,16 +57,19 @@ public sealed class MarkerProofListener : Component, IWorldSessionSaveGameListen
             using var stream = await deserializer.Container.TryOpenReadStream(SaveFile);
             if (stream is null)
             {
+                MarkerProofPlugin.PublishReadStatus(nameof(MarkerFixtureReadStatus.Missing));
                 cfg.WriteEvent("loadMissing", null);
                 return;
             }
             var bytes = MarkerFixtureCodec.ReadBounded(stream);
             var status = MarkerFixtureCodec.Read(bytes, cfg.FixtureId, cfg.Nonce);
+            MarkerProofPlugin.PublishReadStatus(status.Status.ToString());
             cfg.WriteEvent("load" + status.Status, null);
         }
         catch (Exception ex)
         {
             // Never throw while loading; an invalid plugin file must not brick a world.
+            MarkerProofPlugin.PublishReadStatus("Rejected");
             cfg.WriteEvent("loadRejected", ex.GetType().Name);
         }
     }

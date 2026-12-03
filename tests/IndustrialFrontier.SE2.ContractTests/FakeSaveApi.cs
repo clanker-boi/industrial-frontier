@@ -42,7 +42,7 @@ namespace Keen.VRage.Library.Threading
         {
             var task = new Task<T>(); task.Awaiter.Value = result; task.Awaiter.Completed = true; return task;
         }
-        public sealed class FakeAwaiter
+        public sealed class FakeAwaiter : System.Runtime.CompilerServices.INotifyCompletion
         {
             public T Value = default!;
             public bool Completed;

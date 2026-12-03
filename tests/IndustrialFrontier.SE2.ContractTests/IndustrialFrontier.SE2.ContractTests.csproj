@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <IsTestProject>true</IsTestProject>
+    <DefineConstants>$(DefineConstants);IF_CONTRACT_TESTS</DefineConstants>
     <IsPackable>false</IsPackable>
     <IsPublishable>false</IsPublishable>
   </PropertyGroup>
@@ -16,5 +17,9 @@
     <Compile Include="../../src/IndustrialFrontier.SE2.Plugin/StorageSnapshot.cs" Link="StorageSnapshot.cs" />
     <Compile Include="../../src/IndustrialFrontier.SE2.Playtest/LifecyclePlaytestPlugin.cs" Link="LifecyclePlaytestPlugin.cs" />
     <Compile Include="../../src/IndustrialFrontier.SE2.Playtest/DisposableSave.cs" Link="DisposableSave.cs" />
+    <!-- Compile the ACTUAL opt-in native listener source against original fake game ABI. -->
+    <Compile Include="../../src/IndustrialFrontier.SE2.MarkerPlaytest/MarkerProofPlugin.cs" Link="MarkerProofPlugin.cs" />
+    <Compile Include="../../src/IndustrialFrontier.SE2.MarkerPlaytest/MarkerProofListener.cs" Link="MarkerProofListener.cs" />
+    <Compile Include="../../src/IndustrialFrontier.SE2.MarkerPlaytest/AssemblyMetadata.cs" Link="MarkerAssemblyMetadata.cs" />
   </ItemGroup>
 </Project>

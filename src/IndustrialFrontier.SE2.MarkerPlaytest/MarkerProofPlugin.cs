@@ -82,6 +82,30 @@ public sealed class MarkerProofPlugin : IPlugin, IDisposable
     }
 
     public static int ServerBuilderAttachments => Volatile.Read(ref serverBuilderAttached);
+    private static string? lastReadStatus;
+    public static string? LastReadStatus => Volatile.Read(ref lastReadStatus);
+    internal static void PublishReadStatus(string status) => Volatile.Write(ref lastReadStatus, status);
+
+#if IF_CONTRACT_TESTS
+    internal static void SetForContract(Guid fixture, Guid nonce)
+    {
+        lock (Gate)
+        {
+            active = MarkerProofConfig.ForContract(fixture, nonce);
+            disposed = 0;
+            serverBuilderAttached = 0;
+            lastReadStatus = null;
+        }
+    }
+
+    internal static void ClearForContract()
+    {
+        lock (Gate) { active = null; disposed = 1; lastReadStatus = null; }
+    }
+
+    internal static void AttachForContract(ref EntityBuilder builder, bool server) =>
+        BeforeCreateBaseGame(ref builder, server);
+#endif
     public static bool Enabled
     {
         get { lock (Gate) return disposed == 0 && active is not null; }
@@ -174,6 +198,12 @@ internal sealed class MarkerProofConfig
             throw new InvalidOperationException("Marker probe requires the exact guarded private game launch.");
         return new MarkerProofConfig(input, Path.Combine(root, "marker-observations.jsonl"));
     }
+
+#if IF_CONTRACT_TESTS
+    internal static MarkerProofConfig ForContract(Guid fixture, Guid nonce) =>
+        new(new Input(Guid.NewGuid(), fixture, nonce, 1),
+            Path.Combine(Path.GetTempPath(), "if-marker-test-" + Guid.NewGuid().ToString("N") + ".jsonl"));
+#endif
 
     internal byte[] Capture() => MarkerFixtureCodec.Freeze(
         MarkerFixtureCodec.New(FixtureId, Nonce, SaveSequence));
