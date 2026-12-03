@@ -1,0 +1,97 @@
+// Original shapes for contract tests. The installed debug menu is verified separately by retail compilation.
+using System.Collections.Immutable;
+using System.Reflection;
+using Keen.VRage.Library.Collections.Readers;
+using Keen.VRage.Library.Serialization;
+
+namespace Keen.Game2.Simulation
+{
+    public static class GameFeatureConfig { public static bool MultiplayerEnabled; }
+}
+
+namespace Keen.Game2.Game.RuntimeSystems.GameSessions
+{
+    public sealed class GameSessionHostComponent : Keen.VRage.DCS.Components.Component { }
+}
+
+namespace Keen.Game2.Client.Debugging
+{
+    public sealed class DebugMenuSessionComponent : Keen.VRage.Core.Game.Components.SessionComponent { }
+}
+
+namespace Keen.VRage.Multiplayer
+{
+    public readonly record struct ClientId(int Value);
+    public interface IInProcessClientProvider { ClientId LocalClientId { get; } }
+}
+
+namespace Keen.Game2.Simulation.GameSystems.Identities
+{
+    using Keen.VRage.Multiplayer;
+
+    public sealed class IdentitiesSessionComponent
+    {
+        public long LocalIdentity { get; set; }
+        public Dictionary<long, ClientId> Clients { get; } = [];
+        public ClientId? TryGetClientFromIdentity(long identity) => Clients.TryGetValue(identity, out var client) ? client : null;
+        public IEnumerable<ClientId> GetClientIds() => Clients.Values;
+    }
+}
+
+namespace Keen.VRage.Core.DebugMenu
+{
+    public readonly record struct DebugMenuItem(string Category, string Name, IAccessible Instance);
+
+    public sealed class DebugMenuManager
+    {
+        private readonly List<DebugMenuItem> items = [];
+        public int Registrations { get; private set; }
+        public int Refreshes { get; private set; }
+        public IReadOnlyList<DebugMenuItem> GetRegisteredObjects() => items;
+        public void RegisterDebugObject(string category, string name, IAccessible item)
+        {
+            if (items.Any(x => x.Category == category && x.Name == name)) throw new InvalidOperationException("Duplicate registration.");
+            Registrations++;
+            items.Add(new(category, name, item));
+        }
+        public void UnregisterObject(IAccessible item) => items.RemoveAll(x => ReferenceEquals(x.Instance, item));
+        public void RefreshObjectValues(IAccessible item) => Refreshes++;
+    }
+}
+
+namespace Keen.VRage.Library.Collections.Readers
+{
+    public readonly record struct ListReader<T>(List<T> Values)
+    {
+        public static implicit operator ListReader<T>(List<T> values) => new(values);
+    }
+}
+
+namespace Keen.VRage.Library.Serialization
+{
+    public interface IAccessible { AccessibleTypeInfo GetTypeInfo(); }
+    public interface IMemberAccessor { bool CanWrite { get; } }
+
+    public sealed class ClassMemberAccessor<T, TValue> : IMemberAccessor
+    {
+        public delegate TValue GetMemberValue(T owner);
+        public delegate void SetMemberValue(T owner, in TValue value);
+        public delegate ref TValue GetMemberRef(T owner);
+        public ClassMemberAccessor(string name, string serializedName, SerializerFormatSet serializers, MemberInfo member,
+            Type memberType, Func<AccessibleTypeInfo?>? accessibleTypeInfo, GetMemberValue? read, SetMemberValue? write, GetMemberRef? byRef)
+        {
+            CanWrite = write is not null;
+        }
+        public bool CanWrite { get; }
+    }
+
+    public sealed record AccessibleTypeInfo(Type Type, string? Documentation, IEnumerable<(string Name, IMemberAccessor Accessor)> Members,
+        ImmutableDictionary<MemberInfo, int> Order, ImmutableDictionary<MemberInfo, string?> Descriptions,
+        ImmutableDictionary<MemberInfo, ListReader<Attribute>> Attributes);
+}
+
+namespace Keen.VRage.Library.UI.PropertyInspector
+{
+    public sealed class LabelAttribute(string label) : Attribute { public string Label => label; }
+    public sealed class ButtonAttribute(string? content = null) : Attribute { public string? Content => content; }
+}

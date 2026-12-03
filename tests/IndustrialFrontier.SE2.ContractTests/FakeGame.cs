@@ -112,6 +112,7 @@ namespace Keen.VRage.Core.Game.Systems
     public sealed class Session
     {
         public Scene Scene { get; } = new();
+        public Entity SessionComponents { get; } = new();
         public bool IsUnloading { get; set; }
         public List<Entity> Entities { get; } = [];
         public int EntityQueries { get; private set; }
@@ -162,7 +163,7 @@ namespace Keen.VRage.DCS.Components
         public Keen.VRage.DCS.Accessors.DEntity DEntity { get; init; }
         public object? Primary { get; set; }
         public Scene? Scene { get; set; }
-        public T? TryGet<T>() where T : class => Primary as T;
+        public T? TryGet<T>() where T : class => Primary as T ?? components.OfType<T>().FirstOrDefault();
         public T Get<T>() where T : Component => (T)components.Single(c => c is T);
 
         public ImmutableArray<Component> Components

@@ -20,3 +20,19 @@ and balance. Initialize and Advance one tick run on the current server
 scene and report success or refusal in the menu. Trade, Travel and Prepare
 for mod removal are future actions. This slice leaves native inventory,
 payments and remote commands outside the UI.
+
+Set `IF_R00_LEDGER_DEBUG=1` for an isolated launch with the guarded ledger
+driver and the normal single-player client UI. Keep multiplayer disabled.
+The existing driver config must explicitly set `RunId`, `Initialize: false`,
+`Steps: 0` and `Fill: false`. Omit `Plant` and `SaveName` for a manual
+interaction check. The driver enables the ledger but issues no commands.
+The Debug Menu entry is `Industrial Frontier → World ledger`.
+
+On a fresh disposable world, expect Uninitialized, an empty revision and
+the existing missing-ledger warning. Advance before Initialize should
+refuse. Initialize should show Active at revision 0 with the current
+station and simulated balances. Advance should show tick and revision 1.
+The plugin diagnostic log records registration and the action results.
+Leaving the world should remove the entry. Repeat without the debug
+variable and confirm the entry is absent. Check the owned process for a
+clean exit as the native menu records its used-debug-menu flag.

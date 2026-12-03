@@ -14,6 +14,7 @@ namespace IndustrialFrontier.SE2.Plugin;
 public sealed class LifecyclePlugin : IPlugin, IDisposable
 {
     private readonly Timer? timer;
+    private readonly LedgerDebugMenu? ledgerDebug;
     private readonly Action<string> writeLog;
     private int disposed;
     private int queued;
@@ -57,12 +58,15 @@ public sealed class LifecyclePlugin : IPlugin, IDisposable
     }
 
     public LifecyclePlugin(PluginHost host)
-        : this(CreateFileLogger(), startTimer: true, Environment.GetEnvironmentVariable("IF_R00_STORAGE_BLOCK")) { }
+        : this(CreateFileLogger(), startTimer: true, Environment.GetEnvironmentVariable("IF_R00_STORAGE_BLOCK"),
+            Environment.GetEnvironmentVariable("IF_R00_LEDGER_DEBUG") == "1" &&
+            !Environment.GetCommandLineArgs().Contains("-enableMultiplayer", StringComparer.OrdinalIgnoreCase)) { }
 
-    internal LifecyclePlugin(Action<string> writeLog, bool startTimer, string? storageFilter = null)
+    internal LifecyclePlugin(Action<string> writeLog, bool startTimer, string? storageFilter = null, bool ledgerDebugEnabled = false)
     {
         this.writeLog = writeLog;
         this.storageFilter = string.IsNullOrWhiteSpace(storageFilter) ? null : storageFilter.Trim();
+        if (ledgerDebugEnabled) ledgerDebug = new LedgerDebugMenu(Log);
         Log($"Plugin constructed; runtime {Environment.Version}; PID {Environment.ProcessId}.");
         if (startTimer)
             timer = new Timer(_ => QueueProbe(), null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(1));
@@ -110,6 +114,7 @@ public sealed class LifecyclePlugin : IPlugin, IDisposable
         Session? client = null;
         Session? server = null;
         var engine = Singleton<VRageCore>.Instance.Engine;
+        ledgerDebug?.Update(engine?.Scene?.UserObject as GameCoreScene);
         if (engine?.Scene?.UserObject is GameCoreScene scene)
         {
             var clientEntity = scene.GameClient;
@@ -206,6 +211,7 @@ public sealed class LifecyclePlugin : IPlugin, IDisposable
         Interlocked.Increment(ref inspectionGeneration);
         Volatile.Read(ref storageCompletion)?.Invalidate();
         timer?.Dispose();
+        ledgerDebug?.Dispose();
         Log("Plugin disposed.");
     }
 }
