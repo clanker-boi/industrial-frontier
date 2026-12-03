@@ -7,35 +7,41 @@ Read DESIGN.md and ARCHITECTURE.md for product/boundaries. Repository evidence,
 not an old temporary chat, is the source of truth. Record actual commits, tests,
 failures, not-run checks and one concrete next task before ending each session.
 
-EDGE-003 is completed/reviewed: seven cases at clean8a2f0de, preserved through
-PRs #23/#22. Read docs/integration/EDGE-003-RESULT.md, not the archived blocked
-07c0602 packet. BRIDGE-FACTS-004 has also returned: read
-**docs/integration/BRIDGE-FACTS-004-RESULT.md**. It is STATIC cache evidence, not
-runtime verification. Do not repeat either completed assignment or its earlier
-five fact rows. No executable EDGE-004 packet has been dispatched.
+EDGE-003 is completed/reviewed: all seven retail read/save/copy cases at
+clean 8a2f0de, preserved through merged PRs #23/#22. BRIDGE-FACTS-004,
+005 and 006 are complete STATIC API investigations. See
+docs/integration/EDGE-003-RESULT.md,
+docs/integration/BRIDGE-FACTS-004-RESULT.md,
+docs/integration/BRIDGE-FACTS-005-RESULT.md and
+docs/integration/BRIDGE-FACTS-006-RESULT.md. Do not repeat those facts
+or infer installed-game native marker acceptance from their signatures.
 
-PRs #25/#26/#27 are merged into main. The First Claim simulation is not
-native gameplay. PR #27 adds detached world-scoped marker admission and strict
-save codec with hosted tests, but no native save attachment or authorisation.
+PRs #25-#28 are merged into main. Main base at start of PR #29 was
+845bc4b1b495a42a195bc9ece76377f173ec07d5.
+Engine-independent First Claim, markets, crash recovery, strict marker
+admission, bounded same-container port and staged async load are tested.
+They are NOT installed-game inventory writes, credits, ownership or
+proven save-capture writer exclusion.
 
-**Current cloud PR #28:** `chatgpt/dev003-save-listener-boundary` implements
-synchronous, immutable project-only save capture; asynchronous named-file
-port handling; and staged load with stale callback/session fencing and
-fail-closed identity/restore barriers. It is a detached adapter/test seam:
-no game listener is registered, no real game save is modified and
-`CanCommitPayment`/`CanInstallInNativeSession` remain false. See
-`docs/development/MARKER-NATIVE-LISTENER.md`.
+**Current cloud draft PR #29:** `chatgpt/dev003-retail-marker-listener`.
+Adds a SEPARATE, default-off `IndustrialFrontier.SE2.MarkerPlaytest`
+plugin with owner-approved, specifically scoped `Lib.Harmony/2.4.3`
+server-world-builder prefix and indexed stateless listener; strict 4KiB
+fixture nonce file in the current native save container; stale-load and
+async failure handling; and an explicit COMPILE-ONLY isolated Windows
+staging script. Production plugin remains unchanged/Harmony-free.
+The exact NuGet SHA-512 is pinned. PR#29 native-game compile, listener
+registration and save/load have NOT been accepted yet. See
+docs/development/MARKER-RETAIL-PLAYTEST.md and docs/STATUS.md.
 
-The edge's new `IWorldSessionSaveGameListener` findings on issue #3
-(comment 7361302328) establish static save/load callback ordering:
-`OnGameSaving` starts AFTER entity/session capture and before its first
-await; listener tasks are awaited before the container commit. Loading
-starts BEFORE native session-component restoration, so async completion
-is not an application barrier. Same native container is not proof of
-writer exclusion. The edge is now assigned **BRIDGE-FACTS-005** on
-issue #3 (comment 7361404670), with up to 24 targeted named types,
-metadata research ONLY. No retail launch, build, source edits or native
-inventory write is requested. Do not repeat accepted prior packets.
+**Active edge next step is EDGE-007: compile only, no game launch**
+after exact-source hosted CI and the GitHub issue #3 dispatch. The
+edge has already returned BRIDGE-FACTS-006; there is no active new
+API reconnaissance packet. The earlier seven-case batch is COMPLETE.
+A larger private-fixture runtime/save/copy window will be dispatched
+only after compiler findings are reviewed and an integrated test runner
+is ready. No personal saves, native inventory transfers, payment,
+multiplayer or speculative compensation allowed.
 
 ## Ownership and delivery size
 
