@@ -23,5 +23,13 @@
     <Compile Include="../../src/IndustrialFrontier.SE2.MarkerPlaytest/MarkerProofPlugin.cs" Link="MarkerProofPlugin.cs" />
     <Compile Include="../../src/IndustrialFrontier.SE2.MarkerPlaytest/MarkerProofListener.cs" Link="MarkerProofListener.cs" />
     <Compile Include="../../src/IndustrialFrontier.SE2.MarkerPlaytest/AssemblyMetadata.cs" Link="MarkerAssemblyMetadata.cs" />
+    <!-- Opt-in SessionMarker sources against original doubles. Its AssemblyMetadata.cs is NOT
+         linked: assembly-level index attributes would collide with the marker metadata above. -->
+    <Compile Include="../../src/IndustrialFrontier.SE2.SessionMarker/SessionMarkerRecord.cs" Link="SessionMarker/SessionMarkerRecord.cs" />
+    <Compile Include="../../src/IndustrialFrontier.SE2.SessionMarker/SessionMarkerConfig.cs" Link="SessionMarker/SessionMarkerConfig.cs" />
+    <Compile Include="../../src/IndustrialFrontier.SE2.SessionMarker/SessionMarkerPlugin.cs" Link="SessionMarker/SessionMarkerPlugin.cs" />
+    <Compile Include="../../src/IndustrialFrontier.SE2.SessionMarker/SessionMarkerIndexer.cs" Link="SessionMarker/SessionMarkerIndexer.cs" />
+    <Compile Include="../../src/IndustrialFrontier.SE2.SessionMarker/SessionMarkerComponent.cs" Link="SessionMarker/SessionMarkerComponent.cs" />
+    <Compile Include="../../src/IndustrialFrontier.SE2.SessionMarker/SessionMarkerObjectBuilder.cs" Link="SessionMarker/SessionMarkerObjectBuilder.cs" />
   </ItemGroup>
 </Project>

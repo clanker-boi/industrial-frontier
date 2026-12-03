@@ -48,6 +48,15 @@ namespace Keen.VRage.DCS.Builders
                 throw new InvalidOperationException("Test duplicate component");
             types.Add(typeof(T));
         }
+
+        private List<object>? objectBuilders;
+        public IReadOnlyList<object> ObjectBuilders => objectBuilders ?? (IReadOnlyList<object>)Array.Empty<object>();
+        public EntityBuilder WithComponent<T>(object ob) where T : Component
+        {
+            WithComponent<T>();
+            (objectBuilders ??= []).Add(ob);
+            return this;
+        }
     }
 }
 
