@@ -140,8 +140,8 @@ public sealed class LedgerSessionComponent : SessionComponent, IWorldLoadedListe
     // Written once in [Init]; commands wait for post-transition file binding.
     private volatile LedgerSessionState? state;
     private readonly LedgerSidecar sidecar = new(ReportBackup, action => _ = Task.Run(action));
-    private ContainerId? requestedContainer;
-    private volatile string? requestedContainerName;
+    private sealed record BindingTarget(ContainerId? Id);
+    private volatile BindingTarget requestedContainer = new(null);
     private bool bindingRequested;
     private bool bindingResolved;
     private ContainerId? offeredContainer;
@@ -215,9 +215,8 @@ public sealed class LedgerSessionComponent : SessionComponent, IWorldLoadedListe
     {
         var world = FindCurrentWorld();
         var id = world?.SaveContainerId;
-        if (!initial && Equals(id, requestedContainer) && (bindingRequested || (bindingResolved && !sidecar.IsSuspended))) return;
-        requestedContainer = id;
-        requestedContainerName = id?.Name;
+        if (!initial && id == requestedContainer.Id && (bindingRequested || (bindingResolved && !sidecar.IsSuspended))) return;
+        requestedContainer = new(id);
         bindingRequested = true;
         bindingResolved = false;
         sidecar.Unbind();
@@ -291,7 +290,7 @@ public sealed class LedgerSessionComponent : SessionComponent, IWorldLoadedListe
             ReportBackup(LedgerSidecar.FromBackup("backupFound", backup));
             if (current.OfferContainerBackup(backup))
             {
-                offeredContainer = requestedContainer;
+                offeredContainer = requestedContainer.Id;
                 ReportBackup(LedgerSidecar.FromBackup("restoreOffered", backup));
             }
             else if (current.Capture().Ledger is { } ledger && ledger.WorldBindingId != backup.WorldBindingId)
@@ -339,8 +338,7 @@ public sealed class LedgerSessionComponent : SessionComponent, IWorldLoadedListe
         {
             // Save-as publishes its target before native capture. Pause the old destination
             // immediately while the update queue resolves the new one.
-            if (FindCurrentWorld() is { } world &&
-                !string.Equals(world.SaveContainerId?.Name, requestedContainerName, StringComparison.Ordinal))
+            if (FindCurrentWorld() is { } world && world.SaveContainerId != requestedContainer.Id)
                 sidecar.SuspendWrites();
         }
         catch (Exception ex)
