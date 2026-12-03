@@ -68,7 +68,9 @@ foreach ($name in $names) {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
         throw "Expected test-only dependency missing: $name. No deploy package created."
     }
-    Copy-Item -LiteralPath $path -Destination (Join-Path $deploy $name) -ErrorAction Stop
+}
+foreach ($name in $names) {
+    Copy-Item -LiteralPath (Join-Path $build $name) -Destination (Join-Path $deploy $name) -ErrorAction Stop
 }
 if ((Get-SE2BuildInfo -Installation $installation | ConvertTo-Json -Depth 12 -Compress) -cne
     ($gameIdentity | ConvertTo-Json -Depth 12 -Compress)) {

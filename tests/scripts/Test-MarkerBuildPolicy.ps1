@@ -11,6 +11,8 @@ $build = ReadText 'scripts/Build-SE2Marker.ps1'
 $listener = ReadText 'src/IndustrialFrontier.SE2.MarkerPlaytest/MarkerProofListener.cs'
 $hooks = ReadText 'src/IndustrialFrontier.SE2.MarkerPlaytest/MarkerProofPlugin.cs'
 $metadata = ReadText 'src/IndustrialFrontier.SE2.MarkerPlaytest/AssemblyMetadata.cs'
+$copyPackages = ([xml]$private).SelectSingleNode('/Project/PropertyGroup[not(@Condition)]/CopyLocalLockFileAssemblies[not(@Condition)]')
+AssertTrue ($null -ne $copyPackages -and $copyPackages.InnerText -ceq 'true') 'The marker class library must copy its runtime package dependencies for staging.'
 AssertTrue ($private -match 'Lib.Harmony.*2\.4\.3') 'Private project must pin Harmony.'
 AssertTrue ($normal -notmatch 'Harmony|MarkerPlaytest') 'The normal plugin must not reference marker probes or Harmony.'
 AssertTrue ($private -match 'Game2Dir') 'Retail build must require explicit game reference.'
