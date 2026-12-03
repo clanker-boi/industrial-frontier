@@ -21,8 +21,12 @@ internal sealed class LedgerDriverConfig
     // Plant: optional, FutureVersion or Oversize. Only with -startContent:EmptyWorld, without Fill
     // or Initialize: the fresh world's Missing payload is replaced by a deterministic fixture
     // (LedgerDriverPlants) through ILedgerFixturePlanter, so no binary save is ever edited.
+    // Panel: optional, Exercise or Absent (EDGE-016). Only on -startContent:EmptyWorld with Steps 0 and
+    // no Fill, Initialize, SaveName or Plant. Exercise requires IF_R00_LEDGER_DEBUG=1 and invokes the
+    // registered Debug Menu object's own button methods (LedgerPanelProbe); Absent requires the flag
+    // unset and only observes the registry. Neither issues a ledger command of its own.
     private sealed record Input(Guid RunId, int Steps, bool Fill, bool Initialize, string? SaveName = null,
-        string? Plant = null);
+        string? Plant = null, string? Panel = null);
     private static readonly JsonSerializerOptions Strict = new()
     {
         RespectRequiredConstructorParameters = true,
@@ -35,6 +39,7 @@ internal sealed class LedgerDriverConfig
     public bool Initialize { get; }
     public string? SaveName { get; }
     public string? Plant { get; }
+    public string? Panel { get; }
     private readonly string reportFile;
     private readonly object eventGate = new();
 
@@ -46,17 +51,18 @@ internal sealed class LedgerDriverConfig
         Initialize = input.Initialize;
         SaveName = input.SaveName;
         Plant = input.Plant;
+        Panel = input.Panel;
         this.reportFile = reportFile;
     }
 
     /// <summary>Returns null unless every private-run guard matches. Never throws.</summary>
-    public static LedgerDriverConfig? TryLoadGuarded(string? configPath, IReadOnlyList<string> args)
+    public static LedgerDriverConfig? TryLoadGuarded(string? configPath, IReadOnlyList<string> args, string? ledgerDebug = null)
     {
-        try { return LoadGuarded(configPath, args); }
+        try { return LoadGuarded(configPath, args, ledgerDebug); }
         catch (Exception) { return null; }
     }
 
-    private static LedgerDriverConfig? LoadGuarded(string? configPath, IReadOnlyList<string> args)
+    private static LedgerDriverConfig? LoadGuarded(string? configPath, IReadOnlyList<string> args, string? ledgerDebug)
     {
         if (string.IsNullOrEmpty(configPath) || !Path.IsPathFullyQualified(configPath)) return null;
         configPath = Path.GetFullPath(configPath);
@@ -84,6 +90,7 @@ internal sealed class LedgerDriverConfig
             return null;
         if (!IsGuardedLaunch(args, appData) || !IsRunBoundStart(args, input.RunId, input.SaveName)) return null;
         if (!IsValidPlant(args, input.Plant, input.Fill, input.Initialize)) return null;
+        if (!IsValidPanel(args, input.Panel, ledgerDebug, input.Steps, input.Fill, input.Initialize, input.SaveName, input.Plant)) return null;
         return new LedgerDriverConfig(input, reportFile);
     }
 
@@ -133,6 +140,31 @@ internal sealed class LedgerDriverConfig
         return starts.Length == 1 && starts[0] == "-startContent:EmptyWorld";
     }
 
+    public const string PanelExercise = "Exercise";
+    public const string PanelAbsent = "Absent";
+
+    /// <summary>
+    /// A panel probe is Exercise (debug flag exactly "1") or Absent (flag unset), only on a fresh
+    /// single-player EmptyWorld start, and never with scripted steps, Fill, Initialize, a save or a plant:
+    /// the panel's own buttons are then the only route to a ledger command in that process.
+    /// </summary>
+    internal static bool IsValidPanel(IReadOnlyList<string> args, string? panel, string? ledgerDebug, int steps,
+        bool fill, bool initialize, string? saveName, string? plant)
+    {
+        if (panel is null) return true;
+        var flagMatches = panel switch
+        {
+            PanelExercise => ledgerDebug == "1",
+            PanelAbsent => ledgerDebug is null,
+            _ => false
+        };
+        if (!flagMatches || steps != 0 || fill || initialize || saveName is not null || plant is not null) return false;
+        if (args.Contains("-enableMultiplayer", StringComparer.OrdinalIgnoreCase)) return false;
+        var starts = args.Where(a => a.StartsWith("-startContent:", StringComparison.Ordinal) ||
+            a.StartsWith("-start:", StringComparison.Ordinal)).ToArray();
+        return starts.Length == 1 && starts[0] == "-startContent:EmptyWorld";
+    }
+
     private static bool HasReparseAncestor(string path)
     {
         for (string? scan = path; scan is not null; scan = Path.GetDirectoryName(scan))
@@ -147,8 +179,8 @@ internal sealed class LedgerDriverConfig
 
 #if IF_CONTRACT_TESTS
     internal static LedgerDriverConfig ForContract(string reportFile, int steps, bool fill = false,
-        bool initialize = true, string? saveName = null, string? plant = null, Guid? runId = null) =>
-        new(new Input(runId ?? Guid.NewGuid(), steps, fill, initialize, saveName, plant), reportFile);
+        bool initialize = true, string? saveName = null, string? plant = null, Guid? runId = null, string? panel = null) =>
+        new(new Input(runId ?? Guid.NewGuid(), steps, fill, initialize, saveName, plant, panel), reportFile);
 
     internal static LedgerDriverConfig? ParseForContract(string json, string reportFile)
     {

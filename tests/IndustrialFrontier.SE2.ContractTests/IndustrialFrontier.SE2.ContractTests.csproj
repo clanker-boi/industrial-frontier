@@ -35,5 +35,6 @@
     <Compile Include="../../src/IndustrialFrontier.SE2.LedgerDriver/LedgerDriverConfig.cs" Link="Ledger/LedgerDriverConfig.cs" />
     <Compile Include="../../src/IndustrialFrontier.SE2.LedgerDriver/LedgerDriverScript.cs" Link="Ledger/LedgerDriverScript.cs" />
     <Compile Include="../../src/IndustrialFrontier.SE2.LedgerDriver/LedgerDriverPlugin.cs" Link="Ledger/LedgerDriverPlugin.cs" />
+    <Compile Include="../../src/IndustrialFrontier.SE2.LedgerDriver/LedgerPanelProbe.cs" Link="Ledger/LedgerPanelProbe.cs" />
   </ItemGroup>
 </Project>

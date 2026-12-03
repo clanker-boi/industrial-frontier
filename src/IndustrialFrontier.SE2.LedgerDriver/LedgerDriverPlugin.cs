@@ -17,7 +17,8 @@ public sealed class LedgerDriverPlugin : IPlugin, IDisposable
     public LedgerDriverPlugin(PluginHost host)
     {
         var cfg = LedgerDriverConfig.TryLoadGuarded(
-            Environment.GetEnvironmentVariable("IF_R00_LEDGER_CONFIG"), Environment.GetCommandLineArgs());
+            Environment.GetEnvironmentVariable("IF_R00_LEDGER_CONFIG"), Environment.GetCommandLineArgs(),
+            Environment.GetEnvironmentVariable("IF_R00_LEDGER_DEBUG"));
         if (cfg is null) return;
         LedgerDriverRuntime.TryActivate(cfg);
     }
@@ -45,7 +46,8 @@ internal static class LedgerDriverRuntime
                 ["fill"] = cfg.Fill,
                 ["initialize"] = cfg.Initialize,
                 ["saveName"] = cfg.SaveName,
-                ["plant"] = cfg.Plant
+                ["plant"] = cfg.Plant,
+                ["panel"] = cfg.Panel
             });
             if (!enabled) return false;
             active = driver;
@@ -72,12 +74,13 @@ internal static class LedgerDriverRuntime
 /// ledgerReady, initialized, commandApplied / commandRefused, captureCalled, ledgerFailed, then the
 /// linked save trigger's saveRequested and saveCompleted / saveFailed. ledgerInit, planted and
 /// captureCalled carry the SHA-256 and byte length of the exact payload. Messages go to this file
-/// only, never the engine log.
+/// only, never the engine log. A Panel config (EDGE-016) also starts one LedgerPanelProbe at ledgerReady.
 /// </summary>
 internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessionObserver, ILedgerFixturePlanter, IDisposable
 {
     private readonly object gate = new();
     private SessionMarkerSaveTrigger? saveTrigger;
+    private LedgerPanelProbe? panelProbe;
     private int ready;
     private int planted;
 
@@ -128,6 +131,14 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
             ["mode"] = state.Mode.ToString(),
             ["revision"] = state.Capture().Revision
         });
+        if (cfg.Panel is not null)
+        {
+            // The guard already forbids Steps, Initialize and a save alongside a panel probe.
+            LedgerPanelProbe probe;
+            lock (gate) probe = panelProbe ??= new LedgerPanelProbe(cfg);
+            probe.Start();
+            return;
+        }
         if (state.Mode == LedgerSessionMode.Uninitialized && cfg.Initialize)
         {
             var worldId = Guid.NewGuid();
@@ -187,11 +198,15 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
     public void Dispose()
     {
         SessionMarkerSaveTrigger? trigger;
+        LedgerPanelProbe? probe;
         lock (gate)
         {
             trigger = saveTrigger;
             saveTrigger = null;
+            probe = panelProbe;
+            panelProbe = null;
         }
         trigger?.Dispose();
+        probe?.Dispose();
     }
 }
