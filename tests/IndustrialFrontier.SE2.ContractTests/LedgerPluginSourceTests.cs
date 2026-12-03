@@ -90,7 +90,7 @@ public sealed class LedgerPluginSourceTests(Xunit.Abstractions.ITestOutputHelper
         Assert.DoesNotContain("<AssemblyName", text);
         Assert.DoesNotContain("AssemblyName", File.ReadAllText(Path.Combine(Repo(), "Directory.Build.props")));
         var source = File.ReadAllText(Path.Combine(Repo(), "src", "IndustrialFrontier.SE2.Plugin", "IndustrialFrontierLedgerObjectBuilder.cs"));
-        Assert.Matches(new Regex(@"^namespace IndustrialFrontier\.SE2\.Plugin;$", RegexOptions.Multiline), source);
+        Assert.Matches(new Regex(@"^namespace IndustrialFrontier\.SE2\.Plugin;\r?$", RegexOptions.Multiline), source);
         Assert.Contains("public sealed class IndustrialFrontierLedgerObjectBuilder : ISerializable", source);
         Assert.True(typeof(ISerializable).IsAssignableFrom(typeof(IndustrialFrontierLedgerObjectBuilder)));
         var metadata = File.ReadAllText(Path.Combine(Repo(), "src", "IndustrialFrontier.SE2.Plugin", "AssemblyMetadata.cs"));
