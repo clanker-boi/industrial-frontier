@@ -1,5 +1,36 @@
 # Industrial Frontier — DEV-003 native marker compile checkpoint
 
+## R00 mod-owned ledger panel, December 4
+
+Case (j) passed at clean source `b5516bc` against Steam build 26536832
+(retail 4.0.0.3169). Client session services supplied `SharedUIComponent`
+and the `IViewModelFactory` tag supplied the view-model factory. The first
+candidate rendered empty values because retail assigned the initial view
+model in the base constructor. The passing build binds that model during
+screen construction.
+
+- The default-off launch created no ledger screen. The opt-in launch opened
+  one mod-owned screen with the stock Debug Menu closed. Four non-black
+  frames and three control trees recorded the expected screen and values.
+- Advance before Initialize reported `Uninitialized`. Initialize switched
+  the ledger to Active at revision 0. Advance moved it to revision 1.
+  Close disposed the screen and the manual save preserved revision 1
+  (`52C774D89594`) with `UsedDebugMenu=false`.
+- Both panel launches exited 0 through the normal window close and engine
+  disposal with zero warnings or owned foreground samples. The optional
+  physical F3 mapping stayed off.
+- Case (a) passed on the same build. The four native saves advanced through
+  revisions 128, 144, 160 and 176 (`DC6AF790F0F0`, `9367A1D14476`,
+  `1DE5A49A5D63`, `89C1F89D787F`). Each reload matched the preceding
+  payload hash. All four launches exited cleanly with zero warnings and
+  zero owned foreground samples.
+
+The detached retail package built with zero warnings or errors. SHA-256
+prefixes for Plugin, Core and LedgerDriver were `EFCB39141F7C`, `1F8CE5C26CC7`
+and `B90851BC070B`. Headless and published workbench checks passed with 191
+Core and 301 contract tests. All 17 script checks passed in PowerShell 7 and
+Windows PowerShell 5.1.
+
 ## EDGE-017 Debug Menu host fix and in-process UI probe, December 3
 
 The device run used clean source `8b49bcd`, on draft PR #40, with Steam build
