@@ -107,7 +107,12 @@ foreach ($mutation in @(
     Assert-True (@(Get-SE2FixtureForcedStopFailures -Check $c -Events $killEvents -RunId $run).Count -gt 0) ('Forced stop accepted with ' + ($mutation.Keys -join ','))
 }
 Assert-True ('killedBeforeFixtureDone' -in @(Get-SE2FixtureForcedStopFailures -Check (KillCheck) -Events @($killEvents[0]) -RunId $run)) 'Kill before the script finished accepted.'
-Assert-True ('savedBeforeStop' -in @(Get-SE2FixtureForcedStopFailures -Check (KillCheck) -Events (@($killEvents) + @(Ev 'captureCalled')) -RunId $run)) 'A capture before the kill accepted.'
+$applied = Ev 'fixtureApplied' @{ index = 0 }
+$loadCapture = @($killEvents[0], (Ev 'captureCalled'), $applied, $killEvents[1])
+Assert-True (@(Get-SE2FixtureForcedStopFailures -Check (KillCheck) -Events $loadCapture -RunId $run).Count -eq 0) 'The world-load capture before any applied operation rejected.'
+Assert-True ('savedBeforeStop' -in @(Get-SE2FixtureForcedStopFailures -Check (KillCheck) -Events @($killEvents[0], $applied, (Ev 'captureCalled'), $killEvents[1]) -RunId $run)) 'A capture after an applied operation accepted.'
+Assert-True ('savedBeforeStop' -in @(Get-SE2FixtureForcedStopFailures -Check (KillCheck) -Events (@($killEvents) + @(Ev 'saveRequested')) -RunId $run)) 'A save before the kill accepted.'
+Assert-True ('savedBeforeStop' -in @(Get-SE2FixtureForcedStopFailures -Check (KillCheck) -Events (@((Ev 'saveCompleted')) + @($killEvents)) -RunId $run)) 'A completed save accepted.'
 Assert-True ('failedPhase' -in @(Get-SE2FixtureForcedStopFailures -Check (KillCheck) -Events (@($killEvents) + @(Ev 'fixtureFailed')) -RunId $run)) 'A failed phase accepted.'
 # A forced stop never satisfies the normal window-close gate.
 Assert-True ('closeWindowCount' -in @(Get-SE2LedgerLaunchFailures -Check (KillCheck) -Events $killEvents -RunId $run)) 'Normal gate accepted a kill.'

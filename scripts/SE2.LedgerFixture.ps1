@@ -50,7 +50,11 @@ function Get-SE2FixtureForcedStopFailures {
     if (@($Events | Where-Object { [string](Get-SE2EventValue $_ 'phase') -match 'Failed$' }).Count) { $failures.Add('failedPhase') }
     $phases = @($Events | ForEach-Object { [string](Get-SE2EventValue $_ 'phase') })
     if ($phases -notcontains 'fixtureDone') { $failures.Add('killedBeforeFixtureDone') }
-    if (@($phases | Where-Object { $_ -cin 'saveRequested', 'saveCompleted', 'captureCalled' }).Count) { $failures.Add('savedBeforeStop') }
+    # No save at all, and no ledger capture once an operation applied: the world-load capture (before the
+    # first applied operation) holds only the loaded state, while a later capture could reach a save.
+    $firstApplied = [Array]::IndexOf([string[]]$phases, 'fixtureApplied')
+    $lateCapture = $firstApplied -ge 0 -and @($phases[$firstApplied..($phases.Count - 1)] | Where-Object { $_ -ceq 'captureCalled' }).Count
+    if (@($phases | Where-Object { $_ -cin 'saveRequested', 'saveCompleted' }).Count -or $lateCapture) { $failures.Add('savedBeforeStop') }
     return @($failures)
 }
 
