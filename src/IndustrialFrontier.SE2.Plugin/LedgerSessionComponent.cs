@@ -1,0 +1,158 @@
+using IndustrialFrontier.Core;
+using Keen.VRage.Core.Game.Components;
+using Keen.VRage.Core.Game.Systems;
+using Keen.VRage.DCS.Annotations;
+using Keen.VRage.Library.Reflection;
+
+namespace IndustrialFrontier.SE2.Plugin;
+
+/// <summary>User-facing texts. Logged only for now: no UI, never an engine-log warning.</summary>
+public static class LedgerMessages
+{
+    public const string Uninitialized = LedgerSessionState.MissingLedgerWarning;
+    public const string Rejected =
+        "Industrial Frontier could not read this world's saved data, so it is read-only. Saving keeps that data unchanged; update the mod or load another save.";
+
+    public static string? For(LedgerSessionMode mode) => mode switch
+    {
+        LedgerSessionMode.Uninitialized => Uninitialized,
+        LedgerSessionMode.Rejected => Rejected,
+        _ => null
+    };
+}
+
+/// <summary>Test-driver hooks. Callbacks never alter the ledger contract; their failures are contained.</summary>
+public interface ILedgerSessionObserver
+{
+    void LedgerInitialized(LedgerSessionState state, WorldLedgerDecodeStatus status);
+    void LedgerReady(LedgerSessionState state, Session? server);
+    void LedgerCaptured(LedgerSnapshot snapshot);
+    void LedgerFailed(string phase, Exception error);
+}
+
+/// <summary>
+/// DEFAULT OFF. Until an explicit TryEnable, the indexer adds no component and no ledger exists.
+/// Only the guarded, test-only ledger driver calls TryEnable today; this is not a player toggle.
+/// </summary>
+public static class LedgerRuntime
+{
+    private static readonly object Gate = new();
+    private static bool enabled;
+    private static ILedgerSessionObserver? observer;
+
+    public static bool Enabled
+    {
+        get { lock (Gate) return enabled; }
+    }
+
+    internal static ILedgerSessionObserver? Observer
+    {
+        get { lock (Gate) return observer; }
+    }
+
+    public static bool TryEnable(ILedgerSessionObserver? sessionObserver)
+    {
+        lock (Gate)
+        {
+            if (enabled) return false;
+            enabled = true;
+            observer = sessionObserver;
+            return true;
+        }
+    }
+
+    public static void Disable()
+    {
+        lock (Gate)
+        {
+            enabled = false;
+            observer = null;
+        }
+    }
+
+    internal static void Notify(string phase, Action<ILedgerSessionObserver> callback)
+    {
+        var target = Observer;
+        if (target is null) return;
+        try { callback(target); }
+        catch (Exception ex)
+        {
+            try { target.LedgerFailed(phase, ex); } catch (Exception) { /* never escape into the engine */ }
+        }
+    }
+}
+
+/// <summary>
+/// Supported session-configuration entry (proven by the SessionMarker probe): called after native
+/// session components are declared and before the saved snapshot is applied. Server only.
+/// </summary>
+[MetadataIndexer]
+public sealed class LedgerSessionIndexer : MetadataIndexerBase<LedgerSessionIndexer>, ISessionConfigurator
+{
+    public void ConfigureSession(SessionBuilder sessionBuilder)
+    {
+        if (!LedgerRuntime.Enabled || sessionBuilder is null || !sessionBuilder.IsServer) return;
+        try
+        {
+            // The snapshot Apply step matches saved state by object-builder TYPE and replaces
+            // this empty instance; without a save the component initializes from it (Missing).
+            ref var components = ref sessionBuilder.SessionComponents;
+            components.WithComponent<LedgerSessionComponent>(new IndustrialFrontierLedgerObjectBuilder());
+        }
+        catch (Exception ex)
+        {
+            LedgerRuntime.Notify("sessionConfigure", o => o.LedgerFailed("sessionConfigure", ex));
+            throw; // an enabled world must not silently run without its ledger component
+        }
+    }
+}
+
+/// <summary>
+/// Server session component persisted by the native "sessioncomponents" snapshot. [Init] classifies
+/// the saved payload, OnSessionLoaded marks commands ready, [Serializer] writes the pre-encoded
+/// snapshot. Touches no inventory, funds, permissions or other game state.
+/// </summary>
+public sealed class LedgerSessionComponent : SessionComponent
+{
+    // Written once in [Init]; read by OnSessionLoaded and the serializer.
+    private volatile LedgerSessionState? state;
+
+    [Init]
+    private void Init(IndustrialFrontierLedgerObjectBuilder ob)
+    {
+        Init(); // base SessionComponent [Init], mirroring the native template
+        try
+        {
+            // The indexer adds this component only to the server session builder.
+            var created = new LedgerSessionState(isServer: true);
+            var status = created.Init(ob?.Payload);
+            state = created;
+            LedgerRuntime.Notify("ledgerInit", o => o.LedgerInitialized(created, status));
+        }
+        catch (Exception ex)
+        {
+            // Leave state null: the serializer then fails loudly instead of saving an empty ledger.
+            LedgerRuntime.Notify("ledgerInit", o => o.LedgerFailed("ledgerInit", ex));
+        }
+    }
+
+    protected override void OnSessionLoaded()
+    {
+        base.OnSessionLoaded();
+        var current = state;
+        if (current is null) return;
+        current.MarkReady();
+        LedgerRuntime.Notify("ledgerReady", o => o.LedgerReady(current, Session));
+    }
+
+    [Serializer]
+    private void Serialize(IndustrialFrontierLedgerObjectBuilder ob)
+    {
+        ArgumentNullException.ThrowIfNull(ob);
+        var current = state ?? throw new InvalidOperationException("Ledger session state was never initialized.");
+        // One volatile read of an immutable pre-encoded snapshot: no encoding, locks or awaits.
+        var snapshot = current.Capture();
+        ob.Payload = snapshot.Text ?? throw new InvalidDataException("Ledger snapshot has no string payload.");
+        LedgerRuntime.Notify("captureCalled", o => o.LedgerCaptured(snapshot));
+    }
+}

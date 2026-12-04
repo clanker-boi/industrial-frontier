@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    SEPARATE, opt-in, retail-only ledger test driver for EDGE-013. Test-only. Loaded beside the
+    production plugin ("-plugins:<plugin>;<driver>"); it enables the default-off ledger only for
+    a guarded private run. No Harmony, no patching and no package dependencies. Never shipped.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
+    <PathMap>$(MSBuildProjectDirectory)=/_/IndustrialFrontier.SE2.LedgerDriver</PathMap>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../IndustrialFrontier.SE2.Plugin/IndustrialFrontier.SE2.Plugin.csproj" />
+    <GameAssembly Include="VRage.Library;VRage.Core;VRage.DCS;VRage.Core.Game;VRage.Multiplayer;Game2.Simulation" />
+    <Reference Include="@(GameAssembly)">
+      <HintPath>$(Game2Dir)/%(Identity).dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+  <ItemGroup>
+    <!-- The EDGE-003 disposable-save entry and the EDGE-012 save trigger, linked verbatim (no fork). -->
+    <Compile Include="../IndustrialFrontier.SE2.Playtest/DisposableSave.cs" Link="Shared/DisposableSave.cs" />
+    <Compile Include="../IndustrialFrontier.SE2.SessionMarker/SessionMarkerSaveTrigger.cs" Link="Shared/SessionMarkerSaveTrigger.cs" />
+  </ItemGroup>
+  <Target Name="CheckRetailGame" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="'$(Game2Dir)' == '' Or !Exists('$(Game2Dir)/SpaceEngineers2.exe') Or !Exists('$(Game2Dir)/Game2.Simulation.dll')" Text="Retail-only ledger driver requires an explicit installed Steam Game2Dir. Not a production plugin." />
+    <Error Condition="!Exists('$(Game2Dir)/%(GameAssembly.Identity).dll')" Text="Retail-only ledger driver missing %(GameAssembly.Identity).dll." />
+  </Target>
+</Project>

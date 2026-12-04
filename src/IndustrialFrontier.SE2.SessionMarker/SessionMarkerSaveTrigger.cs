@@ -21,8 +21,10 @@ internal sealed class SessionMarkerSaveTrigger : IDisposable
     internal const int MaxAttempts = 5;
 
     internal delegate void Scheduler(string saveName, Action<DisposableSave.Outcome> completed);
+    // Observation sink, so the ledger driver can link this file without the marker config.
+    internal delegate void EventWriter(string phase, string? errorType, IReadOnlyDictionary<string, object?>? detail);
 
-    private readonly SessionMarkerConfig cfg;
+    private readonly EventWriter writeEvent;
     private readonly string saveName;
     private readonly Scheduler schedule;
     private readonly Func<TimeSpan> now;
@@ -34,10 +36,10 @@ internal sealed class SessionMarkerSaveTrigger : IDisposable
     private int queued;
     private int finished;
 
-    internal SessionMarkerSaveTrigger(SessionMarkerConfig cfg, string saveName, Scheduler schedule, Func<TimeSpan> now,
+    internal SessionMarkerSaveTrigger(EventWriter writeEvent, string saveName, Scheduler schedule, Func<TimeSpan> now,
         bool startTimer)
     {
-        this.cfg = cfg;
+        this.writeEvent = writeEvent;
         this.saveName = saveName;
         this.schedule = schedule;
         this.now = now;
@@ -45,10 +47,10 @@ internal sealed class SessionMarkerSaveTrigger : IDisposable
     }
 
     /// <summary>Started from the server session's OnSessionLoaded; the session is the save target.</summary>
-    public static SessionMarkerSaveTrigger Start(SessionMarkerConfig cfg, string saveName, Session server)
+    public static SessionMarkerSaveTrigger Start(EventWriter writeEvent, string saveName, Session server)
     {
         var clock = Stopwatch.StartNew();
-        return new SessionMarkerSaveTrigger(cfg, saveName,
+        return new SessionMarkerSaveTrigger(writeEvent, saveName,
             (name, completed) => DisposableSave.Schedule(server, name, completed), () => clock.Elapsed, startTimer: true);
     }
 
@@ -103,7 +105,7 @@ internal sealed class SessionMarkerSaveTrigger : IDisposable
         if (elapsed < Settle || elapsed - lastRequest < RetrySpacing) return false;
         lastRequest = elapsed;
         if (attempts++ == 0)
-            cfg.WriteEvent("saveRequested", null, new Dictionary<string, object?> { ["saveName"] = saveName });
+            writeEvent("saveRequested", null, new Dictionary<string, object?> { ["saveName"] = saveName });
         Volatile.Write(ref pending, 1);
         try
         {
@@ -128,7 +130,7 @@ internal sealed class SessionMarkerSaveTrigger : IDisposable
     {
         if (Interlocked.Exchange(ref finished, 1) != 0) return;
         try { timer?.Dispose(); } catch (Exception) { }
-        cfg.WriteEvent(phase, errorType, new Dictionary<string, object?>
+        writeEvent(phase, errorType, new Dictionary<string, object?>
         {
             ["saveName"] = saveName,
             ["attempts"] = attempts,
