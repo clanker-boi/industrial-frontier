@@ -1,4 +1,5 @@
 using IndustrialFrontier.Core;
+using IndustrialFrontier.SE2;
 using IndustrialFrontier.SE2.Plugin;
 using IndustrialFrontier.SE2.SessionMarker;
 using Keen.VRage.Core.Game.Systems;
@@ -130,7 +131,8 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
         if (state.Mode == LedgerSessionMode.Uninitialized && cfg.Initialize)
         {
             var worldId = Guid.NewGuid();
-            var result = state.InitializeForWorld(worldId, LedgerDriverScript.Seed(worldId, cfg.Fill));
+            var context = new LedgerCommandContext(LedgerCaller.AuthenticatedServer, state.SessionGeneration, state.Capture().Revision);
+            var result = state.InitializeForWorld(context, worldId, LedgerDriverScript.Seed(worldId, cfg.Fill));
             cfg.WriteEvent("initialized", result.Accepted ? null : result.Refusal.ToString(), new Dictionary<string, object?>
             {
                 ["accepted"] = result.Accepted,

@@ -1,8 +1,12 @@
 using IndustrialFrontier.Core;
+using Keen.Game2.Game.RuntimeSystems.GameSessions;
+using Keen.Game2.Simulation;
 using Keen.VRage.Core.Game.Components;
 using Keen.VRage.Core.Game.Systems;
+using Keen.VRage.Core.Services.GameSessions;
 using Keen.VRage.DCS.Annotations;
 using Keen.VRage.Library.Reflection;
+using Keen.VRage.Multiplayer;
 
 namespace IndustrialFrontier.SE2.Plugin;
 
@@ -140,7 +144,9 @@ public sealed class LedgerSessionComponent : SessionComponent
         try
         {
             // The indexer adds this component only to the server session builder.
-            var created = new LedgerSessionState(isServer: true);
+            var multiplayerAtLoad = GameFeatureConfig.MultiplayerEnabled;
+            var created = new LedgerSessionState(true, WorldLedgerCodec.MaxPayloadBytes,
+                () => ClassifyAuthority(Session, multiplayerAtLoad));
             var payload = ob?.Payload;
             if (string.IsNullOrEmpty(payload) && LedgerRuntime.Observer is ILedgerFixturePlanter planter)
                 payload = planter.PlantForMissingLedger();
@@ -162,6 +168,25 @@ public sealed class LedgerSessionComponent : SessionComponent
         if (current is null) return;
         current.MarkReady();
         LedgerRuntime.Notify("ledgerReady", o => o.LedgerReady(current, Session));
+    }
+
+    protected override void OnBeforeSessionUnloaded()
+    {
+        state?.EndSession();
+        base.OnBeforeSessionUnloaded();
+    }
+
+    internal static LedgerAuthorityEnvironment ClassifyAuthority(Session? session, bool multiplayerAtLoad = false)
+    {
+        if (session is null || session.IsUnloading) return LedgerAuthorityEnvironment.Unknown;
+        if (session.TryGet<IServerGameSessionProvider>() is GameSessionDedicatedServerComponent)
+            return LedgerAuthorityEnvironment.DedicatedServer;
+        var inProcessHost = session.TryGet<IHostedGameSessionProvider>() is not null &&
+            session.TryGet<IInProcessClientProvider>() is not null;
+        var multiplayer = multiplayerAtLoad || GameFeatureConfig.MultiplayerEnabled;
+        if (inProcessHost)
+            return multiplayer ? LedgerAuthorityEnvironment.ListenServer : LedgerAuthorityEnvironment.SinglePlayer;
+        return multiplayer ? LedgerAuthorityEnvironment.Multiplayer : LedgerAuthorityEnvironment.Unknown;
     }
 
     [Serializer]

@@ -11,7 +11,16 @@ namespace Keen.Game2.Simulation
 
 namespace Keen.Game2.Game.RuntimeSystems.GameSessions
 {
-    public sealed class GameSessionHostComponent : Keen.VRage.DCS.Components.Component { }
+    using Keen.VRage.Core.Services.GameSessions;
+
+    public sealed class GameSessionHostComponent : Keen.VRage.DCS.Components.Component, IHostedGameSessionProvider { }
+    public sealed class GameSessionDedicatedServerComponent : IServerGameSessionProvider { }
+}
+
+namespace Keen.VRage.Core.Services.GameSessions
+{
+    public interface IHostedGameSessionProvider { }
+    public interface IServerGameSessionProvider { }
 }
 
 namespace Keen.Game2.Client.Debugging

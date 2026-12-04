@@ -22,12 +22,16 @@ public sealed class LedgerSessionStateTests
         return result.State;
     }
 
+    private static LedgerCommandContext CommandContext(LedgerSessionState session) =>
+        new(LedgerCaller.AuthenticatedServer, session.SessionGeneration,
+            session.Mode == LedgerSessionMode.Unloaded ? -1 : session.Capture().Revision);
+
     private static string Payload(WorldLedger ledger) => Encoding.UTF8.GetString(WorldLedgerCodec.Encode(ledger));
     private static string Valid(long revision = 5) => Payload(WorldLedger.Create(revision, Traded()));
 
     private static LedgerSessionState Loaded(string? payload, bool server = true, int max = WorldLedgerCodec.MaxPayloadBytes)
     {
-        var session = new LedgerSessionState(server, max);
+        var session = new LedgerSessionState(server, max, LedgerAuthorityEnvironment.SinglePlayer);
         session.Init(payload);
         session.MarkReady();
         return session;
@@ -62,7 +66,7 @@ public sealed class LedgerSessionStateTests
     [MemberData(nameof(TextCases))]
     public void EachInitStatusSelectsItsMode(string? payload, WorldLedgerDecodeStatus status, LedgerSessionMode mode)
     {
-        var session = new LedgerSessionState(isServer: true);
+        var session = new LedgerSessionState(isServer: true, environment: LedgerAuthorityEnvironment.SinglePlayer);
         Assert.Equal(LedgerSessionMode.Unloaded, session.Mode);
         Assert.Equal(status, session.Init(payload));
         Assert.Equal(mode, session.Mode);
@@ -77,9 +81,9 @@ public sealed class LedgerSessionStateTests
     {
         if (mode != LedgerSessionMode.Rejected) return;
         var session = Loaded(payload);
-        Assert.Equal(LedgerCommandRefusal.Rejected, session.Advance(1).Refusal);
-        Assert.Equal(LedgerCommandRefusal.Rejected, session.Travel("foundry").Refusal);
-        Assert.Equal(LedgerCommandRefusal.Rejected, session.InitializeForWorld(World).Refusal);
+        Assert.Equal(LedgerCommandRefusal.Rejected, session.Advance(CommandContext(session), 1).Refusal);
+        Assert.Equal(LedgerCommandRefusal.Rejected, session.Travel(CommandContext(session), "foundry").Refusal);
+        Assert.Equal(LedgerCommandRefusal.Rejected, session.InitializeForWorld(CommandContext(session), World).Refusal);
         var captured = session.Capture();
         Assert.Equal(status, captured.InitStatus);
         Assert.Same(payload, captured.Text);
@@ -87,7 +91,7 @@ public sealed class LedgerSessionStateTests
         // Byte input passes through byte for byte, including invalid UTF-8.
         var bytes = payload is { Length: <= WorldLedgerCodec.MaxPayloadBytes } && !payload.Contains('\ud800')
             ? Encoding.UTF8.GetBytes(payload) : [0x7b, 0xff, 0xfe, 0x7d];
-        var raw = new LedgerSessionState(isServer: true);
+        var raw = new LedgerSessionState(isServer: true, environment: LedgerAuthorityEnvironment.SinglePlayer);
         raw.Init(bytes);
         Assert.Equal(LedgerSessionMode.Rejected, raw.Mode);
         Assert.Equal(bytes, raw.Capture().Payload!.Value.ToArray());
@@ -104,14 +108,14 @@ public sealed class LedgerSessionStateTests
         Assert.Equal(WorldLedgerDecodeStatus.Oversize, session.Capture().InitStatus);
         Assert.Null(session.Capture().Ledger);
         Assert.Equal(-1, session.Capture().Revision);
-        Assert.Equal(LedgerCommandRefusal.Quarantined, session.Advance(1).Refusal);
-        Assert.Equal(LedgerCommandRefusal.Quarantined, session.Trade(new(Guid.NewGuid(), "quarry", TradeSide.Buy, 1)).Refusal);
-        Assert.Equal(LedgerCommandRefusal.Quarantined, session.InitializeForWorld(World).Refusal);
+        Assert.Equal(LedgerCommandRefusal.Quarantined, session.Advance(CommandContext(session), 1).Refusal);
+        Assert.Equal(LedgerCommandRefusal.Quarantined, session.Trade(CommandContext(session), new(Guid.NewGuid(), "quarry", TradeSide.Buy, 1)).Refusal);
+        Assert.Equal(LedgerCommandRefusal.Quarantined, session.InitializeForWorld(CommandContext(session), World).Refusal);
         Assert.Same(text, session.Capture().Text);
         Assert.Null(session.Capture().Payload); // never converted, so never truncated
 
         var bytes = Encoding.UTF8.GetBytes(text);
-        var raw = new LedgerSessionState(isServer: true);
+        var raw = new LedgerSessionState(isServer: true, environment: LedgerAuthorityEnvironment.SinglePlayer);
         Assert.Equal(WorldLedgerDecodeStatus.Oversize, raw.Init(bytes));
         Assert.Equal(LedgerSessionMode.Quarantined, raw.Mode);
         Assert.Equal(bytes, raw.Capture().Payload!.Value.ToArray());
@@ -120,7 +124,7 @@ public sealed class LedgerSessionStateTests
     [Fact]
     public void InvalidUtf8BytesAreCorruptAndHaveNoText()
     {
-        var session = new LedgerSessionState(isServer: true);
+        var session = new LedgerSessionState(isServer: true, environment: LedgerAuthorityEnvironment.SinglePlayer);
         Assert.Equal(WorldLedgerDecodeStatus.Corrupt, session.Init([0x7b, 0xc3, 0x28, 0x7d]));
         Assert.Null(session.Capture().Text);
         Assert.False(LedgerPayloadText.TryGetText([0xc3, 0x28], out _));
@@ -165,7 +169,7 @@ public sealed class LedgerSessionStateTests
             }
         })).ToArray();
         foreach (var reader in readers) reader.Start();
-        for (var n = 0; n < commands; n++) Assert.True(session.Advance(1).Accepted);
+        for (var n = 0; n < commands; n++) Assert.True(session.Advance(CommandContext(session), 1).Accepted);
         stop.Cancel();
         foreach (var reader in readers) reader.Join();
         Assert.Equal(0, failures);
@@ -178,15 +182,15 @@ public sealed class LedgerSessionStateTests
         var payload = Valid();
         var session = Loaded(payload, max: Encoding.UTF8.GetByteCount(payload) + 10);
         var before = session.Capture();
-        Assert.True(session.Travel("foundry").Accepted); // the next receipt adds far more than 10 bytes
+        Assert.True(session.Travel(CommandContext(session), "foundry").Accepted); // the next receipt adds far more than 10 bytes
 
         var travelled = session.Capture();
-        var refused = session.Trade(new(Guid.NewGuid(), "foundry", TradeSide.Sell, 1));
+        var refused = session.Trade(CommandContext(session), new(Guid.NewGuid(), "foundry", TradeSide.Sell, 1));
         Assert.Equal(LedgerCommandRefusal.PayloadTooLarge, refused.Refusal);
         Assert.Same(travelled, refused.Snapshot);
         Assert.Same(travelled, session.Capture());
         Assert.Equal(before.Revision + 1, travelled.Revision);
-        Assert.Equal(before.Revision + 2, session.Advance(1).Snapshot!.Revision);
+        Assert.Equal(before.Revision + 2, session.Advance(CommandContext(session), 1).Snapshot!.Revision);
     }
 
     [Fact]
@@ -194,11 +198,11 @@ public sealed class LedgerSessionStateTests
     {
         Assert.Equal("If this world used Industrial Frontier before, its data was lost when it was saved without the mod; load a save made with it.",
             LedgerSessionState.MissingLedgerWarning);
-        var session = new LedgerSessionState(isServer: true);
+        var session = new LedgerSessionState(isServer: true, environment: LedgerAuthorityEnvironment.SinglePlayer);
         Assert.Equal(WorldLedgerDecodeStatus.Missing, session.Init((string?)null));
-        Assert.Equal(LedgerCommandRefusal.NotReady, session.InitializeForWorld(World).Refusal);
+        Assert.Equal(LedgerCommandRefusal.NotReady, session.InitializeForWorld(CommandContext(session), World).Refusal);
         session.MarkReady();
-        Assert.Equal(LedgerCommandRefusal.Uninitialized, session.Advance(1).Refusal);
+        Assert.Equal(LedgerCommandRefusal.Uninitialized, session.Advance(CommandContext(session), 1).Refusal);
 
         // Uninitialized publishes "" (what the object builder stores for null), which reloads as Missing.
         var empty = session.Capture();
@@ -207,19 +211,19 @@ public sealed class LedgerSessionStateTests
         Assert.Equal(-1, empty.Revision);
         Assert.Equal(WorldLedgerDecodeStatus.Missing, new LedgerSessionState(true).Init(empty.Text));
 
-        Assert.Equal(LedgerCommandRefusal.InvalidWorld, session.InitializeForWorld(Guid.Empty).Refusal);
-        Assert.Equal(LedgerCommandRefusal.InvalidWorld, session.InitializeForWorld(Guid.NewGuid(), Traded()).Refusal);
+        Assert.Equal(LedgerCommandRefusal.InvalidWorld, session.InitializeForWorld(CommandContext(session), Guid.Empty).Refusal);
+        Assert.Equal(LedgerCommandRefusal.InvalidWorld, session.InitializeForWorld(CommandContext(session), Guid.NewGuid(), Traded()).Refusal);
         Assert.Same(empty, session.Capture());
 
-        var initialized = session.InitializeForWorld(World);
+        var initialized = session.InitializeForWorld(CommandContext(session), World);
         Assert.True(initialized.Accepted);
         Assert.Equal(LedgerSessionMode.Active, session.Mode);
         Assert.Equal(0, session.Capture().Revision);
-        Assert.Equal(LedgerCommandRefusal.AlreadyInitialized, session.InitializeForWorld(World).Refusal);
+        Assert.Equal(LedgerCommandRefusal.AlreadyInitialized, session.InitializeForWorld(CommandContext(session), World).Refusal);
         var reloaded = new LedgerSessionState(true);
         Assert.Equal(WorldLedgerDecodeStatus.Valid, reloaded.Init(session.Capture().Text));
         Assert.Equal(World, reloaded.Capture().Ledger!.WorldBindingId);
-        Assert.Equal(1, session.Travel("foundry").Snapshot!.Revision);
+        Assert.Equal(1, session.Travel(CommandContext(session), "foundry").Snapshot!.Revision);
     }
 
     [Fact]
@@ -229,10 +233,10 @@ public sealed class LedgerSessionStateTests
         {
             var session = Loaded(payload, server: false);
             Assert.Equal(LedgerSessionMode.Client, session.Mode);
-            Assert.Equal(LedgerCommandRefusal.NotServer, session.Advance(1).Refusal);
-            Assert.Equal(LedgerCommandRefusal.NotServer, session.Travel("foundry").Refusal);
-            Assert.Equal(LedgerCommandRefusal.NotServer, session.Trade(new(Guid.NewGuid(), "quarry", TradeSide.Buy, 1)).Refusal);
-            Assert.Equal(LedgerCommandRefusal.NotServer, session.InitializeForWorld(World).Refusal);
+            Assert.Equal(LedgerCommandRefusal.NotServer, session.Advance(CommandContext(session), 1).Refusal);
+            Assert.Equal(LedgerCommandRefusal.NotServer, session.Travel(CommandContext(session), "foundry").Refusal);
+            Assert.Equal(LedgerCommandRefusal.NotServer, session.Trade(CommandContext(session), new(Guid.NewGuid(), "quarry", TradeSide.Buy, 1)).Refusal);
+            Assert.Equal(LedgerCommandRefusal.NotServer, session.InitializeForWorld(CommandContext(session), World).Refusal);
             Assert.Equal(payload ?? string.Empty, session.Capture().Text);
         }
     }
@@ -241,24 +245,24 @@ public sealed class LedgerSessionStateTests
     public void RevisionsAdvanceByOneOnlyForPublishedChanges()
     {
         var session = Loaded(Valid(7));
-        Assert.Equal(LedgerCommandRefusal.DomainRejected, session.Travel("nowhere").Refusal);
-        Assert.Equal(LedgerCommandRefusal.DomainRejected, session.Advance(-1).Refusal);
+        Assert.Equal(LedgerCommandRefusal.DomainRejected, session.Travel(CommandContext(session), "nowhere").Refusal);
+        Assert.Equal(LedgerCommandRefusal.DomainRejected, session.Advance(CommandContext(session), -1).Refusal);
         Assert.Equal(7, session.Capture().Revision);
 
         // Replaying an existing command returns its receipt and publishes nothing.
-        var replay = session.Trade(new(Command, "quarry", TradeSide.Buy, 20));
+        var replay = session.Trade(CommandContext(session), new(Command, "quarry", TradeSide.Buy, 20));
         Assert.True(replay.Accepted);
         Assert.NotNull(replay.Receipt);
         Assert.Equal(7, session.Capture().Revision);
 
         var revisions = new List<long>();
-        revisions.Add(session.Trade(new(Guid.NewGuid(), "quarry", TradeSide.Sell, 5)).Snapshot!.Revision);
-        revisions.Add(session.Travel("foundry").Snapshot!.Revision);
-        revisions.Add(session.Advance(3).Snapshot!.Revision);
+        revisions.Add(session.Trade(CommandContext(session), new(Guid.NewGuid(), "quarry", TradeSide.Sell, 5)).Snapshot!.Revision);
+        revisions.Add(session.Travel(CommandContext(session), "foundry").Snapshot!.Revision);
+        revisions.Add(session.Advance(CommandContext(session), 3).Snapshot!.Revision);
         Assert.Equal(new long[] { 8, 9, 10 }, revisions);
 
         var exhausted = Loaded(Valid(long.MaxValue));
-        Assert.Equal(LedgerCommandRefusal.RevisionExhausted, exhausted.Advance(1).Refusal);
+        Assert.Equal(LedgerCommandRefusal.RevisionExhausted, exhausted.Advance(CommandContext(exhausted), 1).Refusal);
     }
 
     [Fact]
@@ -276,8 +280,8 @@ public sealed class LedgerSessionStateTests
         Assert.Equal("NoDurableOperationEvidence", captured.Ledger.Pending.Reason);
         // The pending effect was neither applied nor re-run.
         Assert.Equal(FrontierSaveCodec.Encode(state), FrontierSaveCodec.Encode(captured.Ledger.State));
-        Assert.Equal(LedgerCommandRefusal.Quarantined, session.Advance(1).Refusal);
-        Assert.Equal(LedgerCommandRefusal.AlreadyInitialized, session.InitializeForWorld(World).Refusal);
+        Assert.Equal(LedgerCommandRefusal.Quarantined, session.Advance(CommandContext(session), 1).Refusal);
+        Assert.Equal(LedgerCommandRefusal.AlreadyInitialized, session.InitializeForWorld(CommandContext(session), World).Refusal);
 
         // Reloading the quarantined save is stable: same bytes, no further revision.
         var reloaded = Loaded(captured.Text);
@@ -298,19 +302,33 @@ public sealed class LedgerSessionStateTests
         var sticky = Loaded(noJournal);
         Assert.Equal(LedgerSessionMode.Quarantined, sticky.Mode);
         Assert.Equal(noJournal, sticky.Capture().Text);
-        Assert.Equal(LedgerCommandRefusal.Quarantined, sticky.Advance(1).Refusal);
+        Assert.Equal(LedgerCommandRefusal.Quarantined, sticky.Advance(CommandContext(sticky), 1).Refusal);
+    }
+
+    [Fact]
+    public void UnsupportedSessionPreservesPendingPayloadWithoutPublishingRecovery()
+    {
+        var state = Traded();
+        var payload = Payload(WorldLedger.Create(5, state, Journal(state, begin: true)));
+        var session = new LedgerSessionState(true, environment: LedgerAuthorityEnvironment.DedicatedServer);
+        Assert.Equal(WorldLedgerDecodeStatus.Valid, session.Init(payload));
+        session.MarkReady();
+        Assert.Equal(LedgerSessionMode.Quarantined, session.Mode);
+        Assert.Equal(5, session.Capture().Revision);
+        Assert.Same(payload, session.Capture().Text);
+        Assert.Equal(LedgerCommandRefusal.DedicatedServerUnsupported, session.Advance(CommandContext(session), 1).Refusal);
     }
 
     [Fact]
     public void LifecycleMisuseFailsLoudly()
     {
-        var session = new LedgerSessionState(isServer: true);
+        var session = new LedgerSessionState(isServer: true, environment: LedgerAuthorityEnvironment.SinglePlayer);
         Assert.Throws<InvalidOperationException>(() => session.Capture());
         Assert.Throws<InvalidOperationException>(() => session.MarkReady());
-        Assert.Equal(LedgerCommandRefusal.NotLoaded, session.Advance(1).Refusal);
+        Assert.Equal(LedgerCommandRefusal.NotLoaded, session.Advance(CommandContext(session), 1).Refusal);
         session.Init(Valid());
         Assert.Throws<InvalidOperationException>(() => session.Init(Valid()));
-        Assert.Equal(LedgerCommandRefusal.NotReady, session.Advance(1).Refusal);
+        Assert.Equal(LedgerCommandRefusal.NotReady, session.Advance(CommandContext(session), 1).Refusal);
         Assert.Throws<ArgumentOutOfRangeException>(() => new LedgerSessionState(true, WorldLedgerCodec.MaxPayloadBytes + 1));
     }
 }

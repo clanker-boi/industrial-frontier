@@ -81,16 +81,18 @@ internal static class LedgerDriverScript
     /// <summary>Step n of a fixed advance / buy / travel / sell cycle, so cargo returns to zero.</summary>
     public static (string Command, LedgerCommandResult Result) Run(LedgerSessionState session, int step)
     {
-        var state = session.Capture().Ledger?.State;
-        if (state is null) return ("advance", session.Advance(1)); // refused with the mode's reason
+        var snapshot = session.Capture();
+        var context = new LedgerCommandContext(LedgerCaller.AuthenticatedServer, session.SessionGeneration, snapshot.Revision);
+        var state = snapshot.Ledger?.State;
+        if (state is null) return ("advance", session.Advance(context, 1)); // refused with the mode's reason
         switch (step % 4)
         {
-            case 0: return ("advance", session.Advance(1));
-            case 1: return ("buy", session.Trade(new(Guid.NewGuid(), state.Location, TradeSide.Buy, 1)));
+            case 0: return ("advance", session.Advance(context, 1));
+            case 1: return ("buy", session.Trade(context, new(Guid.NewGuid(), state.Location, TradeSide.Buy, 1)));
             case 2:
                 var index = Array.FindIndex(state.Stations, s => s.Id == state.Location);
-                return ("travel", session.Travel(state.Stations[(index + 1) % state.Stations.Length].Id));
-            default: return ("sell", session.Trade(new(Guid.NewGuid(), state.Location, TradeSide.Sell, 1)));
+                return ("travel", session.Travel(context, state.Stations[(index + 1) % state.Stations.Length].Id));
+            default: return ("sell", session.Trade(context, new(Guid.NewGuid(), state.Location, TradeSide.Sell, 1)));
         }
     }
 }

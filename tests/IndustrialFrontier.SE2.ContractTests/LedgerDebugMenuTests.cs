@@ -9,6 +9,7 @@ using Keen.Game2.Simulation.RuntimeSystems.CoreScenes;
 using Keen.VRage.Core;
 using Keen.VRage.Core.DebugMenu;
 using Keen.VRage.Core.Game.Systems;
+using Keen.VRage.Core.Services.GameSessions;
 using Keen.VRage.DCS.Annotations;
 using Keen.VRage.DCS.Components;
 using Keen.VRage.DCS.Scenes;
@@ -40,6 +41,7 @@ public sealed class LedgerDebugMenuTests : IDisposable
         var local = new ClientId(44);
         identities.Clients.Add(identities.LocalIdentity, local);
         server.SetService<IInProcessClientProvider>(new Provider(local));
+        server.SetService<IHostedGameSessionProvider>(new GameSessionHostComponent());
         client.SetService<IInProcessClientProvider>(new Provider(local));
         server.SetService(identities);
         ledger = new() { AssignedSession = server };
@@ -146,11 +148,58 @@ public sealed class LedgerDebugMenuTests : IDisposable
         menu.Update(scene);
         Assert.Empty(registry.GetRegisteredObjects());
         scene.GameClient = ownClient;
-        var other = new LedgerDebugEntry(_ => { });
+        var other = new LedgerDebugEntry((_, _) => { });
         registry.RegisterDebugObject("Industrial Frontier", "World ledger", other);
         menu.Update(scene);
         Assert.Same(other, Assert.Single(registry.GetRegisteredObjects()).Instance);
         Assert.Equal(1, registry.Registrations);
+    }
+
+    [Fact]
+    public void TwoClicksOnOneDisplayedRevisionDoNotBothAdvance()
+    {
+        using var menu = new LedgerDebugMenu(_ => { });
+        menu.Update(scene);
+        var panel = Assert.IsType<LedgerDebugEntry>(Assert.Single(registry.GetRegisteredObjects()).Instance);
+        panel.Initialize();
+        PumpCommand();
+        panel.AdvanceOneTick();
+        panel.AdvanceOneTick();
+        PumpCommand();
+        Assert.Equal("1", panel.Revision);
+        Assert.Contains("StaleRevision", panel.Status);
+    }
+
+    [Fact]
+    public void ServerUnloadInvalidatesAnAlreadyQueuedCommand()
+    {
+        using var menu = new LedgerDebugMenu(_ => { });
+        menu.Update(scene);
+        var panel = Assert.IsType<LedgerDebugEntry>(Assert.Single(registry.GetRegisteredObjects()).Instance);
+        panel.Initialize();
+        engine.UpdateQueue.Drain();
+        Assert.Equal(1, server.Scene.Pending);
+        var state = ledger.ReadyState!;
+        ledger.BeforeUnload();
+        server.Scene.Pump();
+        engine.UpdateQueue.Drain();
+        Assert.Equal(LedgerSessionMode.Uninitialized, state.Mode);
+        Assert.Contains("StaleSessionGeneration", panel.Status);
+    }
+
+    [Fact]
+    public void NativeProvidersDistinguishAnOfflineHostFromAnUntrustedOrDedicatedContext()
+    {
+        Assert.Equal(LedgerAuthorityEnvironment.SinglePlayer, LedgerSessionComponent.ClassifyAuthority(server));
+        Assert.Equal(LedgerAuthorityEnvironment.ListenServer, LedgerSessionComponent.ClassifyAuthority(server, multiplayerAtLoad: true));
+        Assert.Equal(LedgerAuthorityEnvironment.Unknown, LedgerSessionComponent.ClassifyAuthority(client));
+        var dedicated = new Session();
+        dedicated.SetService<IServerGameSessionProvider>(new GameSessionDedicatedServerComponent());
+        Assert.Equal(LedgerAuthorityEnvironment.DedicatedServer, LedgerSessionComponent.ClassifyAuthority(dedicated));
+        var state = ledger.ReadyState!;
+        var context = new LedgerCommandContext(LedgerCaller.AuthenticatedServer, state.SessionGeneration, -1);
+        GameFeatureConfig.MultiplayerEnabled = true;
+        Assert.Equal(LedgerCommandRefusal.MultiplayerUnsupported, state.InitializeForWorld(context, Guid.NewGuid()).Refusal);
     }
 
     private void PumpCommand()

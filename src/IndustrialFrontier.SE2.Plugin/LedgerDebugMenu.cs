@@ -43,7 +43,7 @@ internal sealed class LedgerDebugMenu(Action<string> report) : IDisposable
                 // The native registry warns on a duplicate name, even when the instance differs.
                 foreach (var registered in menu.GetRegisteredObjects())
                     if (registered.Category == Category && registered.Name == Name) return;
-                var newEntry = new LedgerDebugEntry(action => QueueCommand(candidate, action));
+                var newEntry = new LedgerDebugEntry((action, revision) => QueueCommand(candidate, action, revision));
                 newEntry.UpdateValues(candidate.State.Capture());
                 host = candidate;
                 entry = newEntry;
@@ -68,59 +68,70 @@ internal sealed class LedgerDebugMenu(Action<string> report) : IDisposable
         return new(server, client, state);
     }
 
-    private void QueueCommand(Host selected, LedgerDebugAction action) => Dispatch(() =>
+    private void QueueCommand(Host selected, LedgerDebugAction action, long expectedRevision) => Dispatch(() =>
     {
-        if (!ReferenceEquals(selected, host) ||
-            FindHost(Singleton<VRageCore>.Instance.Engine?.Scene?.UserObject as GameCoreScene) != selected)
+        if (!ReferenceEquals(selected, host)) return;
+        if (FindHost(Singleton<VRageCore>.Instance.Engine?.Scene?.UserObject as GameCoreScene) != selected)
+        {
+            var refusal = GameFeatureConfig.MultiplayerEnabled
+                ? LedgerCommandRefusal.MultiplayerUnsupported : LedgerCommandRefusal.StaleSessionGeneration;
+            Complete(selected, action, $"Command refused. {refusal}.");
             return;
+        }
         selected.Server.Scene.MoveToDCS().OnCompleted(() =>
         {
             string feedback;
             try
             {
-                var result = Volatile.Read(ref disposed) == 0 && LedgerRuntime.Enabled &&
-                    ReferenceEquals(selected, host) && HostCanWrite(selected.Server, selected.Client)
-                    ? Execute(selected.State, action) : null;
+                var context = new LedgerCommandContext(ResolveCaller(selected.Server, selected.Client),
+                    selected.State.SessionGeneration, expectedRevision);
+                var result = Volatile.Read(ref disposed) == 0 && LedgerRuntime.Enabled && ReferenceEquals(selected, host)
+                    ? Execute(selected.State, action, context) : null;
                 feedback = result switch
                 {
                     { Accepted: true } when action == LedgerDebugAction.Initialize => "World ledger initialized.",
                     { Accepted: true } => "Advanced one simulation tick.",
-                    null => "Command refused. A current single-player host is required.",
+                    null => $"Command refused. {LedgerCommandRefusal.StaleSessionGeneration}.",
                     _ => $"Command refused. {result.Refusal}."
                 };
             }
             catch (Exception ex) { feedback = $"Command failed. {ex.GetType().Name}."; }
 
-            Dispatch(() =>
-            {
-                if (!ReferenceEquals(selected, host) || entry is null) return;
-                entry.UpdateValues(selected.State.Capture(), feedback);
-                Singleton<DebugMenuManager>.Instance.RefreshObjectValues(entry);
-                report($"Ledger debug {action}. {feedback} Revision {selected.State.Capture().Revision}.");
-            });
+            Dispatch(() => Complete(selected, action, feedback));
         });
     });
 
-    // Called on the server scene. The client UI contributes no caller identity.
-    internal static bool HostCanWrite(Session server, Session client)
+    private void Complete(Host selected, LedgerDebugAction action, string feedback)
     {
-        if (GameFeatureConfig.MultiplayerEnabled || server.IsUnloading || client.IsUnloading ||
+        if (!ReferenceEquals(selected, host) || entry is null) return;
+        var snapshot = selected.State.Capture();
+        entry.UpdateValues(snapshot, feedback);
+        Singleton<DebugMenuManager>.Instance.RefreshObjectValues(entry);
+        report($"Ledger debug {action}. {feedback} Revision {snapshot.Revision}.");
+    }
+
+    // Called on the server scene. The client UI contributes no caller identity.
+    private static LedgerCaller ResolveCaller(Session server, Session client)
+    {
+        var unauthenticated = new LedgerCaller(LedgerCallerSource.LocalHost, false);
+        if (server.IsUnloading || client.IsUnloading ||
             !server.Scene.IsCurrentThreadDCS() || ReferenceEquals(server, client) ||
             server.TryGet<IInProcessClientProvider>() is not { } provider ||
             client.TryGet<IInProcessClientProvider>() is not { } clientProvider ||
             server.TryGet<IdentitiesSessionComponent>() is not { } identities)
-            return false;
+            return unauthenticated;
         var clientId = provider.LocalClientId;
         var localIdentity = identities.LocalIdentity;
-        return !clientId.Equals(default) && clientId.Equals(clientProvider.LocalClientId) &&
+        var authenticated = !clientId.Equals(default) && clientId.Equals(clientProvider.LocalClientId) &&
             !localIdentity.Equals(default) && identities.TryGetClientFromIdentity(localIdentity) is { } mapped &&
             mapped.Equals(clientId) && identities.GetClientIds().All(id => id.Equals(clientId));
+        return authenticated ? new(LedgerCallerSource.LocalHost, true, (long)localIdentity) : unauthenticated;
     }
 
-    internal static LedgerCommandResult Execute(LedgerSessionState state, LedgerDebugAction action) => action switch
+    internal static LedgerCommandResult Execute(LedgerSessionState state, LedgerDebugAction action, LedgerCommandContext context) => action switch
     {
-        LedgerDebugAction.Initialize => state.InitializeForWorld(Guid.NewGuid()),
-        LedgerDebugAction.Advance => state.Advance(1),
+        LedgerDebugAction.Initialize => state.InitializeForWorld(context, Guid.NewGuid()),
+        LedgerDebugAction.Advance => state.Advance(context, 1),
         _ => throw new ArgumentOutOfRangeException(nameof(action))
     };
 

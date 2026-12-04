@@ -5,13 +5,16 @@ using System.Text.RegularExpressions;
 using IndustrialFrontier.Core;
 using IndustrialFrontier.SE2.LedgerDriver;
 using IndustrialFrontier.SE2.Plugin;
+using Keen.Game2.Game.RuntimeSystems.GameSessions;
 using Keen.VRage.Core.Game.Systems;
+using Keen.VRage.Core.Services.GameSessions;
 using Keen.VRage.DCS.Annotations;
 using Keen.VRage.Library.Serialization;
 using Keen.VRage.Library.Serialization.Binary;
 using Keen.VRage.Library.Serialization.Generic;
 using Keen.VRage.Library.Serialization.Json;
 using Keen.VRage.Library.Utils.Cloning;
+using Keen.VRage.Multiplayer;
 using Xunit;
 
 namespace IndustrialFrontier.SE2.ContractTests;
@@ -68,12 +71,20 @@ public sealed class LedgerPluginSourceTests(Xunit.Abstractions.ITestOutputHelper
     // Init from a saved payload, OnSessionLoaded, then one save. Returns the saved payload.
     private static (LedgerSessionComponent Component, string? Saved) LoadAndSave(string? payload)
     {
-        var component = new LedgerSessionComponent { AssignedSession = new Session() };
+        var session = new Session();
+        session.SetService<IHostedGameSessionProvider>(new GameSessionHostComponent());
+        session.SetService<IInProcessClientProvider>(new FixtureClientProvider());
+        var component = new LedgerSessionComponent { AssignedSession = session };
         Invoke<InitAttribute>(component, new IndustrialFrontierLedgerObjectBuilder { Payload = payload });
         component.MarkReadyForSimulation();
         var saved = new IndustrialFrontierLedgerObjectBuilder();
         Invoke<SerializerAttribute>(component, saved);
         return (component, saved.Payload);
+    }
+
+    private sealed class FixtureClientProvider : IInProcessClientProvider
+    {
+        public ClientId LocalClientId => new(1);
     }
 
     [Fact]
