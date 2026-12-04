@@ -18,8 +18,8 @@ param(
     [ValidatePattern('^[0-9a-f]{40}$')][string]$MarkerSource,
     # -Mode Ledger only. Transfer reuses Roundtrip's final save. DebugPanel checks default-off,
     # and -LedgerDebug adds the opt-in exercise in a separate game process.
-    # UiProbe (EDGE-017) is always opt-in by name and drives the Debug Menu in-process only.
-    [ValidateSet('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad', 'Rollback', 'DebugPanel', 'UiProbe')][string[]]$LedgerCase = @('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'),
+    # UiProbe drives the Debug Menu. LedgerPanel exercises the mod screen and checks default-off.
+    [ValidateSet('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad', 'Rollback', 'DebugPanel', 'UiProbe', 'LedgerPanel')][string[]]$LedgerCase = @('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'),
     [switch]$LedgerDebug,
     [switch]$Run,
     [switch]$AllowExistingInstances
@@ -226,7 +226,7 @@ function Invoke-SE2OwnedLaunch {
     param([string[]]$LaunchArguments, [string]$MarkerConfigPath, [string]$ControllerResultName = 'controller-result.json',
         [string]$CloseAfterObservation, [string]$LedgerConfigPath, [switch]$Observe, [string]$CloseAfterEngineLog = '',
         [ValidateRange(10, 560)][int]$CloseCapSeconds = 100, [ValidateRange(0, 600)][int]$LaunchTimeoutSeconds = 0,
-        [ValidateRange(0, 600)][int]$NoLoadCloseSeconds = 0, [switch]$EnableLedgerDebug)
+        [ValidateRange(0, 600)][int]$NoLoadCloseSeconds = 0, [switch]$EnableLedgerDebug, [switch]$EnableLedgerPanel)
     $start = [Diagnostics.ProcessStartInfo]::new()
     $start.FileName = Join-Path $installation.Game2Dir 'SpaceEngineers2.exe'
     $start.WorkingDirectory = $root
@@ -243,14 +243,18 @@ function Invoke-SE2OwnedLaunch {
     if ($MarkerConfigPath) { $start.EnvironmentVariables['IF_R00_MARKER_CONFIG'] = $MarkerConfigPath }
     if ($LedgerConfigPath) { $start.EnvironmentVariables['IF_R00_LEDGER_CONFIG'] = $LedgerConfigPath }
     Set-SE2LedgerDebugEnvironment -StartInfo $start -Enabled:$EnableLedgerDebug
-    if ($Mode -eq 'Ledger' -and @(Get-Process SpaceEngineers2* -ErrorAction SilentlyContinue).Count) {
-        throw 'A foreign SpaceEngineers2 process is running. Ledger launch cancelled.'
-    }
+    Set-SE2LedgerPanelEnvironment -StartInfo $start -Enabled:$EnableLedgerPanel
     # EDGE-017: read-only foreground sampling for the whole owned launch (see SE2.FocusMonitor.ps1).
     $focusMonitor = Start-SE2FocusMonitor
     $focus = $null
+    $focusHit = $false
     $started = [DateTimeOffset]::UtcNow
-    try { $process = [Diagnostics.Process]::Start($start) } catch { $null = $focusMonitor.Stop(); throw }
+    try {
+        if ($Mode -eq 'Ledger' -and @(Get-Process SpaceEngineers2* -ErrorAction SilentlyContinue).Count) {
+            throw 'A foreign SpaceEngineers2 process is running. Ledger launch cancelled.'
+        }
+        $process = [Diagnostics.Process]::Start($start)
+    } catch { $null = $focusMonitor.Stop(); throw }
     $owned = [Collections.Generic.HashSet[int]]::new()
     $null = $owned.Add($process.Id)
     $foreign = [Collections.Generic.HashSet[int]]::new()
@@ -278,6 +282,10 @@ function Invoke-SE2OwnedLaunch {
                 ($owned.Contains([int]$_.ProcessId) -or $owned.Contains([int]$_.ParentProcessId))
             })
             foreach ($child in $running) { $null = $owned.Add([int]$child.ProcessId) }
+            foreach ($foregroundPid in $focusMonitor.Snapshot()) {
+                if ($owned.Contains($foregroundPid)) { $focusHit = $true; break }
+            }
+            if ($focusHit) { break }
             foreach ($other in $all) {
                 $otherId = [int]$other.ProcessId
                 if ($owned.Contains($otherId) -or ($protected -contains $otherId)) { continue }
@@ -538,7 +546,7 @@ if ($Mode -eq 'Ledger') {
         if ($launch.Focus) { foreach ($key in @($launch.Focus.Keys)) { $check[$key] = $launch.Focus[$key] } }
         if ($Probe -and $Probe.Contains('Ui')) {
             # The probe's in-process frames and tree dumps, by path relative to this run's appdata.
-            $check['uiFiles'] = @(Get-SE2LedgerUiFiles -AppData $appData)
+            $check['uiFiles'] = @(Get-SE2LedgerUiFiles -AppData $appData -ModPanel:($Probe.Ui -cin 'Panel', 'PanelAbsent'))
         }
         if ($Probe -and $Probe.Contains('Panel')) {
             $pluginLog = Join-Path $pluginLogs ('lifecycle-' + $launch.EnginePid + '.log')
@@ -548,6 +556,9 @@ if ($Mode -eq 'Ledger') {
         if ($Probe -and $Probe.Contains('SaveName')) {
             $check['saveContainerOnDisk'] = Test-Path -LiteralPath (Get-SE2LedgerSaveDir $Probe.SaveName) -PathType Container
             $check['saveFinishedLogLines'] = @($lines | Where-Object { $_.Contains('[Saving] Finished save ' + $Probe.SaveName + ': Success') }).Count
+            if ($Probe.Contains('Ui') -and $Probe.Ui -ceq 'Panel') {
+                $check['panelSaveMeta'] = Get-SE2LedgerPanelSaveEvidence -SaveDir (Get-SE2LedgerSaveDir $Probe.SaveName)
+            }
         }
         if ($Options.ContainsKey('Observe')) {
             # Record what the engine did; nothing here decides acceptance (Get-SE2UninstalledLoadVerdict does).
@@ -701,6 +712,27 @@ if ($Mode -eq 'Ledger') {
                 if ($verdict.status -ne 'passed') {
                     $case.status = $verdict.status
                     $case.failure = 'UI probe: ' + ($verdict.failures -join ', ')
+                }
+            }
+        }
+        if ($LedgerCase -contains 'LedgerPanel') {
+            Invoke-SE2LedgerCase 'LedgerPanel' {
+                param($case)
+                foreach ($uiProbe in @('PanelAbsent', 'Panel')) {
+                    Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                    $enabled = $uiProbe -ceq 'Panel'
+                    $probeArgs = @{ RunId = $runId; Ui = $uiProbe }
+                    if ($enabled) { $probeArgs['SaveName'] = 'IF-R00-' + $runId }
+                    $probe = New-SE2LedgerProbe @probeArgs
+                    $read = Invoke-SE2LedgerLaunch ($uiProbe.ToLowerInvariant()) $probe '-startContent:EmptyWorld' '"phase":"ui(Done|Failed)"' @{
+                        EnableLedgerDebug = $true; EnableLedgerPanel = $enabled; CloseCapSeconds = 245; LaunchTimeoutSeconds = 270 }
+                    $verdict = Test-SE2LedgerModPanel -Events $read.Events -RunId $runId -Check $read.Check -Enabled:$enabled
+                    $read.Check['ui'] = $verdict
+                    $case.launches += $read.Check
+                    if ($verdict.status -ne 'passed') {
+                        $case.failure = "$uiProbe probe: " + ($verdict.failures -join ', ')
+                        return
+                    }
                 }
             }
         }

@@ -18,7 +18,8 @@ public sealed class LedgerDriverPlugin : IPlugin, IDisposable
     {
         var cfg = LedgerDriverConfig.TryLoadGuarded(
             Environment.GetEnvironmentVariable("IF_R00_LEDGER_CONFIG"), Environment.GetCommandLineArgs(),
-            Environment.GetEnvironmentVariable("IF_R00_LEDGER_DEBUG"));
+            Environment.GetEnvironmentVariable("IF_R00_LEDGER_DEBUG"),
+            Environment.GetEnvironmentVariable("IF_R00_LEDGER_PANEL"));
         if (cfg is null) return;
         LedgerDriverRuntime.TryActivate(cfg);
     }
@@ -135,10 +136,9 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
         });
         if (cfg.Ui is not null)
         {
-            // The guard forbids Steps, Initialize, Fill, a save, a plant and a panel probe alongside it:
-            // the UI probe drives the ledger only through the real Debug Menu buttons.
+            // The UI probe drives the ledger only through the actual buttons, and owns any post-close save.
             ILedgerUiProbe? probe;
-            lock (gate) probe = uiProbe ??= LedgerUiProbes.Create(cfg, state);
+            lock (gate) probe = uiProbe ??= LedgerUiProbes.Create(cfg, state, server);
             if (probe is null) cfg.WriteEvent("uiFailed", "UiProbeUnavailable");
             else probe.Start();
             return;
@@ -242,8 +242,8 @@ internal static class LedgerUiProbes
 #if IF_CONTRACT_TESTS
     public static Func<LedgerDriverConfig, LedgerSessionState, ILedgerUiProbe?> Factory { get; set; } = (_, _) => null;
 
-    public static ILedgerUiProbe? Create(LedgerDriverConfig cfg, LedgerSessionState state) => Factory(cfg, state);
+    public static ILedgerUiProbe? Create(LedgerDriverConfig cfg, LedgerSessionState state, Session? server) => Factory(cfg, state);
 #else
-    public static ILedgerUiProbe? Create(LedgerDriverConfig cfg, LedgerSessionState state) => new LedgerUiProbe(cfg, state);
+    public static ILedgerUiProbe? Create(LedgerDriverConfig cfg, LedgerSessionState state, Session? server) => new LedgerUiProbe(cfg, state, server);
 #endif
 }

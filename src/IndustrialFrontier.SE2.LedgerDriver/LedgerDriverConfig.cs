@@ -25,9 +25,9 @@ internal sealed class LedgerDriverConfig
     // no Fill, Initialize, SaveName or Plant. Exercise requires IF_R00_LEDGER_DEBUG=1 and invokes the
     // registered Debug Menu object's own button methods (LedgerPanelProbe); Absent requires the flag
     // unset and only observes the registry. Neither issues a ledger command of its own.
-    // Ui: optional, only Probe (EDGE-017). Same fresh-world rules as Panel, never together with Panel,
-    // and requires IF_R00_LEDGER_DEBUG=1. LedgerUiProbe captures the game's own frames into
-    // <appdata>/ui and presses the Debug Menu's real buttons; it issues no ledger command of its own.
+    // Ui: Probe (Debug Menu), Panel (mod screen), or PanelAbsent (mod screen disabled). Each
+    // requires IF_R00_LEDGER_DEBUG=1. Panel additionally requires IF_R00_LEDGER_PANEL=1 and a
+    // run-bound save for the post-close metadata check. Other UI probes do not save.
     private sealed record Input(Guid RunId, int Steps, bool Fill, bool Initialize, string? SaveName = null,
         string? Plant = null, string? Panel = null, string? Ui = null);
     private static readonly JsonSerializerOptions Strict = new()
@@ -64,13 +64,14 @@ internal sealed class LedgerDriverConfig
     }
 
     /// <summary>Returns null unless every private-run guard matches. Never throws.</summary>
-    public static LedgerDriverConfig? TryLoadGuarded(string? configPath, IReadOnlyList<string> args, string? ledgerDebug = null)
+    public static LedgerDriverConfig? TryLoadGuarded(string? configPath, IReadOnlyList<string> args, string? ledgerDebug = null,
+        string? ledgerPanel = null)
     {
-        try { return LoadGuarded(configPath, args, ledgerDebug); }
+        try { return LoadGuarded(configPath, args, ledgerDebug, ledgerPanel); }
         catch (Exception) { return null; }
     }
 
-    private static LedgerDriverConfig? LoadGuarded(string? configPath, IReadOnlyList<string> args, string? ledgerDebug)
+    private static LedgerDriverConfig? LoadGuarded(string? configPath, IReadOnlyList<string> args, string? ledgerDebug, string? ledgerPanel)
     {
         if (string.IsNullOrEmpty(configPath) || !Path.IsPathFullyQualified(configPath)) return null;
         configPath = Path.GetFullPath(configPath);
@@ -99,7 +100,7 @@ internal sealed class LedgerDriverConfig
         if (!IsGuardedLaunch(args, appData) || !IsRunBoundStart(args, input.RunId, input.SaveName)) return null;
         if (!IsValidPlant(args, input.Plant, input.Fill, input.Initialize)) return null;
         if (!IsValidPanel(args, input.Panel, ledgerDebug, input.Steps, input.Fill, input.Initialize, input.SaveName, input.Plant)) return null;
-        if (!IsValidUi(args, input.Ui, ledgerDebug, input.Steps, input.Fill, input.Initialize, input.SaveName, input.Plant, input.Panel)) return null;
+        if (!IsValidUi(args, input.Ui, ledgerDebug, input.Steps, input.Fill, input.Initialize, input.SaveName, input.Plant, input.Panel, ledgerPanel)) return null;
         return new LedgerDriverConfig(input, reportFile, appData);
     }
 
@@ -175,18 +176,25 @@ internal sealed class LedgerDriverConfig
     }
 
     public const string UiProbe = "Probe";
+    public const string UiPanel = "Panel";
+    public const string UiPanelAbsent = "PanelAbsent";
 
     /// <summary>
-    /// A UI probe is exactly Probe, needs the debug flag exactly "1", and runs only on a fresh
-    /// single-player EmptyWorld start without scripted steps, Fill, Initialize, a save, a plant or a
-    /// panel probe: the Debug Menu's own buttons are then the only route to a ledger command.
+    /// UI probes use a fresh single-player EmptyWorld without scripted steps, Fill, Initialize,
+    /// a plant or a registry-only probe. The screen's buttons are the sole path to ledger commands.
     /// </summary>
     internal static bool IsValidUi(IReadOnlyList<string> args, string? ui, string? ledgerDebug, int steps,
-        bool fill, bool initialize, string? saveName, string? plant, string? panel)
+        bool fill, bool initialize, string? saveName, string? plant, string? panel, string? ledgerPanel = null)
     {
         if (ui is null) return true;
-        if (ui != UiProbe || ledgerDebug != "1" || panel is not null) return false;
-        if (steps != 0 || fill || initialize || saveName is not null || plant is not null) return false;
+        var modeAdmitted = ui switch
+        {
+            UiPanel => ledgerPanel == "1" && saveName is not null,
+            UiProbe or UiPanelAbsent => ledgerPanel is null && saveName is null,
+            _ => false
+        };
+        if (!modeAdmitted || ledgerDebug != "1" || panel is not null) return false;
+        if (steps != 0 || fill || initialize || plant is not null) return false;
         if (args.Contains("-enableMultiplayer", StringComparer.OrdinalIgnoreCase)) return false;
         var starts = args.Where(a => a.StartsWith("-startContent:", StringComparison.Ordinal) ||
             a.StartsWith("-start:", StringComparison.Ordinal)).ToArray();

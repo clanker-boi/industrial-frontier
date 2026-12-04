@@ -7,7 +7,7 @@ using Keen.VRage.Library.UI.PropertyInspector;
 namespace IndustrialFrontier.SE2.Plugin;
 
 /// <summary>Read-only inspector properties and two buttons using metadata for our own public members.</summary>
-internal sealed class LedgerDebugEntry(Action<LedgerDebugAction, long> command) : IAccessible
+internal sealed class LedgerDebugEntry(Action<LedgerHostAction, long> command) : IAccessible
 {
     private sealed record View(string Mode, string Revision, string Station, string Balances, string Warning, string Status, long ObservedRevision);
     private volatile View view = new("Unloaded", "—", "—", "—", "", "", -1);
@@ -19,8 +19,8 @@ internal sealed class LedgerDebugEntry(Action<LedgerDebugAction, long> command) 
     public string Warning => view.Warning;
     public string Status => view.Status;
 
-    public void Initialize() => command(LedgerDebugAction.Initialize, view.ObservedRevision);
-    public void AdvanceOneTick() => command(LedgerDebugAction.Advance, view.ObservedRevision);
+    public void Initialize() => command(LedgerHostAction.Initialize, view.ObservedRevision);
+    public void AdvanceOneTick() => command(LedgerHostAction.Advance, view.ObservedRevision);
 
     public bool UpdateValues(LedgerSnapshot snapshot, string? feedback = null)
     {

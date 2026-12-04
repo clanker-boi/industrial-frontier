@@ -42,7 +42,7 @@ function Copy-SE2LedgerSmokeBuild {
 # ledger-probe.json for LedgerDriverConfig. Explicit 'D' strings keep PS5.1 and PS7 JSON identical.
 function New-SE2LedgerProbe {
     param([string]$RunId, [int]$Steps = 0, [switch]$Fill, [switch]$Initialize, [string]$SaveName, [string]$Plant,
-        [ValidateSet('Absent', 'Exercise')][string]$Panel, [ValidateSet('Probe')][string]$Ui)
+        [ValidateSet('Absent', 'Exercise')][string]$Panel, [ValidateSet('Probe', 'Panel', 'PanelAbsent')][string]$Ui)
     Assert-SE2SaveCondition ($Steps -ge 0 -and $Steps -le 256) 'ledger steps'
     $probe = [ordered]@{ RunId = [Guid]::ParseExact($RunId, 'N').ToString('D'); Steps = $Steps
         Fill = [bool]$Fill; Initialize = [bool]$Initialize }
@@ -59,9 +59,9 @@ function New-SE2LedgerProbe {
         $probe['Panel'] = $Panel
     }
     if ($Ui) {
-        # Same exclusions as the driver's IsValidUi: the menu buttons are the only ledger route.
-        Assert-SE2SaveCondition ($Ui -ceq 'Probe' -and $Steps -eq 0 -and -not $Fill -and -not $Initialize -and
-            -not $SaveName -and -not $Plant -and -not $Panel) 'ledger ui probe'
+        # Only the mod panel exercise saves, after the UI has closed.
+        Assert-SE2SaveCondition (($Ui -cin 'Probe', 'Panel', 'PanelAbsent') -and $Steps -eq 0 -and -not $Fill -and -not $Initialize -and
+            ([bool]$SaveName -eq ($Ui -ceq 'Panel')) -and -not $Plant -and -not $Panel) 'ledger ui probe'
         $probe['Ui'] = $Ui
     }
     return $probe
@@ -71,6 +71,13 @@ function Set-SE2LedgerDebugEnvironment {
     param([Diagnostics.ProcessStartInfo]$StartInfo, [switch]$Enabled)
     $StartInfo.EnvironmentVariables.Remove('IF_R00_LEDGER_DEBUG')
     if ($Enabled) { $StartInfo.EnvironmentVariables['IF_R00_LEDGER_DEBUG'] = '1' }
+}
+
+function Set-SE2LedgerPanelEnvironment {
+    param([Diagnostics.ProcessStartInfo]$StartInfo, [switch]$Enabled)
+    $StartInfo.EnvironmentVariables.Remove('IF_R00_LEDGER_PANEL')
+    $StartInfo.EnvironmentVariables.Remove('IF_R00_LEDGER_PANEL_F3')
+    if ($Enabled) { $StartInfo.EnvironmentVariables['IF_R00_LEDGER_PANEL'] = '1' }
 }
 
 # Per-launch gate shared by every ledger launch: exit 0, the engine-disposal line, zero logged
@@ -310,15 +317,30 @@ function Test-SE2LedgerPanel {
 # EDGE-017 (i): the UI probe's own files under one run's appdata (frames and tree dumps only), by
 # relative path, size and SHA-256. They stay in the ignored run folder and are never committed.
 function Get-SE2LedgerUiFiles {
-    param([string]$AppData)
+    param([string]$AppData, [switch]$ModPanel)
     if (-not $AppData -or -not (Test-Path -LiteralPath $AppData -PathType Container)) { return @() }
     $base = [IO.Path]::GetFullPath($AppData).TrimEnd('\', '/')
+    $pattern = if ($ModPanel) { '^(frame[0-3]\.png|tree[1-3]\.json)$' } else { '^(frame[0-2]\.png|tree[12]\.json)$' }
     return @(Get-ChildItem -LiteralPath $AppData -Recurse -File -ErrorAction SilentlyContinue |
-        Where-Object { $_.Directory.Name -ceq 'ui' -and $_.Name -cmatch '^(frame[0-2]\.png|tree[12]\.json)$' } |
+        Where-Object { $_.Directory.Name -ceq 'ui' -and $_.Name -cmatch $pattern } |
         Sort-Object FullName | ForEach-Object {
             [ordered]@{ path = $_.FullName.Substring($base.Length + 1).Replace('\', '/'); bytes = $_.Length
                 sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash }
         })
+}
+
+function Get-SE2LedgerPanelSaveEvidence {
+    param([string]$SaveDir)
+    $path = Join-Path $SaveDir '.container-info'
+    Assert-SE2NoReparseAncestor $path
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $null }
+    try {
+        $json = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -ErrorAction Stop
+        $meta = Get-SE2EventValue (Get-SE2EventValue $json '$Value') 'Meta'
+        $used = Get-SE2EventValue $meta 'UsedDebugMenu'
+        $kind = Get-SE2EventValue $meta 'SaveKind'
+        return [pscustomobject]@{ detected = ($used -is [bool]); usedDebugMenu = $used; kind = $kind }
+    } catch { return $null }
 }
 
 # EDGE-017 (i) verdict. passed: the menu opened, both buttons were pressed through their automation
@@ -389,6 +411,104 @@ function Test-SE2LedgerUiProbe {
         trees = @($trees | ForEach-Object { [ordered]@{ tree = $_.tree; nodes = $_.nodes; attachedToTopLevel = $_.attachedToTopLevel
             isVisible = $_.isVisible; buttons = $_.buttons; ledgerTabText = $_.ledgerTabText; initializeButton = $_.initializeButton } })
         revisions = @($ledger | ForEach-Object { [ordered]@{ step = $_.step; mode = $_.mode; revision = $_.revision } })
+        focusOwnedSamples = $Check.focusOwnedSamples; focusSamples = $Check.focusSamples }
+}
+
+# EDGE-018 (j): the mod screen is independent of the Debug Menu. Only the positive probe has
+# commands or a save. Both probes require complete focus evidence and a clean shutdown.
+function Test-SE2LedgerModPanel {
+    param([object[]]$Events, [string]$RunId, $Check, [switch]$Enabled)
+    $failures = New-Object 'Collections.Generic.List[string]'
+    foreach ($reason in @(Get-SE2LedgerLaunchFailures -Check $Check -Events $Events -RunId $RunId)) { $failures.Add($reason) }
+    function PanelEvents([string]$Phase) { $Events | Where-Object { $_.phase -ceq $Phase } }
+    $probe = if ($Enabled) { 'Panel' } else { 'PanelAbsent' }
+    $screenName = 'IndustrialFrontierLedgerPanel'
+    $initial = @(PanelEvents 'ledgerInit')
+    $plugins = @(PanelEvents 'pluginLoaded')
+    $ready = @(PanelEvents 'ledgerReady')
+    $obs = @(PanelEvents 'uiObserve')
+    $toggle = @(PanelEvents 'uiPanelToggle')
+    $states = @(PanelEvents 'uiPanelState')
+    $screens = @(PanelEvents 'uiScreen' | Where-Object { $_.name -ceq $screenName })
+    $frames = @(PanelEvents 'uiFrame')
+    $trees = @(PanelEvents 'uiTree')
+    $invokes = @(PanelEvents 'uiInvoke')
+    $steps = @(PanelEvents 'uiLedger')
+    $done = @(PanelEvents 'uiDone')
+    $disposed = @(PanelEvents 'uiDisposed')
+    $saved = @(PanelEvents 'saveCompleted')
+    foreach ($failed in @(PanelEvents 'uiFailed')) { $failures.Add("$($failed.stage):$($failed.errorType)") }
+    if ($Check.focusSamples -le 0 -or $Check.focusOwnedSamples -ne 0 -or -not (Test-SE2False $Check.focusViolation)) { $failures.Add('focus') }
+    if ($plugins.Count -ne 1 -or -not (Test-SE2True $plugins[0].ledgerEnabled) -or $plugins[0].ui -cne $probe -or
+        $null -ne $plugins[0].panel -or $initial.Count -ne 1 -or $initial[0].status -cne 'Missing' -or
+        $initial[0].mode -cne 'Uninitialized' -or $ready.Count -ne 1 -or $ready[0].mode -cne 'Uninitialized' -or
+        $obs.Count -ne 1 -or $obs[0].ui -cne $probe) { $failures.Add('panelFixture') }
+    if ($toggle.Count -ne 1 -or $toggle[0].screenName -cne $screenName -or -not (Test-SE2False $toggle[0].menuOpen) -or
+        ($Enabled -and -not (Test-SE2True $toggle[0].accepted)) -or
+        (-not $Enabled -and -not (Test-SE2False $toggle[0].accepted))) { $failures.Add('panelToggle') }
+    if ($done.Count -ne 1 -or $disposed.Count -ne 1 -or $done[0].ui -cne $probe -or
+        -not (Test-SE2True $disposed[0].finished) -or -not (Test-SE2False $done[0].menuOpen) -or
+        -not (Test-SE2False $disposed[0].menuOpen) -or -not (Test-SE2False $done[0].panelOpen) -or
+        $done[0].panelCreations -ne [int][bool]$Enabled -or $disposed[0].panelCreations -ne [int][bool]$Enabled) { $failures.Add('panelLifecycle') }
+
+    $frameNames = if ($Enabled) { 'frame0,frame1,frame2,frame3' } else { 'frame0' }
+    if ((@($frames | ForEach-Object { $_.frame }) -join ',') -cne $frameNames) { $failures.Add('panelFrames') }
+    foreach ($frame in $frames) {
+        $open = $frame.frame -cin 'frame1', 'frame2'
+        $created = [int]($frame.frame -cne 'frame0')
+        if ($null -ne $frame.errorType -or $frame.width -ne 1280 -or $frame.height -ne 720 -or $frame.bytes -le 0 -or
+            $frame.maxLuma -le 1 -or $frame.variance -le 0 -or -not (Test-SE2False $frame.menuOpen) -or
+            $frame.panelOpen -isnot [bool] -or $frame.panelOpen -ne $open -or $frame.panelCreations -ne $created) {
+            $failures.Add('panelFrame-' + $frame.frame)
+        }
+    }
+    $files = @($Check.uiFiles | ForEach-Object { ([string]$_.path).Split('/')[-1] } | Sort-Object)
+    $expectedFiles = if ($Enabled) { 'frame0.png,frame1.png,frame2.png,frame3.png,tree1.json,tree2.json,tree3.json' } else { 'frame0.png' }
+    if (($files -join ',') -cne $expectedFiles -or @($Check.uiFiles | Where-Object {
+        $_.bytes -le 0 -or [string]$_.sha256 -cnotmatch '^[0-9A-F]{64}$' }).Count) { $failures.Add('panelUiFiles') }
+
+    if ($Enabled) {
+        if ($screens.Count -ne 1 -or $states.Count -ne 2 -or $states[0].state -cne 'Open' -or $states[1].state -cne 'Closed' -or
+            -not (Test-SE2False $states[0].disposed) -or -not (Test-SE2True $states[1].disposed) -or
+            @($states | Where-Object { $_.screenName -cne $screenName -or $_.panelCreations -ne 1 -or -not (Test-SE2False $_.menuOpen) }).Count) { $failures.Add('panelScreenStates') }
+        $expectedControls = @('IfLedgerMode', 'IfLedgerRevision', 'IfLedgerStation', 'IfLedgerBalances', 'IfLedgerWarning', 'IfLedgerStatus',
+            'IfLedgerInitialize', 'IfLedgerAdvance', 'IfLedgerClose') | Sort-Object
+        if ((@($trees | ForEach-Object { $_.tree }) -join ',') -cne 'tree1,tree2,tree3' -or @($trees | Where-Object {
+            $_.screenName -cne $screenName -or $_.screenState -cne 'Open' -or $_.nodes -le 0 -or $null -ne $_.writeError -or
+            -not (Test-SE2True $_.attachedToTopLevel) -or -not (Test-SE2True $_.isVisible) -or -not (Test-SE2False $_.truncated) -or
+            (($_.namedControls | Sort-Object) -join ',') -cne ($expectedControls -join ',')
+        }).Count) { $failures.Add('panelTrees') }
+        elseif ($trees[0].mode -cne 'Uninitialized' -or $trees[0].warning -notlike '*Initialize required*' -or
+            @($trees[0].buttons | Where-Object { $_ -like '*Initialize*' }).Count -ne 1 -or $trees[1].mode -cne 'Active' -or
+            $trees[1].revision -cne '0' -or $trees[2].mode -cne 'Active' -or $trees[2].revision -cne '1') { $failures.Add('panelTreeValues') }
+        if ((@($invokes | ForEach-Object { $_.button }) -join ',') -cne 'IfLedgerAdvance,IfLedgerInitialize,IfLedgerAdvance,IfLedgerClose' -or
+            (@($invokes | ForEach-Object { $_.revisionBefore }) -join ',') -cne '-1,-1,0,1' -or
+            @($invokes | Where-Object { $_.route -cne 'automationPeer' -or $null -ne $_.errorType }).Count) { $failures.Add('panelInvoke') }
+        if ((@($steps | ForEach-Object { $_.step }) -join ',') -cne 'advanceBeforeInitialize,initialize,advance' -or
+            (@($steps | ForEach-Object { $_.revision }) -join ',') -cne '-1,0,1' -or
+            (@($steps | ForEach-Object { $_.mode }) -join ',') -cne 'Uninitialized,Active,Active' -or
+            @($steps | Where-Object { $null -ne $_.errorType }).Count) { $failures.Add('panelSteps') }
+        elseif ($steps[0].feedback -notlike '*refused*Uninitialized*' -or $steps[1].feedback -notlike '*initialized*' -or
+            $steps[2].feedback -notlike '*advanced*') { $failures.Add('panelFeedback') }
+
+        $meta = $Check.panelSaveMeta
+        $capture = @(PanelEvents 'captureCalled' | Where-Object { $_.mode -ceq 'Active' -and $_.revision -eq 1 -and $_.sha256 -cmatch '^[0-9A-F]{64}$' })
+        if ($null -eq $meta -or -not (Test-SE2True $meta.detected) -or -not (Test-SE2False $meta.usedDebugMenu) -or $meta.kind -cne 'Manual' -or
+            -not (Test-SE2True $Check.saveContainerOnDisk) -or $Check.saveFinishedLogLines -ne 1 -or $saved.Count -ne 1 -or
+            $saved[0].result -cne 'Success' -or -not (Test-SE2True $saved[0].exists) -or -not (Test-SE2True $saved[0].onServerSceneThread) -or
+            $capture.Count -eq 0) { $failures.Add('panelSave') }
+        if ($done.Count -eq 1 -and ($done[0].mode -cne 'Active' -or $done[0].revision -ne 1)) { $failures.Add('panelFinalRevision') }
+    } elseif ($screens.Count -or $states.Count -or $trees.Count -or $invokes.Count -or $steps.Count -or $saved.Count -or
+        ($done.Count -eq 1 -and ($done[0].mode -cne 'Uninitialized' -or $done[0].revision -ne -1))) { $failures.Add('panelAbsent') }
+
+    $observedOrder = @($Events | Where-Object { $_.phase -cin 'uiFrame', 'uiPanelToggle', 'uiPanelState', 'uiTree', 'uiInvoke',
+        'uiLedger', 'saveRequested', 'saveCompleted', 'uiDone', 'uiDisposed' } | ForEach-Object { $_.phase }) -join ','
+    $expectedOrder = if ($Enabled) {
+        'uiFrame,uiPanelToggle,uiPanelState,uiFrame,uiTree,uiInvoke,uiLedger,uiInvoke,uiLedger,uiFrame,uiTree,uiInvoke,uiLedger,uiTree,uiInvoke,uiPanelState,uiFrame,saveRequested,saveCompleted,uiDone,uiDisposed'
+    } else { 'uiFrame,uiPanelToggle,uiDone,uiDisposed' }
+    if ($observedOrder -cne $expectedOrder) { $failures.Add('panelOrder') }
+    return [pscustomobject]@{ status = $(if ($failures.Count) { 'failed' } else { 'passed' }); failures = @($failures)
+        ui = $probe; frames = $frames; trees = $trees; steps = $steps; screenStates = $states
         focusOwnedSamples = $Check.focusOwnedSamples; focusSamples = $Check.focusSamples }
 }
 

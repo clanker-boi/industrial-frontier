@@ -50,7 +50,7 @@ foreach ($extra in @(@{ Steps = 1 }, @{ Initialize = $true }, @{ Fill = $true },
 $rejected = $false
 try { $null = New-SE2LedgerProbe -RunId $run -Ui Click } catch { $rejected = $true }
 Assert-True $rejected 'UI probe accepted an unknown mode.'
-Assert-True ($launcher -cmatch "'DebugPanel', 'UiProbe'\)\]\[string\[\]\]\`$LedgerCase = @\('Roundtrip'" -and
+Assert-True ($launcher -cmatch '\[ValidateSet\([^\r\n)]*''UiProbe''[^\r\n)]*\)\]\[string\[\]\]\$LedgerCase' -and
     $launcher -cnotmatch '\$LedgerCase = @\([^\r\n)]*''UiProbe''') 'UiProbe must be a selectable, never default, ledger case.'
 Assert-True ($launcher.Contains("New-SE2LedgerProbe -RunId `$runId -Ui Probe") -and $launcher.Contains('''"phase":"ui(Done|Failed)"''')) 'UiProbe case must close on the probe terminal event.'
 Write-Host 'PASS: the UI probe config carries no scripted ledger command and the case is opt-in.'

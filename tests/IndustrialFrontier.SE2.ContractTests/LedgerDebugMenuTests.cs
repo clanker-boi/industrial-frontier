@@ -57,7 +57,7 @@ public sealed class LedgerDebugMenuTests : IDisposable
             {
                 Primary = new WorldSessionComponent { OwnedSession = server },
                 // Retail tags: the host component is reachable only under its provider tags.
-                Tagged = { [LedgerDebugMenu.HostedProviderTag] = new GameSessionHostComponent() }
+                Tagged = { [LedgerHostCommands.HostedProviderTag] = new GameSessionHostComponent() }
             },
             GameClient = new Entity { Primary = new WorldSessionComponent { OwnedSession = client } }
         };
@@ -169,18 +169,18 @@ public sealed class LedgerDebugMenuTests : IDisposable
             Primary = ownServer.TryGet<WorldSessionComponent>(),
             Components = [new GameSessionHostComponent()]
         };
-        Assert.Equal(LedgerDebugMenu.HostGate.NoHostComponent, LedgerDebugMenu.Diagnose(scene));
+        Assert.Equal(LedgerHostCommands.HostGate.NoHostComponent, LedgerDebugMenu.Diagnose(scene));
         menu.Update(scene);
         Assert.Empty(registry.GetRegisteredObjects());
         var blocked = Assert.Single(log, line => line.StartsWith("Ledger debug host gate NoHostComponent:", StringComparison.Ordinal));
         Assert.Contains("hostTagged=False hostDefaultTag=True", blocked);
 
         // A different component under the provider tag is still not a host.
-        scene.GameServer.Tagged[LedgerDebugMenu.HostedProviderTag] = new Component();
-        Assert.Equal(LedgerDebugMenu.HostGate.NoHostComponent, LedgerDebugMenu.Diagnose(scene));
+        scene.GameServer.Tagged[LedgerHostCommands.HostedProviderTag] = new Component();
+        Assert.Equal(LedgerHostCommands.HostGate.NoHostComponent, LedgerDebugMenu.Diagnose(scene));
 
         scene.GameServer = ownServer;
-        Assert.Equal(LedgerDebugMenu.HostGate.Ready, LedgerDebugMenu.Diagnose(scene));
+        Assert.Equal(LedgerHostCommands.HostGate.Ready, LedgerDebugMenu.Diagnose(scene));
         menu.Update(scene);
         menu.Update(scene);
         Assert.Single(registry.GetRegisteredObjects());
@@ -190,7 +190,7 @@ public sealed class LedgerDebugMenuTests : IDisposable
         Assert.Equal(2, log.Count(line => line.StartsWith("Ledger debug host gate", StringComparison.Ordinal)));
 
         GameFeatureConfig.MultiplayerEnabled = true;
-        Assert.Equal(LedgerDebugMenu.HostGate.Multiplayer, LedgerDebugMenu.Diagnose(scene));
+        Assert.Equal(LedgerHostCommands.HostGate.Multiplayer, LedgerDebugMenu.Diagnose(scene));
         GameFeatureConfig.MultiplayerEnabled = false;
     }
 
@@ -239,6 +239,63 @@ public sealed class LedgerDebugMenuTests : IDisposable
         var context = new LedgerCommandContext(LedgerCaller.AuthenticatedServer, state.SessionGeneration, -1);
         GameFeatureConfig.MultiplayerEnabled = true;
         Assert.Equal(LedgerCommandRefusal.MultiplayerUnsupported, state.InitializeForWorld(context, Guid.NewGuid()).Refusal);
+    }
+
+    [Fact]
+    public void SharedHostQueuesCommandsWithoutTheNativeDebugMenu()
+    {
+        client.SessionComponents.Components = [];
+        Assert.Equal(LedgerHostCommands.HostGate.NoClientDebugMenu, LedgerDebugMenu.Diagnose(scene));
+        var host = Assert.IsType<LedgerHostCommands.Host>(LedgerHostCommands.FindHost(scene, out var gate));
+        Assert.Equal(LedgerCommandRefusal.None, LedgerHostCommands.RefusalFor(gate));
+        Assert.Same(ledger.ReadyState, LedgerHostCommands.FindState(scene));
+
+        var feedback = new List<string>();
+        LedgerHostCommands.Queue(host, LedgerHostAction.Initialize, -1, () => true, feedback.Add, _ => { });
+        engine.UpdateQueue.Drain();
+        Assert.Equal(LedgerSessionMode.Uninitialized, host.State.Mode);
+        Assert.Equal(1, server.Scene.Pending);
+        server.Scene.Pump();
+        Assert.Empty(feedback);
+        engine.UpdateQueue.Drain();
+        Assert.Equal("World ledger initialized.", Assert.Single(feedback));
+        Assert.Equal(0, host.State.Capture().Revision);
+    }
+
+    [Fact]
+    public void SharedHostRefusesWritesWithAStaleSceneOrPanel()
+    {
+        var host = Assert.IsType<LedgerHostCommands.Host>(LedgerHostCommands.FindHost(scene, out _));
+        var feedback = new List<string>();
+        LedgerHostCommands.Queue(host, LedgerHostAction.Initialize, -1, () => true, feedback.Add, _ => { });
+        var gameClient = scene.GameClient;
+        scene.GameClient = null;
+        engine.UpdateQueue.Drain();
+        Assert.Equal("Command refused. StaleSessionGeneration.", Assert.Single(feedback));
+        Assert.Equal(0, server.Scene.Pending);
+
+        scene.GameClient = gameClient;
+        var active = true;
+        LedgerHostCommands.Queue(host, LedgerHostAction.Initialize, -1, () => active, feedback.Add, _ => { });
+        engine.UpdateQueue.Drain();
+        Assert.Equal(1, server.Scene.Pending);
+        active = false;
+        server.Scene.Pump();
+        engine.UpdateQueue.Drain();
+        Assert.Single(feedback);
+        Assert.Equal(LedgerSessionMode.Uninitialized, host.State.Mode);
+    }
+
+    [Theory]
+    [InlineData(false, LedgerCommandRefusal.MultiplayerUnsupported)]
+    [InlineData(true, LedgerCommandRefusal.DedicatedServerUnsupported)]
+    public void SharedHostKeepsTheLocalSnapshotAvailableInUnsupportedSessions(bool dedicated, LedgerCommandRefusal expected)
+    {
+        if (dedicated) server.SetService<IServerGameSessionProvider>(new GameSessionDedicatedServerComponent());
+        GameFeatureConfig.MultiplayerEnabled = true;
+        Assert.Null(LedgerHostCommands.FindHost(scene, out var gate));
+        Assert.Equal(expected, LedgerHostCommands.RefusalFor(gate));
+        Assert.Same(ledger.ReadyState, LedgerHostCommands.FindState(scene));
     }
 
     private void PumpCommand()

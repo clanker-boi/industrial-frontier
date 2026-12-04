@@ -52,6 +52,24 @@ public sealed class LedgerUiProbeTests
             $"{{\"RunId\":\"{run}\",\"Steps\":0,\"Fill\":false,\"Initialize\":false,\"Ui\":\"Probe\",\"Screenshot\":\"desktop\"}}", Report));
     }
 
+    [Theory]
+    [InlineData("Panel", "1", "1", true, true)]
+    [InlineData("Panel", null, "1", true, false)]
+    [InlineData("Panel", "1", null, true, false)]
+    [InlineData("Panel", "1", "true", true, false)]
+    [InlineData("Panel", "1", "1", false, false)]
+    [InlineData("PanelAbsent", "1", null, false, true)]
+    [InlineData("PanelAbsent", "1", "1", false, false)]
+    [InlineData("PanelAbsent", "1", null, true, false)]
+    [InlineData("Probe", "1", "1", false, false)]
+    public void ModPanelProbeRequiresMatchingFlagsAndOnlyItsPositiveRunSaves(string mode, string? debugFlag,
+        string? panelFlag, bool hasSave, bool accepted)
+    {
+        var save = hasSave ? "IF-R00-" + Guid.NewGuid().ToString("N") : null;
+        Assert.Equal(accepted, LedgerDriverConfig.IsValidUi(["-startContent:EmptyWorld"], mode, debugFlag,
+            0, false, false, save, null, null, panelFlag));
+    }
+
     [Fact]
     public void FrameStatsOfABlackFrameAreZero()
     {

@@ -63,7 +63,7 @@ public sealed class LedgerPanelProbeTests : IDisposable
             {
                 Primary = new WorldSessionComponent { OwnedSession = server },
                 // Retail tags: the host component is reachable only under its provider tags.
-                Tagged = { [LedgerDebugMenu.HostedProviderTag] = new GameSessionHostComponent() }
+                Tagged = { [LedgerHostCommands.HostedProviderTag] = new GameSessionHostComponent() }
             },
             GameClient = new Entity { Primary = new WorldSessionComponent { OwnedSession = client } }
         };
