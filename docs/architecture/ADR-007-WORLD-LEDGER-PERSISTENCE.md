@@ -47,3 +47,14 @@ and mod-absent cases in game (`scripts/Test-SE2Lifecycle.ps1 -Mode Ledger`). The
 Oversize fixture is cap + 64 KiB, because a 2 MB payload is under the cap and
 therefore not Oversize. Raw evidence stays local; `docs/STATUS.md` holds the
 summary.
+
+EDGE-015, case (f) UninstalledLoad: SE2 4.0.0.3169 refuses to load a save
+that holds the ledger component when the plugin is absent. The
+session-components snapshot fails on the missing
+`IndustrialFrontierLedgerObjectBuilder` type, the "Loading Failed" dialog
+appears, and nothing is written. The save stays byte-identical and reloads
+Active with the plugin. So the Missing row above covers only worlds the mod
+never touched. A touched world cannot be saved without the mod, so its ledger
+is not lost that way. The cost is that uninstalling the mod locks the player
+out of the world until it is reinstalled. Any future "remove the mod cleanly"
+story needs an explicit export or strip step; the engine does not provide one.
