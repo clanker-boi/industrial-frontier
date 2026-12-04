@@ -31,6 +31,10 @@ latest panel and save evidence used Steam build 26536832, retail 4.0.0.3169.
   plugin available to reopen a touched save. Clean uninstall needs a
   separate export or removal workflow.
   [Ledger persistence](../architecture/ADR-007-WORLD-LEDGER-PERSISTENCE.md)
+- PERF-001 measured codec cost through the 4 MiB cap and retail EmptyWorld
+  load, initial save, idle and panel-open frames at revision 0. It sets no
+  frame-rate guarantee for populated worlds.
+  [PERF-001](../integration/PERF-001-RESULT.md)
 - Native inventory mutation, physical payments, and reconciliation of a
   physical effect with a receipt across interruption remain open. A
   server-scene callback establishes execution context. Other native jobs

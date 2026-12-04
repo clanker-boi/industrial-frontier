@@ -1,5 +1,25 @@
 # Industrial Frontier — DEV-003 native marker compile checkpoint
 
+## R00 ledger performance, December 4
+
+Suite run `5efd840e76ac48b5a45cef1c78495e46` (case Performance) passed at
+clean source `1c34bcd` against Steam build 26536832 (retail 4.0.0.3169).
+Three alternating off and enabled pairs started the built-in EmptyWorld.
+All six launches exited 0 through a clean engine shutdown with zero
+warnings and zero owned foreground samples.
+
+- Median transition was 1,817.0 ms off and 1,620.5 ms enabled. Median
+  initial save was 336 ms off and 318 ms enabled. Both gaps sit within
+  run-to-run spread at n=3.
+- Idle and panel-open windows both ran at 60 update frames per second.
+  Median update p95 was 17.005 ms idle and 16.983 ms open. Median render
+  work p50 was 3.299 ms idle and 2.777 ms open.
+- Peak working set was 4.6 to 4.8 GiB in all conditions.
+
+The R00 performance and supported-scope item is ticked. DEV-002 and the
+physical round trip remain open.
+[PERF-001](integration/PERF-001-RESULT.md)
+
 ## R00 mod-owned ledger panel, December 4
 
 Case (j) passed at clean source `b5516bc` against Steam build 26536832
