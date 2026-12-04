@@ -29,8 +29,10 @@ public static class LedgerPayloadText
 
 /// <summary>
 /// Unloaded: Init has not run. Uninitialized: no ledger in the save; waits for an explicit
-/// InitializeForWorld. Rejected: unreadable payload, read-only, captured unchanged. Client: never
-/// authoritative, read-only, captured unchanged.
+/// InitializeForWorld. Rejected: unreadable payload (Corrupt, FutureVersion, WrongKind,
+/// WorldMismatch), read-only, captured unchanged. Quarantined: a valid ledger holding a journal or
+/// the quarantine flag, or an Oversize payload held read-only and captured unchanged (ADR-007).
+/// Client: never authoritative, read-only, captured unchanged.
 /// </summary>
 public enum LedgerSessionMode { Unloaded, Uninitialized, Active, Quarantined, Rejected, Client }
 
@@ -63,7 +65,8 @@ public sealed class LedgerSnapshot
     public LedgerSessionMode Mode { get; }
     public WorldLedgerDecodeStatus InitStatus { get; }
     public WorldLedger? Ledger { get; }
-    public ReadOnlyMemory<byte>? Payload => payload is null ? null : payload;
+    // Explicit: a null array must stay null, not become an empty ReadOnlyMemory.
+    public ReadOnlyMemory<byte>? Payload => payload is null ? default(ReadOnlyMemory<byte>?) : new ReadOnlyMemory<byte>(payload);
     public string? Text { get; }
     public long Revision => Ledger?.Revision ?? -1;
 }
@@ -221,7 +224,9 @@ public sealed class LedgerSessionState
         {
             LedgerSessionMode.Rejected => LedgerCommandRefusal.Rejected,
             LedgerSessionMode.Uninitialized => LedgerCommandRefusal.Uninitialized,
-            LedgerSessionMode.Quarantined when required == LedgerSessionMode.Active => LedgerCommandRefusal.Quarantined,
+            // An Oversize payload has no decoded ledger: it is quarantined, never re-initialized over.
+            LedgerSessionMode.Quarantined when required == LedgerSessionMode.Active || snapshot.Ledger is null =>
+                LedgerCommandRefusal.Quarantined,
             _ => LedgerCommandRefusal.AlreadyInitialized
         };
     }
@@ -237,6 +242,9 @@ public sealed class LedgerSessionState
             {
                 WorldLedgerDecodeStatus.Missing => new(LedgerSessionMode.Uninitialized, status, null, [], string.Empty),
                 WorldLedgerDecodeStatus.Valid => Loaded(decoded.Ledger!, bytes!, text),
+                // ADR-007: too large to decode safely, but possibly real data. Held read-only and
+                // captured unchanged, exactly like Rejected, under the reviewable Quarantined mode.
+                WorldLedgerDecodeStatus.Oversize => new(LedgerSessionMode.Quarantined, status, null, bytes, text),
                 _ => new(LedgerSessionMode.Rejected, status, null, bytes, text)
             };
             return status;

@@ -177,6 +177,108 @@ public sealed class LedgerPluginSourceTests(Xunit.Abstractions.ITestOutputHelper
         Assert.Equal(2, Phases().Count(p => p == "commandRefused"));
     }
 
+    private LedgerScriptDriver EnablePlant(string plant, Guid run, int steps = 0)
+    {
+        var driver = new LedgerScriptDriver(LedgerDriverConfig.ForContract(report, steps, initialize: false, plant: plant, runId: run));
+        Assert.True(LedgerRuntime.TryEnable(driver));
+        return driver;
+    }
+
+    private static string Sha(string text) =>
+        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+
+    [Fact]
+    public void PlantedFutureVersionIsRejectedSavedBackUnchangedAndReloadsIdentically()
+    {
+        var run = Guid.NewGuid();
+        EnablePlant(LedgerDriverPlants.FutureVersion, run, steps: 2);
+        var (_, saved) = LoadAndSave(null);
+        var expected = LedgerDriverPlants.Build(LedgerDriverPlants.FutureVersion, run);
+        Assert.Equal(expected, LedgerDriverPlants.Build(LedgerDriverPlants.FutureVersion, run)); // deterministic per run
+        Assert.Equal(expected, saved);
+        Assert.Equal(WorldLedgerDecodeStatus.FutureVersion, WorldLedgerCodec.Decode(Encoding.UTF8.GetBytes(saved!)).Status);
+        Assert.Equal(new[] { "planted", "ledgerInit", "userMessage", "ledgerReady", "commandRefused", "commandRefused", "captureCalled" }, Phases());
+        var events = Events();
+        Assert.Equal(Sha(expected), events[0].GetProperty("sha256").GetString());
+        Assert.Equal("FutureVersion", events[1].GetProperty("status").GetString());
+        Assert.Equal("Rejected", events[1].GetProperty("mode").GetString());
+        Assert.Equal(Sha(expected), events[1].GetProperty("sha256").GetString());
+        Assert.Equal(LedgerMessages.Rejected, events[2].GetProperty("message").GetString());
+        Assert.Equal(Sha(expected), events[^1].GetProperty("sha256").GetString());
+
+        // A later load of that save (no plant configured) sees the same bytes and saves them again.
+        LedgerRuntime.Disable();
+        File.Delete(report);
+        Enable(0, initialize: false);
+        var (_, again) = LoadAndSave(saved);
+        Assert.Equal(saved, again);
+        Assert.DoesNotContain("planted", Phases());
+        Assert.Equal(Sha(expected), Events()[0].GetProperty("sha256").GetString());
+    }
+
+    [Fact]
+    public void PlantedOversizeIsQuarantinedAndSavedBackUnchanged()
+    {
+        var run = Guid.NewGuid();
+        EnablePlant(LedgerDriverPlants.Oversize, run);
+        var (_, saved) = LoadAndSave(null);
+        var expected = LedgerDriverPlants.Build(LedgerDriverPlants.Oversize, Guid.NewGuid()); // run-independent
+        Assert.Equal(LedgerDriverPlants.OversizeChars, expected.Length);
+        Assert.True(Encoding.UTF8.GetByteCount(expected) > WorldLedgerCodec.MaxPayloadBytes);
+        Assert.Equal(expected, saved);
+        var events = Events();
+        Assert.Equal("Oversize", events[1].GetProperty("status").GetString());
+        Assert.Equal("Quarantined", events[1].GetProperty("mode").GetString());
+        Assert.Equal(LedgerDriverPlants.OversizeChars, events[1].GetProperty("bytes").GetInt32());
+        Assert.Equal(LedgerMessages.Quarantined, events[2].GetProperty("message").GetString());
+        Assert.Equal(Sha(expected), events[0].GetProperty("sha256").GetString());
+        Assert.Equal(Sha(expected), events[^1].GetProperty("sha256").GetString());
+        Assert.Equal(WorldLedgerDecodeStatus.Oversize, WorldLedgerCodec.Decode(Encoding.UTF8.GetBytes(saved!)).Status);
+    }
+
+    [Fact]
+    public void PlanterIsNeverConsultedForASavedPayloadOrWithoutAPlant()
+    {
+        EnablePlant(LedgerDriverPlants.FutureVersion, Guid.NewGuid());
+        var valid = Encoding.UTF8.GetString(WorldLedgerCodec.Encode(WorldLedger.Create(4, FrontierState.Fixture())));
+        var (_, saved) = LoadAndSave(valid);
+        Assert.Equal(valid, saved);
+        Assert.DoesNotContain("planted", Phases());
+        Assert.Equal("Valid", Events()[0].GetProperty("status").GetString());
+
+        LedgerRuntime.Disable();
+        File.Delete(report);
+        Enable(0, initialize: false);
+        var (_, empty) = LoadAndSave(null);
+        Assert.Equal(string.Empty, empty);
+        Assert.DoesNotContain("planted", Phases());
+    }
+
+    [Fact]
+    public void PlantGuardAllowsOnlyKnownFixturesOnAFreshEmptyWorld()
+    {
+        var own = "IF-R00-" + Guid.NewGuid().ToString("N");
+        string[] Args(string start) => ["-allowMultiple", "-hiddenWindow", "-forceDisableCrashReporting", start, "-appData:x"];
+        Assert.True(LedgerDriverConfig.IsValidPlant(Args("-start:" + own), null, true, true));
+        Assert.True(LedgerDriverConfig.IsValidPlant(Args("-startContent:EmptyWorld"), "FutureVersion", false, false));
+        Assert.True(LedgerDriverConfig.IsValidPlant(Args("-startContent:EmptyWorld"), "Oversize", false, false));
+        Assert.False(LedgerDriverConfig.IsValidPlant(Args("-start:" + own), "FutureVersion", false, false));
+        Assert.False(LedgerDriverConfig.IsValidPlant(Args("-startContent:EmptyWorld"), "Corrupt", false, false));
+        Assert.False(LedgerDriverConfig.IsValidPlant(Args("-startContent:EmptyWorld"), "futureversion", false, false));
+        Assert.False(LedgerDriverConfig.IsValidPlant(Args("-startContent:EmptyWorld"), "Oversize", true, false));
+        Assert.False(LedgerDriverConfig.IsValidPlant(Args("-startContent:EmptyWorld"), "Oversize", false, true));
+
+        // Plant is optional, so a PR #33 probe still parses; unknown members are still refused.
+        var run = Guid.NewGuid().ToString("D");
+        var old = LedgerDriverConfig.ParseForContract($"{{\"RunId\":\"{run}\",\"Steps\":1,\"Fill\":false,\"Initialize\":true}}", report);
+        Assert.Null(old!.Plant);
+        var withPlant = LedgerDriverConfig.ParseForContract(
+            $"{{\"RunId\":\"{run}\",\"Steps\":0,\"Fill\":false,\"Initialize\":false,\"SaveName\":null,\"Plant\":\"Oversize\"}}", report);
+        Assert.Equal("Oversize", withPlant!.Plant);
+        Assert.ThrowsAny<JsonException>(() => LedgerDriverConfig.ParseForContract(
+            $"{{\"RunId\":\"{run}\",\"Steps\":0,\"Fill\":false,\"Initialize\":false,\"Payload\":\"x\"}}", report));
+    }
+
     [Fact]
     public void FillSeedsANearMaximumLedgerAndCommandsStillFit()
     {

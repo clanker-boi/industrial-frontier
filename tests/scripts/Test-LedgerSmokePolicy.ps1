@@ -1,0 +1,190 @@
+# Synthetic only: EDGE-013 ledger save/reload acceptance, save copies and launcher wiring. No game
+# lookup, no DLL load, no native process. PowerShell 5.1 and 7 compatible.
+$ErrorActionPreference = 'Stop'
+$repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
+. (Join-Path $repo 'scripts/SE2.Common.ps1')
+. (Join-Path $repo 'scripts/SE2.SaveGuard.ps1')
+. (Join-Path $repo 'scripts/SE2.PreparedBuild.ps1')
+. (Join-Path $repo 'scripts/SE2.MarkerSmoke.ps1')
+. (Join-Path $repo 'scripts/SE2.LedgerSmoke.ps1')
+function Assert-True([bool]$condition, [string]$message) { if (-not $condition) { throw $message } }
+
+$run = [Guid]::NewGuid().ToString('N')
+$world = [Guid]::NewGuid().ToString('N')
+$empty = 'E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855'
+$shaA = ('A' * 64); $shaB = ('B' * 64); $shaP = ('C' * 64)
+function Ev([string]$phase, [hashtable]$detail = @{}) {
+    $data = [ordered]@{ phase = $phase; errorType = $null; runId = $run }
+    foreach ($key in $detail.Keys) { $data[$key] = $detail[$key] }
+    return ($data | ConvertTo-Json -Compress | ConvertFrom-Json)
+}
+function CleanCheck([switch]$Save) {
+    $c = [ordered]@{ exitCode = 0; cleanEngineShutdown = $true; loggedWarningsOrErrors = 0; worldLoads = 1
+        closeWindowCount = 1; stoppedProcessCount = 0; protectedProcessCount = 0; pluginLoadedTags = 2 }
+    if ($Save) { $c['saveContainerOnDisk'] = $true; $c['saveFinishedLogLines'] = 1 }
+    return $c
+}
+function Applied([int]$n, [long]$from) { @(0..($n - 1) | ForEach-Object { Ev 'commandApplied' @{ step = $_; revision = $from + $_ + 1 } }) }
+function Cap([string]$sha, [long]$rev, [string]$mode = 'Active') { Ev 'captureCalled' @{ sha256 = $sha; revision = $rev; mode = $mode; bytes = 10; worldId = $world } }
+
+# ---- (a) first cycle: Missing -> explicit Initialize + Fill -> steps -> save ----
+function FirstCycle {
+    @((Ev 'pluginLoaded' @{ ledgerEnabled = $true }),
+        (Ev 'ledgerInit' @{ status = 'Missing'; mode = 'Uninitialized'; revision = -1; sha256 = $empty; bytes = 0 }),
+        (Ev 'userMessage' @{ mode = 'Uninitialized'; message = 'If this world used Industrial Frontier before, its data was lost when it was saved without the mod; load a save made with it.' }),
+        (Cap $empty -1 'Uninitialized'),
+        (Ev 'ledgerReady' @{ mode = 'Uninitialized'; revision = -1 }),
+        (Ev 'initialized' @{ accepted = $true; worldId = $world; revision = 0 })) + @(Applied 4 0) +
+        @((Ev 'saveRequested'), (Cap $shaA 4), (Ev 'saveCompleted'), (Cap $shaA 4))
+}
+$firstExpect = @{ Status = 'Missing'; Mode = 'Uninitialized'; Initialize = $true; Steps = 4; Save = $true; Message = 'saved without the mod' }
+$first = Test-SE2LedgerLaunch -Events (FirstCycle) -RunId $run -Check (CleanCheck -Save) -Expect $firstExpect
+Assert-True $first.ok ('Good first cycle rejected: ' + ($first.failures -join ', '))
+Assert-True ($first.facts.savedSha -ceq $shaA -and $first.facts.savedRevision -eq 4 -and $first.facts.worldId -ceq $world) 'First cycle facts.'
+$noInit = @(FirstCycle | Where-Object { $_.phase -ne 'initialized' })
+Assert-True (-not (Test-SE2LedgerLaunch -Events $noInit -RunId $run -Check (CleanCheck -Save) -Expect $firstExpect).ok) 'Missing explicit initialize accepted.'
+$noMessage = @(FirstCycle | Where-Object { $_.phase -ne 'userMessage' })
+Assert-True (-not (Test-SE2LedgerLaunch -Events $noMessage -RunId $run -Check (CleanCheck -Save) -Expect $firstExpect).ok) 'Missing warning accepted.'
+$staleSave = FirstCycle; $staleSave[-3] = Cap $shaB 3
+Assert-True (-not (Test-SE2LedgerLaunch -Events $staleSave -RunId $run -Check (CleanCheck -Save) -Expect $firstExpect).ok) 'Save of a stale revision accepted.'
+$exitDiffers = FirstCycle; $exitDiffers[-1] = Cap $shaB 4
+Assert-True (-not (Test-SE2LedgerLaunch -Events $exitDiffers -RunId $run -Check (CleanCheck -Save) -Expect $firstExpect).ok) 'Later capture with different bytes accepted.'
+$refused = @(FirstCycle); $refused[7] = Ev 'commandRefused' @{ step = 1 }
+Assert-True (-not (Test-SE2LedgerLaunch -Events $refused -RunId $run -Check (CleanCheck -Save) -Expect $firstExpect).ok) 'Refused command on an Active ledger accepted.'
+$noWindow = @(FirstCycle | Select-Object -First 11) + @((Ev 'saveCompleted'))
+Assert-True (-not (Test-SE2LedgerLaunch -Events $noWindow -RunId $run -Check (CleanCheck -Save) -Expect $firstExpect).ok) 'Save without a capture in its window accepted.'
+foreach ($bad in @('saveFailed', 'ledgerFailed')) {
+    Assert-True (-not (Test-SE2LedgerLaunch -Events (@(FirstCycle) + @(Ev $bad)) -RunId $run -Check (CleanCheck -Save) -Expect $firstExpect).ok) "$bad accepted."
+}
+foreach ($field in @('exitCode', 'cleanEngineShutdown', 'loggedWarningsOrErrors', 'worldLoads', 'closeWindowCount',
+        'stoppedProcessCount', 'protectedProcessCount', 'saveContainerOnDisk', 'saveFinishedLogLines')) {
+    $check = CleanCheck -Save
+    $check[$field] = $(switch ($field) {
+        'exitCode' { 1 } 'cleanEngineShutdown' { $false } 'loggedWarningsOrErrors' { 1 } 'worldLoads' { 0 }
+        'closeWindowCount' { 0 } 'stoppedProcessCount' { 1 } 'protectedProcessCount' { 1 }
+        'saveContainerOnDisk' { $false } 'saveFinishedLogLines' { 0 } })
+    $result = Test-SE2LedgerLaunch -Events (FirstCycle) -RunId $run -Check $check -Expect $firstExpect
+    Assert-True (-not $result.ok -and ($result.failures -contains $field)) "First cycle accepted bad $field."
+}
+$foreign = @(FirstCycle); $foreign[1] = ($foreign[1] | ConvertTo-Json | ConvertFrom-Json); $foreign[1].runId = [Guid]::NewGuid().ToString('N')
+Assert-True (-not (Test-SE2LedgerLaunch -Events $foreign -RunId $run -Check (CleanCheck -Save) -Expect $firstExpect).ok) 'Foreign-run event accepted.'
+Write-Host 'PASS: the first cycle needs Missing, the warning, an explicit Initialize, every step applied and the saved revision.'
+
+# ---- (a) later cycles and (b) transfer: loaded bytes equal the previous save ----
+function Reload([string]$loaded, [long]$rev, [int]$steps, [switch]$Save) {
+    $e = @((Ev 'pluginLoaded' @{ ledgerEnabled = $true }),
+        (Ev 'ledgerInit' @{ status = 'Valid'; mode = 'Active'; revision = $rev; sha256 = $loaded; worldId = $world }),
+        (Cap $loaded $rev), (Ev 'ledgerReady' @{ mode = 'Active'; revision = $rev }))
+    if ($steps) { $e += @(Applied $steps $rev) }
+    if ($Save) { $e += @((Ev 'saveRequested'), (Cap $shaB ($rev + $steps)), (Ev 'saveCompleted')) }
+    return $e
+}
+$reloadExpect = @{ Status = 'Valid'; Mode = 'Active'; Steps = 2; Save = $true; LoadedSha = $shaA; LoadedRevision = 4; WorldId = $world }
+$cycle = Test-SE2LedgerLaunch -Events (Reload $shaA 4 2 -Save) -RunId $run -Check (CleanCheck -Save) -Expect $reloadExpect
+Assert-True ($cycle.ok -and $cycle.facts.savedRevision -eq 6 -and $cycle.facts.savedSha -ceq $shaB) ('Good reload cycle rejected: ' + ($cycle.failures -join ', '))
+Assert-True (-not (Test-SE2LedgerLaunch -Events (Reload $shaB 4 2 -Save) -RunId $run -Check (CleanCheck -Save) -Expect $reloadExpect).ok) 'Reload of different bytes accepted.'
+Assert-True (-not (Test-SE2LedgerLaunch -Events (Reload $shaA 3 2 -Save) -RunId $run -Check (CleanCheck -Save) -Expect $reloadExpect).ok) 'Reload of a different revision accepted.'
+$otherWorld = @(Reload $shaA 4 2 -Save); $otherWorld[1] = Ev 'ledgerInit' @{ status = 'Valid'; mode = 'Active'; revision = 4; sha256 = $shaA; worldId = [Guid]::NewGuid().ToString('N') }
+Assert-True (-not (Test-SE2LedgerLaunch -Events $otherWorld -RunId $run -Check (CleanCheck -Save) -Expect $reloadExpect).ok) 'Reload of another world accepted.'
+$transferExpect = @{ Status = 'Valid'; Mode = 'Active'; Steps = 0; Save = $false; LoadedSha = $shaA; LoadedRevision = 4; WorldId = $world }
+Assert-True (Test-SE2LedgerLaunch -Events (Reload $shaA 4 0) -RunId $run -Check (CleanCheck) -Expect $transferExpect).ok 'Good transfer load rejected.'
+Assert-True (-not (Test-SE2LedgerLaunch -Events (@(Reload $shaA 4 0) + @((Ev 'saveRequested'), (Ev 'saveCompleted'))) -RunId $run -Check (CleanCheck) -Expect $transferExpect).ok) 'Transfer load that saved accepted.'
+$rejectedLoad = @(Reload $shaA 4 0); $rejectedLoad[1] = Ev 'ledgerInit' @{ status = 'WorldMismatch'; mode = 'Rejected'; revision = -1; sha256 = $shaA }
+Assert-True (-not (Test-SE2LedgerLaunch -Events $rejectedLoad -RunId $run -Check (CleanCheck) -Expect $transferExpect).ok) 'Transfer that loaded Rejected accepted.'
+Write-Host 'PASS: every reload must load exactly the previous saved bytes, revision and world, and advance by its steps.'
+
+# ---- (c)/(d) planted payloads: loaded and saved back byte-identical ----
+function Planted([string]$status, [string]$mode, [string]$message, [int]$refusals, [switch]$Save, [switch]$Plant) {
+    $e = @((Ev 'pluginLoaded' @{ ledgerEnabled = $true }))
+    if ($Plant) { $e += Ev 'planted' @{ plant = $status; sha256 = $shaP; bytes = 4259840 } }
+    $e += @((Ev 'ledgerInit' @{ status = $status; mode = $mode; revision = -1; sha256 = $shaP; bytes = 4259840 }),
+        (Ev 'userMessage' @{ mode = $mode; message = $message }), (Cap $shaP -1 $mode), (Ev 'ledgerReady' @{ mode = $mode }))
+    if ($refusals) { $e += @(1..$refusals | ForEach-Object { Ev 'commandRefused' @{ step = $_ } }) }
+    if ($Save) { $e += @((Ev 'saveRequested'), (Cap $shaP -1 $mode), (Ev 'saveCompleted')) }
+    return $e
+}
+$quarantine = 'Industrial Frontier is holding this world''s data in quarantine for review'
+$plantExpect = @{ Status = 'Oversize'; Mode = 'Quarantined'; Steps = 0; Save = $true; Planted = $true; Message = 'quarantine' }
+$plant = Test-SE2LedgerLaunch -Events (Planted 'Oversize' 'Quarantined' $quarantine 0 -Save -Plant) -RunId $run -Check (CleanCheck -Save) -Expect $plantExpect
+Assert-True ($plant.ok -and $plant.facts.plantedSha -ceq $shaP -and $plant.facts.savedSha -ceq $shaP) ('Good plant launch rejected: ' + ($plant.failures -join ', '))
+Assert-True (-not (Test-SE2LedgerLaunch -Events (Planted 'Oversize' 'Quarantined' $quarantine 0 -Save) -RunId $run -Check (CleanCheck -Save) -Expect $plantExpect).ok) 'Plant launch without a planted event accepted.'
+Assert-True (-not (Test-SE2LedgerLaunch -Events (Planted 'Oversize' 'Rejected' $quarantine 0 -Save -Plant) -RunId $run -Check (CleanCheck -Save) -Expect $plantExpect).ok) 'Oversize as Rejected accepted.'
+$changed = @(Planted 'Oversize' 'Quarantined' $quarantine 0 -Save -Plant); $changed[-2] = Cap $shaB -1 'Quarantined'
+Assert-True (-not (Test-SE2LedgerLaunch -Events $changed -RunId $run -Check (CleanCheck -Save) -Expect $plantExpect).ok) 'Changed bytes on a quarantined save accepted.'
+$reExpect = @{ Status = 'FutureVersion'; Mode = 'Rejected'; Steps = 2; Save = $true; LoadedSha = $shaP; Message = 'could not read' }
+$rejectedText = 'Industrial Frontier could not read this world''s saved data, so it is read-only.'
+Assert-True (Test-SE2LedgerLaunch -Events (Planted 'FutureVersion' 'Rejected' $rejectedText 2 -Save) -RunId $run -Check (CleanCheck -Save) -Expect $reExpect).ok 'Good rejected reload-save rejected.'
+Assert-True (-not (Test-SE2LedgerLaunch -Events (Planted 'FutureVersion' 'Rejected' $rejectedText 2 -Save -Plant) -RunId $run -Check (CleanCheck -Save) -Expect $reExpect).ok) 'Re-plant on reload accepted.'
+Assert-True (-not (Test-SE2LedgerLaunch -Events (Planted 'FutureVersion' 'Rejected' $rejectedText 1 -Save) -RunId $run -Check (CleanCheck -Save) -Expect $reExpect).ok) 'Missing command refusal accepted.'
+Assert-True (-not (Test-SE2LedgerLaunch -Events (Planted 'FutureVersion' 'Rejected' 'other text' 2 -Save) -RunId $run -Check (CleanCheck -Save) -Expect $reExpect).ok) 'Wrong user message accepted.'
+Write-Host 'PASS: planted FutureVersion/Oversize payloads must load in their mode and every capture must be the planted bytes.'
+
+# ---- (e) mod-absent: no plugin events, then Missing -> Uninitialized with the warning ----
+Assert-True (@(Get-SE2LedgerLaunchFailures -Check ([ordered]@{ exitCode = 0; cleanEngineShutdown = $true; loggedWarningsOrErrors = 0; worldLoads = 1
+    closeWindowCount = 1; stoppedProcessCount = 0; protectedProcessCount = 0; pluginLoadedTags = 0 }) -Events @() -RunId $run -NoPlugins).Count -eq 0) 'Clean no-plugin launch rejected.'
+Assert-True (@(Get-SE2LedgerLaunchFailures -Check (CleanCheck) -Events @() -RunId $run -NoPlugins) -contains 'pluginLoadedTags') 'No-plugin launch that loaded plugins accepted.'
+$missingExpect = @{ Status = 'Missing'; Mode = 'Uninitialized'; Steps = 1; Save = $false; Message = 'saved without the mod' }
+$missing = @((Ev 'pluginLoaded' @{ ledgerEnabled = $true }), (Ev 'ledgerInit' @{ status = 'Missing'; mode = 'Uninitialized'; revision = -1; sha256 = $empty }),
+    (Ev 'userMessage' @{ message = 'its data was lost when it was saved without the mod' }), (Ev 'ledgerReady'), (Ev 'commandRefused' @{ errorType = 'Uninitialized' }), (Cap $empty -1 'Uninitialized'))
+Assert-True (Test-SE2LedgerLaunch -Events $missing -RunId $run -Check (CleanCheck) -Expect $missingExpect).ok 'Good mod-absent load rejected.'
+Assert-True (-not (Test-SE2LedgerLaunch -Events @($missing | Where-Object { $_.phase -ne 'userMessage' }) -RunId $run -Check (CleanCheck) -Expect $missingExpect).ok) 'Mod-absent load without the warning accepted.'
+Assert-True (-not (Test-SE2LedgerLaunch -Events (@($missing) + @(Ev 'initialized' @{ accepted = $true })) -RunId $run -Check (CleanCheck) -Expect $missingExpect).ok) 'Silent initialize accepted.'
+
+$scratch = Join-Path ([IO.Path]::GetTempPath()) ('if-ledger-policy-' + [Guid]::NewGuid().ToString('N'))
+try {
+    $games = Join-Path $scratch 'SaveGames'
+    $autosave = Join-Path $games 'Empty World 1 1'
+    New-Item -ItemType Directory -Path $autosave -Force | Out-Null
+    '{"$Bundles":{"Game2":"4.0.0.3169","VRage":"4.0.0.3169"},"$Value":{"Meta":{"SaveKind":"Autosave"}}}' | Set-Content -LiteralPath (Join-Path $autosave '.container-info') -Encoding ascii
+    'binary' | Set-Content -LiteralPath (Join-Path $autosave 'sessioncomponents.vrb') -Encoding ascii
+    $absent = Get-SE2ModAbsentSave -SaveGames $games
+    Assert-True ($absent.ok -and $absent.saveKind -ceq 'Autosave') 'Mod-absent autosave not recognized.'
+    '{"$Bundles":{"Game2":"4.0.0.3169","IndustrialFrontier":"1.0.0.0"}}' | Set-Content -LiteralPath (Join-Path $autosave '.container-info') -Encoding ascii
+    Assert-True (-not (Get-SE2ModAbsentSave -SaveGames $games).ok) 'Save listing the project bundle accepted as mod-absent.'
+    New-Item -ItemType Directory -Path (Join-Path $games 'Other') -Force | Out-Null
+    Assert-True (-not (Get-SE2ModAbsentSave -SaveGames $games).ok) 'Ambiguous save folder accepted.'
+
+    $copy = Copy-SE2LedgerSave -Source $autosave -Destination (Join-Path $scratch 'copy/IF-R00-x')
+    Assert-True (@($copy).Count -eq 2 -and @($copy | Where-Object { $_.path -ceq 'sessioncomponents.vrb' }).Count -eq 1) 'Save copy manifest.'
+    $caught = $false
+    try { $null = Copy-SE2LedgerSave -Source $autosave -Destination (Join-Path $scratch 'copy/IF-R00-x') } catch { $caught = $true }
+    Assert-True $caught 'A save copy overwrote an existing destination.'
+} finally { Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue }
+Write-Host 'PASS: the mod-absent save lists no project bundle, loads Missing -> Uninitialized with the warning and is never initialized silently.'
+
+# ---- Probe configuration ----
+$probe = New-SE2LedgerProbe -RunId $run -Steps 3 -Fill -Initialize -SaveName ('IF-R00-' + $run)
+$json = $probe | ConvertTo-Json | ConvertFrom-Json
+Assert-True ($json.RunId -ceq [Guid]::ParseExact($run, 'N').ToString('D') -and $json.Steps -eq 3 -and $json.Fill -eq $true -and
+    $json.Initialize -eq $true -and $json.SaveName -ceq ('IF-R00-' + $run) -and -not $json.PSObject.Properties['Plant']) 'Probe shape.'
+$plantProbe = New-SE2LedgerProbe -RunId $run -SaveName ('IF-R00-' + $run) -Plant 'Oversize'
+Assert-True ($plantProbe.Plant -ceq 'Oversize' -and $plantProbe.Initialize -eq $false -and $plantProbe.Fill -eq $false) 'Plant probe shape.'
+foreach ($bad in @({ New-SE2LedgerProbe -RunId $run -SaveName ('IF-R00-' + [Guid]::NewGuid().ToString('N')) },
+        { New-SE2LedgerProbe -RunId $run -Steps 257 }, { New-SE2LedgerProbe -RunId $run -Plant 'Corrupt' },
+        { New-SE2LedgerProbe -RunId $run -Plant 'Oversize' -Initialize }, { New-SE2LedgerProbe -RunId $run -Plant 'FutureVersion' -Fill })) {
+    $caught = $false
+    try { $null = & $bad } catch { $caught = $true }
+    Assert-True $caught ('Bad probe accepted: ' + $bad)
+}
+Write-Host 'PASS: probes bind the save name to the run and plant only known fixtures without Fill/Initialize.'
+
+# ---- Launcher wiring (source checks) ----
+$launcher = Get-Content -LiteralPath (Join-Path $repo 'scripts/Test-SE2Lifecycle.ps1') -Raw
+$policy = Get-Content -LiteralPath (Join-Path $repo 'scripts/SE2.PlaytestPolicy.ps1') -Raw
+Assert-True ($launcher.Contains("'Ledger')][string]`$Mode") -and $launcher.Contains("`$Mode -eq 'SessionMarker' -or `$Mode -eq 'Ledger'")) 'Ledger must share the marker isolation rules.'
+Assert-True ($launcher.Contains('Copy-SE2LedgerSmokeBuild -ManifestPath $MarkerBuildInfo -ExpectedSource $MarkerSource')) 'Ledger manifest validation not wired.'
+Assert-True ($launcher.Contains("(Join-Path `$deploy 'IndustrialFrontier.SE2.Plugin.dll') + ';' + (Join-Path `$deploy 'IndustrialFrontier.SE2.LedgerDriver.dll')")) 'Plugin must load before the driver.'
+Assert-True ($launcher.Contains("`$start.EnvironmentVariables['IF_R00_LEDGER_CONFIG'] = `$LedgerConfigPath") -and $policy.Contains("'IF_R00_LEDGER_CONFIG'")) 'Ledger config must be set per launch and cleared otherwise.'
+Assert-True ($launcher.Contains("if (`$Mode -eq 'Ledger') { 'PluginOnly' }")) 'The production plugin must log into the private run folder.'
+Assert-True ($launcher.Contains("`$closeObservationName = `$(if (`$Mode -eq 'Ledger') { 'ledger-observations.jsonl' }")) 'Close gate must read the ledger observations.'
+Assert-True ($launcher.Contains('Not launching ledger launch') -and $launcher.Contains('Get-Process SpaceEngineers2')) 'Each ledger launch must refuse to start beside another SE2 process.'
+Assert-True ($launcher.Contains('Invoke-SE2OwnedLaunch -LaunchArguments $launchArguments -LedgerConfigPath')) 'Ledger launches must use the shared owned launch.'
+Assert-True ($launcher.Contains('Copy-SE2LedgerSave -Source (Get-SE2LedgerSaveDir $Probe.SaveName)')) 'Saves must be copied aside between cycles.'
+Assert-True ($launcher.Contains("Invoke-SE2LedgerLaunch 'no-plugins' `$null '-startContent:EmptyWorld'")) 'The mod-absent save must come from a launch with no plugins.'
+Assert-True ($launcher.Contains('ledger-smoke-summary.json') -and $launcher.Contains("Roundtrip did not pass in this invocation.")) 'Summary or Transfer dependency missing.'
+$enters = [regex]::Matches($launcher, 'Enter-SE2LedgerRun (\S.*)')
+Assert-True ($enters.Count -eq 4 -and @($enters | Where-Object { $_.Groups[1].Value.Trim() -cne "([Guid]::NewGuid().ToString('N'))" }).Count -eq 0) 'Every ledger case must use a fresh run folder (the suite folder already exists).'
+foreach ($forbidden in @('-startLast', 'AllowExistingInstances = $true', 'Stop-Process -Name')) {
+    Assert-True (-not $launcher.Contains($forbidden)) "Forbidden launcher construct: $forbidden"
+}
+Write-Host 'PASS: Ledger smoke is wired through the shared owned-process launch with per-case private run folders.'

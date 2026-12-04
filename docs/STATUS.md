@@ -30,6 +30,36 @@ no native writes, and save-time writer exclusion is still unproven. Next:
 hosted CI on the integration PR, then move the production persistence design
 onto the session-component route.
 
+World ledger persistence (ADR-007): the whole WorldLedger v1 snapshot is one
+session-component string payload in the world save (4 MiB cap, server-only).
+Valid loads as Active. Missing loads as Uninitialized and waits for an explicit
+initialize, with a lost-data warning. Corrupt, FutureVersion, WrongKind and
+WorldMismatch load as Rejected; Oversize loads as Quarantined. Both are
+read-only and save the original bytes back unchanged. A mod-owned primary
+file was rejected. A world-tagged backup sidecar is the planned next step.
+EDGE-013 (`Test-SE2Lifecycle.ps1 -Mode Ledger`) PASSED all five cases once
+on SE2 4.0.0.3169, at source `795f752` (Plugin SHA-256 prefix `4894B455E3C0`,
+LedgerDriver `C858C6F5B733`, Core `5D4E8D30AF46`). That was 13 owned
+launches, each with exit 0, a clean engine disposal, zero logged warnings,
+zero forced stops and zero foreign processes.
+
+- Round trip: Missing, then an explicit Initialize, Fill and 128 steps saved
+  revision 128 (911,069 bytes). Three reload/+16/save cycles each loaded the
+  exact SHA-256 of the previous save, ending at revision 176
+  (916,384 bytes) on the same world ID.
+- Transfer: the final save, copied into a fresh run folder under a new name,
+  loaded Active with the same SHA-256, revision and world ID.
+- Planted FutureVersion (632 bytes) loaded Rejected. Planted Oversize
+  (4,259,840 bytes, cap + 64 KiB, because 2 MB is under the cap) loaded
+  Quarantined. Each was saved back, reloaded, saved again and reloaded with
+  an identical SHA-256, and every command was refused.
+- Mod-absent: an autosave from a launch with no plugins (no project bundle
+  in the save metadata) loaded as Missing, then Uninitialized, with the
+  lost-data warning, and was never initialized silently.
+
+Raw evidence is kept locally. Not yet covered: loading a save that lists the
+project bundle without the plugin, and multiplayer.
+
 ## Local Codex handoff, December 2 evening
 
 Local Codex is acting in the cloud role. Local Claude runs quick unit and

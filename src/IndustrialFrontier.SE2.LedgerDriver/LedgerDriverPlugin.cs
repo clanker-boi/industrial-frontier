@@ -43,7 +43,8 @@ internal static class LedgerDriverRuntime
                 ["steps"] = cfg.Steps,
                 ["fill"] = cfg.Fill,
                 ["initialize"] = cfg.Initialize,
-                ["saveName"] = cfg.SaveName
+                ["saveName"] = cfg.SaveName,
+                ["plant"] = cfg.Plant
             });
             if (!enabled) return false;
             active = driver;
@@ -66,25 +67,47 @@ internal static class LedgerDriverRuntime
 }
 
 /// <summary>
-/// Observations (ledger-observations.jsonl): ledgerInit, userMessage, ledgerReady, initialized,
-/// commandApplied / commandRefused, captureCalled, ledgerFailed, then the linked save trigger's
-/// saveRequested and saveCompleted / saveFailed. Messages go to this file only, never the engine log.
+/// Observations (ledger-observations.jsonl): planted (fixture runs only), ledgerInit, userMessage,
+/// ledgerReady, initialized, commandApplied / commandRefused, captureCalled, ledgerFailed, then the
+/// linked save trigger's saveRequested and saveCompleted / saveFailed. ledgerInit, planted and
+/// captureCalled carry the SHA-256 and byte length of the exact payload. Messages go to this file
+/// only, never the engine log.
 /// </summary>
-internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessionObserver, IDisposable
+internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessionObserver, ILedgerFixturePlanter, IDisposable
 {
     private readonly object gate = new();
     private SessionMarkerSaveTrigger? saveTrigger;
     private int ready;
+    private int planted;
+
+    /// <summary>Only reached for a Missing payload; plants at most once per process.</summary>
+    public string? PlantForMissingLedger()
+    {
+        if (cfg.Plant is null || Interlocked.Exchange(ref planted, 1) != 0) return null;
+        var text = LedgerDriverPlants.Build(cfg.Plant, cfg.RunId);
+        var (sha, bytes) = LedgerDriverPlants.Digest(null, text);
+        cfg.WriteEvent("planted", null, new Dictionary<string, object?>
+        {
+            ["plant"] = cfg.Plant,
+            ["sha256"] = sha,
+            ["bytes"] = bytes,
+            ["chars"] = text.Length
+        });
+        return text;
+    }
 
     public void LedgerInitialized(LedgerSessionState state, WorldLedgerDecodeStatus status)
     {
         var snapshot = state.Capture();
+        var (sha, bytes) = LedgerDriverPlants.Digest(snapshot.Payload, snapshot.Text);
         cfg.WriteEvent("ledgerInit", null, new Dictionary<string, object?>
         {
             ["status"] = status.ToString(),
             ["mode"] = snapshot.Mode.ToString(),
             ["revision"] = snapshot.Revision,
-            ["bytes"] = snapshot.Payload?.Length,
+            ["bytes"] = bytes,
+            ["chars"] = snapshot.Text?.Length,
+            ["sha256"] = sha,
             ["worldId"] = snapshot.Ledger?.WorldBindingId.ToString("N")
         });
         if (LedgerMessages.For(snapshot.Mode) is { } message)
@@ -142,14 +165,19 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
         lock (gate) saveTrigger ??= SessionMarkerSaveTrigger.Start(cfg.WriteEvent, cfg.SaveName, server);
     }
 
-    public void LedgerCaptured(LedgerSnapshot snapshot) =>
+    public void LedgerCaptured(LedgerSnapshot snapshot)
+    {
+        var (sha, bytes) = LedgerDriverPlants.Digest(snapshot.Payload, snapshot.Text);
         cfg.WriteEvent("captureCalled", null, new Dictionary<string, object?>
         {
             ["revision"] = snapshot.Revision,
             ["mode"] = snapshot.Mode.ToString(),
-            ["bytes"] = snapshot.Payload?.Length ?? -1,
-            ["chars"] = snapshot.Text?.Length ?? -1
+            ["bytes"] = bytes ?? -1,
+            ["chars"] = snapshot.Text?.Length ?? -1,
+            ["sha256"] = sha,
+            ["worldId"] = snapshot.Ledger?.WorldBindingId.ToString("N")
         });
+    }
 
     public void LedgerFailed(string phase, Exception error) =>
         cfg.WriteEvent("ledgerFailed", error.GetType().Name, new Dictionary<string, object?> { ["failedPhase"] = phase });

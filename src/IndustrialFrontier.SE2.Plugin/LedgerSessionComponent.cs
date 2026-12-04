@@ -13,12 +13,27 @@ public static class LedgerMessages
     public const string Rejected =
         "Industrial Frontier could not read this world's saved data, so it is read-only. Saving keeps that data unchanged; update the mod or load another save.";
 
+    public const string Quarantined =
+        "Industrial Frontier is holding this world's data in quarantine for review, so it is read-only. Nothing is deleted; saving keeps it.";
+
     public static string? For(LedgerSessionMode mode) => mode switch
     {
         LedgerSessionMode.Uninitialized => Uninitialized,
         LedgerSessionMode.Rejected => Rejected,
+        LedgerSessionMode.Quarantined => Quarantined,
         _ => null
     };
+}
+
+/// <summary>
+/// TEST-ONLY fixture seam, used by the guarded ledger driver (EDGE-013) to plant a deterministic
+/// payload without editing a binary save. Consulted only when an opt-in observer implements it AND
+/// the world's saved payload is Missing (null or empty), so it can never replace saved ledger data.
+/// The planted string then follows the normal Init classification and serializer path.
+/// </summary>
+public interface ILedgerFixturePlanter
+{
+    string? PlantForMissingLedger();
 }
 
 /// <summary>Test-driver hooks. Callbacks never alter the ledger contract; their failures are contained.</summary>
@@ -125,7 +140,10 @@ public sealed class LedgerSessionComponent : SessionComponent
         {
             // The indexer adds this component only to the server session builder.
             var created = new LedgerSessionState(isServer: true);
-            var status = created.Init(ob?.Payload);
+            var payload = ob?.Payload;
+            if (string.IsNullOrEmpty(payload) && LedgerRuntime.Observer is ILedgerFixturePlanter planter)
+                payload = planter.PlantForMissingLedger();
+            var status = created.Init(payload);
             state = created;
             LedgerRuntime.Notify("ledgerInit", o => o.LedgerInitialized(created, status));
         }
