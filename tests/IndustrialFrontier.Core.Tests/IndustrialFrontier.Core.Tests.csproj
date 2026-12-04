@@ -11,4 +11,8 @@
     <Compile Include="../../src/IndustrialFrontier.Workbench/RecoveryWorkbench.cs" Link="RecoveryWorkbench.cs" />
     <Compile Include="../../src/IndustrialFrontier.Workbench/LabFilePromotion.cs" Link="LabFilePromotion.cs" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- Frozen canonical payloads; never regenerate them to make a format change pass. -->
+    <None Include="Golden/*.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

@@ -1,0 +1,269 @@
+using System.Text;
+using IndustrialFrontier.Core;
+using Xunit;
+using Xunit.Abstractions;
+
+namespace IndustrialFrontier.Core.Tests;
+
+public sealed class WorldLedgerCodecTests(ITestOutputHelper output)
+{
+    private static readonly Guid Command = new("5d1f7c0e-3a52-4b8e-9c61-2f04d8a7b913");
+    private static readonly Guid Pending = new("c4e8a2b6-71d0-4f39-a5e2-9b3c6d18f047");
+    private static readonly RecoveryBinding Binding =
+        new(new("0b7d3e91-5c2a-4f86-b14e-7a9d2c6e3f58"), "iron-unit", "player-hold", "station-hold", 1, 7);
+
+    private static FrontierState Traded(Guid? world = null)
+    {
+        var state = FrontierState.Fixture(world);
+        var result = FrontierMarket.Trade(state, state.WorldId, new(Command, "quarry", TradeSide.Buy, 20));
+        Assert.True(result.Success, result.Error);
+        return result.State;
+    }
+
+    private static RecoveryJournal PendingJournal(FrontierState state) => FrontierRecovery.BeginNext(
+        FrontierRecovery.Prepare(state, state.WorldId, new(Pending, state.Location, TradeSide.Sell, 5), Binding));
+
+    private static string Text(WorldLedger ledger) => Encoding.UTF8.GetString(WorldLedgerCodec.Encode(ledger));
+    private static WorldLedgerDecodeStatus Status(string json) => WorldLedgerCodec.Decode(Encoding.UTF8.GetBytes(json)).Status;
+    private static byte[] Golden(string name) => File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Golden", name));
+
+    // Every field at its widest valid canonical (2-decimal) value, per FrontierMarket's caps.
+    private static FrontierState MaxState(int receipts = FrontierMarket.MaxReceipts)
+    {
+        const decimal money = 999_999_999_999.99m;
+        var stations = Enumerable.Range(0, 32).Select(i => new FrontierStation(
+            $"{i:D2}".PadRight(40, 'x'), new string('<', 80), FrontierMarket.MaxQuantity, FrontierMarket.MaxQuantity,
+            money, FrontierMarket.MaxQuantity, 999_999.99m, 0.25m, FrontierMarket.MaxQuantity)).ToArray();
+        var world = FrontierState.FixtureWorld;
+        return new(world, long.MaxValue, stations[0].Id, FrontierMarket.MaxQuantity, FrontierMarket.MaxQuantity,
+            money, long.MaxValue, stations,
+            Enumerable.Range(0, receipts).Select(i => new FrontierReceipt(world,
+                new(new($"{i + 1:x8}-0000-4000-8000-000000000000"), stations[^1].Id, TradeSide.Sell,
+                    FrontierMarket.MaxUnitsPerTrade), long.MaxValue, money)).ToArray());
+    }
+
+    [Fact]
+    public void RoundTripIsByteExactCompactAndDeterministic()
+    {
+        var ledger = WorldLedger.Create(3, Traded());
+        var bytes = WorldLedgerCodec.Encode(ledger);
+        var decoded = WorldLedgerCodec.Decode(bytes);
+
+        Assert.Equal(WorldLedgerDecodeStatus.Valid, decoded.Status);
+        Assert.Equal(bytes, WorldLedgerCodec.Encode(decoded.Ledger!));
+        Assert.Equal(bytes, WorldLedgerCodec.Encode(WorldLedger.Create(3, Traded())));
+        var text = Encoding.UTF8.GetString(bytes);
+        Assert.StartsWith("""{"Kind":"industrial-frontier-world","Version":1,"WorldBindingId":""", text);
+        Assert.EndsWith("""],"Receipts":[{"WorldId":"eb9e495e-e96d-419f-a39f-eaf20350d62d","Intent":{"CommandId":"5d1f7c0e-3a52-4b8e-9c61-2f04d8a7b913","StationId":"quarry","Side":"Buy","Units":20},"Tick":0,"Total":75.86}]},"Pending":null,"Mode":"Active"}""", text);
+        Assert.DoesNotContain('\n', text);
+        Assert.DoesNotContain(": ", text);
+    }
+
+    [Fact]
+    public void PendingNullAndPresentBothRoundTrip()
+    {
+        var state = Traded();
+        foreach (var ledger in new[]
+                 {
+                     WorldLedger.Create(1, state),
+                     WorldLedger.Create(2, state, PendingJournal(state), WorldLedgerMode.Quarantined)
+                 })
+        {
+            var bytes = WorldLedgerCodec.Encode(ledger);
+            var decoded = WorldLedgerCodec.Decode(bytes);
+            Assert.True(decoded.IsValid);
+            Assert.Equal(ledger.Pending is null, decoded.Ledger!.Pending is null);
+            Assert.Equal(ledger.Mode, decoded.Ledger.Mode);
+            Assert.Equal(bytes, WorldLedgerCodec.Encode(decoded.Ledger));
+        }
+        var pending = WorldLedgerCodec.Decode(WorldLedgerCodec.Encode(WorldLedger.Create(2, state, PendingJournal(state)))).Ledger!.Pending!;
+        Assert.Equal(RecoveryPhase.SourcePending, pending.Phase);
+        Assert.Equal(Binding, pending.Binding);
+    }
+
+    [Fact]
+    public void MaximumStateEncodesUnderTheCap()
+    {
+        var state = MaxState();
+        var bytes = WorldLedgerCodec.Encode(WorldLedger.Create(long.MaxValue, state));
+        // Measured 1,034,937 bytes with MaxReceipts receipts and 32 stations (cap 4,194,304).
+        output.WriteLine($"Max-state world ledger payload: {bytes.Length} bytes of {WorldLedgerCodec.MaxPayloadBytes}.");
+        Assert.True(bytes.Length <= WorldLedgerCodec.MaxPayloadBytes);
+        Assert.Equal(WorldLedgerDecodeStatus.Valid, WorldLedgerCodec.Decode(bytes).Status);
+    }
+
+    [Fact]
+    public void NearMaximumStateWithSourcePendingJournalEncodesUnderTheCap()
+    {
+        // Pending carries a full Before snapshot, roughly doubling the payload.
+        var before = MaxState(FrontierMarket.MaxReceipts - 1) with { Cargo = 0 };
+        before = before with { Stations = [before.Stations[0] with { Credits = 0m }, .. before.Stations[1..]] };
+        var journal = FrontierRecovery.BeginNext(FrontierRecovery.Prepare(before, before.WorldId,
+            new(Pending, before.Location, TradeSide.Buy, 1), Binding));
+        Assert.Equal(RecoveryPhase.SourcePending, journal.Phase);
+        var bytes = WorldLedgerCodec.Encode(WorldLedger.Create(long.MaxValue, MaxState(), journal, WorldLedgerMode.Quarantined));
+        // Measured 2,069,879 bytes (cap 4,194,304).
+        output.WriteLine($"Max-state + SourcePending world ledger payload: {bytes.Length} bytes of {WorldLedgerCodec.MaxPayloadBytes}.");
+        Assert.True(bytes.Length <= WorldLedgerCodec.MaxPayloadBytes);
+        var decoded = WorldLedgerCodec.Decode(bytes);
+        Assert.Equal(WorldLedgerDecodeStatus.Valid, decoded.Status);
+        Assert.Equal(bytes, WorldLedgerCodec.Encode(decoded.Ledger!));
+    }
+
+    [Fact]
+    public void OversizeLedgerThrowsOnEncodeInsteadOfTruncating()
+    {
+        // No valid ledger reaches 4 MiB, so exercise the cap with a tighter host publish limit.
+        var ledger = WorldLedger.Create(3, Traded());
+        var size = WorldLedgerCodec.Encode(ledger).Length;
+        Assert.Equal(size, WorldLedgerCodec.Encode(ledger, size).Length);
+        Assert.Throws<InvalidDataException>(() => WorldLedgerCodec.Encode(ledger, size - 1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => WorldLedgerCodec.Encode(ledger, WorldLedgerCodec.MaxPayloadBytes + 1));
+    }
+
+    [Fact]
+    public void TrailingZeroDecimalKeepsItsScaleAndStaysByteExact()
+    {
+        // NOT rejected: System.Decimal keeps scale, so 75.860 decodes as a valid amount and
+        // re-encodes as 75.860. Money validation is deliberately unchanged; this pins it.
+        var json = Text(WorldLedger.Create(3, Traded())).Replace("\"Total\":75.86}", "\"Total\":75.860}");
+        var bytes = Encoding.UTF8.GetBytes(json);
+        var decoded = WorldLedgerCodec.Decode(bytes);
+        Assert.Equal(WorldLedgerDecodeStatus.Valid, decoded.Status);
+        Assert.Equal(bytes, WorldLedgerCodec.Encode(decoded.Ledger!));
+    }
+
+    [Fact]
+    public void NullOrEmptyIsMissing()
+    {
+        foreach (var payload in new[] { null, Array.Empty<byte>() })
+        {
+            var result = WorldLedgerCodec.Decode(payload);
+            Assert.Equal(WorldLedgerDecodeStatus.Missing, result.Status);
+            Assert.Null(result.Ledger);
+        }
+    }
+
+    [Fact]
+    public void OversizeInputIsRejectedBeforeParsing()
+    {
+        var payload = new byte[WorldLedgerCodec.MaxPayloadBytes + 1];
+        Array.Fill(payload, (byte)' ');
+        Assert.Equal(WorldLedgerDecodeStatus.Oversize, WorldLedgerCodec.Decode(payload).Status);
+        Assert.Equal(WorldLedgerDecodeStatus.Corrupt, WorldLedgerCodec.Decode(payload[1..]).Status);
+    }
+
+    [Theory]
+    [InlineData("""{"Kind":"industrial-frontier-world","Kind":"industrial-frontier-world",""", """{"Kind":"industrial-frontier-world",""")]
+    [InlineData("""{"Revision":3,"Kind":"industrial""", """{"Kind":"industrial""")]
+    [InlineData("""{"Id":"quarry","Id":"quarry",""", """{"Id":"quarry",""")]
+    [InlineData("""{"Extra":0,"Kind""", """{"Kind""")]
+    [InlineData("""{"Id":"quarry","Extra":0,""", """{"Id":"quarry",""")]
+    [InlineData("""
+                "Mode":0}
+                """, """
+                     "Mode":"Active"}
+                     """)]
+    [InlineData("""
+                "Mode":"active"}
+                """, """
+                     "Mode":"Active"}
+                     """)]
+    [InlineData("""
+                "Mode":"Active"}
+                """, """
+                     "Pending":null,"Mode":"Active"}
+                     """)]
+    [InlineData("""
+                "Version":1.0,
+                """, """
+                     "Version":1,
+                     """)]
+    [InlineData("""
+                "Version":0,
+                """, """
+                     "Version":1,
+                     """)]
+    [InlineData("""
+                "Revision":-1,
+                """, """
+                     "Revision":3,
+                     """)]
+    [InlineData("""
+                "Cargo":101,
+                """, """
+                     "Cargo":20,
+                     """)]
+    public void MalformedOrNonCanonicalFieldsAreCorrupt(string replacement, string original)
+    {
+        var json = Text(WorldLedger.Create(3, Traded()));
+        Assert.Contains(original, json);
+        Assert.Equal(WorldLedgerDecodeStatus.Corrupt, Status(ReplaceFirst(json, original, replacement)));
+    }
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData(" ")]
+    [InlineData("\n")]
+    [InlineData("x")]
+    public void TrailingDataIsCorrupt(string suffix)
+    {
+        var json = Text(WorldLedger.Create(3, Traded()));
+        Assert.Equal(WorldLedgerDecodeStatus.Corrupt, Status(json + suffix));
+        Assert.Equal(WorldLedgerDecodeStatus.Corrupt, Status(" " + json));
+    }
+
+    [Fact]
+    public void WrongKindFutureVersionAndWorldMismatchHaveTypedStatuses()
+    {
+        var json = Text(WorldLedger.Create(3, Traded()));
+        Assert.Equal(WorldLedgerDecodeStatus.WrongKind,
+            Status(json.Replace("\"industrial-frontier-world\"", "\"industrial-frontier-market-preview\"")));
+        Assert.Equal(WorldLedgerDecodeStatus.FutureVersion, Status(json.Replace("\"Version\":1,", "\"Version\":2,")));
+        Assert.Equal(WorldLedgerDecodeStatus.FutureVersion,
+            Status("""{"Kind":"industrial-frontier-world","Version":2,"Unknown":[]}"""));
+        Assert.Equal(WorldLedgerDecodeStatus.WorldMismatch, Status(json.Replace(
+            $"\"WorldBindingId\":\"{FrontierState.FixtureWorld}\"", $"\"WorldBindingId\":\"{Guid.NewGuid()}\"")));
+        Assert.Equal(WorldLedgerDecodeStatus.WrongKind, Status(FrontierSaveCodec.Encode(Traded())));
+    }
+
+    [Fact]
+    public void InconsistentLedgersCannotBeCreatedOrEncoded()
+    {
+        var other = PendingJournal(Traded(Guid.NewGuid()));
+        Assert.Throws<InvalidDataException>(() => WorldLedger.Create(1, Traded(), other));
+        var ledger = new WorldLedger(WorldLedgerCodec.Kind, 2, FrontierState.FixtureWorld, 1, Traded(), null, WorldLedgerMode.Active);
+        Assert.Throws<InvalidDataException>(() => WorldLedgerCodec.Encode(ledger));
+    }
+
+    [Theory]
+    [InlineData("world-ledger-v1-active.json", 3L, WorldLedgerMode.Active, false)]
+    [InlineData("world-ledger-v1-pending.json", 4L, WorldLedgerMode.Quarantined, true)]
+    public void FrozenVersionOneGoldenDecodesAndReencodesIdentically(string name, long revision,
+        WorldLedgerMode mode, bool pending)
+    {
+        var golden = Golden(name);
+        var result = WorldLedgerCodec.Decode(golden);
+
+        Assert.Equal(WorldLedgerDecodeStatus.Valid, result.Status);
+        Assert.Equal(golden, WorldLedgerCodec.Encode(result.Ledger!));
+        Assert.Equal(revision, result.Ledger!.Revision);
+        Assert.Equal(mode, result.Ledger.Mode);
+        Assert.Equal(pending, result.Ledger.Pending is not null);
+        Assert.Equal(FrontierState.FixtureWorld, result.Ledger.WorldBindingId);
+    }
+
+    [Fact]
+    public void MigrationChainIsContiguousAndEmptyAtVersionOne()
+    {
+        Assert.Equal(WorldLedgerCodec.Version, WorldLedgerCodec.Migrations.Count + 1);
+        for (var index = 0; index < WorldLedgerCodec.Migrations.Count; index++)
+            Assert.Equal(index + 1, WorldLedgerCodec.Migrations[index].FromVersion);
+    }
+
+    private static string ReplaceFirst(string text, string original, string replacement)
+    {
+        var index = text.IndexOf(original, StringComparison.Ordinal);
+        return text[..index] + replacement + text[(index + original.Length)..];
+    }
+}
