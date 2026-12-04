@@ -36,6 +36,7 @@ foreach ($dir in @('src/IndustrialFrontier.Core', 'src/IndustrialFrontier.SE2.Pl
         Where-Object { $_.FullName -notmatch '[\\/](obj|bin)[\\/]' })
 }
 foreach ($linked in @('src/IndustrialFrontier.SE2/LedgerSessionState.cs', 'src/IndustrialFrontier.SE2/LedgerCommandAuthority.cs',
+        'src/IndustrialFrontier.SE2/FixtureInventoryCommand.cs',
         'src/IndustrialFrontier.SE2.Playtest/DisposableSave.cs',
         'src/IndustrialFrontier.SE2.SessionMarker/SessionMarkerSaveTrigger.cs')) {
     $sources += @(Get-Item -LiteralPath (Join-Path $repo $linked))

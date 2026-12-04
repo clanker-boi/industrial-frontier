@@ -58,6 +58,7 @@ public static class LedgerRuntime
     private static readonly object Gate = new();
     private static bool enabled;
     private static ILedgerSessionObserver? observer;
+    private static FixtureWriteGrant? fixtureGrant;
 
     public static bool Enabled
     {
@@ -67,6 +68,25 @@ public static class LedgerRuntime
     internal static ILedgerSessionObserver? Observer
     {
         get { lock (Gate) return observer; }
+    }
+
+    /// <summary>
+    /// ADR-008 physical fixture writes: null (off) unless the enabled test driver explicitly requested a
+    /// grant for one exact fixture key. Nothing in the production plugin requests or uses one.
+    /// </summary>
+    internal static FixtureWriteGrant? FixtureGrant
+    {
+        get { lock (Gate) return enabled ? fixtureGrant : null; }
+    }
+
+    internal static bool TryGrantFixtureWrites(string? fixtureKey)
+    {
+        lock (Gate)
+        {
+            if (!enabled || fixtureGrant is not null) return false;
+            fixtureGrant = FixtureWriteGrant.TryCreate(fixtureKey);
+            return fixtureGrant is not null;
+        }
     }
 
     public static bool TryEnable(ILedgerSessionObserver? sessionObserver)
@@ -86,6 +106,7 @@ public static class LedgerRuntime
         {
             enabled = false;
             observer = null;
+            fixtureGrant = null;
         }
     }
 

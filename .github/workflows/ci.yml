@@ -48,6 +48,7 @@ jobs:
           ./tests/scripts/Test-LedgerEdge017Policy.ps1
           ./tests/scripts/Test-LedgerPanelPolicy.ps1
           ./tests/scripts/Test-LedgerPerformancePolicy.ps1
+          ./tests/scripts/Test-LedgerFixturePolicy.ps1
           ./tests/scripts/Test-UninstalledLoadPolicy.ps1
       - name: Windows PowerShell 5.1 script checks
         if: runner.os == 'Windows'
@@ -70,6 +71,7 @@ jobs:
           ./tests/scripts/Test-LedgerEdge017Policy.ps1
           ./tests/scripts/Test-LedgerPanelPolicy.ps1
           ./tests/scripts/Test-LedgerPerformancePolicy.ps1
+          ./tests/scripts/Test-LedgerFixturePolicy.ps1
           ./tests/scripts/Test-UninstalledLoadPolicy.ps1
       - name: Package instructions, verifiers and source provenance
         shell: pwsh

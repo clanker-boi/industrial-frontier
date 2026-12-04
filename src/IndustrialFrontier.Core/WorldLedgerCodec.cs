@@ -38,7 +38,9 @@ public static class WorldLedgerCodec
             new JsonStringEnumConverter<TradeSide>(allowIntegerValues: false),
             new JsonStringEnumConverter<RecoveryPhase>(allowIntegerValues: false),
             new JsonStringEnumConverter<InventoryLeg>(allowIntegerValues: false),
-            new JsonStringEnumConverter<InventoryOutcome>(allowIntegerValues: false)
+            new JsonStringEnumConverter<InventoryOutcome>(allowIntegerValues: false),
+            new JsonStringEnumConverter<FixtureDirection>(allowIntegerValues: false),
+            new JsonStringEnumConverter<FixtureOutcome>(allowIntegerValues: false)
         }
     };
 
@@ -117,6 +119,7 @@ public static class WorldLedgerCodec
         {
             FrontierMarket.Validate(ledger.State);
             if (ledger.Pending is not null) FrontierRecovery.Validate(ledger.Pending);
+            FixtureExchange.Validate(ledger.FixtureReceipts, ledger.Revision);
         }
         catch (InvalidDataException) { return WorldLedgerDecodeStatus.Corrupt; }
         return ledger.WorldBindingId != ledger.State.WorldId ||

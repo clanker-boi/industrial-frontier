@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using IndustrialFrontier.Core;
 
 namespace IndustrialFrontier.SE2.LedgerDriver;
 
@@ -28,12 +29,17 @@ internal sealed class LedgerDriverConfig
     // Ui: Probe (Debug Menu), Panel (mod screen), or PanelAbsent (mod screen disabled). Each
     // requires IF_R00_LEDGER_DEBUG=1. Panel additionally requires IF_R00_LEDGER_PANEL=1 and a
     // run-bound save for the post-close metadata check. Other UI probes do not save.
+    // Fixture (ADR-008): optional physical fixture script. Only with Steps 0 and no Fill, Plant, Panel, Ui
+    // or Perf, single-player, on the fresh EmptyWorld or this run's own save. AllowWrites is the explicit
+    // opt-in that requests the default-off write grant for the ONE exact Key; without it every operation
+    // is refused FixtureWritesDisabled. Operations may repeat an OperationId on purpose (replay, conflict).
     private sealed record Input(Guid RunId, int Steps, bool Fill, bool Initialize, string? SaveName = null,
-        string? Plant = null, string? Panel = null, string? Ui = null, bool Perf = false);
+        string? Plant = null, string? Panel = null, string? Ui = null, bool Perf = false, FixtureScriptInput? Fixture = null);
     private static readonly JsonSerializerOptions Strict = new()
     {
         RespectRequiredConstructorParameters = true,
-        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+        Converters = { new JsonStringEnumConverter<FixtureDirection>(allowIntegerValues: false) }
     };
 
     public Guid RunId { get; }
@@ -45,6 +51,7 @@ internal sealed class LedgerDriverConfig
     public string? Panel { get; }
     public string? Ui { get; }
     public bool Perf { get; }
+    public FixtureScriptInput? Fixture { get; }
     public const string PerfSignalName = "ledger-perf-start.marker";
     /// <summary>The validated isolated appData folder (the run folder's appdata child).</summary>
     public string AppData { get; }
@@ -62,6 +69,7 @@ internal sealed class LedgerDriverConfig
         Panel = input.Panel;
         Ui = input.Ui;
         Perf = input.Perf;
+        Fixture = input.Fixture;
         AppData = appData;
         this.reportFile = reportFile;
     }
@@ -106,6 +114,7 @@ internal sealed class LedgerDriverConfig
         if (!IsValidUi(args, input.Ui, ledgerDebug, input.Steps, input.Fill, input.Initialize, input.SaveName, input.Plant, input.Panel, ledgerPanel)) return null;
         if (input.Perf && !IsValidPerf(args, ledgerPanel, ledgerDebug, input.Steps, input.Fill, input.Initialize,
                 input.SaveName, input.Plant, input.Panel, input.Ui)) return null;
+        if (!IsValidFixture(args, input.Fixture, input.Steps, input.Fill, input.Plant, input.Panel, input.Ui, input.Perf)) return null;
         return new LedgerDriverConfig(input, reportFile, appData);
     }
 
@@ -225,6 +234,27 @@ internal sealed class LedgerDriverConfig
         args.Contains("-startContent:EmptyWorld", StringComparer.Ordinal) &&
         !args.Contains("-enableMultiplayer", StringComparer.OrdinalIgnoreCase);
 
+    public const int MaxFixtureOperations = 16;
+
+    /// <summary>
+    /// A fixture script names one exact positional key and one item definition, holds 1..16 well-formed
+    /// operations, and runs alone: no scripted Core steps, Fill, plant, panel, UI or performance probe,
+    /// and never multiplayer. The start is already bound to EmptyWorld or this run's own save.
+    /// </summary>
+    internal static bool IsValidFixture(IReadOnlyList<string> args, FixtureScriptInput? fixture, int steps, bool fill,
+        string? plant, string? panel, string? ui, bool perf)
+    {
+        if (fixture is null) return true;
+        if (steps != 0 || fill || plant is not null || panel is not null || ui is not null || perf) return false;
+        if (args.Contains("-enableMultiplayer", StringComparer.OrdinalIgnoreCase)) return false;
+        if (!FixtureWriteGrant.IsExactKey(fixture.Key)) return false;
+        if (fixture.Operations is not { Length: >= 1 and <= MaxFixtureOperations }) return false;
+        if (fixture.Operations.Any(o => o is null || FixtureExchange.CheckIntent(o.ToIntent(fixture)) is not null)) return false;
+        var starts = args.Where(a => a.StartsWith("-startContent:", StringComparison.Ordinal) ||
+            a.StartsWith("-start:", StringComparison.Ordinal)).ToArray();
+        return starts.Length == 1;
+    }
+
     internal bool NativeSaveSignalReady()
     {
         var path = Path.Combine(Path.GetDirectoryName(reportFile)!, PerfSignalName);
@@ -235,8 +265,8 @@ internal sealed class LedgerDriverConfig
 #if IF_CONTRACT_TESTS
     internal static LedgerDriverConfig ForContract(string reportFile, int steps, bool fill = false,
         bool initialize = true, string? saveName = null, string? plant = null, Guid? runId = null, string? panel = null,
-        string? ui = null, string? appData = null) =>
-        new(new Input(runId ?? Guid.NewGuid(), steps, fill, initialize, saveName, plant, panel, ui), reportFile,
+        string? ui = null, string? appData = null, FixtureScriptInput? fixture = null) =>
+        new(new Input(runId ?? Guid.NewGuid(), steps, fill, initialize, saveName, plant, panel, ui, false, fixture), reportFile,
             appData ?? Path.Combine(Path.GetDirectoryName(reportFile)!, "appdata"));
 
     internal static LedgerDriverConfig? ParseForContract(string json, string reportFile)
@@ -270,3 +300,14 @@ internal sealed class LedgerDriverConfig
         catch (UnauthorizedAccessException) { }
     }
 }
+
+/// <summary>One scripted fixture operation. StaleRevision deliberately presents a wrong expected revision.</summary>
+internal sealed record FixtureOperationInput(Guid OperationId, FixtureDirection Direction, long Units, decimal UnitPrice,
+    long ExpectedBefore, bool StaleRevision = false)
+{
+    public FixtureIntent ToIntent(FixtureScriptInput script) =>
+        new(OperationId, script.Key, script.ItemDefinitionId, Direction, Units, UnitPrice, ExpectedBefore);
+}
+
+/// <summary>The ADR-008 fixture script in ledger-probe.json.</summary>
+internal sealed record FixtureScriptInput(string Key, string ItemDefinitionId, bool AllowWrites, FixtureOperationInput[] Operations);
