@@ -14,19 +14,28 @@ feature and it does not touch real saves.
   the money is ledger credits only.
 - Default off. Writes need a `FixtureWriteGrant`. A grant names one exact
   positional fixture key (the EDGE-003 key shape, for example
-  `grid[1052@...]/x,y,z/<block guid>/<slot>`). Only `LedgerRuntime` can hold a
-  grant, and only while the ledger is enabled. Only the test-only ledger driver
-  asks for one, and only when its private-run `ledger-probe.json` sets
-  `Fixture.AllowWrites`. The production plugin never asks.
+  `grid[1052@...]/x,y,z/<block guid>/<slot>`) and is bound to the ONE ledger
+  session generation it was issued for, so it cannot outlive that world (a
+  reload is a new generation). Grant creation, `ApplyFixture`,
+  `LedgerRuntime.TryEnable` and `LedgerCaller.AuthenticatedServer` are
+  internal; the production plugin opens internals only to the test-only ledger
+  driver, and the shared SE2 assembly only to the contract tests. Only
+  `LedgerRuntime` mints a grant (`FixtureGrantFor`, for the first ledger session
+  that asks), and only while the ledger is enabled. Only the test-only ledger
+  driver requests writes, and only when its private-run `ledger-probe.json` sets
+  `Fixture.AllowWrites`. The production plugin never asks. A contract source scan
+  fails if any other production file mints a grant or calls `ApplyFixture`.
 - The operation (`LedgerSessionState.ApplyFixture`). It runs under the ledger
   writer lock, inside one synchronous server-scene (DCS) continuation, in this
   order:
   1. Authority gate: Active mode, single-player, current session generation,
      expected revision, and a LocalHost or Server caller.
-  2. The grant must exist and match the intent's key.
-  3. Replay check by operation ID. The same intent is an accepted no-op that
-     makes no native call and publishes nothing. A different intent under a
-     known ID is refused `OperationConflict`.
+  2. The grant must exist, match the intent's key and match this session
+     generation.
+  3. Replay check by operation ID. The same intent makes no native call and
+     publishes nothing: an accepted no-op if its receipt is `Applied`, and
+     `FixtureUncertain` (never acceptance) if its receipt is `Uncertain`. A
+     different intent under a known ID is refused `OperationConflict`.
   4. Native read of the container (`IFixtureInventory.Observe`).
   5. Exact preflight (`FixturePreflight`). There must be exactly one existing
      stack of a stackable item, whole units, no metadata, and the item must pass
@@ -47,9 +56,12 @@ feature and it does not touch real saves.
      - mass changed by exactly `Units * UnitMass`;
      - the capacity is unchanged.
   9. If verification passes, the applied snapshot is published: revision + 1,
-     credits moved, and an `Applied` receipt. Anything else, including an
-     exception, publishes the quarantined snapshot. That operation is never
-     retried, compensated or refunded automatically.
+     credits moved, and an `Applied` receipt. If the engine reported zero moved
+     AND the second read is identical to the first (every stack, mass and
+     capacity), nothing happened natively: the operation is a clean
+     `FixtureRejected`/`NothingMoved` refusal and neither snapshot is published.
+     Anything else, including an exception, publishes the quarantined snapshot.
+     That operation is never retried, compensated or refunded automatically.
 - Native API. The adapter `FixtureInventoryAdapter` lives in the test-only
   driver, in `LedgerFixtureProbe.cs`. It is the only source file that names
   inventory mutation, and a contract test enforces that. It uses the engine's
@@ -64,10 +76,24 @@ feature and it does not touch real saves.
   reflection. The engine assemblies are compile-only references.
 - Ledger coupling (ADR-005). The receipt journal is
   `WorldLedger.FixtureReceipts`, inside the same session-component payload as the
-  account. The mutation and the snapshot publish happen in one server-scene
-  continuation. The native save captures that snapshot and the inventories in
-  the same save. Goods, payment and receipt are therefore saved together, or
-  together not at all.
+  account. The mutation and the snapshot publish happen in one synchronous
+  server-scene continuation, under the writer lock. The serializer reads the
+  published snapshot with one volatile read and takes no writer lock.
+  The coupling claim is CONDITIONAL. ADR-005 records that the native capture
+  thread and its exclusion against parallel work were not established
+  statically. Goods, payment and receipt are saved together, or together not
+  at all, only if the native save captures the ledger component on the server
+  scene thread, so that it cannot run between the native effect and the publish.
+  `LedgerSessionComponent.Serialize` records the managed thread and the
+  engine's `Scene.IsCurrentThreadDCS()` answer on every capture. The DEV-002
+  driver emits `captureThreadFailed`, and the harness fails the launch, if any
+  capture of a fixture run is off the server scene thread. The measured result
+  is in `docs/integration/DEV-002-RESULT.md`. The fact is measured for this
+  build, single player and the disposable fixture only; it is not a general
+  guarantee about every save path (for example autosave timing or other game
+  modes). A writer lock in the serializer was rejected: it would not order the
+  engine's own inventory capture, and on a foreign save thread it could
+  deadlock against engine locks held during the native effect.
 - Idempotency and interruption. An operation ID names one intent forever.
   After a save and reload, a replay is a no-op. If the process is stopped before
   a save, both the goods and the receipt are absent after reload, so a replay

@@ -85,6 +85,19 @@ $bad = [ordered]@{
 foreach ($name in $bad.Keys) {
     Assert-True (-not (Test-SE2FixtureLaunch -Events $bad[$name] -Expect $mutateExpect).ok) "Fixture case $name accepted."
 }
+# ADR-008 capture-thread gate: every capture of a fixture launch must be on the server scene thread.
+function Capture([bool]$onScene = $true, $id = 7) { Ev 'captureCalled' @{ revision = 2; managedThreadId = $id; threadName = 'Scene DCS'; onServerSceneThread = $onScene } }
+$withCapture = @(Mutate) + @(Capture)
+$captured = Test-SE2FixtureLaunch -Events $withCapture -Expect $mutateExpect
+Assert-True $captured.ok ('A scene-thread capture rejected: ' + ($captured.failures -join ', '))
+Assert-True (@($captured.facts.captureThreads).Count -eq 1 -and $captured.facts.captureThreads[0].onServerSceneThread -eq $true -and
+    $captured.facts.captureThreads[0].managedThreadId -eq 7) 'Capture thread facts not recorded.'
+Assert-True ('captureNotOnServerSceneThread' -in (Test-SE2FixtureLaunch -Events (@(Mutate) + @(Capture $false)) -Expect $mutateExpect).failures) 'An off-scene capture accepted.'
+$unknown = Ev 'captureCalled' @{ revision = 2; threadName = 'Scene DCS' }
+$unknownResult = Test-SE2FixtureLaunch -Events (@(Mutate) + @($unknown)) -Expect $mutateExpect
+Assert-True ('captureNotOnServerSceneThread' -in $unknownResult.failures -and 'captureThreadUnrecorded' -in $unknownResult.failures) 'A capture without thread facts accepted.'
+Write-Host 'PASS: a fixture launch fails unless every ledger capture ran on the server scene thread.'
+
 $offExpect = $mutateExpect.Clone(); $offExpect.Grant = $false
 Assert-True (-not (Test-SE2FixtureLaunch -Events (Mutate) -Expect $offExpect).ok) 'A grant accepted where writes must be off.'
 $off = @((Observed 'before' 1 0 1000 0), (Op 0 'fixtureRefused' 'Deposit' 5 1 0 1000 0 -errorType 'FixtureWritesDisabled'),
@@ -108,9 +121,10 @@ foreach ($mutation in @(
 }
 Assert-True ('killedBeforeFixtureDone' -in @(Get-SE2FixtureForcedStopFailures -Check (KillCheck) -Events @($killEvents[0]) -RunId $run)) 'Kill before the script finished accepted.'
 $applied = Ev 'fixtureApplied' @{ index = 0 }
-$loadCapture = @($killEvents[0], (Ev 'captureCalled'), $applied, $killEvents[1])
+$loadCapture = @($killEvents[0], (Capture), $applied, $killEvents[1])
 Assert-True (@(Get-SE2FixtureForcedStopFailures -Check (KillCheck) -Events $loadCapture -RunId $run).Count -eq 0) 'The world-load capture before any applied operation rejected.'
-Assert-True ('savedBeforeStop' -in @(Get-SE2FixtureForcedStopFailures -Check (KillCheck) -Events @($killEvents[0], $applied, (Ev 'captureCalled'), $killEvents[1]) -RunId $run)) 'A capture after an applied operation accepted.'
+Assert-True ('savedBeforeStop' -in @(Get-SE2FixtureForcedStopFailures -Check (KillCheck) -Events @($killEvents[0], $applied, (Capture), $killEvents[1]) -RunId $run)) 'A capture after an applied operation accepted.'
+Assert-True ('captureNotOnServerSceneThread' -in @(Get-SE2FixtureForcedStopFailures -Check (KillCheck) -Events @($killEvents[0], (Capture $false), $applied, $killEvents[1]) -RunId $run)) 'An off-scene world-load capture accepted in the forced-stop gate.'
 Assert-True ('savedBeforeStop' -in @(Get-SE2FixtureForcedStopFailures -Check (KillCheck) -Events (@($killEvents) + @(Ev 'saveRequested')) -RunId $run)) 'A save before the kill accepted.'
 Assert-True ('savedBeforeStop' -in @(Get-SE2FixtureForcedStopFailures -Check (KillCheck) -Events (@((Ev 'saveCompleted')) + @($killEvents)) -RunId $run)) 'A completed save accepted.'
 Assert-True ('failedPhase' -in @(Get-SE2FixtureForcedStopFailures -Check (KillCheck) -Events (@($killEvents) + @(Ev 'fixtureFailed')) -RunId $run)) 'A failed phase accepted.'

@@ -8,7 +8,8 @@ public enum LedgerAuthorityEnvironment { Unknown, SinglePlayer, ListenServer, De
 public readonly record struct LedgerCaller(LedgerCallerSource Source, bool Authenticated,
     long? LocalIdentity = null, ulong? RemoteClientId = null)
 {
-    public static LedgerCaller AuthenticatedServer => new(LedgerCallerSource.Server, true);
+    // Internal: only the ledger runtime/plugin, the guarded test driver and the contract tests use it.
+    internal static LedgerCaller AuthenticatedServer => new(LedgerCallerSource.Server, true);
 }
 
 /// <summary>A command is bound to the live session and to the revision observed before it was queued.</summary>

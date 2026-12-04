@@ -37,8 +37,10 @@ public interface IFixtureInventory
 }
 
 /// <summary>
-/// DEFAULT OFF. Writes need this grant, bound to ONE exact positional fixture key (the EDGE-003 key shape).
-/// Only the guarded test driver creates one, from an explicit opt-in in its private-run config.
+/// DEFAULT OFF. Writes need this grant, bound to ONE exact positional fixture key (the EDGE-003 key shape)
+/// AND to the ONE live ledger session generation it was issued for, so it cannot outlive that world.
+/// Creation is internal: only LedgerRuntime's guarded TryGrantFixtureWrites path (after the guarded test
+/// driver's explicit opt-in in its private-run config) and the contract tests can mint one.
 /// </summary>
 public sealed class FixtureWriteGrant
 {
@@ -46,21 +48,31 @@ public sealed class FixtureWriteGrant
         @"\Agrid\[[1-9][0-9]*@-?[0-9]+,-?[0-9]+,-?[0-9]+\]/-?[0-9]+,-?[0-9]+,-?[0-9]+/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/[0-9]\z",
         RegexOptions.CultureInvariant);
 
-    private FixtureWriteGrant(string fixtureKey) => FixtureKey = fixtureKey;
+    private FixtureWriteGrant(string fixtureKey, Guid sessionGeneration)
+    {
+        FixtureKey = fixtureKey;
+        SessionGeneration = sessionGeneration;
+    }
 
     public string FixtureKey { get; }
+    public Guid SessionGeneration { get; }
 
     public static bool IsExactKey(string? key) => key is { Length: <= FixtureExchange.MaxKeyLength } && ExactKey.IsMatch(key);
 
-    public static FixtureWriteGrant? TryCreate(string? fixtureKey) => IsExactKey(fixtureKey) ? new(fixtureKey!) : null;
+    internal static FixtureWriteGrant? TryCreate(string? fixtureKey, Guid sessionGeneration) =>
+        IsExactKey(fixtureKey) && sessionGeneration != Guid.Empty ? new(fixtureKey!, sessionGeneration) : null;
 
-    public bool Allows(string? fixtureKey) => string.Equals(FixtureKey, fixtureKey, StringComparison.Ordinal);
+    public bool Allows(string? fixtureKey, Guid sessionGeneration) =>
+        sessionGeneration != Guid.Empty && sessionGeneration == SessionGeneration &&
+        string.Equals(FixtureKey, fixtureKey, StringComparison.Ordinal);
 }
 
 public enum FixtureRefusal
 {
     None, Unavailable, WrongFixture, TargetMissing, NotStackable, Metadata, MultipleStacks, FilterRejects,
-    FractionalQuantity, StaleInventory, InsufficientUnits, InsufficientCapacity
+    FractionalQuantity, StaleInventory, InsufficientUnits, InsufficientCapacity,
+    // The engine reported nothing moved and a second read shows the container exactly as before: a clean no-op.
+    NothingMoved
 }
 
 /// <summary>
@@ -120,6 +132,21 @@ public static class FixtureVerification
         if (after.MassCurrent != before.MassCurrent + signed * unitMass) failures.Add("massDelta");
         if (after.MassMax != before.MassMax) failures.Add("massMax");
         return failures;
+    }
+
+    /// <summary>
+    /// True only when the engine reported zero moved AND the second read is identical to the first: same key,
+    /// same stacks (all of them, order-insensitive), same mass and limit. Then nothing happened natively.
+    /// </summary>
+    public static bool NothingMoved(FixtureObservation before, FixtureObservation? after, decimal? moved)
+    {
+        ArgumentNullException.ThrowIfNull(before);
+        if (moved != 0m || after is null) return false;
+        static IEnumerable<FixtureStack> All(FixtureObservation o) =>
+            o.Stacks.OrderBy(s => s.DefinitionId, StringComparer.Ordinal).ThenBy(s => s.Amount).ThenBy(s => s.HasMetadata);
+        return string.Equals(after.FixtureKey, before.FixtureKey, StringComparison.Ordinal) &&
+            after.MassCurrent == before.MassCurrent && after.MassMax == before.MassMax &&
+            All(before).SequenceEqual(All(after));
     }
 
     private static IEnumerable<FixtureStack> Others(FixtureObservation observation, FixtureIntent intent) =>

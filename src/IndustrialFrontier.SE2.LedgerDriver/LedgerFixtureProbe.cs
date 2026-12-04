@@ -97,7 +97,7 @@ internal sealed class LedgerFixtureProbe(LedgerDriverConfig cfg, LedgerSessionSt
             ["attempts"] = attempts,
             ["elapsedMs"] = (long)elapsed.Elapsed.TotalMilliseconds
         });
-        FixtureScript.Run(cfg, ledger, LedgerRuntime.FixtureGrant, adapter, thread, onScene);
+        FixtureScript.Run(cfg, ledger, LedgerRuntime.FixtureGrantFor(ledger), adapter, thread, onScene);
         if (Interlocked.Exchange(ref finished, 1) != 0) return;
         timer?.Dispose();
         done();

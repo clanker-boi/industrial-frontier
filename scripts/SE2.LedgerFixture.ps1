@@ -30,6 +30,25 @@ function New-SE2FixtureScript {
     return [ordered]@{ Key = $Key; ItemDefinitionId = $Item; AllowWrites = [bool]$AllowWrites; Operations = @($Operations) }
 }
 
+# ADR-008 capture-thread gate: every ledger capture of a fixture launch must report that it ran on the
+# server scene thread (the engine's Scene.IsCurrentThreadDCS(), recorded inside Serialize). Anything else,
+# including a missing answer, fails the launch. Facts keep each capture's managed thread for the record.
+function Get-SE2FixtureCaptureThreads {
+    param([object[]]$Events)
+    $failures = New-Object 'Collections.Generic.List[string]'
+    $fixtureIds = @(@($Events) | Where-Object { [string](Get-SE2EventValue $_ 'phase') -cin 'fixtureObserved', 'fixtureApplied', 'fixtureReplayed', 'fixtureRefused', 'fixtureUncertain' } |
+        ForEach-Object { Get-SE2EventValue $_ 'managedThreadId' } | Where-Object { $null -ne $_ } | Select-Object -Unique)
+    $captures = @(@($Events) | Where-Object { [string](Get-SE2EventValue $_ 'phase') -ceq 'captureCalled' } | ForEach-Object {
+        $id = Get-SE2EventValue $_ 'managedThreadId'
+        [ordered]@{ revision = Get-SE2EventValue $_ 'revision'; managedThreadId = $id; threadName = Get-SE2EventValue $_ 'threadName'
+            onServerSceneThread = Get-SE2EventValue $_ 'onServerSceneThread'
+            sameThreadAsFixture = $(if ($null -eq $id -or $fixtureIds.Count -eq 0) { $null } else { @($fixtureIds) -contains $id }) }
+    })
+    if (@($captures | Where-Object { $_.onServerSceneThread -ne $true }).Count) { $failures.Add('captureNotOnServerSceneThread') }
+    if (@($captures | Where-Object { $null -eq $_.managedThreadId }).Count) { $failures.Add('captureThreadUnrecorded') }
+    return [pscustomobject]@{ failures = @($failures); captures = @($captures); fixtureThreadIds = @($fixtureIds) }
+}
+
 # Per-launch gate for the deliberate interruption: the launcher killed the owned process after the
 # script finished (no window close, no clean engine shutdown), and nothing else went wrong.
 function Get-SE2FixtureForcedStopFailures {
@@ -55,6 +74,7 @@ function Get-SE2FixtureForcedStopFailures {
     $firstApplied = [Array]::IndexOf([string[]]$phases, 'fixtureApplied')
     $lateCapture = $firstApplied -ge 0 -and @($phases[$firstApplied..($phases.Count - 1)] | Where-Object { $_ -ceq 'captureCalled' }).Count
     if (@($phases | Where-Object { $_ -cin 'saveRequested', 'saveCompleted' }).Count -or $lateCapture) { $failures.Add('savedBeforeStop') }
+    foreach ($f in (Get-SE2FixtureCaptureThreads -Events $Events).failures) { $failures.Add($f) }
     return @($failures)
 }
 
@@ -78,7 +98,10 @@ function Test-SE2FixtureLaunch {
     $grants = @($Events | Where-Object { (Phase $_) -ceq 'fixtureGrant' })
     $facts = [ordered]@{ beforeUnits = $null; afterUnits = $null; beforeRevision = $null; afterRevision = $null
         beforeCredits = $null; afterCredits = $null; beforeReceipts = $null; afterReceipts = $null; unitMass = $null
-        massBefore = $null; massAfter = $null; otherStacks = $null; threads = @(); operations = @() }
+        massBefore = $null; massAfter = $null; otherStacks = $null; threads = @(); operations = @(); captureThreads = @() }
+    $captureGate = Get-SE2FixtureCaptureThreads -Events $Events
+    $facts.captureThreads = $captureGate.captures
+    foreach ($f in $captureGate.failures) { $failures.Add($f) }
     if ($observed.Count -ne 2 -or $done.Count -ne 1) {
         $failures.Add('fixtureEvents')
         return [pscustomobject]@{ ok = $false; failures = @($failures); facts = $facts }

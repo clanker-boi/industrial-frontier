@@ -80,7 +80,9 @@ public sealed class FixtureCommandTests
     private static FixtureIntent Withdraw(long units = 2, long before = 6, Guid? id = null) =>
         new(id ?? OpB, FakeFixture.Key, FakeFixture.Item, FixtureDirection.Withdraw, units, 12.50m, before);
 
-    private static readonly FixtureWriteGrant Grant = FixtureWriteGrant.TryCreate(FakeFixture.Key)!;
+    // A grant is bound to the one live session generation it was issued for.
+    private static FixtureWriteGrant GrantFor(LedgerSessionState session) =>
+        FixtureWriteGrant.TryCreate(FakeFixture.Key, session.SessionGeneration)!;
 
     private static LedgerSessionState Active(long revision = 0, FixtureReceipt[]? receipts = null, decimal credits = 1_000m,
         int max = WorldLedgerCodec.MaxPayloadBytes)
@@ -104,7 +106,7 @@ public sealed class FixtureCommandTests
         var before = session.Capture();
         var noGrant = session.ApplyFixture(Context(session), null, Deposit(), fixture);
         Assert.Equal(LedgerCommandRefusal.FixtureWritesDisabled, noGrant.Refusal);
-        var otherKey = FixtureWriteGrant.TryCreate(FakeFixture.Key.Replace("/0", "/1"))!;
+        var otherKey = FixtureWriteGrant.TryCreate(FakeFixture.Key.Replace("/0", "/1"), session.SessionGeneration)!;
         Assert.Equal(LedgerCommandRefusal.FixtureWritesDisabled, session.ApplyFixture(Context(session), otherKey, Deposit(), fixture).Refusal);
         Assert.Same(before, session.Capture());
         Assert.Equal(0, fixture.Observes + fixture.Applies);
@@ -122,8 +124,9 @@ public sealed class FixtureCommandTests
     [InlineData("grid[1052@unplaced]/-26,16,31/f34dca2c-ce6c-480f-9fcb-961ba22ff805/0")]
     public void GrantNeedsOneExactPositionalKey(string? key)
     {
-        Assert.Null(FixtureWriteGrant.TryCreate(key));
-        Assert.False(Grant.Allows(key));
+        var generation = Guid.NewGuid();
+        Assert.Null(FixtureWriteGrant.TryCreate(key, generation));
+        Assert.False(FixtureWriteGrant.TryCreate(FakeFixture.Key, generation)!.Allows(key, generation));
     }
 
     [Fact]
@@ -131,19 +134,97 @@ public sealed class FixtureCommandTests
     {
         try
         {
+            var first = Active();
             LedgerRuntime.Disable();
             Assert.False(LedgerRuntime.TryGrantFixtureWrites(FakeFixture.Key));
-            Assert.Null(LedgerRuntime.FixtureGrant);
+            Assert.Null(LedgerRuntime.FixtureGrantFor(first));
             Assert.True(LedgerRuntime.TryEnable(null));
-            Assert.Null(LedgerRuntime.FixtureGrant);
+            Assert.Null(LedgerRuntime.FixtureGrantFor(first));
             Assert.False(LedgerRuntime.TryGrantFixtureWrites("Crate100"));
             Assert.True(LedgerRuntime.TryGrantFixtureWrites(FakeFixture.Key));
             Assert.False(LedgerRuntime.TryGrantFixtureWrites(FakeFixture.Key));
-            Assert.True(LedgerRuntime.FixtureGrant!.Allows(FakeFixture.Key));
+            var grant = LedgerRuntime.FixtureGrantFor(first)!;
+            Assert.True(grant.Allows(FakeFixture.Key, first.SessionGeneration));
+            Assert.Same(grant, LedgerRuntime.FixtureGrantFor(first));
+            Assert.Null(LedgerRuntime.FixtureGrantFor(null));
+            // Bound to the first session: a reload or another world in the same process never gets one.
+            var second = Active();
+            Assert.Null(LedgerRuntime.FixtureGrantFor(second));
+            Assert.False(grant.Allows(FakeFixture.Key, second.SessionGeneration));
             LedgerRuntime.Disable();
-            Assert.Null(LedgerRuntime.FixtureGrant);
+            Assert.Null(LedgerRuntime.FixtureGrantFor(first));
         }
         finally { LedgerRuntime.Disable(); }
+    }
+
+    [Fact]
+    public void GrantIssuedForOneSessionCannotWriteAnotherWorld()
+    {
+        var issued = Active();
+        var other = Active();
+        var fixture = new FakeFixture();
+        var stale = GrantFor(issued);
+        Assert.Null(FixtureWriteGrant.TryCreate(FakeFixture.Key, Guid.Empty));
+        Assert.Equal(LedgerCommandRefusal.FixtureWritesDisabled, other.ApplyFixture(Context(other), stale, Deposit(), fixture).Refusal);
+
+        // The same world saved and reloaded is a new session generation: the old grant does not carry over.
+        var reloaded = new LedgerSessionState(true, environment: LedgerAuthorityEnvironment.SinglePlayer);
+        reloaded.Init(issued.Capture().Text);
+        reloaded.MarkReady();
+        Assert.Equal(LedgerCommandRefusal.FixtureWritesDisabled, reloaded.ApplyFixture(Context(reloaded), stale, Deposit(), fixture).Refusal);
+        Assert.Equal(0, fixture.Observes + fixture.Applies);
+        Assert.True(issued.ApplyFixture(Context(issued), stale, Deposit(), fixture).Accepted);
+    }
+
+    [Fact]
+    public void ReplayOfAnUncertainReceiptReportsUncertainAndNeverReRuns()
+    {
+        // An Active ledger can carry an Uncertain receipt (for example after a reviewed restoration).
+        var receipt = FixtureExchange.Uncertain(Deposit(), 1, 1);
+        var session = Active(revision: 1, receipts: [receipt]);
+        var fixture = new FakeFixture();
+        var before = session.Capture();
+        var result = session.ApplyFixture(Context(session), GrantFor(session), Deposit(), fixture);
+        Assert.Equal(LedgerCommandRefusal.FixtureUncertain, result.Refusal);
+        Assert.False(result.Accepted);
+        Assert.True(result.Replayed);
+        Assert.False(result.NativeInvoked);
+        Assert.Equal(FixtureOutcome.Uncertain, result.Receipt!.Outcome);
+        Assert.Same(before, session.Capture());
+        Assert.Equal(0, fixture.Observes + fixture.Applies);
+
+        // An Applied receipt still replays as an accepted no-op.
+        var applied = new FixtureReceipt(Deposit(), FixtureOutcome.Applied, 1, 6, 62.50m, 1);
+        var clean = Active(revision: 1, receipts: [applied]);
+        var replay = clean.ApplyFixture(Context(clean), GrantFor(clean), Deposit(), fixture);
+        Assert.True(replay.Accepted);
+        Assert.True(replay.Replayed);
+        Assert.Equal(0, fixture.Observes + fixture.Applies);
+    }
+
+    [Fact]
+    public void EngineReportingNothingMovedWithAnUnchangedContainerIsACleanRefusal()
+    {
+        var session = Active();
+        var fixture = new FakeFixture { Fault = _ => 0m };
+        var before = session.Capture();
+        var result = session.ApplyFixture(Context(session), GrantFor(session), Deposit(), fixture);
+        Assert.Equal(LedgerCommandRefusal.FixtureRejected, result.Refusal);
+        Assert.Equal(FixtureRefusal.NothingMoved, result.FixtureRefusal);
+        Assert.True(result.NativeInvoked);
+        Assert.Null(result.Receipt);
+        Assert.Same(before, session.Capture());
+        Assert.Equal(LedgerSessionMode.Active, session.Mode);
+        Assert.Equal(1, fixture.Units);
+
+        // Zero reported but the container changed anyway is NOT a no-op: it quarantines.
+        var moved = Active();
+        var sneaky = new FakeFixture();
+        sneaky.Fault = _ => { sneaky.Move(5); return 0m; };
+        var uncertain = moved.ApplyFixture(Context(moved), GrantFor(moved), Deposit(), sneaky);
+        Assert.Equal(LedgerCommandRefusal.FixtureUncertain, uncertain.Refusal);
+        Assert.Equal(LedgerSessionMode.Quarantined, moved.Mode);
+        Assert.False(FixtureVerification.NothingMoved(sneaky.Observe(FakeFixture.Item).Observation!, null, 0m));
     }
 
     public static TheoryData<LedgerCallerSource, bool> Callers() => new()
@@ -162,7 +243,7 @@ public sealed class FixtureCommandTests
         var session = Active();
         var fixture = new FakeFixture();
         var caller = new LedgerCaller(source, authenticated, RemoteClientId: source == LedgerCallerSource.RemoteClient ? 7UL : null);
-        var result = session.ApplyFixture(Context(session, caller), Grant, Deposit(), fixture);
+        var result = session.ApplyFixture(Context(session, caller), GrantFor(session), Deposit(), fixture);
         Assert.False(result.Accepted);
         Assert.Equal(0, fixture.Observes + fixture.Applies);
     }
@@ -173,18 +254,18 @@ public sealed class FixtureCommandTests
         var session = Active(3);
         var fixture = new FakeFixture();
         var stale = new LedgerCommandContext(LedgerCaller.AuthenticatedServer, session.SessionGeneration, 2);
-        Assert.Equal(LedgerCommandRefusal.StaleRevision, session.ApplyFixture(stale, Grant, Deposit(), fixture).Refusal);
+        Assert.Equal(LedgerCommandRefusal.StaleRevision, session.ApplyFixture(stale, GrantFor(session), Deposit(), fixture).Refusal);
         var generation = new LedgerCommandContext(LedgerCaller.AuthenticatedServer, Guid.NewGuid(), 3);
-        Assert.Equal(LedgerCommandRefusal.StaleSessionGeneration, session.ApplyFixture(generation, Grant, Deposit(), fixture).Refusal);
+        Assert.Equal(LedgerCommandRefusal.StaleSessionGeneration, session.ApplyFixture(generation, GrantFor(session), Deposit(), fixture).Refusal);
         var uninitialized = new LedgerSessionState(true, environment: LedgerAuthorityEnvironment.SinglePlayer);
         uninitialized.Init((string?)null);
         uninitialized.MarkReady();
-        Assert.False(uninitialized.ApplyFixture(new(LedgerCaller.AuthenticatedServer, uninitialized.SessionGeneration, 0), Grant,
+        Assert.False(uninitialized.ApplyFixture(new(LedgerCaller.AuthenticatedServer, uninitialized.SessionGeneration, 0), GrantFor(uninitialized),
             Deposit(), fixture).Accepted);
         var multiplayer = new LedgerSessionState(true, environment: LedgerAuthorityEnvironment.Multiplayer);
         multiplayer.Init(Encoding.UTF8.GetString(WorldLedgerCodec.Encode(WorldLedger.Create(0, FrontierState.Fixture()))));
         multiplayer.MarkReady();
-        Assert.False(multiplayer.ApplyFixture(new(LedgerCaller.AuthenticatedServer, multiplayer.SessionGeneration, 0), Grant,
+        Assert.False(multiplayer.ApplyFixture(new(LedgerCaller.AuthenticatedServer, multiplayer.SessionGeneration, 0), GrantFor(multiplayer),
             Deposit(), fixture).Accepted);
         Assert.Equal(0, fixture.Observes + fixture.Applies);
     }
@@ -194,7 +275,7 @@ public sealed class FixtureCommandTests
     {
         var session = Active();
         var fixture = new FakeFixture();
-        var result = session.ApplyFixture(Context(session), Grant, Deposit(), fixture);
+        var result = session.ApplyFixture(Context(session), GrantFor(session), Deposit(), fixture);
         Assert.True(result.Accepted, result.Error);
         Assert.False(result.Replayed);
         Assert.True(result.NativeInvoked);
@@ -209,7 +290,7 @@ public sealed class FixtureCommandTests
         Assert.Equal([new FixtureReceipt(Deposit(), FixtureOutcome.Applied, 1, 6, 62.50m, 1)], ledger.FixtureReceipts!);
         Assert.Equal(session.Capture().Payload!.Value.ToArray(), WorldLedgerCodec.Encode(ledger));
 
-        var withdraw = session.ApplyFixture(Context(session), Grant, Withdraw(), fixture);
+        var withdraw = session.ApplyFixture(Context(session), GrantFor(session), Withdraw(), fixture);
         Assert.True(withdraw.Accepted, withdraw.Error);
         Assert.Equal(4, fixture.Units);
         Assert.Equal(2, session.Capture().Revision);
@@ -221,11 +302,11 @@ public sealed class FixtureCommandTests
     {
         var session = Active();
         var fixture = new FakeFixture();
-        Assert.True(session.ApplyFixture(Context(session), Grant, Deposit(), fixture).Accepted);
+        Assert.True(session.ApplyFixture(Context(session), GrantFor(session), Deposit(), fixture).Accepted);
         var applied = session.Capture();
         var observes = fixture.Observes;
 
-        var replay = session.ApplyFixture(Context(session), Grant, Deposit(), fixture);
+        var replay = session.ApplyFixture(Context(session), GrantFor(session), Deposit(), fixture);
         Assert.True(replay.Accepted);
         Assert.True(replay.Replayed);
         Assert.False(replay.NativeInvoked);
@@ -234,7 +315,7 @@ public sealed class FixtureCommandTests
         Assert.Equal(observes, fixture.Observes);
         Assert.Equal(1, fixture.Applies);
 
-        var conflict = session.ApplyFixture(Context(session), Grant, Deposit(4), fixture);
+        var conflict = session.ApplyFixture(Context(session), GrantFor(session), Deposit(4), fixture);
         Assert.Equal(LedgerCommandRefusal.OperationConflict, conflict.Refusal);
         Assert.Same(applied, session.Capture());
         Assert.Equal(6, fixture.Units);
@@ -275,7 +356,7 @@ public sealed class FixtureCommandTests
             case "wrongKey": fixture.ObservedKey = FakeFixture.Key.Replace("/0", "/1"); break;
         }
         var before = session.Capture();
-        var result = session.ApplyFixture(Context(session), Grant, intent, fixture);
+        var result = session.ApplyFixture(Context(session), GrantFor(session), intent, fixture);
         Assert.Equal(LedgerCommandRefusal.FixtureRejected, result.Refusal);
         Assert.Equal(expected, result.FixtureRefusal);
         Assert.Equal(0, fixture.Applies);
@@ -287,7 +368,7 @@ public sealed class FixtureCommandTests
     {
         var session = Active();
         var fixture = new FakeFixture();
-        Assert.True(session.ApplyFixture(Context(session), Grant, Deposit(10), fixture).Accepted); // 88 + 880 <= 1050
+        Assert.True(session.ApplyFixture(Context(session), GrantFor(session), Deposit(10), fixture).Accepted); // 88 + 880 <= 1050
         Assert.Equal(11, fixture.Units);
     }
 
@@ -296,9 +377,9 @@ public sealed class FixtureCommandTests
     {
         var session = Active(credits: 62.49m);
         var fixture = new FakeFixture();
-        Assert.Equal(LedgerCommandRefusal.DomainRejected, session.ApplyFixture(Context(session), Grant, Deposit(), fixture).Refusal);
+        Assert.Equal(LedgerCommandRefusal.DomainRejected, session.ApplyFixture(Context(session), GrantFor(session), Deposit(), fixture).Refusal);
         fixture.Unavailable = "FixtureNotFound";
-        var unavailable = session.ApplyFixture(Context(session), Grant, Deposit(), fixture);
+        var unavailable = session.ApplyFixture(Context(session), GrantFor(session), Deposit(), fixture);
         Assert.Equal(LedgerCommandRefusal.FixtureUnavailable, unavailable.Refusal);
         Assert.Equal("FixtureNotFound", unavailable.Error);
         Assert.Equal(0, fixture.Applies);
@@ -330,7 +411,7 @@ public sealed class FixtureCommandTests
             _ => null
         };
         fixture.FailAfterRead = scenario == "afterUnavailable";
-        var result = session.ApplyFixture(Context(session), Grant, Deposit(), fixture);
+        var result = session.ApplyFixture(Context(session), GrantFor(session), Deposit(), fixture);
         Assert.Equal(LedgerCommandRefusal.FixtureUncertain, result.Refusal);
         Assert.Contains(failure, result.VerificationFailures);
         Assert.True(result.NativeInvoked);
@@ -343,12 +424,12 @@ public sealed class FixtureCommandTests
 
         // Quarantine is sticky and survives a save/reload; nothing retries the operation.
         var applies = fixture.Applies;
-        Assert.False(session.ApplyFixture(Context(session), Grant, Deposit(), fixture).Accepted);
+        Assert.False(session.ApplyFixture(Context(session), GrantFor(session), Deposit(), fixture).Accepted);
         var reloaded = new LedgerSessionState(true, environment: LedgerAuthorityEnvironment.SinglePlayer);
         reloaded.Init(snapshot.Text);
         reloaded.MarkReady();
         Assert.Equal(LedgerSessionMode.Quarantined, reloaded.Mode);
-        Assert.False(reloaded.ApplyFixture(new(LedgerCaller.AuthenticatedServer, reloaded.SessionGeneration, 1), Grant, Deposit(), fixture).Accepted);
+        Assert.False(reloaded.ApplyFixture(new(LedgerCaller.AuthenticatedServer, reloaded.SessionGeneration, 1), GrantFor(reloaded), Deposit(), fixture).Accepted);
         Assert.Equal(applies, fixture.Applies);
     }
 
@@ -358,7 +439,7 @@ public sealed class FixtureCommandTests
         var bytes = WorldLedgerCodec.Encode(WorldLedger.Create(0, FrontierState.Fixture())).Length;
         var session = Active(max: bytes + 64);
         var fixture = new FakeFixture();
-        var result = session.ApplyFixture(Context(session), Grant, Deposit(), fixture);
+        var result = session.ApplyFixture(Context(session), GrantFor(session), Deposit(), fixture);
         Assert.Equal(LedgerCommandRefusal.PayloadTooLarge, result.Refusal);
         Assert.Equal(0, fixture.Applies);
         Assert.Equal(1, fixture.Units);
@@ -370,9 +451,9 @@ public sealed class FixtureCommandTests
         var session = Active();
         var fixture = new FakeFixture();
         Assert.Equal(LedgerCommandRefusal.DomainRejected,
-            session.ApplyFixture(Context(session), Grant, Deposit() with { Units = 0 }, fixture).Refusal);
+            session.ApplyFixture(Context(session), GrantFor(session), Deposit() with { Units = 0 }, fixture).Refusal);
         Assert.Equal(LedgerCommandRefusal.DomainRejected,
-            session.ApplyFixture(Context(session), Grant, Deposit() with { UnitPrice = 0.001m }, fixture).Refusal);
+            session.ApplyFixture(Context(session), GrantFor(session), Deposit() with { UnitPrice = 0.001m }, fixture).Refusal);
         Assert.Equal(0, fixture.Observes);
     }
 
@@ -413,6 +494,7 @@ public sealed class FixtureDriverTests : IDisposable
     private static readonly Guid OpW = new("b0000000-0000-4000-8000-00000000000b");
     private static readonly Guid OpD = new("d0000000-0000-4000-8000-00000000000d");
     private readonly string report = Path.Combine(Path.GetTempPath(), "if-fixture-" + Guid.NewGuid().ToString("N") + ".jsonl");
+    private bool captureOffScene;
 
     public void Dispose()
     {
@@ -446,7 +528,7 @@ public sealed class FixtureDriverTests : IDisposable
         var cfg = LedgerDriverConfig.ForContract(report, 0, initialize: payload is null, fixture: script);
         LedgerFixtureProbes.Factory = (c, state, done) => new SyncProbe(() =>
         {
-            FixtureScript.Run(c, state, LedgerRuntime.FixtureGrant, fixture, "Fake DCS", true);
+            FixtureScript.Run(c, state, LedgerRuntime.FixtureGrantFor(state), fixture, "Fake DCS", true);
             done();
         });
         Assert.True(LedgerDriverRuntime.TryActivate(cfg));
@@ -459,8 +541,11 @@ public sealed class FixtureDriverTests : IDisposable
         string? saved = null;
         if (save)
         {
+            // The native save captures on the server scene thread (the DEV-002 measured fact).
             var ob = new IndustrialFrontierLedgerObjectBuilder();
-            InvokeLedger<SerializerAttribute>(component, ob);
+            session.Scene.MoveToDCS().OnCompleted(() => InvokeLedger<SerializerAttribute>(component, ob));
+            if (captureOffScene) session.Scene.PumpUnsynchronized();
+            else session.Scene.Pump();
             saved = ob.Payload;
         }
         return (saved, Events());
@@ -498,6 +583,25 @@ public sealed class FixtureDriverTests : IDisposable
         Assert.Equal(0, fixture.Applies);
         Assert.Equal(1, fixture.Units);
         Assert.DoesNotContain("FixtureReceipts", saved);
+    }
+
+    [Fact]
+    public void CaptureRecordsItsManagedThreadAndFailsAFixtureRunOffTheSceneThread()
+    {
+        var (_, onScene) = Launch(null, new FakeFixture(), true, true, Op(OpA, FixtureDirection.Deposit, 5, 1));
+        var capture = onScene.Single(e => e.GetProperty("phase").GetString() == "captureCalled");
+        Assert.True(capture.GetProperty("onServerSceneThread").GetBoolean());
+        Assert.Equal(Environment.CurrentManagedThreadId, capture.GetProperty("managedThreadId").GetInt32());
+        Assert.Equal(Environment.CurrentManagedThreadId,
+            onScene.First(e => e.GetProperty("phase").GetString() == "fixtureObserved").GetProperty("managedThreadId").GetInt32());
+        Assert.DoesNotContain("captureThreadFailed", Phases(onScene));
+
+        captureOffScene = true;
+        var (saved, offScene) = Launch(null, new FakeFixture(), true, true, Op(OpA, FixtureDirection.Deposit, 5, 1));
+        Assert.NotNull(saved); // the save itself is never failed by the probe
+        Assert.False(offScene.Single(e => e.GetProperty("phase").GetString() == "captureCalled").GetProperty("onServerSceneThread").GetBoolean());
+        var failed = offScene.Single(e => e.GetProperty("phase").GetString() == "captureThreadFailed");
+        Assert.Equal("NotOnServerSceneThread", failed.GetProperty("errorType").GetString());
     }
 
     [Fact]
@@ -655,6 +759,27 @@ public sealed class FixtureDriverTests : IDisposable
             .Select(f => Path.GetFileName(f)).Order().ToArray();
         Assert.Equal(["LedgerDriverPlugin.cs", "LedgerSessionComponent.cs"], requesters);
         Assert.Contains("cfg.Fixture is { AllowWrites: true }", File.ReadAllText(files.Single(f => f.EndsWith("LedgerDriverPlugin.cs"))));
+
+        // A grant is minted only through the runtime's guarded grant path (the type's own declaration aside).
+        var minters = files.Where(f => File.ReadAllText(f).Contains("FixtureWriteGrant.TryCreate(", StringComparison.Ordinal))
+            .Select(f => Path.GetFileName(f)).Order().ToArray();
+        Assert.Equal(["LedgerSessionComponent.cs"], minters);
+        // The physical effect entry is called only by the test driver's fixture script.
+        var appliers = files.Where(f => File.ReadAllText(f).Contains(".ApplyFixture(", StringComparison.Ordinal))
+            .Select(f => Path.GetFileName(f)).Order().ToArray();
+        Assert.Equal(["LedgerDriverScript.cs"], appliers);
+        // Grant creation and the effect entry are internal; the production plugin opens internals to the
+        // test driver only, and the shared SE2 assembly to the contract tests only.
+        var command = File.ReadAllText(files.Single(f => f.EndsWith("FixtureInventoryCommand.cs")));
+        Assert.Contains("internal static FixtureWriteGrant? TryCreate(", command);
+        Assert.DoesNotMatch(new Regex(@"public\s+static\s+FixtureWriteGrant\?\s+TryCreate"), command);
+        Assert.Contains("internal FixtureCommandResult ApplyFixture(", File.ReadAllText(files.Single(f => f.EndsWith("LedgerSessionState.cs"))));
+        Assert.Contains("internal static bool TryEnable(", File.ReadAllText(files.Single(f => f.EndsWith("LedgerSessionComponent.cs"))));
+        Assert.Contains("internal static LedgerCaller AuthenticatedServer", File.ReadAllText(files.Single(f => f.EndsWith("LedgerCommandAuthority.cs"))));
+        string[] Visible(string project) => Regex.Matches(File.ReadAllText(Path.Combine(root, "src", project, project + ".csproj")),
+            "InternalsVisibleTo Include=\"([^\"]+)\"").Select(m => m.Groups[1].Value).Order().ToArray();
+        Assert.Equal(["IndustrialFrontier.SE2.LedgerDriver"], Visible("IndustrialFrontier.SE2.Plugin"));
+        Assert.Equal(["IndustrialFrontier.SE2.ContractTests"], Visible("IndustrialFrontier.SE2"));
 
         // The retail adapter is never compiled into the contract tests.
         var project = File.ReadAllText(Path.Combine(root, "tests", "IndustrialFrontier.SE2.ContractTests", "IndustrialFrontier.SE2.ContractTests.csproj"));

@@ -222,7 +222,7 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
         lock (gate) saveTrigger ??= SessionMarkerSaveTrigger.Start(cfg.WriteEvent, cfg.SaveName, server);
     }
 
-    public void LedgerCaptured(LedgerSnapshot snapshot)
+    public void LedgerCaptured(LedgerSnapshot snapshot, LedgerCaptureThread thread)
     {
         var (sha, bytes) = LedgerDriverPlants.Digest(snapshot.Payload, snapshot.Text);
         cfg.WriteEvent("captureCalled", null, new Dictionary<string, object?>
@@ -234,8 +234,17 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
             ["sha256"] = sha,
             ["worldId"] = snapshot.Ledger?.WorldBindingId.ToString("N"),
             ["fixtureReceipts"] = snapshot.Ledger?.FixtureReceipts?.Length ?? 0,
-            ["threadName"] = Thread.CurrentThread.Name
+            ["threadName"] = thread.Name,
+            ["managedThreadId"] = thread.ManagedThreadId,
+            ["onServerSceneThread"] = thread.OnServerSceneThread
         });
+        // ADR-008: a fixture run whose capture is off the server scene thread has no goods/receipt coupling.
+        if (cfg.Fixture is not null && !thread.OnServerSceneThread)
+            cfg.WriteEvent("captureThreadFailed", "NotOnServerSceneThread", new Dictionary<string, object?>
+            {
+                ["managedThreadId"] = thread.ManagedThreadId,
+                ["threadName"] = thread.Name
+            });
     }
 
     public void LedgerFailed(string phase, Exception error) =>

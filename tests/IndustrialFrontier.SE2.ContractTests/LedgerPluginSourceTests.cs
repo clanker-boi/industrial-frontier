@@ -324,7 +324,7 @@ public sealed class LedgerPluginSourceTests(Xunit.Abstractions.ITestOutputHelper
     {
         public void LedgerInitialized(LedgerSessionState state, WorldLedgerDecodeStatus status) => throw new IOException();
         public void LedgerReady(LedgerSessionState state, Session? server) => throw new IOException();
-        public void LedgerCaptured(LedgerSnapshot snapshot) => throw new IOException();
+        public void LedgerCaptured(LedgerSnapshot snapshot, LedgerCaptureThread thread) => throw new IOException();
         public void LedgerFailed(string phase, Exception error) => throw new IOException();
     }
 

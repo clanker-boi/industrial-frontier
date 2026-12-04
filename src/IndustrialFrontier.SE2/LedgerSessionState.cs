@@ -164,6 +164,12 @@ public sealed class LedgerSessionState
     /// <summary>
     /// From [Serializer]. One volatile read of an immutable snapshot; the same revision always
     /// yields the same bytes. Throws if Init never ran: a save must not silently omit the ledger.
+    /// Deliberately takes no writer lock. ApplyFixture runs its whole native effect and publication inside
+    /// ONE synchronous server-scene continuation, so a capture on that same scene thread cannot observe the
+    /// window between the native effect and the publish. A capture on another thread could; a lock would
+    /// not fix that (the engine captures the inventory itself, outside this lock) and could deadlock against
+    /// engine locks held during the native effect. ADR-008's coupling claim is therefore conditional on the
+    /// measured fact that capture runs on the server scene thread (DEV-002 records it per capture).
     /// </summary>
     public LedgerSnapshot Capture() =>
         current ?? throw new InvalidOperationException("Ledger session state was never initialized.");
@@ -204,9 +210,13 @@ public sealed class LedgerSessionState
     /// native effect, a second native read, exact-delta verification, then publication. A verified effect
     /// publishes the receipt and account change at revision + 1. An unverified one publishes a quarantine
     /// with an Uncertain receipt; it is never retried, compensated or refunded. A replay of a recorded
-    /// operation ID makes no native call and publishes nothing.
+    /// operation ID makes no native call and publishes nothing; if that recorded outcome was Uncertain the
+    /// replay reports FixtureUncertain, never acceptance. An engine-reported zero move whose second read is
+    /// identical to the first is a clean NothingMoved refusal: no receipt, no revision, no quarantine.
+    /// Internal: the grant and this entry are reachable only from the ledger runtime/plugin, the guarded
+    /// test driver (InternalsVisibleTo) and the contract tests.
     /// </summary>
-    public FixtureCommandResult ApplyFixture(LedgerCommandContext context, FixtureWriteGrant? grant, FixtureIntent intent,
+    internal FixtureCommandResult ApplyFixture(LedgerCommandContext context, FixtureWriteGrant? grant, FixtureIntent intent,
         IFixtureInventory inventory)
     {
         ArgumentNullException.ThrowIfNull(inventory);
@@ -218,12 +228,16 @@ public sealed class LedgerSessionState
                 new(refusal, error ?? refusal.ToString(), snapshot, null, false, false, before, null, [], fixture);
             var refusal = Gate(snapshot, LedgerSessionMode.Active, context);
             if (refusal != LedgerCommandRefusal.None) return Refused(refusal);
-            if (grant is null || intent is null || !grant.Allows(intent.FixtureKey)) return Refused(LedgerCommandRefusal.FixtureWritesDisabled);
+            if (grant is null || intent is null || !grant.Allows(intent.FixtureKey, SessionGeneration))
+                return Refused(LedgerCommandRefusal.FixtureWritesDisabled);
             if (FixtureExchange.CheckIntent(intent) is { } invalid) return Refused(LedgerCommandRefusal.DomainRejected, invalid);
             var ledger = snapshot!.Ledger!;
             var (replay, previous) = FixtureExchange.Lookup(ledger.FixtureReceipts, intent);
             if (replay == FixtureReplay.Replay)
-                return new(LedgerCommandRefusal.None, null, snapshot, previous, true, false, null, null, []);
+                return previous!.Outcome == FixtureOutcome.Uncertain
+                    ? new(LedgerCommandRefusal.FixtureUncertain, "This operation's recorded outcome is Uncertain; it is never re-run.",
+                        snapshot, previous, true, false, null, null, [])
+                    : new(LedgerCommandRefusal.None, null, snapshot, previous, true, false, null, null, []);
             if (replay == FixtureReplay.Conflict) return Refused(LedgerCommandRefusal.OperationConflict);
             if (ledger.Revision == long.MaxValue) return Refused(LedgerCommandRefusal.RevisionExhausted);
 
@@ -245,7 +259,8 @@ public sealed class LedgerSessionState
             }, snapshot.InitStatus);
             if (applied is null || uncertain is null) return Refused(LedgerCommandRefusal.PayloadTooLarge, null, before);
 
-            // Point of no return: from here on exactly one of the two pre-encoded snapshots is published.
+            // Point of no return: from here on exactly one of the two pre-encoded snapshots is published, unless the
+            // engine verifiably moved nothing (NothingMoved), which publishes neither.
             decimal? moved = null;
             FixtureObservation? after = null;
             IReadOnlyList<string> failures;
@@ -259,6 +274,9 @@ public sealed class LedgerSessionState
             {
                 failures = ["nativeException:" + ex.GetType().Name];
             }
+            if (failures.Count != 0 && FixtureVerification.NothingMoved(before, after, moved))
+                return new(LedgerCommandRefusal.FixtureRejected, FixtureRefusal.NothingMoved.ToString(), snapshot, null, false, true,
+                    before, after, failures, FixtureRefusal.NothingMoved);
             if (failures.Count == 0)
             {
                 current = applied;

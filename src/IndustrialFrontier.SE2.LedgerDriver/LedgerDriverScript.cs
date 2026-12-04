@@ -157,7 +157,8 @@ internal static class FixtureScript
                 ["mode"] = after.Mode.ToString(),
                 ["credits"] = after.Ledger?.State.Credits,
                 ["receipts"] = after.Ledger?.FixtureReceipts?.Length ?? 0,
-                ["threadName"] = threadName
+                ["threadName"] = threadName,
+                ["managedThreadId"] = Environment.CurrentManagedThreadId
             });
         }
         Observe(cfg, state, inventory, script, "after", threadName, onServerSceneThread);
@@ -212,6 +213,7 @@ internal static class FixtureScript
                 ["revision"] = r.Revision
             }).ToArray(),
             ["threadName"] = threadName,
+            ["managedThreadId"] = Environment.CurrentManagedThreadId,
             ["onServerSceneThread"] = onServerSceneThread
         });
     }
