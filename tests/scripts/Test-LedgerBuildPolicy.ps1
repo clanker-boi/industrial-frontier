@@ -5,6 +5,10 @@ Set-StrictMode -Version Latest
 $repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 function ReadText([string]$path) { Get-Content -LiteralPath (Join-Path $repo $path) -Raw }
 function AssertTrue([bool]$ok, [string]$why) { if (-not $ok) { throw $why } }
+. (Join-Path $repo 'scripts/SE2.Common.ps1')
+. (Join-Path $repo 'scripts/SE2.SaveGuard.ps1')
+. (Join-Path $repo 'scripts/SE2.PreparedBuild.ps1')
+. (Join-Path $repo 'scripts/SE2.LedgerSmoke.ps1')
 
 foreach ($dir in @('src/IndustrialFrontier.SE2.Plugin', 'src/IndustrialFrontier.SE2.LedgerDriver')) {
     $sources = @(Get-ChildItem -LiteralPath (Join-Path $repo $dir) -File -Recurse |
@@ -23,9 +27,18 @@ $builder = ReadText 'src/IndustrialFrontier.SE2.Plugin/IndustrialFrontierLedgerO
 $driver = ReadText 'src/IndustrialFrontier.SE2.LedgerDriver/LedgerDriverPlugin.cs'
 $config = ReadText 'src/IndustrialFrontier.SE2.LedgerDriver/LedgerDriverConfig.cs'
 $build = ReadText 'scripts/Build-SE2Ledger.ps1'
+$productionBuild = ReadText 'scripts/Build-SE2.ps1'
 
-AssertTrue ($normal -notmatch 'SessionMarker|LedgerDriver|Playtest') 'The production plugin must not reference probes or the test driver.'
-AssertTrue ($normal -match 'Game2Dir' -and $normal -match '<Private>false</Private>') 'Game references come only from Game2Dir and are never copied.'
+$normalProject = [xml]$normal
+$dependencyNodes = $normalProject.SelectNodes('//ProjectReference | //Reference | //Compile')
+AssertTrue (@($dependencyNodes | Where-Object { $_.GetAttribute('Include') -match 'SessionMarker|LedgerDriver|Playtest' }).Count -eq 0) 'The production plugin must not reference probes or the test driver.'
+$gameReference = $normalProject.SelectSingleNode('//Reference[@Include="@(GameAssembly)"]')
+AssertTrue ($gameReference.HintPath -ceq '$(Game2Dir)/%(Identity).dll' -and $gameReference.Private -ceq 'false') 'Game references come only from Game2Dir and are never copied.'
+$gameReferences = @($normalProject.SelectNodes('//GameAssembly') | ForEach-Object { $_.Include.Split(';') })
+$fingerprintNames = Get-SE2AssemblyNames
+foreach ($name in @('VRage.UI', 'VRage.UI.Shared', 'VRage.Input', 'Avalonia.Base', 'Avalonia.Controls')) {
+    AssertTrue ($name -cin $gameReferences -and $name -cin $fingerprintNames) "Compile-only UI reference and fingerprint required: $name."
+}
 AssertTrue ($builder -match '(?m)^namespace IndustrialFrontier\.SE2\.Plugin;' -and
     $builder -match 'public sealed class IndustrialFrontierLedgerObjectBuilder : ISerializable' -and
     $normal -notmatch '<AssemblyName') 'The ledger object builder type and assembly names are frozen.'
@@ -45,6 +58,41 @@ AssertTrue ($driverProject -match 'Include="\.\./IndustrialFrontier\.SE2\.Playte
 AssertTrue ($build -match 'clean exact checkout' -and $build -match 'Get-SE2StagePath') 'Compile-only staging must require a clean source outside the game.'
 AssertTrue ($build.Contains('(Get-SE2PreparedIdentity $currentBuild) -cne (Get-SE2PreparedIdentity $gameIdentity)')) 'Compare the stable game identity across compilation.'
 AssertTrue ($build.Contains("`$names = @('IndustrialFrontier.SE2.Plugin.dll', 'IndustrialFrontier.Core.dll', 'IndustrialFrontier.SE2.LedgerDriver.dll')")) 'Exactly the three allowlisted DLLs may be staged.'
+AssertTrue ($productionBuild.Contains("`$files = @('IndustrialFrontier.SE2.Plugin.dll', 'IndustrialFrontier.Core.dll')")) 'Production staging must contain the plugin and Core only.'
 AssertTrue ($build -match 'Unknown dependency') 'Any other built DLL must abort packaging.'
 AssertTrue ($build -notmatch 'Start-Process|Process\]::Start|Test-SE2Lifecycle|Test-DeviceWindow') 'Build script must never launch game.'
+
+# A matching build report and hash must never let engine DLLs through the retail loader.
+$fixture = Join-Path ([IO.Path]::GetTempPath()) ('if-ledger-stage-' + [Guid]::NewGuid().ToString('N'))
+$deploy = Join-Path $fixture 'deploy'
+$target = Join-Path $fixture 'target'
+$manifestPath = Join-Path $fixture 'ledger-build-info.json'
+try {
+    New-Item -ItemType Directory -Path $deploy, $target | Out-Null
+    $source = 'a' * 40
+    $game = [ordered]@{ appId = '1133870'; steamBuildId = 'synthetic'; runtime = @{ tfm = 'net9.0' }
+        assemblies = @(@{ file = 'VRage.UI.dll'; sha256 = 'B' * 64 }) }
+    $manifest = [ordered]@{ schema = 1; kind = 'compile-only-ledger-plugin'; sourceRevision = $source; sourceDirty = $false
+        noLaunch = $true; package = $null; game = $game; plugins = $script:SE2LedgerPlugins }
+    foreach ($engineDll in @('Avalonia.Controls.dll', 'VRage.UI.dll', 'Game2.Client.dll')) {
+        $manifest['files'] = @(foreach ($name in $script:SE2LedgerNames) {
+            $actualName = if ($name -ceq 'IndustrialFrontier.Core.dll') { $engineDll } else { $name }
+            $path = Join-Path $deploy $actualName
+            'synthetic file' | Set-Content -LiteralPath $path
+            @{ name = $actualName; sha256 = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash }
+        })
+        $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $manifestPath
+        $failure = try { Copy-SE2LedgerSmokeBuild $manifestPath $source (Get-SE2PreparedIdentity $game) $target | Out-Null }
+            catch { $_.Exception.Message }
+        AssertTrue ($failure -match 'ledger file allowlist' -and @(Get-ChildItem -LiteralPath $target).Count -eq 0) "The ledger loader must refuse and copy nothing for $engineDll."
+        Remove-Item -LiteralPath (Join-Path $deploy $engineDll)
+    }
+} finally {
+    if (Test-Path -LiteralPath $fixture) {
+        Get-ChildItem -LiteralPath $deploy, $target -File -ErrorAction SilentlyContinue | Remove-Item
+        foreach ($path in @($manifestPath, $deploy, $target, $fixture)) {
+            if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
+        }
+    }
+}
 Write-Host 'PASS: ledger plugin static safety checks.'

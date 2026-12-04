@@ -6,11 +6,13 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../IndustrialFrontier.Core/IndustrialFrontier.Core.csproj" />
+    <InternalsVisibleTo Include="IndustrialFrontier.SE2.LedgerDriver" />
     <!-- The pure ledger state machine is compiled in, so the package stays plugin + Core DLLs
          and the object builder, serializer and component resolve from this one assembly. -->
     <Compile Include="../IndustrialFrontier.SE2/LedgerSessionState.cs" Link="Shared/LedgerSessionState.cs" />
     <Compile Include="../IndustrialFrontier.SE2/LedgerCommandAuthority.cs" Link="Shared/LedgerCommandAuthority.cs" />
     <GameAssembly Include="VRage.Library;VRage.Core;VRage.DCS;VRage.Core.Game;VRage.Game;VRage.Multiplayer;Game2.Simulation;Game2.Game;Game2.Client" />
+    <GameAssembly Include="VRage.UI;VRage.UI.Shared;VRage.Input;Avalonia.Base;Avalonia.Controls" />
     <Reference Include="@(GameAssembly)">
       <HintPath>$(Game2Dir)/%(Identity).dll</HintPath>
       <Private>false</Private>

@@ -1,8 +1,60 @@
-# R00 debug interaction
+# R00 ledger panel
 
-Static observations for retail 4.0.0.3169, Steam build 26536832. The
-installed API documentation and assembly metadata establish the entry
-points below. The behavior still needs a private in-game check.
+The mod-owned **Industrial Frontier** panel is the primary ledger interaction
+for retail 4.0.0.3169, Steam build 26536832. It shows the ledger mode,
+revision, station, simulated balances, and feedback. A supported local host can
+Initialize or Advance one tick. The screen reports why commands are disabled
+when opened in a read-only context. A headless server has no player-facing
+screen.
+
+## Enable and use the panel
+
+Enable the ledger through its existing opt-in route and set
+`IF_R00_LEDGER_PANEL=1` for the game process. The panel stays disabled by
+default. Its local input action is **Industrial Frontier panel**.
+`IF_R00_LEDGER_PANEL_F3=1` explicitly tries to assign F3. This changes the
+engine's live, global action mapping and can interact with other controls.
+The plugin skips an existing F3 assignment and removes its own mapping
+along with its input context when the client session detaches. The isolated
+fixture leaves the physical key off and invokes the same toggle directly.
+Close and the screen manager's default Escape action dismiss the panel.
+
+On a fresh world the panel says **Initialize required**. Advance refuses
+until the host initializes the ledger. Initialize starts Active at revision 0.
+Advance then displays revision 1 and the updated simulated balances. An existing
+world with a valid ledger displays its saved revision and balances on open.
+Trade, Travel and Prepare for mod removal remain future actions.
+
+## Retail integration
+
+The controller gets `SharedUIComponent` from local client services and finds
+`ViewModelFactorySessionComponent` under the client’s `IViewModelFactory` tag.
+It logs which lookups succeed. It opens the Avalonia `ScreenView` through
+`SharedUIComponent.CreateScreen<T>` with cursor visibility or falls back to
+`UIEngineComponent.ScreenManager.CreateAndAddScreen<T>`. The controls use code
+and the game's Fluent styles. The five new UI and input references are
+compile-only. The package allowlist admits only project assemblies.
+
+The engine update queue supplies immutable presentation snapshots.
+`Dispatcher.UIThread` owns screen and control operations. The panel and the
+legacy Debug Menu share `LedgerHostCommands`, which checks the current session
+and the displayed revision, then authenticates the caller on the server scene.
+See [Authority](AUTHORITY.md).
+
+## Isolated retail fixture
+
+`Test-SE2Lifecycle.ps1 -Mode Ledger -LedgerCase LedgerPanel` runs separate
+default-off and opt-in launches. The driver uses `Ui: PanelAbsent` and
+`Ui: Panel` with `IF_R00_LEDGER_DEBUG=1` for the fixture gate. Only the
+opt-in launch sets `IF_R00_LEDGER_PANEL=1`. The positive probe invokes the
+toggle, presses the named controls through their Avalonia automation peers,
+and inspects the game's own rendered frames and control tree. The launcher
+requires a hidden window, a clean exit, zero foreground samples and a saved
+world whose metadata records `UsedDebugMenu=false`.
+
+## Other candidates considered
+
+Static observations from installed retail API metadata and XML documentation.
 
 | Candidate | Public API and extension point | Single player / dedicated server | Caller identity | Shutdown concerns |
 | --- | --- | --- | --- | --- |
@@ -12,32 +64,7 @@ points below. The behavior still needs a private in-game check.
 | Terminal custom data or LCD | No supported custom terminal tab or custom-data command registration was verified. `Keen.Game2.Simulation.WorldObjects.CubeBlocks.Lcd.LcdMultiPanelComponent.GetSurfaceState(int)` and `SetSurfaceText(int, string)` are public for existing panels. | LCD state is server-owned and client-rendered. A dedicated server can host block state, but the text property does not provide a plugin command callback. | A text state contains no author. Reading it cannot establish who issued a command. | Entity lifetime and synchronization must be respected. Native warning behavior for a plugin-triggered screen update was not tested. |
 | Input binding | `Keen.VRage.Input.InputContext(InputContextDefinition)`, `SetHandler<T>(InputActionDefinition, Action<T, ControlActivation>, ControlActivationFlags)`, and `IInputProcessor.ActivateContext(InputContext)` / `DeactivateContext(InputContext)`. These bind a local input context. A plugin-defined persistent keyboard-settings registration was not verified. | Single-player client input. No local physical keyboard route for a headless server. | Callback carries a local control activation and no server-authenticated sender. | Context activation and teardown and collisions with game controls would need runtime checks. |
 
-Use the public Debug Menu registry. It gives the host a state view and
-explicit actions through one engine-owned surface. The first version is
-opt-in and uses the already enabled server ledger. It displays the mode,
-revision, simulated player balance, cargo, and the current station's stock
-and balance. Initialize and Advance one tick run on the current server
-scene and report success or refusal in the menu. Trade, Travel and Prepare
-for mod removal are future actions. This slice leaves native inventory,
-payments and remote commands outside the UI.
-
-Set `IF_R00_LEDGER_DEBUG=1` for an isolated launch with the guarded ledger
-driver and the normal single-player client UI. Keep multiplayer disabled.
-The existing driver config must explicitly set `RunId`, `Initialize: false`,
-`Steps: 0` and `Fill: false`. Omit `Plant` and `SaveName` for a manual
-interaction check. The driver enables the ledger but issues no commands.
-The Debug Menu entry is `Industrial Frontier → World ledger`.
-
-On a fresh disposable world, expect Uninitialized, an empty revision and
-an instruction to select Initialize for a new ledger. Advance before Initialize should
-refuse. Initialize should show Active at revision 0 with the current
-station and simulated balances. Advance should show tick and revision 1.
-The plugin diagnostic log records registration and the action results.
-Leaving the world should remove the entry. Repeat without the debug
-variable and confirm the entry is absent. Check the owned process for a
-clean exit as the native menu records its used-debug-menu flag.
-
-## Retail findings, EDGE-016 and EDGE-017
+## Legacy Debug Menu evidence, EDGE-016 and EDGE-017
 
 - **Host lookup.** Retail adds the game-session host component only under its
   provider tags, so an untagged lookup returns nothing. The entry looks the host
@@ -47,16 +74,10 @@ clean exit as the native menu records its used-debug-menu flag.
 - **The stock menu is not open to ordinary players.** `IDebugMenu.ToggleView`
   opens the menu only after developer mode is on. Developer mode needs a hashed
   developer key chord and an in-game confirmation dialog. Without them the menu
-  view is created but stays closed, and `SelectTab` still succeeds. So the
-  "normal single-player client UI" route above actually needs a developer to
-  unlock the menu by hand. Tests must not bypass that gate, whether by reflection
-  on the menu's enabled flag or by opening the screen directly.
+  view is created but stays closed, and `SelectTab` still succeeds. The
+  mod-owned panel avoids the developer-mode workflow.
 - **Opt-in UI probe.** The EDGE-017 driver option `"Ui": "Probe"` is test-only
   and runs only with `IF_R00_LEDGER_DEBUG=1`. It captures the game's own render
   output, dumps the menu screen's control tree, and presses buttons through
   Avalonia automation peers, but only while the engine reports the menu open.
   With the gate closed it reports BLOCKED.
-- **Interaction proof.** A real menu press still needs a hands-on check: unlock
-  developer mode in a visible, disposable world. An unattended alternative is a
-  hidden desktop, which is described but not implemented. Frames from the hidden
-  window are not black, so that fallback is not needed for capture.

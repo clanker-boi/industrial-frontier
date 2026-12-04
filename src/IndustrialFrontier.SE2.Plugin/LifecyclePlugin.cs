@@ -11,7 +11,7 @@ using Keen.VRage.Library.Utils;
 namespace IndustrialFrontier.SE2.Plugin;
 
 /// <summary>R00 read-only prototype. Storage diagnostics are explicitly opt-in; no gameplay writes.</summary>
-public sealed class LifecyclePlugin : IPlugin, IDisposable
+public sealed partial class LifecyclePlugin : IPlugin, IDisposable
 {
     private readonly Timer? timer;
     private readonly LedgerDebugMenu? ledgerDebug;
@@ -60,6 +60,7 @@ public sealed class LifecyclePlugin : IPlugin, IDisposable
     public LifecyclePlugin(PluginHost host)
         : this(CreateFileLogger(), startTimer: true, Environment.GetEnvironmentVariable("IF_R00_STORAGE_BLOCK"),
             Environment.GetEnvironmentVariable("IF_R00_LEDGER_DEBUG") == "1" &&
+            Environment.GetEnvironmentVariable("IF_R00_LEDGER_PANEL") != "1" &&
             !Environment.GetCommandLineArgs().Contains("-enableMultiplayer", StringComparer.OrdinalIgnoreCase)) { }
 
     internal LifecyclePlugin(Action<string> writeLog, bool startTimer, string? storageFilter = null, bool ledgerDebugEnabled = false)
@@ -115,6 +116,7 @@ public sealed class LifecyclePlugin : IPlugin, IDisposable
         Session? server = null;
         var engine = Singleton<VRageCore>.Instance.Engine;
         ledgerDebug?.Update(engine?.Scene?.UserObject as GameCoreScene);
+        ProbeLedgerPanel(engine?.Scene?.UserObject as GameCoreScene);
         if (engine?.Scene?.UserObject is GameCoreScene scene)
         {
             var clientEntity = scene.GameClient;
@@ -212,6 +214,10 @@ public sealed class LifecyclePlugin : IPlugin, IDisposable
         Volatile.Read(ref storageCompletion)?.Invalidate();
         timer?.Dispose();
         ledgerDebug?.Dispose();
+        DisposeLedgerPanel();
         Log("Plugin disposed.");
     }
+
+    partial void ProbeLedgerPanel(GameCoreScene? scene);
+    partial void DisposeLedgerPanel();
 }
