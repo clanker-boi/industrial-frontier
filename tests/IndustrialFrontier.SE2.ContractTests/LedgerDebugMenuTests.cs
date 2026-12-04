@@ -1,0 +1,170 @@
+using System.Reflection;
+using IndustrialFrontier.SE2.Plugin;
+using Keen.Game2.Client.Debugging;
+using Keen.Game2.Game.RuntimeSystems.GameSessions;
+using Keen.Game2.Game.SessionComponents;
+using Keen.Game2.Simulation;
+using Keen.Game2.Simulation.GameSystems.Identities;
+using Keen.Game2.Simulation.RuntimeSystems.CoreScenes;
+using Keen.VRage.Core;
+using Keen.VRage.Core.DebugMenu;
+using Keen.VRage.Core.Game.Systems;
+using Keen.VRage.DCS.Annotations;
+using Keen.VRage.DCS.Components;
+using Keen.VRage.DCS.Scenes;
+using Keen.VRage.Library.UI.PropertyInspector;
+using Keen.VRage.Library.Utils;
+using Keen.VRage.Multiplayer;
+using Xunit;
+
+namespace IndustrialFrontier.SE2.ContractTests;
+
+[Collection("Isolated ledger runtime")]
+public sealed class LedgerDebugMenuTests : IDisposable
+{
+    private sealed record Provider(ClientId LocalClientId) : IInProcessClientProvider;
+    private readonly Session server = new();
+    private readonly Session client = new();
+    private readonly VRageCore engine = new();
+    private readonly DebugMenuManager registry = new();
+    private readonly GameCoreScene scene;
+    private readonly IdentitiesSessionComponent identities = new() { LocalIdentity = 71 };
+    private readonly LedgerSessionComponent ledger;
+
+    public LedgerDebugMenuTests()
+    {
+        GameFeatureConfig.MultiplayerEnabled = false;
+        Singleton<VRageCore>.Instance = engine;
+        Singleton<DebugMenuManager>.Instance = registry;
+        VRageCore.HasValue = true;
+        var local = new ClientId(44);
+        identities.Clients.Add(identities.LocalIdentity, local);
+        server.SetService<IInProcessClientProvider>(new Provider(local));
+        client.SetService<IInProcessClientProvider>(new Provider(local));
+        server.SetService(identities);
+        ledger = new() { AssignedSession = server };
+        server.SessionComponents.Components = [ledger];
+        var init = typeof(LedgerSessionComponent).GetMethods(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.DeclaredOnly)
+            .Single(m => m.GetCustomAttribute<InitAttribute>() is not null);
+        init.Invoke(ledger, [new IndustrialFrontierLedgerObjectBuilder()]);
+        ledger.MarkReadyForSimulation();
+        client.SessionComponents.Components = [new DebugMenuSessionComponent()];
+        scene = new GameCoreScene
+        {
+            GameServer = new Entity
+            {
+                Primary = new WorldSessionComponent { OwnedSession = server },
+                Components = [new GameSessionHostComponent()]
+            },
+            GameClient = new Entity { Primary = new WorldSessionComponent { OwnedSession = client } }
+        };
+        engine.Engine = new Entity { Scene = new Scene { UserObject = scene } };
+        Assert.True(LedgerRuntime.TryEnable(null));
+    }
+
+    [Fact]
+    public void OptInRegistersOnceAndCommandsRunOnServerScene()
+    {
+        using var disabled = new LifecyclePlugin(_ => { }, startTimer: false);
+        disabled.QueueProbe();
+        engine.UpdateQueue.Drain();
+        Assert.Empty(registry.GetRegisteredObjects());
+
+        using var enabled = new LifecyclePlugin(_ => { }, startTimer: false, ledgerDebugEnabled: true);
+        enabled.QueueProbe();
+        engine.UpdateQueue.Drain();
+        enabled.QueueProbe();
+        engine.UpdateQueue.Drain();
+        Assert.Equal(1, registry.Registrations);
+        var panel = Assert.IsType<LedgerDebugEntry>(Assert.Single(registry.GetRegisteredObjects()).Instance);
+        Assert.Contains("Select Initialize", panel.Warning);
+        Assert.All(panel.GetTypeInfo().Members, member => Assert.False(member.Accessor.CanWrite));
+        Assert.Equal(2, panel.GetTypeInfo().Attributes.Count(pair => pair.Value.Values.Any(a => a is ButtonAttribute)));
+
+        panel.AdvanceOneTick();
+        PumpCommand();
+        Assert.Contains("Uninitialized", panel.Status);
+        panel.Initialize();
+        engine.UpdateQueue.Drain();
+        Assert.Equal("Uninitialized", panel.Mode);
+        server.Scene.Pump();
+        engine.UpdateQueue.Drain();
+        Assert.Equal("Active", panel.Mode);
+        Assert.Equal("0", panel.Revision);
+        Assert.Contains("Quarry Exchange", panel.Station);
+        Assert.Contains("Player credits 1000.00", panel.SimulatedBalances);
+
+        panel.AdvanceOneTick();
+        PumpCommand();
+        Assert.Equal("1", panel.Revision);
+        Assert.Contains("Advanced one simulation tick", panel.Status);
+        Assert.True(registry.Refreshes >= 3);
+        enabled.Dispose();
+        engine.UpdateQueue.Drain();
+        Assert.Empty(registry.GetRegisteredObjects());
+    }
+
+    [Theory]
+    [InlineData("multiplayer")]
+    [InlineData("remote player")]
+    [InlineData("identity mismatch")]
+    [InlineData("unsynchronized")]
+    [InlineData("unload")]
+    public void QueuedCommandCannotCrossTheHostGate(string change)
+    {
+        using var menu = new LedgerDebugMenu(_ => { });
+        menu.Update(scene);
+        var panel = Assert.IsType<LedgerDebugEntry>(Assert.Single(registry.GetRegisteredObjects()).Instance);
+        panel.Initialize();
+        engine.UpdateQueue.Drain();
+        Assert.Equal(1, server.Scene.Pending);
+        switch (change)
+        {
+            case "multiplayer": GameFeatureConfig.MultiplayerEnabled = true; break;
+            case "remote player": identities.Clients.Add(72, new ClientId(45)); break;
+            case "identity mismatch": identities.Clients[71] = new ClientId(45); break;
+            case "unload": server.IsUnloading = true; break;
+        }
+        if (change == "unsynchronized") server.Scene.PumpUnsynchronized();
+        else server.Scene.Pump();
+        engine.UpdateQueue.Drain();
+        Assert.Equal("Uninitialized", ledger.ReadyState!.Mode.ToString());
+        Assert.Contains("Command refused", panel.Status);
+    }
+
+    [Fact]
+    public void DedicatedRemoteAndDuplicateRegistryCasesDoNotRegister()
+    {
+        using var menu = new LedgerDebugMenu(_ => { });
+        var ownServer = scene.GameServer;
+        var ownClient = scene.GameClient;
+        scene.GameServer = new Entity { Primary = new WorldSessionComponent { OwnedSession = server } };
+        menu.Update(scene);
+        Assert.Empty(registry.GetRegisteredObjects());
+        scene.GameServer = ownServer;
+        scene.GameClient = null;
+        menu.Update(scene);
+        Assert.Empty(registry.GetRegisteredObjects());
+        scene.GameClient = ownClient;
+        var other = new LedgerDebugEntry(_ => { });
+        registry.RegisterDebugObject("Industrial Frontier", "World ledger", other);
+        menu.Update(scene);
+        Assert.Same(other, Assert.Single(registry.GetRegisteredObjects()).Instance);
+        Assert.Equal(1, registry.Registrations);
+    }
+
+    private void PumpCommand()
+    {
+        engine.UpdateQueue.Drain();
+        server.Scene.Pump();
+        engine.UpdateQueue.Drain();
+    }
+
+    public void Dispose()
+    {
+        engine.UpdateQueue.Drain();
+        LedgerRuntime.Disable();
+        VRageCore.HasValue = false;
+        GameFeatureConfig.MultiplayerEnabled = false;
+    }
+}

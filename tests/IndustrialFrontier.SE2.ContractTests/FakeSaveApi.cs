@@ -25,10 +25,27 @@ namespace Keen.VRage.Core.Game.Systems
 {
     public static class FakeSaveServices
     {
-        private sealed class Holder { public object? Service; }
+        private sealed class Holder
+        {
+            public object? Service;
+            public Dictionary<Type, object> Additional { get; } = [];
+        }
         private static readonly ConditionalWeakTable<Session, Holder> Services = new();
         public static void SetSaveService(this Session session, IGameServer service) => Services.GetValue(session, _ => new Holder()).Service = service;
-        public static T? TryGet<T>(this Session session) where T : class => Services.GetValue(session, _ => new Holder()).Service as T;
+        public static void SetService<T>(this Session session, T service) where T : class =>
+            Services.GetValue(session, _ => new Holder()).Additional[typeof(T)] = service;
+        internal static T? FindService<T>(Session session) where T : class
+        {
+            var holder = Services.GetValue(session, _ => new Holder());
+            return holder.Service as T ?? holder.Additional.GetValueOrDefault(typeof(T)) as T;
+        }
+    }
+}
+namespace Keen.VRage.Core.Game.Components
+{
+    public static class FakeGameEntityExtensions
+    {
+        public static T? TryGet<T>(this Session session) where T : class => FakeSaveServices.FindService<T>(session);
     }
 }
 namespace Keen.VRage.Library.Threading

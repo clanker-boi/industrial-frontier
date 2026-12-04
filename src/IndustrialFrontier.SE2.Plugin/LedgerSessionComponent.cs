@@ -131,6 +131,7 @@ public sealed class LedgerSessionComponent : SessionComponent
 {
     // Written once in [Init]; read by OnSessionLoaded and the serializer.
     private volatile LedgerSessionState? state;
+    internal LedgerSessionState? ReadyState => state is { IsReady: true } ready ? ready : null;
 
     [Init]
     private void Init(IndustrialFrontierLedgerObjectBuilder ob)
