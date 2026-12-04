@@ -42,7 +42,8 @@ function Copy-SE2LedgerSmokeBuild {
 # ledger-probe.json for LedgerDriverConfig. Explicit 'D' strings keep PS5.1 and PS7 JSON identical.
 function New-SE2LedgerProbe {
     param([string]$RunId, [int]$Steps = 0, [switch]$Fill, [switch]$Initialize, [string]$SaveName, [string]$Plant,
-        [ValidateSet('Absent', 'Exercise')][string]$Panel, [ValidateSet('Probe', 'Panel', 'PanelAbsent')][string]$Ui, [switch]$Perf)
+        [ValidateSet('Absent', 'Exercise')][string]$Panel, [ValidateSet('Probe', 'Panel', 'PanelAbsent')][string]$Ui, [switch]$Perf,
+        [Collections.IDictionary]$Fixture)
     Assert-SE2SaveCondition ($Steps -ge 0 -and $Steps -le 256) 'ledger steps'
     $probe = [ordered]@{ RunId = [Guid]::ParseExact($RunId, 'N').ToString('D'); Steps = $Steps
         Fill = [bool]$Fill; Initialize = [bool]$Initialize }
@@ -67,6 +68,12 @@ function New-SE2LedgerProbe {
     if ($Perf) {
         Assert-SE2SaveCondition ($Steps -eq 0 -and -not ($Fill -or $Initialize -or $SaveName -or $Plant -or $Panel -or $Ui)) 'ledger performance probe'
         $probe['Perf'] = $true
+    }
+    if ($Fixture) {
+        # ADR-008: the physical fixture script runs alone; any save follows it (SE2.LedgerFixture.ps1 builds it).
+        Assert-SE2SaveCondition ($Steps -eq 0 -and -not ($Fill -or $Plant -or $Panel -or $Ui -or $Perf) -and
+            @($Fixture.Operations).Count -ge 1 -and @($Fixture.Operations).Count -le 16) 'ledger fixture script'
+        $probe['Fixture'] = $Fixture
     }
     return $probe
 }
@@ -125,11 +132,14 @@ function Test-SE2LedgerLaunch {
     param([object[]]$Events, [string]$RunId, $Check, [hashtable]$Expect)
     # Strict mode: give every optional key an explicit default so property reads never throw.
     $Expect = $Expect.Clone()
-    foreach ($key in @('Status', 'Mode', 'Initialize', 'Steps', 'Save', 'LoadedSha', 'LoadedRevision', 'WorldId', 'Planted', 'Message')) {
+    foreach ($key in @('Status', 'Mode', 'Initialize', 'Steps', 'Save', 'LoadedSha', 'LoadedRevision', 'WorldId', 'Planted', 'Message', 'ExtraRevisions', 'ForcedStop')) {
         if (-not $Expect.ContainsKey($key)) { $Expect[$key] = $null }
     }
     $failures = New-Object 'Collections.Generic.List[string]'
-    foreach ($f in @(Get-SE2LedgerLaunchFailures -Check $Check -Events $Events -RunId $RunId)) { $failures.Add($f) }
+    # ForcedStop (ADR-008 interruption): the launcher's deliberate kill replaces the window-close gate.
+    $gate = $(if ($Expect.ForcedStop) { @(Get-SE2FixtureForcedStopFailures -Check $Check -Events $Events -RunId $RunId) }
+        else { @(Get-SE2LedgerLaunchFailures -Check $Check -Events $Events -RunId $RunId) })
+    foreach ($f in $gate) { $failures.Add($f) }
     $Events = @($Events)
     function Phase($e) { [string](Get-SE2EventValue $e 'phase') }
     $index = @{}
@@ -227,7 +237,8 @@ function Test-SE2LedgerLaunch {
                 if (@($after | Where-Object { (Get-SE2EventValue $Events[$_] 'sha256') -cne $facts.savedSha }).Count) { $failures.Add('savedCapturesDiffer') }
                 if ($active) {
                     $base = $(if ($facts.initialized) { 0 } else { [long]$facts.loadedRevision })
-                    if ($facts.savedRevision -ne ($base + $facts.applied)) { $failures.Add('savedRevision') }
+                    # ExtraRevisions: verified physical fixture operations (ADR-008), each one revision.
+                    if ($facts.savedRevision -ne ($base + $facts.applied + [long]$Expect.ExtraRevisions)) { $failures.Add('savedRevision') }
                     if ($facts.savedMode -cne 'Active') { $failures.Add('savedMode') }
                     if ($null -ne $facts.worldId -and (Get-SE2EventValue $saved 'worldId') -cne $facts.worldId) { $failures.Add('savedWorldId') }
                 } elseif ($facts.savedSha -cne $facts.loadedSha -or $facts.savedMode -cne $facts.mode) { $failures.Add('savedNotPassthrough') }

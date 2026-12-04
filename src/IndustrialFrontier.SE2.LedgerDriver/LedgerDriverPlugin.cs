@@ -50,10 +50,18 @@ internal static class LedgerDriverRuntime
                 ["plant"] = cfg.Plant,
                 ["panel"] = cfg.Panel,
                 ["ui"] = cfg.Ui,
-                ["perf"] = cfg.Perf
+                ["perf"] = cfg.Perf,
+                ["fixture"] = cfg.Fixture is not null,
+                ["fixtureAllowWrites"] = cfg.Fixture?.AllowWrites
             });
             if (!enabled) return false;
             active = driver;
+            // ADR-008: the default-off write grant is requested only on the explicit opt-in, for the one exact key.
+            if (cfg.Fixture is { AllowWrites: true } fixture)
+            {
+                var granted = LedgerRuntime.TryGrantFixtureWrites(fixture.Key);
+                cfg.WriteEvent("fixtureGrant", granted ? null : "GrantRefused", new Dictionary<string, object?> { ["granted"] = granted });
+            }
             return true;
         }
     }
@@ -85,6 +93,7 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
     private SessionMarkerSaveTrigger? saveTrigger;
     private LedgerPanelProbe? panelProbe;
     private ILedgerUiProbe? uiProbe;
+    private ILedgerUiProbe? fixtureProbe;
     private int ready;
     private int planted;
 
@@ -174,6 +183,15 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
                 ["bytes"] = state.Capture().Payload?.Length
             });
         }
+        if (cfg.Fixture is not null)
+        {
+            // The guard forbids Steps alongside a fixture script; any save happens after fixtureDone.
+            ILedgerUiProbe? probe;
+            lock (gate) probe = fixtureProbe ??= LedgerFixtureProbes.Create(cfg, state, server, () => StartSave(server));
+            if (probe is null) cfg.WriteEvent("fixtureFailed", "Unavailable");
+            else probe.Start();
+            return;
+        }
         for (var step = 0; step < cfg.Steps; step++)
         {
             var (command, result) = LedgerDriverScript.Run(state, step);
@@ -190,6 +208,11 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
                 cfg.WriteEvent("commandRefused", result.Refusal.ToString(), detail);
             }
         }
+        StartSave(server);
+    }
+
+    private void StartSave(Session? server)
+    {
         if (cfg.SaveName is null) return;
         if (server is null)
         {
@@ -199,7 +222,7 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
         lock (gate) saveTrigger ??= SessionMarkerSaveTrigger.Start(cfg.WriteEvent, cfg.SaveName, server);
     }
 
-    public void LedgerCaptured(LedgerSnapshot snapshot)
+    public void LedgerCaptured(LedgerSnapshot snapshot, LedgerCaptureThread thread)
     {
         var (sha, bytes) = LedgerDriverPlants.Digest(snapshot.Payload, snapshot.Text);
         cfg.WriteEvent("captureCalled", null, new Dictionary<string, object?>
@@ -209,8 +232,19 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
             ["bytes"] = bytes ?? -1,
             ["chars"] = snapshot.Text?.Length ?? -1,
             ["sha256"] = sha,
-            ["worldId"] = snapshot.Ledger?.WorldBindingId.ToString("N")
+            ["worldId"] = snapshot.Ledger?.WorldBindingId.ToString("N"),
+            ["fixtureReceipts"] = snapshot.Ledger?.FixtureReceipts?.Length ?? 0,
+            ["threadName"] = thread.Name,
+            ["managedThreadId"] = thread.ManagedThreadId,
+            ["onServerSceneThread"] = thread.OnServerSceneThread
         });
+        // ADR-008: a fixture run whose capture is off the server scene thread has no goods/receipt coupling.
+        if (cfg.Fixture is not null && !thread.OnServerSceneThread)
+            cfg.WriteEvent("captureThreadFailed", "NotOnServerSceneThread", new Dictionary<string, object?>
+            {
+                ["managedThreadId"] = thread.ManagedThreadId,
+                ["threadName"] = thread.Name
+            });
     }
 
     public void LedgerFailed(string phase, Exception error) =>
@@ -220,9 +254,12 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
     {
         SessionMarkerSaveTrigger? trigger;
         ILedgerUiProbe? ui;
+        ILedgerUiProbe? fixture;
         LedgerPanelProbe? probe;
         lock (gate)
         {
+            fixture = fixtureProbe;
+            fixtureProbe = null;
             trigger = saveTrigger;
             saveTrigger = null;
             probe = panelProbe;
@@ -233,6 +270,7 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
         trigger?.Dispose();
         probe?.Dispose();
         ui?.Dispose();
+        fixture?.Dispose();
     }
 }
 
@@ -252,6 +290,23 @@ internal static class LedgerPerformanceProbes
         return server is null ? null : new LedgerPerformanceProbe(cfg, state, server);
 #endif
     }
+}
+
+/// <summary>
+/// ADR-008: the retail fixture probe and its native inventory adapter are never linked into the contract
+/// tests; they compile a replaceable factory instead.
+/// </summary>
+internal static class LedgerFixtureProbes
+{
+#if IF_CONTRACT_TESTS
+    public static Func<LedgerDriverConfig, LedgerSessionState, Action, ILedgerUiProbe?> Factory { get; set; } = (_, _, _) => null;
+
+    public static ILedgerUiProbe? Create(LedgerDriverConfig cfg, LedgerSessionState state, Session? server, Action done) =>
+        Factory(cfg, state, done);
+#else
+    public static ILedgerUiProbe? Create(LedgerDriverConfig cfg, LedgerSessionState state, Session? server, Action done) =>
+        server is null ? null : new LedgerFixtureProbe(cfg, state, server, done);
+#endif
 }
 
 /// <summary>

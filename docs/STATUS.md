@@ -1,5 +1,59 @@
 # Industrial Frontier — DEV-003 native marker compile checkpoint
 
+## R00 physical fixture mutation and round trip, December 4
+
+Suite run `9a0cc59100c649e399d0cf53656311dd` passed cases Mutation and
+PhysicalRoundtrip. It ran at clean source `b86cea5`, after the R00 review
+fixes, against Steam build 26536832 (retail 4.0.0.3169). It supersedes the
+pre-review suite `121d0798`, which had the same results. Every launch used a fresh, private, hidden
+SurvivalNOFTUE fixture world. The design is ADR-008. Writes are off by
+default; they need a write grant for one exact fixture key, and only the
+test driver asks for that grant.
+
+- Without the opt-in, Deposit 5 was refused `FixtureWritesDisabled` and
+  nothing changed.
+- With the opt-in, the EDGE-003 crate went from 1 to 6 to 4 RocketLauncherAmmo
+  units, and credits went from 1000 to 937.50 to 962.50. Each applied step
+  checked the exact unit and mass delta.
+  - A replay was a no-op.
+  - The refusals for conflict, stale inventory, stale revision, insufficient
+    units and insufficient capacity changed nothing.
+  - The reload of revision 2 (`911F8EAF0F4B`) replayed both receipts.
+- The round trip applied Deposit 3 (4 to 7 units, 925.00 credits) and was
+  then force-stopped. The save directory was byte-identical afterwards.
+- The recovery load was back at revision 2. Deposit 3 applied once and its
+  replay was a no-op.
+  - Saved as revision 3 (`DE702466225952`). The final reload showed 7 units,
+    925.00 credits and 3 receipts, and all three receipts replayed.
+- Every window-closed launch exited 0 with zero warnings. All launches had
+  zero owned foreground samples.
+- Capture thread (review finding 3): all 10 ledger captures ran on the
+  server scene thread (`IsCurrentThreadDCS`). Every save-time capture ran on
+  the same managed thread as the fixture operations. The driver and harness
+  now fail a fixture run whose capture is off that thread.
+
+The R00 review fixes are in:
+
+- Grant creation and the effect entry are internal, and the grant is bound
+  to its session generation (finding 4).
+- An `Uncertain` receipt replays as `FixtureUncertain` (finding 5).
+- When the engine reports 0 moved and the container is unchanged, the result
+  is a clean `NothingMoved` refusal (finding 6, in part).
+- The retired Harmony marker probe is removed. A negative policy test keeps
+  any patching library out of the repository.
+
+Follow-ups, not blocking R00:
+
+- Finding 7: bump the ledger schema to v2 so an older build says "update the
+  mod" instead of "could not read" when the ledger carries receipts.
+- The rest of finding 6: add volume and stack-capacity checks to preflight,
+  so an engine stack split refuses cleanly instead of quarantining.
+- Finding 8, on the parked backup PRs #34 and #37: if either is unparked,
+  restore must refuse when the replaced ledger holds fixture receipts.
+
+The DEV-002 completion and physical round-trip items are ticked.
+[DEV-002 results](integration/DEV-002-RESULT.md)
+
 ## R00 ledger performance, December 4
 
 Suite run `5efd840e76ac48b5a45cef1c78495e46` (case Performance) passed at

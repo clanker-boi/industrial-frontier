@@ -19,7 +19,9 @@ param(
     # -Mode Ledger only. Transfer reuses Roundtrip's final save. DebugPanel checks default-off,
     # and -LedgerDebug adds the opt-in exercise in a separate game process.
     # UiProbe drives the Debug Menu. LedgerPanel exercises the mod screen and checks default-off.
-    [ValidateSet('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad', 'Rollback', 'DebugPanel', 'UiProbe', 'LedgerPanel', 'Performance')][string[]]$LedgerCase = @('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'),
+    # Mutation and PhysicalRoundtrip (DEV-002, ADR-008) mutate the fixture crate of a fresh disposable
+    # EmptyWorld; they are never in the default set. PhysicalRoundtrip reuses Mutation's final save.
+    [ValidateSet('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad', 'Rollback', 'DebugPanel', 'UiProbe', 'LedgerPanel', 'Performance', 'Mutation', 'PhysicalRoundtrip')][string[]]$LedgerCase = @('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'),
     [switch]$LedgerDebug,
     [switch]$Run,
     [switch]$AllowExistingInstances
@@ -29,6 +31,7 @@ param(
 . (Join-Path $PSScriptRoot 'SE2.SaveGuard.ps1')
 . (Join-Path $PSScriptRoot 'SE2.PreparedBuild.ps1')
 . (Join-Path $PSScriptRoot 'SE2.LedgerSmoke.ps1')
+. (Join-Path $PSScriptRoot 'SE2.LedgerFixture.ps1')
 . (Join-Path $PSScriptRoot 'SE2.LedgerPerformance.ps1')
 . (Join-Path $PSScriptRoot 'SE2.FocusMonitor.ps1')
 $repo = Split-Path $PSScriptRoot -Parent
@@ -228,7 +231,12 @@ function Invoke-SE2OwnedLaunch {
         [string]$CloseAfterObservation, [string]$LedgerConfigPath, [switch]$Observe, [string]$CloseAfterEngineLog = '',
         [ValidateRange(10, 560)][int]$CloseCapSeconds = 100, [ValidateRange(0, 600)][int]$LaunchTimeoutSeconds = 0,
         [ValidateRange(0, 600)][int]$NoLoadCloseSeconds = 0, [switch]$EnableLedgerDebug, [switch]$EnableLedgerPanel,
-        [switch]$MeasurePerformance)
+        [switch]$MeasurePerformance, [string]$KillAfterObservation, [ValidateRange(10, 300)][int]$MinWorldSeconds = 10)
+    # -KillAfterObservation (ADR-008 interruption only): once the world loaded and the pattern appears in
+    # this launch's observations, the owned processes are force-stopped instead of window-closed.
+    if ($KillAfterObservation -and ($Mode -ne 'Ledger' -or $CloseAfterObservation -or $Observe -or $MeasurePerformance)) {
+        throw '-KillAfterObservation is a Ledger-only interruption and excludes window close.'
+    }
     $start = [Diagnostics.ProcessStartInfo]::new()
     $start.FileName = Join-Path $installation.Game2Dir 'SpaceEngineers2.exe'
     $start.WorkingDirectory = $root
@@ -277,6 +285,7 @@ function Invoke-SE2OwnedLaunch {
     $noLoadClosedAt = $null
     $perfClock = $null
     $perfSamples = [Collections.Generic.List[object]]::new()
+    $forcedStopAt = $null
     try {
         try { $process.PriorityClass = [Diagnostics.ProcessPriorityClass]::BelowNormal } catch { }
         do {
@@ -345,7 +354,25 @@ function Invoke-SE2OwnedLaunch {
                         foreach ($candidate in $running) { $noLoadCount += [IFWindowClose]::CloseGameWindows([int]$candidate.ProcessId) }
                         if ($noLoadCount -gt 0) { $noLoadClosedAt = [DateTimeOffset]::UtcNow; $closedWindowCount += $noLoadCount }
                     }
-                } elseif ($null -eq $closeRequestedAt -and ([DateTimeOffset]::UtcNow - $worldLoadedAt).TotalSeconds -ge 10 -and
+                } elseif ($KillAfterObservation) {
+                    if ($null -eq $forcedStopAt) {
+                        $observedKill = Join-Path $root $closeObservationName
+                        $killNow = ((Test-Path -LiteralPath $observedKill -PathType Leaf) -and
+                            [bool](Select-String -LiteralPath $observedKill -Pattern $KillAfterObservation -Quiet))
+                        if ($killNow) {
+                            $forcedStopAt = [DateTimeOffset]::UtcNow
+                            foreach ($victim in $running) {
+                                if ($protected -contains [int]$victim.ProcessId) { continue }
+                                Stop-Process -Id $victim.ProcessId -Force -ErrorAction SilentlyContinue
+                                $stoppedCount++
+                            }
+                        } elseif (([DateTimeOffset]::UtcNow - $worldLoadedAt).TotalSeconds -ge $CloseCapSeconds) {
+                            # The script never finished: close normally, and the launch gate then fails it.
+                            $closedWindowCount = [IFWindowClose]::CloseGameWindows($loadedEnginePid)
+                            if ($closedWindowCount -gt 0) { $forcedStopAt = [DateTimeOffset]::MinValue }
+                        }
+                    }
+                } elseif ($null -eq $closeRequestedAt -and ([DateTimeOffset]::UtcNow - $worldLoadedAt).TotalSeconds -ge $MinWorldSeconds -and
                     (-not $MeasurePerformance -or ($null -ne $perfClock -and ($LedgerConfigPath -or $perfClock.Elapsed.TotalSeconds -ge 16))) -and
                     (Test-SE2CloseReady $CloseAfterObservation $worldLoadedAt $CloseCapSeconds $CloseAfterEngineLog $loadedEngineLog)) {
                     $closedWindowCount = [IFWindowClose]::CloseGameWindows($loadedEnginePid)
@@ -377,6 +404,7 @@ function Invoke-SE2OwnedLaunch {
         $controllerResult = [ordered]@{ runId = $runId; mode = $Mode; timedOut = $timedOut; finished = $loopFinished; exitCode = $exitCode
             processId = $process.Id; loadedEnginePid = $loadedEnginePid; worldLoadObserved = ($null -ne $worldLoadedAt); closeWindowCount = $closedWindowCount
             noLoadClose = ($null -ne $noLoadClosedAt)
+            forcedStop = ($null -ne $forcedStopAt -and $forcedStopAt -ne [DateTimeOffset]::MinValue)
             closeAfterLoadSeconds = $(if ($closeRequestedAt -and $worldLoadedAt) { [Math]::Round(($closeRequestedAt - $worldLoadedAt).TotalSeconds, 1) } else { $null })
             ownedProcessCount = $owned.Count; stoppedProcessCount = $stoppedCount
             foreignProcessCount = $foreign.Count; crashReporterCount = $reporters.Count
@@ -433,6 +461,7 @@ function Invoke-SE2OwnedLaunch {
     if ($gameLog.Count -ne 1) { throw 'One matching isolated engine log is required.' }
     return [pscustomobject](@{ Process = $process; ExitCode = $exitCode; Owned = $owned; StoppedCount = $stoppedCount
         Focus = $focus; ClosedWindowCount = $closedWindowCount; DriverResult = $driverResult; EnginePid = $enginePid
+        ForcedStop = ($null -ne $forcedStopAt -and $forcedStopAt -ne [DateTimeOffset]::MinValue)
         PerformanceSamples = @($perfSamples.ToArray())
         GameLog = $gameLog; GameLines = @(Get-Content -LiteralPath $gameLog[0].FullName) } + $observed)
 }
@@ -552,7 +581,7 @@ if ($Mode -eq 'Ledger') {
         $launchArguments = @('-allowMultiple', '-hiddenWindow', '-nosplash', '-windowed', '-forceDisableCrashReporting', $Start, ('-appData:' + $appData))
         if ($Probe) {
             $launchArguments += $pluginArgument
-            $Probe | ConvertTo-Json | Set-Content -LiteralPath $probePath -Encoding ascii
+            $Probe | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $probePath -Encoding ascii
         }
         if (@($launchArguments | Where-Object { $_.Contains('"') }).Count) { throw 'Unexpected quote in launch arguments.' }
         $launch = Invoke-SE2OwnedLaunch -LaunchArguments $launchArguments -LedgerConfigPath $(if ($Probe) { $probePath } else { '' }) `
@@ -567,7 +596,7 @@ if ($Mode -eq 'Ledger') {
             loggedWarningsOrErrors = @($lines | Where-Object { $_ -match ' - [^>]*->  (Warning|Error): ' }).Count
             pluginLoadedTags = @($lines | Where-Object { $_.Contains('[Process Tag Added] : PluginLoaded') }).Count
             worldLoads = @($lines | Where-Object { $_.Contains('LOADING_TIME_FULL|WorldTransitionToGame') }).Count
-            closeWindowCount = $launch.ClosedWindowCount; stoppedProcessCount = $launch.StoppedCount
+            closeWindowCount = $launch.ClosedWindowCount; stoppedProcessCount = $launch.StoppedCount; forcedStop = [bool]$launch.ForcedStop
             protectedProcessCount = $protected.Count; phases = @($events | ForEach-Object { Get-SE2EventValue $_ 'phase' }) }
         if ($launch.Focus) { foreach ($key in @($launch.Focus.Keys)) { $check[$key] = $launch.Focus[$key] } }
         if ($Options.ContainsKey('MeasurePerformance')) {
@@ -600,12 +629,29 @@ if ($Mode -eq 'Ledger') {
         }
         return @{ Events = $events; Check = $check }
     }
-    function Invoke-SE2LedgerStep([string]$Label, $Probe, [string]$Start, [hashtable]$Expect) {
-        $close = $(if ($Probe.Contains('SaveName')) { '"phase":"save(Completed|Failed)"' } else { '"phase":"(ledgerReady|ledgerFailed)"' })
-        $read = Invoke-SE2LedgerLaunch $Label $Probe $Start $close
+    function Invoke-SE2LedgerStep([string]$Label, $Probe, [string]$Start, [hashtable]$Expect, [switch]$Kill, [hashtable]$FixtureExpect) {
+        $close = $(if ($Probe.Contains('SaveName')) { '"phase":"save(Completed|Failed)"' }
+            elseif ($Probe.Contains('Fixture')) { '"phase":"(fixtureDone|fixtureFailed|ledgerFailed)"' }
+            else { '"phase":"(ledgerReady|ledgerFailed)"' })
+        if ($Kill) {
+            Assert-SE2SaveCondition ($Probe.Contains('Fixture') -and -not $Probe.Contains('SaveName')) 'forced stop needs an unsaved fixture launch'
+            $read = Invoke-SE2LedgerLaunch $Label $Probe $Start '' @{ KillAfterObservation = '"phase":"(fixtureDone|fixtureFailed|ledgerFailed)"' }
+        } else {
+            # SurvivalNOFTUE keeps materializing procedural sectors for a while after load; a window close in
+            # that window can hit the vanilla EntitySector assertion on exit (crash path, exit -1). Fixture
+            # launches therefore stay in the world for 60 s before the normal close.
+            $read = Invoke-SE2LedgerLaunch $Label $Probe $Start $close $(if ($Probe.Contains('Fixture')) { @{ MinWorldSeconds = 60 } } else { @{} })
+        }
         $result = Test-SE2LedgerLaunch -Events $read.Events -RunId $runId -Check $read.Check -Expect $Expect
         $read.Check['facts'] = $result.facts
         $read.Check['failures'] = $result.failures
+        if ($FixtureExpect) {
+            # ADR-008 exact reconciliation of the physical fixture script in the same launch.
+            $fixture = Test-SE2FixtureLaunch -Events $read.Events -Expect $FixtureExpect
+            $read.Check['fixture'] = $fixture.facts
+            $read.Check['failures'] = @($result.failures) + @($fixture.failures | ForEach-Object { 'fixture:' + $_ })
+            $result = [pscustomobject]@{ ok = ($result.ok -and $fixture.ok); failures = $read.Check['failures']; facts = $result.facts }
+        }
         if ($Probe.Contains('SaveName') -and $read.Check.saveContainerOnDisk) {
             # Snapshot the save aside: the next cycle saves under the same (suffix-free) name.
             $read.Check['saveCopy'] = Copy-SE2LedgerSave -Source (Get-SE2LedgerSaveDir $Probe.SaveName) -Destination (Join-Path $root ('saves/' + $Label))
@@ -621,6 +667,8 @@ if ($Mode -eq 'Ledger') {
         Write-Host "Ledger case ${Name}: $($case.status)$(if ($case.failure) { ' - ' + $case.failure })"
     }
     $final = $null
+    $mutationFinal = $null
+    $fixtureOps = $null
     try {
         if ($LedgerCase -contains 'Roundtrip') {
             Invoke-SE2LedgerCase 'Roundtrip' {
@@ -663,6 +711,100 @@ if ($Mode -eq 'Ledger') {
                     Mode = 'Active'; Steps = 0; Save = $false; LoadedSha = $final.sha; LoadedRevision = $final.revision; WorldId = $final.worldId }
                 $case.launches += $step.check
                 if (-not $step.ok) { $case.failure = 'transfer acceptance: ' + ($step.check.failures -join ', ') }
+            }
+        }
+        if ($LedgerCase -contains 'Mutation') {
+            Invoke-SE2LedgerCase 'Mutation' {
+                param($case)
+                # DEV-002 (ADR-008): default-off, then exact physical mutation of the fresh fixture crate, then reload.
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case.runId = $runId
+                $save = 'IF-R00-' + $runId
+                $script:fixtureOps = [ordered]@{ A = [Guid]::NewGuid(); W = [Guid]::NewGuid(); D = [Guid]::NewGuid() }
+                $opA = New-SE2FixtureOperation -OperationId $fixtureOps.A -Direction Deposit -Units 5 -ExpectedBefore 1
+                $opW = New-SE2FixtureOperation -OperationId $fixtureOps.W -Direction Withdraw -Units 2 -ExpectedBefore 6
+                $fresh = @{ Units = 1; Revision = 0; Credits = [decimal]1000; Receipts = 0 }
+                $initExpect = @{ Status = 'Missing'; Mode = 'Uninitialized'; Initialize = $true; Steps = 0; Message = 'saved without the mod' }
+
+                $off = Invoke-SE2LedgerStep 'writes-off' (New-SE2LedgerProbe -RunId $runId -Initialize -Fixture (New-SE2FixtureScript -Operations @($opA))) `
+                    '-startContent:SurvivalNOFTUE' ($initExpect + @{ Save = $false }) -FixtureExpect @{ Grant = $false; Before = $fresh
+                        Ops = @(@{ Phase = 'fixtureRefused'; Error = 'FixtureWritesDisabled'; Refusal = $null }) }
+                $case.launches += $off.check
+                if (-not $off.ok) { $case.failure = 'writes-off: ' + ($off.check.failures -join ', '); return }
+
+                $ops = @($opA, $opA,
+                    (New-SE2FixtureOperation -OperationId $fixtureOps.A -Direction Deposit -Units 4 -ExpectedBefore 1),
+                    (New-SE2FixtureOperation -OperationId ([Guid]::NewGuid()) -Direction Withdraw -Units 1 -ExpectedBefore 1),
+                    (New-SE2FixtureOperation -OperationId ([Guid]::NewGuid()) -Direction Withdraw -Units 1 -ExpectedBefore 6 -StaleRevision),
+                    (New-SE2FixtureOperation -OperationId ([Guid]::NewGuid()) -Direction Withdraw -Units 7 -ExpectedBefore 6),
+                    (New-SE2FixtureOperation -OperationId ([Guid]::NewGuid()) -Direction Deposit -Units 6 -ExpectedBefore 6),
+                    $opW)
+                $mutate = Invoke-SE2LedgerStep 'mutate' (New-SE2LedgerProbe -RunId $runId -Initialize -SaveName $save `
+                        -Fixture (New-SE2FixtureScript -Operations $ops -AllowWrites)) '-startContent:SurvivalNOFTUE' ($initExpect + @{ Save = $true; ExtraRevisions = 2 }) `
+                    -FixtureExpect @{ Grant = $true; Before = $fresh; Ops = @(
+                        @{ Phase = 'fixtureApplied'; Error = $null; Refusal = $null },
+                        @{ Phase = 'fixtureReplayed'; Error = $null; Refusal = $null },
+                        @{ Phase = 'fixtureRefused'; Error = 'OperationConflict'; Refusal = $null },
+                        @{ Phase = 'fixtureRefused'; Error = 'FixtureRejected'; Refusal = 'StaleInventory' },
+                        @{ Phase = 'fixtureRefused'; Error = 'StaleRevision'; Refusal = $null },
+                        @{ Phase = 'fixtureRefused'; Error = 'FixtureRejected'; Refusal = 'InsufficientUnits' },
+                        @{ Phase = 'fixtureRefused'; Error = 'FixtureRejected'; Refusal = 'InsufficientCapacity' },
+                        @{ Phase = 'fixtureApplied'; Error = $null; Refusal = $null }) }
+                $case.launches += $mutate.check
+                if (-not $mutate.ok) { $case.failure = 'mutate: ' + ($mutate.check.failures -join ', '); return }
+
+                $reload = Invoke-SE2LedgerStep 'verify-reload' (New-SE2LedgerProbe -RunId $runId -Fixture (New-SE2FixtureScript -Operations @($opA, $opW) -AllowWrites)) `
+                    ('-start:' + $save) @{ Status = 'Valid'; Mode = 'Active'; Steps = 0; Save = $false; LoadedSha = $mutate.facts.savedSha
+                        LoadedRevision = 2; WorldId = $mutate.facts.worldId } `
+                    -FixtureExpect @{ Grant = $true; Before = @{ Units = 4; Revision = 2; Credits = [decimal]962.50; Receipts = 2 }
+                        Ops = @(@{ Phase = 'fixtureReplayed'; Error = $null; Refusal = $null }, @{ Phase = 'fixtureReplayed'; Error = $null; Refusal = $null }) }
+                $case.launches += $reload.check
+                if (-not $reload.ok) { $case.failure = 'verify-reload: ' + ($reload.check.failures -join ', '); return }
+                $script:mutationFinal = [ordered]@{ sha = $mutate.facts.savedSha; revision = $mutate.facts.savedRevision
+                    worldId = $mutate.facts.worldId; save = (Join-Path $root 'saves/mutate') }
+            }
+        }
+        if ($LedgerCase -contains 'PhysicalRoundtrip') {
+            Invoke-SE2LedgerCase 'PhysicalRoundtrip' {
+                param($case)
+                # DEV-002 round-trip: Mutation's save in a fresh run folder; a forced stop after an applied but
+                # unsaved operation, recovery by idempotent replay, save, and a final reload.
+                if (-not $mutationFinal) { $case.status = 'not-run'; $case.failure = 'Mutation did not pass in this invocation.'; return }
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case.runId = $runId
+                $save = 'IF-R00-' + $runId
+                $case['copy'] = @(Copy-SE2LedgerSave -Source $mutationFinal.save -Destination (Get-SE2LedgerSaveDir $save))
+                $opA = New-SE2FixtureOperation -OperationId $fixtureOps.A -Direction Deposit -Units 5 -ExpectedBefore 1
+                $opW = New-SE2FixtureOperation -OperationId $fixtureOps.W -Direction Withdraw -Units 2 -ExpectedBefore 6
+                $opD = New-SE2FixtureOperation -OperationId $fixtureOps.D -Direction Deposit -Units 3 -ExpectedBefore 4
+                $replay = @{ Phase = 'fixtureReplayed'; Error = $null; Refusal = $null }
+                $applied = @{ Phase = 'fixtureApplied'; Error = $null; Refusal = $null }
+                $saved = @{ Units = 4; Revision = 2; Credits = [decimal]962.50; Receipts = 2 }
+                $loadSaved = @{ Status = 'Valid'; Mode = 'Active'; Steps = 0; LoadedSha = $mutationFinal.sha; LoadedRevision = 2; WorldId = $mutationFinal.worldId }
+
+                $kill = Invoke-SE2LedgerStep 'interrupt' (New-SE2LedgerProbe -RunId $runId -Fixture (New-SE2FixtureScript -Operations @($opW, $opD) -AllowWrites)) `
+                    ('-start:' + $save) ($loadSaved + @{ Save = $false; ForcedStop = $true }) -Kill `
+                    -FixtureExpect @{ Grant = $true; Before = $saved; Ops = @($replay, $applied) }
+                $case.launches += $kill.check
+                if (-not $kill.ok) { $case.failure = 'interrupt: ' + ($kill.check.failures -join ', '); return }
+                $afterKill = Compare-SE2LedgerSaveManifest -Before $case.copy -After @(Get-SE2LedgerSaveManifest -SaveDir (Get-SE2LedgerSaveDir $save))
+                $case['saveAfterInterrupt'] = $afterKill
+                if ($afterKill.changed.Count -or $afterKill.added.Count -or $afterKill.removed.Count) {
+                    $case.failure = 'The forced stop changed the disposable save directory.'; return
+                }
+
+                $recover = Invoke-SE2LedgerStep 'recover' (New-SE2LedgerProbe -RunId $runId -SaveName $save `
+                        -Fixture (New-SE2FixtureScript -Operations @($opD, $opD) -AllowWrites)) ('-start:' + $save) `
+                    ($loadSaved + @{ Save = $true; ExtraRevisions = 1 }) -FixtureExpect @{ Grant = $true; Before = $saved; Ops = @($applied, $replay) }
+                $case.launches += $recover.check
+                if (-not $recover.ok) { $case.failure = 'recover: ' + ($recover.check.failures -join ', '); return }
+
+                $verify = Invoke-SE2LedgerStep 'verify' (New-SE2LedgerProbe -RunId $runId -Fixture (New-SE2FixtureScript -Operations @($opD, $opA, $opW) -AllowWrites)) `
+                    ('-start:' + $save) @{ Status = 'Valid'; Mode = 'Active'; Steps = 0; Save = $false; LoadedSha = $recover.facts.savedSha
+                        LoadedRevision = 3; WorldId = $mutationFinal.worldId } `
+                    -FixtureExpect @{ Grant = $true; Before = @{ Units = 7; Revision = 3; Credits = [decimal]925.00; Receipts = 3 }; Ops = @($replay, $replay, $replay) }
+                $case.launches += $verify.check
+                if (-not $verify.ok) { $case.failure = 'verify: ' + ($verify.check.failures -join ', ') }
             }
         }
         if ($LedgerCase -contains 'Rollback') {

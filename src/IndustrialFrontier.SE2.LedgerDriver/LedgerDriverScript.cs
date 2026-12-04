@@ -96,3 +96,125 @@ internal static class LedgerDriverScript
         }
     }
 }
+
+/// <summary>
+/// ADR-008 fixture script, engine-free: runs every configured operation through
+/// <see cref="LedgerSessionState.ApplyFixture"/> in the caller's ONE synchronous server-scene continuation
+/// and records exact before/after evidence. Observations: fixtureObserved (stage before / after),
+/// one fixtureApplied / fixtureReplayed / fixtureRefused / fixtureUncertain per operation, then fixtureDone.
+/// </summary>
+internal static class FixtureScript
+{
+    public static void Run(LedgerDriverConfig cfg, LedgerSessionState state, FixtureWriteGrant? grant, IFixtureInventory inventory,
+        string? threadName, bool onServerSceneThread)
+    {
+        var script = cfg.Fixture ?? throw new InvalidOperationException("No fixture script.");
+        Observe(cfg, state, inventory, script, "before", threadName, onServerSceneThread);
+        int applied = 0, replayed = 0, refused = 0, uncertain = 0;
+        for (var index = 0; index < script.Operations.Length; index++)
+        {
+            var operation = script.Operations[index];
+            var intent = operation.ToIntent(script);
+            var snapshot = state.Capture();
+            var expectedRevision = operation.StaleRevision ? snapshot.Revision + 1 : snapshot.Revision;
+            var context = new LedgerCommandContext(LedgerCaller.AuthenticatedServer, state.SessionGeneration, expectedRevision);
+            var result = state.ApplyFixture(context, grant, intent, inventory);
+            var after = state.Capture();
+            var phase = result.Accepted ? (result.Replayed ? "fixtureReplayed" : "fixtureApplied")
+                : result.Refusal == LedgerCommandRefusal.FixtureUncertain ? "fixtureUncertain" : "fixtureRefused";
+            switch (phase)
+            {
+                case "fixtureApplied": applied++; break;
+                case "fixtureReplayed": replayed++; break;
+                case "fixtureUncertain": uncertain++; break;
+                default: refused++; break;
+            }
+            cfg.WriteEvent(phase, result.Accepted ? null : result.Refusal.ToString(), new Dictionary<string, object?>
+            {
+                ["index"] = index,
+                ["operationId"] = intent.OperationId.ToString("N"),
+                ["direction"] = intent.Direction.ToString(),
+                ["units"] = intent.Units,
+                ["unitPrice"] = intent.UnitPrice,
+                ["expectedBefore"] = intent.ExpectedBeforeUnits,
+                ["staleRevision"] = operation.StaleRevision,
+                ["fixtureRefusal"] = result.FixtureRefusal == FixtureRefusal.None ? null : result.FixtureRefusal.ToString(),
+                ["error"] = result.Error,
+                ["replayed"] = result.Replayed,
+                ["nativeInvoked"] = result.NativeInvoked,
+                ["beforeUnits"] = result.Before?.Amount(intent.ItemDefinitionId),
+                ["afterUnits"] = result.After?.Amount(intent.ItemDefinitionId),
+                ["massBefore"] = result.Before?.MassCurrent,
+                ["massAfter"] = result.After?.MassCurrent,
+                ["receiptRevision"] = result.Receipt?.Revision,
+                ["receiptOutcome"] = result.Receipt?.Outcome.ToString(),
+                ["receiptBefore"] = result.Receipt?.BeforeUnits,
+                ["receiptAfter"] = result.Receipt?.AfterUnits,
+                ["receiptTotal"] = result.Receipt?.Total,
+                ["verificationFailures"] = result.VerificationFailures.ToArray(),
+                ["revisionBefore"] = snapshot.Revision,
+                ["revision"] = after.Revision,
+                ["mode"] = after.Mode.ToString(),
+                ["credits"] = after.Ledger?.State.Credits,
+                ["receipts"] = after.Ledger?.FixtureReceipts?.Length ?? 0,
+                ["threadName"] = threadName,
+                ["managedThreadId"] = Environment.CurrentManagedThreadId
+            });
+        }
+        Observe(cfg, state, inventory, script, "after", threadName, onServerSceneThread);
+        cfg.WriteEvent("fixtureDone", null, new Dictionary<string, object?>
+        {
+            ["operations"] = script.Operations.Length,
+            ["applied"] = applied,
+            ["replayed"] = replayed,
+            ["refused"] = refused,
+            ["uncertain"] = uncertain,
+            ["revision"] = state.Capture().Revision,
+            ["grant"] = grant is not null
+        });
+    }
+
+    /// <summary>A read only: the full container contents plus the ledger's revision, credits and journal.</summary>
+    public static void Observe(LedgerDriverConfig cfg, LedgerSessionState state, IFixtureInventory inventory, FixtureScriptInput script,
+        string stage, string? threadName, bool onServerSceneThread)
+    {
+        var read = inventory.Observe(script.ItemDefinitionId);
+        var snapshot = state.Capture();
+        var observation = read.Observation;
+        cfg.WriteEvent("fixtureObserved", read.Failure, new Dictionary<string, object?>
+        {
+            ["stage"] = stage,
+            ["fixtureKey"] = observation?.FixtureKey,
+            ["targetUnits"] = observation?.Amount(script.ItemDefinitionId),
+            ["stacks"] = observation?.Stacks.Select(s => new Dictionary<string, object?>
+            {
+                ["definitionId"] = s.DefinitionId,
+                ["amount"] = s.Amount,
+                ["metadata"] = s.HasMetadata
+            }).ToArray(),
+            ["massCurrent"] = observation?.MassCurrent,
+            ["massMax"] = observation?.MassMax,
+            ["stackable"] = observation?.Target?.Stackable,
+            ["divisible"] = observation?.Target?.Divisible,
+            ["unitMass"] = observation?.Target?.UnitMass,
+            ["fitsFilter"] = observation?.Target?.FitsFilter,
+            ["revision"] = snapshot.Revision,
+            ["mode"] = snapshot.Mode.ToString(),
+            ["credits"] = snapshot.Ledger?.State.Credits,
+            ["receipts"] = snapshot.Ledger?.FixtureReceipts?.Select(r => new Dictionary<string, object?>
+            {
+                ["operationId"] = r.Intent.OperationId.ToString("N"),
+                ["direction"] = r.Intent.Direction.ToString(),
+                ["units"] = r.Intent.Units,
+                ["outcome"] = r.Outcome.ToString(),
+                ["before"] = r.BeforeUnits,
+                ["after"] = r.AfterUnits,
+                ["total"] = r.Total,
+                ["revision"] = r.Revision
+            }).ToArray(),
+            ["threadName"] = threadName,
+            ["managedThreadId"] = Environment.CurrentManagedThreadId,
+            ["onServerSceneThread"] = onServerSceneThread
+        });
+    }
+}

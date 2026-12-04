@@ -11,6 +11,7 @@
          and the object builder, serializer and component resolve from this one assembly. -->
     <Compile Include="../IndustrialFrontier.SE2/LedgerSessionState.cs" Link="Shared/LedgerSessionState.cs" />
     <Compile Include="../IndustrialFrontier.SE2/LedgerCommandAuthority.cs" Link="Shared/LedgerCommandAuthority.cs" />
+    <Compile Include="../IndustrialFrontier.SE2/FixtureInventoryCommand.cs" Link="Shared/FixtureInventoryCommand.cs" />
     <GameAssembly Include="VRage.Library;VRage.Core;VRage.DCS;VRage.Core.Game;VRage.Game;VRage.Multiplayer;Game2.Simulation;Game2.Game;Game2.Client" />
     <GameAssembly Include="VRage.UI;VRage.UI.Shared;VRage.Input;Avalonia.Base;Avalonia.Controls" />
     <Reference Include="@(GameAssembly)">

@@ -50,8 +50,18 @@ public static class StorageInspector
     }
 
     internal static StorageInspection Inspect(Session server, string? blockNameFilter,
+        Func<bool>? isCurrent = null, StorageReadLimits? limits = null) =>
+        Inspect(server, blockNameFilter, out _, isCurrent, limits);
+
+    /// <summary>
+    /// Same read, also returning the selected inventory object for a caller already on the server scene
+    /// thread (ADR-008 fixture adapter). Returning the reference is not a write; it is valid only within
+    /// the caller's current synchronous continuation and must never be retained across awaits.
+    /// </summary>
+    internal static StorageInspection Inspect(Session server, string? blockNameFilter, out InventoryComponent? selectedInventory,
         Func<bool>? isCurrent = null, StorageReadLimits? limits = null)
     {
+        selectedInventory = null;
         limits ??= StorageReadLimits.Default;
         limits.Validate();
         var threadName = Thread.CurrentThread.Name;
@@ -68,7 +78,7 @@ public static class StorageInspector
             keyParts[0].EndsWith(']') && keyParts[0].IndexOf('@') >= 6 ? keyParts[0] : null;
         var targetPosition = exactGrid is null ? null : exactGrid[(exactGrid.IndexOf('@') + 1)..];
         var candidates = new List<StorageCandidate>();
-        var entities = new Dictionary<StorageCandidate, (Entity Grid, Entity Block)>(ReferenceEqualityComparer.Instance);
+        var entities = new Dictionary<StorageCandidate, (Entity Grid, Entity Block, InventoryComponent Inventory)>(ReferenceEqualityComparer.Instance);
         var gridsVisited = 0;
         var gridCount = 0;
         var blocksCaptured = 0;
@@ -131,16 +141,16 @@ public static class StorageInspector
                     if (candidate is null)
                         return Refused(nameof(StorageReadLimits.MaxItemStacks), limits.MaxItemStacks, stacksCaptured + 1);
                     candidates.Add(candidate);
-                    entities[candidate] = (gridEntity, block.Entity);
+                    entities[candidate] = (gridEntity, block.Entity, inventory);
                 }
             }
         }
         // Do not stop at the first match: the rest of the bounded grid scan must rule out collisions.
         if (isCurrent is not null && !isCurrent()) return StorageInspection.Failed(RequestExpired, true, threadName);
         var result = StorageSelection.Build(gridCount, candidates, blockNameFilter, threadName) with { Statistics = Statistics() };
-        return result.Selected is not null && entities.TryGetValue(result.Selected, out var selected)
-            ? result with { SelectedGridComponents = ComponentTypes(selected.Grid), SelectedBlockComponents = ComponentTypes(selected.Block) }
-            : result;
+        if (result.Selected is null || !entities.TryGetValue(result.Selected, out var selected)) return result;
+        selectedInventory = selected.Inventory;
+        return result with { SelectedGridComponents = ComponentTypes(selected.Grid), SelectedBlockComponents = ComponentTypes(selected.Block) };
     }
 
     private static IReadOnlyList<string> ComponentTypes(Entity entity)
