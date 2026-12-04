@@ -29,16 +29,13 @@ admission, bounded same-container port and staged async load are tested.
 They are NOT installed-game inventory writes, credits, ownership or
 proven save-capture writer exclusion.
 
-**Current cloud draft PR #29:** `chatgpt/dev003-retail-marker-listener`.
-Adds a SEPARATE, default-off `IndustrialFrontier.SE2.MarkerPlaytest`
-plugin with owner-approved, specifically scoped `Lib.Harmony/2.4.3`
-server-world-builder prefix and indexed stateless listener; strict 4KiB
-fixture nonce file in the current native save container; stale-load and
-async failure handling; and an explicit COMPILE-ONLY isolated Windows
-staging script. Production plugin remains unchanged/Harmony-free.
-The exact NuGet SHA-512 is pinned. PR#29 native-game compile, listener
-registration and save/load have NOT been accepted yet. See
-docs/development/MARKER-RETAIL-PLAYTEST.md and docs/STATUS.md.
+**Retired: cloud draft PR #29** (`chatgpt/dev003-retail-marker-listener`).
+Its separate `IndustrialFrontier.SE2.MarkerPlaytest` plugin used a runtime
+patching library. It was removed in R00: SE2 blacklists that library, and
+the project uses the patch-free session-component route (EDGE-012). Nothing
+may build, reference or stage a patching library again; the negative guard
+is `tests/scripts/Test-MarkerBuildPolicy.ps1`. See
+docs/development/MARKER-RETAIL-PLAYTEST.md (history) and docs/STATUS.md.
 
 **Active edge next step is EDGE-007: compile only, no game launch**
 after exact-source hosted CI and the GitHub issue #3 dispatch. The

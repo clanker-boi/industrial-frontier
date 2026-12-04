@@ -7,24 +7,24 @@ sanitized summary. Raw logs, saves and run folders stay on the device.
 
 ## Revision, build and environment
 
-- Executed clean source **7521522d2cbe48f4e5866ede6b78936b38cf2567**, suite run
-  **121d0798940245188f306348bcc65a81**.
-- The branch was then rebased onto `fa1bd67`, which only adds PERF-001 docs.
-  Outside `docs/`, the rebased tree is identical to the executed one.
+- Executed clean source **b86cea5cfda4cea4704dea30ffbd418b18069660**, suite run
+  **9a0cc59100c649e399d0cf53656311dd**. This is the rerun after the R00 review
+  fixes (see [Review fixes and the capture thread](#review-fixes-and-the-capture-thread)).
+  The commit that records this page changes only `docs/`.
 - Steam build **26536832**, game assembly **4.0.0.3169**. The retail package
   built against the installed game with zero warnings or errors.
 - SHA-256 of the three project DLLs:
 
   | DLL | SHA-256 |
   | --- | --- |
-  | Plugin | `126316E6E1B1A03A3AC02100AB38D19927306BF2CF5F0ADC2119D1B278EDD059` |
-  | Core | `7BE64546F9BE5770E1F78521CF96616F9803F90D50DB81167B6A555BB0602951` |
-  | LedgerDriver | `E9FF7F7AA493EFEDAE82B5160022F4D32092226291FF306AF2EF8CA6F3329FCF` |
+  | Plugin | `DBD5EFF39308530144B555D7DA081534C1A835B91805067F7FEC50EE33AF631D` |
+  | Core | `9D31FB59E4A6A7590E0CCB7314200AA3F96D18AFBDFC856354993115E34ED64D` |
+  | LedgerDriver | `4275554B7916EF823A5684A41FE3C2D3DD8F46E8DB74283C934E3145844551AF` |
 
 - Every launch used a fresh private `-appData` folder under its own run
   directory, with hidden windows.
 - Each launch checked first that no SpaceEngineers2 process was running, and
-  ran one game instance at a time.
+  refused to start if one was. It ran one game instance at a time.
 - No owner save or game data folder was read or written.
 
 The fixture is the EDGE-003 Crate100:
@@ -41,10 +41,10 @@ The fixture is the EDGE-003 Crate100:
 
 Both cases passed. In the table, "exit 0, clean" means the normal window close
 and engine disposal, with zero logged warnings or errors. Every launch had zero
-owned foreground samples (about 350 samples per window-closed launch, 134 for
+owned foreground samples (356 to 365 samples per window-closed launch, 138 for
 the killed one, every 250 ms).
 
-### Mutation (run `d5f8f3a1`)
+### Mutation (run `9afccc24`)
 
 | Launch | Process | Fixture units | Revision | Credits | Receipts |
 | --- | --- | --- | --- | --- | --- |
@@ -73,14 +73,16 @@ the killed one, every 250 ms).
   (none) and the capacity did not change. All reads and writes ran on the
   In-Process Server Thread.
 - **save.** The native save holds ledger revision 2, 1392 bytes, SHA-256
-  `68237E29425599A491E9B903E6335BF6AECAC03C0AF39D140758A11E4D206768`.
+  `911F8EAF0F4BC2FCD788B79EFA391F83423E9B9B3BBF6FE23F1AC0774AA83CFF`. Both
+  save-time captures ran on the same managed thread as the fixture
+  operations.
 - **verify-reload.** The game loaded that payload as `Valid`, `Active`,
   revision 2, with the same SHA and world ID. The crate held 4 units at mass
   352. Ops A and W both replayed as no-ops.
 
-### PhysicalRoundtrip (run `4782eb94`)
+### PhysicalRoundtrip (run `127eb3ab`)
 
-This case starts from a copy of Mutation's save, 478 files, in a new run folder.
+This case starts from a copy of Mutation's save, 480 files, in a new run folder.
 
 | Launch | Process | Fixture units | Revision | Credits | Receipts |
 | --- | --- | --- | --- | --- | --- |
@@ -88,7 +90,7 @@ This case starts from a copy of Mutation's save, 478 files, in a new run folder.
 | recover | exit 0, clean | 4 to 7 | 2 to 3 | 962.50 to 925.00 | 2 to 3 |
 | verify | exit 0, clean | 7 to 7 | 3 to 3 | 925.00 | 3 |
 
-- **interrupt.** The launch loaded revision 2 (`68237E294255`). Op W
+- **interrupt.** The launch loaded revision 2 (`911F8EAF0F4B`). Op W
   replayed. Deposit 3 (op D) applied: units went from 4 to 7, mass from 352 to
   616, revision became 3, credits went to 925.00 (charge 37.50). Then the
   harness force-stopped both owned processes.
@@ -102,7 +104,7 @@ This case starts from a copy of Mutation's save, 478 files, in a new run folder.
     went to 925.00.
   - A second D replayed with no native call.
   - The save holds revision 3, 1761 bytes, SHA-256
-    `D7E27DAC9AC7B004CBCCFB07FC7B14C172B0DFBFB6B112384EEDFE57C7F337C6`.
+    `DE702466225952067A1A29D660ADCF770D9A0601ADC03BD73B1409597CB1624F`.
 - **verify.** The game loaded that payload as `Valid`, `Active`, revision 3,
   with the same world ID. The crate held 7 units at mass 616 and the ledger
   held 3 receipts. Ops D, A and W all replayed as no-ops.
@@ -115,9 +117,58 @@ The reconciliation over the whole chain:
 - No unit or credit was duplicated or lost across the save, the reload, or
   the forced stop.
 
+## Review fixes and the capture thread
+
+The R00 review (finding 3) asked whether the native save can capture the
+ledger while a fixture operation is half done. `ApplyFixture` publishes under
+the writer lock, inside one synchronous scene continuation. `Capture()` reads
+the volatile immutable snapshot without that lock. That is safe only if the
+engine also captures on the server scene thread, so this rerun measured it.
+
+- Every capture records its managed thread ID, its thread name and
+  `Scene.IsCurrentThreadDCS()`. The driver and the harness now fail a fixture
+  run if any capture is off the server scene thread, or if one is not
+  recorded.
+- In this run, all 10 captures across the 6 launches reported
+  `onServerSceneThread = true`.
+  - The 6 world-load captures ran on `Main Thread` (managed ID 2), before any
+    fixture operation.
+  - The 4 later captures ran on `In-Process Server Thread`, with the same
+    managed ID as that launch's fixture operations: the closing capture in
+    writes-off, the two save-time captures in mutate, and the save-time
+    capture in recover.
+- So, on this build, a save capture and a fixture operation cannot
+  interleave. ADR-008 states this as a measured fact for this game build,
+  not as a guarantee.
+
+The same commit also contains the other review fixes, all covered by
+contract tests:
+
+- Finding 4.
+  - `FixtureWriteGrant.TryCreate`, `ApplyFixture`, `LedgerRuntime.TryEnable`
+    and `LedgerCaller.AuthenticatedServer` are internal.
+  - The production plugin opens its internals only to the test ledger
+    driver, and the shared SE2 assembly only to the contract tests.
+  - A grant is bound to the session generation it was issued for, so a
+    reload or another world never accepts it.
+  - The source scan allows `FixtureWriteGrant.TryCreate(` only in the
+    runtime, and `.ApplyFixture(` only in the driver's fixture script.
+- Finding 5. Replaying an operation whose receipt is `Uncertain` returns
+  `FixtureUncertain` and never reaches the native call.
+- Finding 6, in part. If the engine reports 0 moved and the container is
+  unchanged, the result is a clean `NothingMoved` refusal: no receipt, no
+  publish, no quarantine. If the engine reports 0 but the container did
+  change, the ledger still quarantines.
+- The retired Harmony marker probe is removed from the repository. A
+  negative policy test keeps a patching library out of every project.
+
 ## Attempts before the passing run
 
-Three earlier invocations did not pass. None of them changed anything outside
+The pre-review run at source `7521522` (suite `121d0798`) passed both cases
+with the same unit, revision and credit numbers. It is superseded because it
+did not record the capture thread.
+
+Three invocations before that did not pass. None of them changed anything outside
 its own run folder.
 
 | Invocation | What happened | Fix |
@@ -138,9 +189,15 @@ its own run folder.
 - The 60 s settle avoids a vanilla shutdown assertion that we saw once on
   SurvivalNOFTUE. It does not fix that assertion.
 - An older build reads a ledger that carries receipts as Corrupt, so it opens
-  read-only (see ADR-008).
+  read-only (see ADR-008). Review finding 7 is a follow-up: bump the schema
+  to v2 so that build says "update the mod" instead.
+- Preflight checks mass but not volume or maximum stack size. A deposit the
+  engine splits into a second stack still quarantines the ledger. That is
+  the safe direction, and the rest of finding 6 is a follow-up.
+- The scene-thread capture is measured on Steam build 26536832 only.
 
 ## Tests
 
-- 207 Core tests and 345 contract tests pass.
-- All script checks pass in PowerShell 7.7.0 and Windows PowerShell 5.1.
+- 207 Core tests and 341 contract tests pass. The count dropped from 345
+  because the retired marker probe's source tests were removed with it.
+- All 19 script checks pass in PowerShell 7.7.0 and Windows PowerShell 5.1.
