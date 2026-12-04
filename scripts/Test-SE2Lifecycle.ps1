@@ -231,7 +231,7 @@ function Invoke-SE2OwnedLaunch {
         [string]$CloseAfterObservation, [string]$LedgerConfigPath, [switch]$Observe, [string]$CloseAfterEngineLog = '',
         [ValidateRange(10, 560)][int]$CloseCapSeconds = 100, [ValidateRange(0, 600)][int]$LaunchTimeoutSeconds = 0,
         [ValidateRange(0, 600)][int]$NoLoadCloseSeconds = 0, [switch]$EnableLedgerDebug, [switch]$EnableLedgerPanel,
-        [switch]$MeasurePerformance, [string]$KillAfterObservation)
+        [switch]$MeasurePerformance, [string]$KillAfterObservation, [ValidateRange(10, 300)][int]$MinWorldSeconds = 10)
     # -KillAfterObservation (ADR-008 interruption only): once the world loaded and the pattern appears in
     # this launch's observations, the owned processes are force-stopped instead of window-closed.
     if ($KillAfterObservation -and ($Mode -ne 'Ledger' -or $CloseAfterObservation -or $Observe -or $MeasurePerformance)) {
@@ -372,7 +372,7 @@ function Invoke-SE2OwnedLaunch {
                             if ($closedWindowCount -gt 0) { $forcedStopAt = [DateTimeOffset]::MinValue }
                         }
                     }
-                } elseif ($null -eq $closeRequestedAt -and ([DateTimeOffset]::UtcNow - $worldLoadedAt).TotalSeconds -ge 10 -and
+                } elseif ($null -eq $closeRequestedAt -and ([DateTimeOffset]::UtcNow - $worldLoadedAt).TotalSeconds -ge $MinWorldSeconds -and
                     (-not $MeasurePerformance -or ($null -ne $perfClock -and ($LedgerConfigPath -or $perfClock.Elapsed.TotalSeconds -ge 16))) -and
                     (Test-SE2CloseReady $CloseAfterObservation $worldLoadedAt $CloseCapSeconds $CloseAfterEngineLog $loadedEngineLog)) {
                     $closedWindowCount = [IFWindowClose]::CloseGameWindows($loadedEnginePid)
@@ -637,7 +637,10 @@ if ($Mode -eq 'Ledger') {
             Assert-SE2SaveCondition ($Probe.Contains('Fixture') -and -not $Probe.Contains('SaveName')) 'forced stop needs an unsaved fixture launch'
             $read = Invoke-SE2LedgerLaunch $Label $Probe $Start '' @{ KillAfterObservation = '"phase":"(fixtureDone|fixtureFailed|ledgerFailed)"' }
         } else {
-            $read = Invoke-SE2LedgerLaunch $Label $Probe $Start $close
+            # SurvivalNOFTUE keeps materializing procedural sectors for a while after load; a window close in
+            # that window can hit the vanilla EntitySector assertion on exit (crash path, exit -1). Fixture
+            # launches therefore stay in the world for 60 s before the normal close.
+            $read = Invoke-SE2LedgerLaunch $Label $Probe $Start $close $(if ($Probe.Contains('Fixture')) { @{ MinWorldSeconds = 60 } } else { @{} })
         }
         $result = Test-SE2LedgerLaunch -Events $read.Events -RunId $runId -Check $read.Check -Expect $Expect
         $read.Check['facts'] = $result.facts
