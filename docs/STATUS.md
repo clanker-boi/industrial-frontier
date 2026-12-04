@@ -1,5 +1,35 @@
 # Industrial Frontier — DEV-003 native marker compile checkpoint
 
+## R00 physical fixture mutation and round trip, December 4
+
+Suite run `121d0798940245188f306348bcc65a81` passed cases Mutation and
+PhysicalRoundtrip. It ran at clean source `7521522` against Steam build
+26536832 (retail 4.0.0.3169). Every launch used a fresh, private, hidden
+SurvivalNOFTUE fixture world. The design is ADR-008. Writes are off by
+default; they need a write grant for one exact fixture key, and only the
+test driver asks for that grant.
+
+- Without the opt-in, Deposit 5 was refused `FixtureWritesDisabled` and
+  nothing changed.
+- With the opt-in, the EDGE-003 crate went from 1 to 6 to 4 RocketLauncherAmmo
+  units, and credits went from 1000 to 937.50 to 962.50. Each applied step
+  checked the exact unit and mass delta.
+  - A replay was a no-op.
+  - The refusals for conflict, stale inventory, stale revision, insufficient
+    units and insufficient capacity changed nothing.
+  - The reload of revision 2 (`68237E294255`) replayed both receipts.
+- The round trip applied Deposit 3 (4 to 7 units, 925.00 credits) and was
+  then force-stopped. The save directory was byte-identical afterwards.
+- The recovery load was back at revision 2. Deposit 3 applied once and its
+  replay was a no-op.
+  - Saved as revision 3 (`D7E27DAC9AC7`). The final reload showed 7 units,
+    925.00 credits and 3 receipts, and all three receipts replayed.
+- Every window-closed launch exited 0 with zero warnings. All launches had
+  zero owned foreground samples.
+
+The DEV-002 completion and physical round-trip items are ticked.
+[DEV-002 results](integration/DEV-002-RESULT.md)
+
 ## R00 ledger performance, December 4
 
 Suite run `5efd840e76ac48b5a45cef1c78495e46` (case Performance) passed at
