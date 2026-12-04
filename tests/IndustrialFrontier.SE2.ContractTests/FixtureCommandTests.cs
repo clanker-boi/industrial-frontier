@@ -568,9 +568,22 @@ public sealed class FixtureDriverTests : IDisposable
     public void FixtureGuardAdmitsOnlyAWellFormedSoloScript()
     {
         var appData = Path.Combine(Path.GetTempPath(), "appdata");
-        string[] Args(params string[] extra) => ["-allowMultiple", "-hiddenWindow", "-forceDisableCrashReporting",
-            "-startContent:EmptyWorld", "-appData:" + appData, .. extra];
+        string[] Launch(string start, params string[] extra) => ["-allowMultiple", "-hiddenWindow", "-forceDisableCrashReporting",
+            start, "-appData:" + appData, .. extra];
+        string[] Args(params string[] extra) => Launch("-startContent:SurvivalNOFTUE", extra);
         var good = new FixtureScriptInput(FakeFixture.Key, FakeFixture.Item, true, [Op(OpA, FixtureDirection.Deposit, 5, 1)]);
+        var run = Guid.NewGuid();
+        var own = "IF-R00-" + run.ToString("N");
+        // The EDGE-003 crate exists only in SurvivalNOFTUE: that content is admitted for a fixture script
+        // and nothing else, and a fixture script never runs on EmptyWorld (no grids) or another save.
+        Assert.True(LedgerDriverConfig.IsGuardedLaunch(Args(), Path.GetFullPath(appData), fixtureWorld: true));
+        Assert.False(LedgerDriverConfig.IsGuardedLaunch(Args(), Path.GetFullPath(appData)));
+        Assert.False(LedgerDriverConfig.IsGuardedLaunch(Launch("-startContent:ClassicSurvival"), Path.GetFullPath(appData), fixtureWorld: true));
+        Assert.True(LedgerDriverConfig.IsRunBoundStart(Args(), run, own, fixtureWorld: true));
+        Assert.False(LedgerDriverConfig.IsRunBoundStart(Args(), run, own));
+        Assert.True(LedgerDriverConfig.IsValidFixture(Launch("-start:" + own), good, 0, false, null, null, null, false));
+        Assert.False(LedgerDriverConfig.IsValidFixture(Launch("-startContent:EmptyWorld"), good, 0, false, null, null, null, false));
+        Assert.True(LedgerDriverConfig.IsValidFixture(Launch("-startContent:EmptyWorld"), null, 0, false, null, null, null, false));
         Assert.True(LedgerDriverConfig.IsValidFixture(Args(), null, 3, true, null, null, null, false));
         Assert.True(LedgerDriverConfig.IsValidFixture(Args(), good, 0, false, null, null, null, false));
         Assert.False(LedgerDriverConfig.IsValidFixture(Args(), good, 1, false, null, null, null, false));

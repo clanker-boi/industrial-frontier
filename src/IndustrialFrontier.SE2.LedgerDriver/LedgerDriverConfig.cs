@@ -30,7 +30,8 @@ internal sealed class LedgerDriverConfig
     // requires IF_R00_LEDGER_DEBUG=1. Panel additionally requires IF_R00_LEDGER_PANEL=1 and a
     // run-bound save for the post-close metadata check. Other UI probes do not save.
     // Fixture (ADR-008): optional physical fixture script. Only with Steps 0 and no Fill, Plant, Panel, Ui
-    // or Perf, single-player, on the fresh EmptyWorld or this run's own save. AllowWrites is the explicit
+    // or Perf, single-player, on a fresh SurvivalNOFTUE world (the only content with the EDGE-003 crate;
+    // EmptyWorld has no grids) or this run's own save. AllowWrites is the explicit
     // opt-in that requests the default-off write grant for the ONE exact Key; without it every operation
     // is refused FixtureWritesDisabled. Operations may repeat an OperationId on purpose (replay, conflict).
     private sealed record Input(Guid RunId, int Steps, bool Fill, bool Initialize, string? SaveName = null,
@@ -108,7 +109,9 @@ internal sealed class LedgerDriverConfig
         if (!Guid.TryParseExact(File.ReadAllText(disposableMarker).Trim(), "N", out var markerRunId) ||
             markerRunId != folderRunId)
             return null;
-        if (!IsGuardedLaunch(args, appData) || !IsRunBoundStart(args, input.RunId, input.SaveName)) return null;
+        var fixtureWorld = input.Fixture is not null;
+        if (!IsGuardedLaunch(args, appData, fixtureWorld) || !IsRunBoundStart(args, input.RunId, input.SaveName, fixtureWorld))
+            return null;
         if (!IsValidPlant(args, input.Plant, input.Fill, input.Initialize)) return null;
         if (!IsValidPanel(args, input.Panel, ledgerDebug, input.Steps, input.Fill, input.Initialize, input.SaveName, input.Plant)) return null;
         if (!IsValidUi(args, input.Ui, ledgerDebug, input.Steps, input.Fill, input.Initialize, input.SaveName, input.Plant, input.Panel, ledgerPanel)) return null;
@@ -118,7 +121,15 @@ internal sealed class LedgerDriverConfig
         return new LedgerDriverConfig(input, reportFile, appData);
     }
 
-    internal static bool IsGuardedLaunch(IReadOnlyList<string> args, string appData)
+    public const string FixtureContentStart = "-startContent:SurvivalNOFTUE";
+
+    /// <summary>
+    /// The fresh-content start a launch may use: EmptyWorld, or SurvivalNOFTUE only for a fixture script.
+    /// </summary>
+    internal static bool IsFreshStart(string start, bool fixtureWorld) =>
+        start == "-startContent:EmptyWorld" || (fixtureWorld && start == FixtureContentStart);
+
+    internal static bool IsGuardedLaunch(IReadOnlyList<string> args, string appData, bool fixtureWorld = false)
     {
         var starts = args.Where(a => a.StartsWith("-startContent:", StringComparison.Ordinal) ||
             a.StartsWith("-start:", StringComparison.Ordinal) ||
@@ -128,7 +139,7 @@ internal sealed class LedgerDriverConfig
             args.Contains("-hiddenWindow", StringComparer.Ordinal) &&
             args.Contains("-forceDisableCrashReporting", StringComparer.Ordinal) &&
             starts.Length == 1 &&
-            (starts[0] == "-startContent:EmptyWorld" ||
+            (IsFreshStart(starts[0], fixtureWorld) ||
                 (starts[0].StartsWith("-start:IF-R00-", StringComparison.Ordinal) &&
                  starts[0].Length == "-start:IF-R00-".Length + 32 &&
                  starts[0]["-start:IF-R00-".Length..].All(Uri.IsHexDigit))) &&
@@ -139,16 +150,17 @@ internal sealed class LedgerDriverConfig
 
     /// <summary>
     /// Binds the single start argument and optional save name to this run directory: the start is
-    /// EmptyWorld or exactly IF-R00-&lt;RunId&gt;, and any save is exactly IF-R00-&lt;RunId&gt;.
+    /// EmptyWorld (or SurvivalNOFTUE for a fixture script) or exactly IF-R00-&lt;RunId&gt;, and any save is
+    /// exactly IF-R00-&lt;RunId&gt;.
     /// </summary>
-    internal static bool IsRunBoundStart(IReadOnlyList<string> args, Guid runId, string? saveName)
+    internal static bool IsRunBoundStart(IReadOnlyList<string> args, Guid runId, string? saveName, bool fixtureWorld = false)
     {
         var own = "IF-R00-" + runId.ToString("N");
         var starts = args.Where(a => a.StartsWith("-startContent:", StringComparison.Ordinal) ||
             a.StartsWith("-start:", StringComparison.Ordinal)).ToArray();
         if (starts.Length != 1) return false;
         if (saveName is not null && !string.Equals(saveName, own, StringComparison.Ordinal)) return false;
-        return starts[0] == "-startContent:EmptyWorld" || starts[0] == "-start:" + own;
+        return IsFreshStart(starts[0], fixtureWorld) || starts[0] == "-start:" + own;
     }
 
     /// <summary>
@@ -239,7 +251,7 @@ internal sealed class LedgerDriverConfig
     /// <summary>
     /// A fixture script names one exact positional key and one item definition, holds 1..16 well-formed
     /// operations, and runs alone: no scripted Core steps, Fill, plant, panel, UI or performance probe,
-    /// and never multiplayer. The start is already bound to EmptyWorld or this run's own save.
+    /// and never multiplayer. The start is a fresh SurvivalNOFTUE world or this run's own save, never EmptyWorld.
     /// </summary>
     internal static bool IsValidFixture(IReadOnlyList<string> args, FixtureScriptInput? fixture, int steps, bool fill,
         string? plant, string? panel, string? ui, bool perf)
@@ -252,7 +264,7 @@ internal sealed class LedgerDriverConfig
         if (fixture.Operations.Any(o => o is null || FixtureExchange.CheckIntent(o.ToIntent(fixture)) is not null)) return false;
         var starts = args.Where(a => a.StartsWith("-startContent:", StringComparison.Ordinal) ||
             a.StartsWith("-start:", StringComparison.Ordinal)).ToArray();
-        return starts.Length == 1;
+        return starts.Length == 1 && (starts[0] == FixtureContentStart || starts[0].StartsWith("-start:IF-R00-", StringComparison.Ordinal));
     }
 
     internal bool NativeSaveSignalReady()

@@ -724,7 +724,7 @@ if ($Mode -eq 'Ledger') {
                 $initExpect = @{ Status = 'Missing'; Mode = 'Uninitialized'; Initialize = $true; Steps = 0; Message = 'saved without the mod' }
 
                 $off = Invoke-SE2LedgerStep 'writes-off' (New-SE2LedgerProbe -RunId $runId -Initialize -Fixture (New-SE2FixtureScript -Operations @($opA))) `
-                    '-startContent:EmptyWorld' ($initExpect + @{ Save = $false }) -FixtureExpect @{ Grant = $false; Before = $fresh
+                    '-startContent:SurvivalNOFTUE' ($initExpect + @{ Save = $false }) -FixtureExpect @{ Grant = $false; Before = $fresh
                         Ops = @(@{ Phase = 'fixtureRefused'; Error = 'FixtureWritesDisabled'; Refusal = $null }) }
                 $case.launches += $off.check
                 if (-not $off.ok) { $case.failure = 'writes-off: ' + ($off.check.failures -join ', '); return }
@@ -737,7 +737,7 @@ if ($Mode -eq 'Ledger') {
                     (New-SE2FixtureOperation -OperationId ([Guid]::NewGuid()) -Direction Deposit -Units 6 -ExpectedBefore 6),
                     $opW)
                 $mutate = Invoke-SE2LedgerStep 'mutate' (New-SE2LedgerProbe -RunId $runId -Initialize -SaveName $save `
-                        -Fixture (New-SE2FixtureScript -Operations $ops -AllowWrites)) '-startContent:EmptyWorld' ($initExpect + @{ Save = $true; ExtraRevisions = 2 }) `
+                        -Fixture (New-SE2FixtureScript -Operations $ops -AllowWrites)) '-startContent:SurvivalNOFTUE' ($initExpect + @{ Save = $true; ExtraRevisions = 2 }) `
                     -FixtureExpect @{ Grant = $true; Before = $fresh; Ops = @(
                         @{ Phase = 'fixtureApplied'; Error = $null; Refusal = $null },
                         @{ Phase = 'fixtureReplayed'; Error = $null; Refusal = $null },

@@ -3,7 +3,7 @@
 # lookup, DLL load or native process. Requires SE2.SaveGuard.ps1 and SE2.MarkerSmoke.ps1
 # (Get-SE2EventValue). PowerShell 5.1 and 7 compatible.
 
-# The EDGE-003 fixture: Crate100 of a fresh EmptyWorld, holding one stack of RocketLauncherAmmo
+# The EDGE-003 fixture: Crate100 of a fresh SurvivalNOFTUE world (EmptyWorld has no grids), holding one stack of RocketLauncherAmmo
 # (stackable, indivisible, 88 mass per unit; the crate's 1050 capacity takes 10 more units, not 11).
 $script:SE2FixtureKey = 'grid[1052@8309,-10000,-276972]/-26,16,31/f34dca2c-ce6c-480f-9fcb-961ba22ff805/0'
 $script:SE2FixtureItem = '248b2687-a9c6-4806-8c55-d0fe4ba65784'
