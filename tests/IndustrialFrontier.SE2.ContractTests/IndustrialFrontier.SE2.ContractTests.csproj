@@ -8,8 +8,6 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
     <PackageReference Include="xunit" Version="2.9.3" />
-    <!-- Actual Harmony API for source compile; the retail game is NOT launched in hosted CI. -->
-    <PackageReference Include="Lib.Harmony" Version="2.4.3" />
     <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5"><PrivateAssets>all</PrivateAssets></PackageReference>
     <ProjectReference Include="../../src/IndustrialFrontier.Core/IndustrialFrontier.Core.csproj" />
     <ProjectReference Include="../../src/IndustrialFrontier.SE2/IndustrialFrontier.SE2.csproj" />
@@ -19,12 +17,8 @@
     <Compile Include="../../src/IndustrialFrontier.SE2.Plugin/StorageSnapshot.cs" Link="StorageSnapshot.cs" />
     <Compile Include="../../src/IndustrialFrontier.SE2.Playtest/LifecyclePlaytestPlugin.cs" Link="LifecyclePlaytestPlugin.cs" />
     <Compile Include="../../src/IndustrialFrontier.SE2.Playtest/DisposableSave.cs" Link="DisposableSave.cs" />
-    <!-- Compile the ACTUAL opt-in native listener source against original fake game ABI. -->
-    <Compile Include="../../src/IndustrialFrontier.SE2.MarkerPlaytest/MarkerProofPlugin.cs" Link="MarkerProofPlugin.cs" />
-    <Compile Include="../../src/IndustrialFrontier.SE2.MarkerPlaytest/MarkerProofListener.cs" Link="MarkerProofListener.cs" />
-    <Compile Include="../../src/IndustrialFrontier.SE2.MarkerPlaytest/AssemblyMetadata.cs" Link="MarkerAssemblyMetadata.cs" />
     <!-- Opt-in SessionMarker sources against original doubles. Its AssemblyMetadata.cs is NOT
-         linked: assembly-level index attributes would collide with the marker metadata above. -->
+         linked: assembly-level index attributes must stay out of the shared test assembly. -->
     <Compile Include="../../src/IndustrialFrontier.SE2.SessionMarker/SessionMarkerRecord.cs" Link="SessionMarker/SessionMarkerRecord.cs" />
     <Compile Include="../../src/IndustrialFrontier.SE2.SessionMarker/SessionMarkerConfig.cs" Link="SessionMarker/SessionMarkerConfig.cs" />
     <Compile Include="../../src/IndustrialFrontier.SE2.SessionMarker/SessionMarkerPlugin.cs" Link="SessionMarker/SessionMarkerPlugin.cs" />

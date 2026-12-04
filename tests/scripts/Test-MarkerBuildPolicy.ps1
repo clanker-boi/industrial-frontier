@@ -1,48 +1,40 @@
-# Hosted/static safety tests. No game DLL, SE2 installation or external device needed.
+# Hosted/static NEGATIVE guard. The retired native-listener marker probe used a runtime patching
+# library; the project has since adopted the Harmony-free session-component route (EDGE-012).
+# Nothing in the repository may build, reference, restore or stage a patching library again.
+# No game DLL, SE2 installation or external device needed.
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
-function ReadText([string]$path) { Get-Content -LiteralPath (Join-Path $repo $path) -Raw }
 function AssertTrue([bool]$ok, [string]$why) { if (-not $ok) { throw $why } }
 
-$normal = ReadText 'src/IndustrialFrontier.SE2.Plugin/IndustrialFrontier.SE2.Plugin.csproj'
-$private = ReadText 'src/IndustrialFrontier.SE2.MarkerPlaytest/IndustrialFrontier.SE2.MarkerPlaytest.csproj'
-$build = ReadText 'scripts/Build-SE2Marker.ps1'
-$listener = ReadText 'src/IndustrialFrontier.SE2.MarkerPlaytest/MarkerProofListener.cs'
-$hooks = ReadText 'src/IndustrialFrontier.SE2.MarkerPlaytest/MarkerProofPlugin.cs'
-$metadata = ReadText 'src/IndustrialFrontier.SE2.MarkerPlaytest/AssemblyMetadata.cs'
-AssertTrue ($build.Contains('(Get-SE2PreparedIdentity $currentBuild) -cne (Get-SE2PreparedIdentity $gameIdentity)')) 'Compare the stable game identity across compilation, excluding the observation timestamp.'
-$copyPackages = ([xml]$private).SelectSingleNode('/Project/PropertyGroup[not(@Condition)]/CopyLocalLockFileAssemblies[not(@Condition)]')
-AssertTrue ($null -ne $copyPackages -and $copyPackages.InnerText -ceq 'true') 'The marker class library must copy its runtime package dependencies for staging.'
-AssertTrue ($private -match 'Lib.Harmony.*2\.4\.3') 'Private project must pin Harmony.'
-AssertTrue ($normal -notmatch 'Harmony|MarkerPlaytest') 'The normal plugin must not reference marker probes or Harmony.'
-AssertTrue ($private -match 'Game2Dir') 'Retail build must require explicit game reference.'
-AssertTrue ($build -match 'sourceDirty|clean exact checkout') 'Compile-only staging must require a clean source.'
-AssertTrue ($build -match 'Get-SE2StagePath') 'Build stage must be separate from game installation.'
-AssertTrue ($build -match 'Assert-MarkerPhysicalPath \$privatePackages' -and $build -match 'Assert-MarkerPhysicalPath \$deploy') 'Private NuGet and compiled artifact paths must reject reparse points.'
-AssertTrue ($build -match "0Harmony.dll") 'The pinned test-only dependency must be checked.'
-AssertTrue ($build -match 'Game2Dir') 'Installed game version must be checked.'
-AssertTrue ($build -notmatch 'Start-Process|Process\]::Start|Test-SE2Lifecycle|Test-DeviceWindow') 'Build script must never launch game.'
-AssertTrue ($hooks -match 'IF_R00_MARKER_CONFIG') 'Probe needs explicit opt-in.'
-AssertTrue ($hooks -match 'disposable.marker') 'Probe must require physical disposable marker.'
-AssertTrue ($hooks -match 'RejectReparseAncestors\(appData\)' -and $hooks -match 'RejectReparseAncestors\(disposableMarker\)' -and $hooks -match 'RejectReparseAncestors\(reportFile\)') 'Linked private paths must be rejected.'
-AssertTrue ($hooks -match 'starts.Length != 1') 'Exactly one allowed private world start is required.'
-AssertTrue ($hooks -match 'se2-playtests') 'Only private fixture staging accepted.'
-AssertTrue ($hooks -match 'WithComponent<MarkerProofListener>') 'Server core entity listener must be builder-attached.'
-AssertTrue ($hooks -match 'if \(!__1\) return') 'Client worlds must remain unmodified.'
-AssertTrue ($metadata -match 'IndexMetadata' -and $metadata -match 'ModuleIndexedAttributes') 'Component metadata required.'
-AssertTrue ($listener -match 'OpenWriteStream' -and $listener -match 'TryOpenReadStream') 'The listener must use the native container.'
-AssertTrue ($listener -match 'MarkerFixtureCodec\.ReadBounded') 'Reader must cap input bytes.'
-AssertTrue ($listener -notmatch '\bInventoryComponent\b|\bPlayerCreditsData\b|\bTransferBy') 'No inventory or payment access in marker.'
-# NuGet's package content hash is printed once on trusted hosted runners, so
-# the local build script can subsequently be pinned to the exact package bytes.
-$packages = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $HOME '.nuget/packages' }
-$contentHash = Join-Path $packages 'lib.harmony/2.4.3/lib.harmony.2.4.3.nupkg.sha512'
-AssertTrue (Test-Path -LiteralPath $contentHash -PathType Leaf) 'Pinned Harmony package content hash missing.'
-$hash = (Get-Content -LiteralPath $contentHash -Raw).Trim()
-AssertTrue ($hash.Length -eq 88 -and [Convert]::FromBase64String($hash).Length -eq 64) 'Unexpected NuGet package hash representation.'
-$expectedHarmonySha512 = 'L2tOzbr2fiCEkI1vZRDi10zOT7AWCkoOIGqOC/SLsTVwPSYTjgroNge90aiZSaQBfqrc/nvqNX0e9VZpM1adaw=='
-AssertTrue ($hash -ceq $expectedHarmonySha512) 'Restored NuGet Harmony package has changed.'
-AssertTrue ($build.Contains($expectedHarmonySha512)) 'Local marker compile must pin the same NuGet package content.'
-Write-Host "LIB_HARMONY_2_4_3_CONTENT_SHA512=$hash"
-Write-Host 'PASS: isolated marker listener and compile-only safety checks.'
+# Patterns are assembled from fragments so this guard never names a package reference itself.
+$lib = 'Har' + 'mony'
+$forbidden = "${lib}Lib|Lib\.$lib|0$lib|MonoMod|\.Patch\(|\[${lib}Patch"
+AssertTrue (-not (Test-Path -LiteralPath (Join-Path $repo 'src/IndustrialFrontier.SE2.MarkerPlaytest'))) 'The retired patching marker project must not return.'
+AssertTrue (-not (Test-Path -LiteralPath (Join-Path $repo 'scripts/Build-SE2Marker.ps1'))) 'The retired patching marker build script must not return.'
+# Production and test-only sources, projects and build files: no reference at all.
+$code = @(Get-ChildItem -LiteralPath (Join-Path $repo 'src') -Recurse -File |
+    Where-Object { $_.Extension -in @('.cs', '.csproj', '.props', '.targets') -and $_.FullName -notmatch '[\\/](bin|obj)[\\/]' })
+AssertTrue ($code.Count -gt 0) 'No sources found to scan.'
+foreach ($file in $code) {
+    $text = Get-Content -LiteralPath $file.FullName -Raw
+    AssertTrue ($text -notmatch $forbidden) "Patching library reference found: $($file.FullName.Substring($repo.Length))"
+}
+# Test projects may hold negative source-scan regexes, but must never restore or import the library.
+$tests = @(Get-ChildItem -LiteralPath (Join-Path $repo 'tests') -Recurse -File |
+    Where-Object { $_.Extension -in @('.cs', '.csproj', '.props', '.targets') -and $_.FullName -notmatch '[\\/](bin|obj)[\\/]' })
+foreach ($file in $tests) {
+    $text = Get-Content -LiteralPath $file.FullName -Raw
+    if ($file.Extension -eq '.cs') {
+        AssertTrue ($text -notmatch "(?m)^\s*(global\s+)?using\s+(static\s+)?${lib}Lib") "Patching library imported in test: $($file.Name)"
+    } else {
+        AssertTrue ($text -notmatch "$lib|MonoMod") "Patching library referenced in test project: $($file.Name)"
+    }
+}
+foreach ($name in @('Directory.Build.props', 'Directory.Packages.props', 'IndustrialFrontier.slnx')) {
+    $path = Join-Path $repo $name
+    if (Test-Path -LiteralPath $path) { AssertTrue ((Get-Content -LiteralPath $path -Raw) -notmatch "$lib|MonoMod") "Patching library referenced in $name." }
+}
+$launcher = Get-Content -LiteralPath (Join-Path $repo 'scripts/Test-SE2Lifecycle.ps1') -Raw
+AssertTrue ($launcher -notmatch ('MarkerPlaytest|0' + $lib)) 'The lifecycle launcher must not stage the retired marker probe or a patching library.'
+Write-Host 'PASS: no source, project or launcher references a runtime patching library.'

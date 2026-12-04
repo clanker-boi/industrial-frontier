@@ -5,7 +5,7 @@ namespace IndustrialFrontier.SE2.SessionMarker;
 
 /// <summary>
 /// Entirely under an isolated disposable run directory. Same private fixture contract as the
-/// Harmony-based MarkerPlaytest (artifacts/se2-playtests/&lt;run-guid&gt;/marker-probe.json),
+/// retired native-listener marker probe (artifacts/se2-playtests/&lt;run-guid&gt;/marker-probe.json),
 /// but a guard mismatch yields NO configuration rather than an exception: the probe then
 /// does nothing at all. FixtureId and Nonce are NOT authenticated native world IDs.
 /// </summary>

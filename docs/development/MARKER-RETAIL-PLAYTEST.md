@@ -1,5 +1,10 @@
 # DEV-003 — private retail marker-listener candidate (PR #29)
 
+> **Retired (R00 landing, 2026-12-04).** The Harmony-based `IndustrialFrontier.SE2.MarkerPlaytest`
+> project, `scripts/Build-SE2Marker.ps1` and the lifecycle `-Mode Marker` were removed. SE2 4.0.0.3169
+> blacklists `0Harmony.dll`; the project uses the Harmony-free session-component route instead
+> (EDGE-012, `IndustrialFrontier.SE2.SessionMarker`). This page is kept as history only.
+
 **Scope: compiled test-only candidate; no native runtime acceptance yet.**
 Authorised owner use of Harmony is limited to a server-only builder
 hook under an isolated private testing profile. It does not

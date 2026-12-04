@@ -1,5 +1,10 @@
 # Edge handoff — EDGE-007 compile-only next (NO game window)
 
+> **Retired (R00 landing, 2026-12-04).** The Harmony-based `IndustrialFrontier.SE2.MarkerPlaytest`
+> project, `scripts/Build-SE2Marker.ps1` and the lifecycle `-Mode Marker` were removed. SE2 4.0.0.3169
+> blacklists `0Harmony.dll`; the project uses the Harmony-free session-component route instead
+> (EDGE-012, `IndustrialFrontier.SE2.SessionMarker`). This page is kept as history only.
+
 Current branch `chatgpt/dev003-retail-marker-listener` / PR #29.
 Read AGENTS.md, docs/STATUS.md and
 docs/development/MARKER-RETAIL-PLAYTEST.md before any action.

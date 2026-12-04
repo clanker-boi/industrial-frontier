@@ -1,6 +1,6 @@
 # Compile-only private SESSION-COMPONENT marker. NEVER launches SE2, installs a game plugin,
 # or copies any engine assemblies. No Harmony and no NuGet package dependencies: the only
-# staged file is the project DLL. Sibling of Build-SE2Marker.ps1 (left unchanged).
+# staged file is the project DLL.
 param(
     [string]$Game2Dir = $env:SE2_GAME2_DIR,
     [string]$SteamDir,

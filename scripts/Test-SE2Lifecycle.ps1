@@ -5,7 +5,7 @@ param(
     [string]$SteamDir,
     [string]$DotNet = 'dotnet',
     [ValidateRange(30, 600)][int]$TimeoutSeconds = 180,
-    [ValidateSet('Cycle', 'Plain', 'PluginOnly', 'Marker', 'SessionMarker')][string]$Mode = 'Cycle',
+    [ValidateSet('Cycle', 'Plain', 'PluginOnly', 'SessionMarker')][string]$Mode = 'Cycle',
     [ValidateSet('Menu', 'Unload')][string]$Transition = 'Menu',
     [ValidateSet('EmptyWorld', 'SurvivalNOFTUE', 'ClassicSurvival')][string]$Content = 'EmptyWorld',
     [ValidatePattern('^[A-Za-z0-9_,@#/\[\]-]{0,200}$')][string]$StorageBlock = '',
@@ -26,14 +26,14 @@ $repo = Split-Path $PSScriptRoot -Parent
 if ($env:OS -ne 'Windows_NT') { throw 'The retail lifecycle fixture requires Windows.' }
 $installation = Resolve-SE2Installation -Game2Dir $Game2Dir -SteamDir $SteamDir
 if ($Flow -ne 'Reload' -and $Mode -ne 'Cycle') { throw 'Save flows need the Cycle driver.' }
-$markerMode = $Mode -eq 'Marker' -or $Mode -eq 'SessionMarker'
+$markerMode = $Mode -eq 'SessionMarker'
 if ($markerMode) {
     if (-not $MarkerBuildInfo -or -not $MarkerSource -or $Content -ne 'EmptyWorld' -or
         $AllowExistingInstances -or $PreparedBuild -or $StorageBlock -or $RequireStorage) {
         throw 'Marker smoke requires a pinned marker manifest, EmptyWorld and exclusive process isolation.'
     }
 } elseif ($MarkerBuildInfo -or $MarkerSource) {
-    throw 'Marker build arguments require -Mode Marker or -Mode SessionMarker.'
+    throw 'Marker build arguments require -Mode SessionMarker.'
 }
 if ($Flow -eq 'Save' -and -not $RequireStorage) { throw 'The save flow requires -RequireStorage.' }
 if (($Flow -eq 'LoadSave') -ne [bool]$SaveFrom) { throw '-SaveFrom is required by, and only valid with, -Flow LoadSave.' }
@@ -85,14 +85,7 @@ if ($acceptedSource) {
 $project = Join-Path $repo 'src/IndustrialFrontier.SE2.Playtest/IndustrialFrontier.SE2.Playtest.csproj'
 $names = @('IndustrialFrontier.SE2.Plugin.dll', 'IndustrialFrontier.Core.dll', 'IndustrialFrontier.SE2.Playtest.dll')
 $compileIdentity = Get-SE2PreparedIdentity (Get-SE2BuildInfo -Installation $installation)
-if ($Mode -eq 'Marker') {
-    . (Join-Path $PSScriptRoot 'SE2.MarkerSmoke.ps1')
-    $names = @(Copy-SE2MarkerSmokeBuild -ManifestPath $MarkerBuildInfo -ExpectedSource $MarkerSource -GameIdentity $compileIdentity -Destination $deploy)
-    $markerConfig = Join-Path $root 'marker-probe.json'
-    [ordered]@{ RunId = [Guid]::ParseExact($runId, 'N'); FixtureId = [Guid]::NewGuid()
-        Nonce = [Guid]::NewGuid(); SaveSequence = 1 } |
-        ConvertTo-Json | Set-Content -LiteralPath $markerConfig -Encoding ascii
-} elseif ($Mode -eq 'SessionMarker') {
+if ($Mode -eq 'SessionMarker') {
     # Run A (this probe) saves EmptyWorld as IF-R00-<runId>; run B reloads it in the same appData.
     . (Join-Path $PSScriptRoot 'SE2.MarkerSmoke.ps1')
     $names = @(Copy-SE2SessionMarkerSmokeBuild -ManifestPath $MarkerBuildInfo -ExpectedSource $MarkerSource -GameIdentity $compileIdentity -Destination $deploy)
@@ -152,7 +145,6 @@ $arguments = @('-allowMultiple', '-hiddenWindow', '-nosplash', '-windowed', '-fo
 switch ($Mode) {
     'Cycle' { $arguments += @('-automated', ('-plugins:' + $plugin + ';' + $driver)) }
     'PluginOnly' { $arguments += ('-plugins:' + $plugin) }
-    'Marker' { $arguments += ('-plugins:' + (Join-Path $deploy 'IndustrialFrontier.SE2.MarkerPlaytest.dll')) }
     'SessionMarker' { $arguments += ('-plugins:' + (Join-Path $deploy 'IndustrialFrontier.SE2.SessionMarker.dll')) }
 }
 if (@($arguments | Where-Object { $_.Contains('"') }).Count) { throw 'Unexpected quote in launch arguments.' }
@@ -399,7 +391,7 @@ if ($Mode -eq 'SessionMarker') {
     Write-Host "SessionMarker smoke passed: $saveName written by PID $($saveLaunch.EnginePid) and restored (nonce, seq, fixture) by PID $($loadLaunch.EnginePid); both exited cleanly."
     return
 }
-$launch = Invoke-SE2OwnedLaunch -LaunchArguments $arguments -MarkerConfigPath $(if ($Mode -eq 'Marker') { $markerConfig } else { '' })
+$launch = Invoke-SE2OwnedLaunch -LaunchArguments $arguments -MarkerConfigPath ''
 $process = $launch.Process
 $exitCode = $launch.ExitCode
 $owned = $launch.Owned
@@ -416,25 +408,6 @@ $pluginTags = Get-LineCount '[Process Tag Added] : PluginLoaded'
 $worldLoads = Get-LineCount 'LOADING_TIME_FULL|WorldTransitionToGame'
 $check = [ordered]@{ mode = $Mode; exitCode = $exitCode; cleanEngineShutdown = $cleanEngineShutdown
     loggedWarningsOrErrors = $warnings; pluginLoadedTags = $pluginTags; worldLoads = $worldLoads }
-if ($Mode -eq 'Marker') {
-    $observations = Join-Path $root 'marker-observations.jsonl'
-    Assert-SE2NoReparseAncestor $observations
-    $events = @(Get-Content -LiteralPath $observations -ErrorAction SilentlyContinue | ForEach-Object { ConvertFrom-Json -InputObject $_ })
-    $phases = @($events | ForEach-Object { $_.phase })
-    $check['markerSourceRevision'] = $MarkerSource
-    $check['phases'] = $phases
-    $check['closeWindowCount'] = $closedWindowCount
-    $check | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $root 'marker-smoke-summary.json') -Encoding utf8
-    $firstAttachment = [Array]::IndexOf($phases, 'attachedToServerBuilder')
-    if ($exitCode -ne 0 -or -not $cleanEngineShutdown -or $warnings -ne 0 -or $worldLoads -lt 1 -or
-        $closedWindowCount -lt 1 -or $stoppedCount -ne 0 -or $protected.Count -ne 0 -or
-        $phases.Count -lt 2 -or $phases[0] -cne 'hookInstalled' -or $firstAttachment -lt 1 -or
-        @($events | Where-Object { $_.runId -cne $runId -or $_.phase -match 'Failed|Rejected' }).Count) {
-        throw 'Marker smoke acceptance failed; inspect the isolated controller, engine log and marker event report.'
-    }
-    Write-Host "Marker smoke passed: server-builder attachment, world load and clean owned exit for PID $enginePid."
-    return
-}
 if ($Mode -eq 'Plain') {
     $projectLogs = @(Get-ChildItem -LiteralPath $pluginLogs -File -ErrorAction SilentlyContinue).Count
     $check['projectLogFiles'] = $projectLogs
