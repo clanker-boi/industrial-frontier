@@ -19,7 +19,7 @@ param(
     # -Mode Ledger only. Transfer reuses Roundtrip's final save. DebugPanel checks default-off,
     # and -LedgerDebug adds the opt-in exercise in a separate game process.
     # UiProbe drives the Debug Menu. LedgerPanel exercises the mod screen and checks default-off.
-    [ValidateSet('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad', 'Rollback', 'DebugPanel', 'UiProbe', 'LedgerPanel')][string[]]$LedgerCase = @('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'),
+    [ValidateSet('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad', 'Rollback', 'DebugPanel', 'UiProbe', 'LedgerPanel', 'Performance')][string[]]$LedgerCase = @('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'),
     [switch]$LedgerDebug,
     [switch]$Run,
     [switch]$AllowExistingInstances
@@ -29,6 +29,7 @@ param(
 . (Join-Path $PSScriptRoot 'SE2.SaveGuard.ps1')
 . (Join-Path $PSScriptRoot 'SE2.PreparedBuild.ps1')
 . (Join-Path $PSScriptRoot 'SE2.LedgerSmoke.ps1')
+. (Join-Path $PSScriptRoot 'SE2.LedgerPerformance.ps1')
 . (Join-Path $PSScriptRoot 'SE2.FocusMonitor.ps1')
 $repo = Split-Path $PSScriptRoot -Parent
 if ($env:OS -ne 'Windows_NT') { throw 'The retail lifecycle fixture requires Windows.' }
@@ -226,7 +227,8 @@ function Invoke-SE2OwnedLaunch {
     param([string[]]$LaunchArguments, [string]$MarkerConfigPath, [string]$ControllerResultName = 'controller-result.json',
         [string]$CloseAfterObservation, [string]$LedgerConfigPath, [switch]$Observe, [string]$CloseAfterEngineLog = '',
         [ValidateRange(10, 560)][int]$CloseCapSeconds = 100, [ValidateRange(0, 600)][int]$LaunchTimeoutSeconds = 0,
-        [ValidateRange(0, 600)][int]$NoLoadCloseSeconds = 0, [switch]$EnableLedgerDebug, [switch]$EnableLedgerPanel)
+        [ValidateRange(0, 600)][int]$NoLoadCloseSeconds = 0, [switch]$EnableLedgerDebug, [switch]$EnableLedgerPanel,
+        [switch]$MeasurePerformance)
     $start = [Diagnostics.ProcessStartInfo]::new()
     $start.FileName = Join-Path $installation.Game2Dir 'SpaceEngineers2.exe'
     $start.WorkingDirectory = $root
@@ -273,6 +275,8 @@ function Invoke-SE2OwnedLaunch {
     $loadedEnginePid = $null
     $loadedEngineLog = ''
     $noLoadClosedAt = $null
+    $perfClock = $null
+    $perfSamples = [Collections.Generic.List[object]]::new()
     try {
         try { $process.PriorityClass = [Diagnostics.ProcessPriorityClass]::BelowNormal } catch { }
         do {
@@ -301,6 +305,25 @@ function Invoke-SE2OwnedLaunch {
                 $null = $foreign.Add($otherId)
             }
             if ($running.Count -gt 0) { $lastOwnedSeen = [DateTimeOffset]::UtcNow }
+            if ($MeasurePerformance -and $loadedEngineLog -and @($running | Where-Object ProcessId -EQ $loadedEnginePid).Count) {
+                if ($null -eq $perfClock -and (Select-String -LiteralPath $loadedEngineLog -Pattern '\[Saving\] Finished save .+: Success\s*$' -Quiet)) {
+                    $perfClock = [Diagnostics.Stopwatch]::StartNew()
+                    if ($LedgerConfigPath) {
+                        $signal = Join-Path $root 'ledger-perf-start.marker'
+                        Assert-SE2NoReparseAncestor $signal
+                        Assert-SE2SaveCondition (-not (Test-Path -LiteralPath $signal)) 'stale ledger performance signal'
+                        [IO.File]::WriteAllText($signal, $runId)
+                    }
+                }
+                if ($null -ne $perfClock) {
+                    $ownedEngine = Get-Process -Id $loadedEnginePid -ErrorAction SilentlyContinue
+                    if ($ownedEngine) {
+                        try { $perfSamples.Add([ordered]@{ utc = [DateTimeOffset]::UtcNow.ToString('O'); seconds = $perfClock.Elapsed.TotalSeconds
+                            cpuSeconds = $ownedEngine.TotalProcessorTime.TotalSeconds; workingSetBytes = $ownedEngine.WorkingSet64 }) }
+                        finally { $ownedEngine.Dispose() }
+                    }
+                }
+            }
             if (Test-Path -LiteralPath $resultPath -PathType Leaf) {
                 try { $driverResult = Get-Content -LiteralPath $resultPath -Raw | ConvertFrom-Json } catch { }
             }
@@ -323,6 +346,7 @@ function Invoke-SE2OwnedLaunch {
                         if ($noLoadCount -gt 0) { $noLoadClosedAt = [DateTimeOffset]::UtcNow; $closedWindowCount += $noLoadCount }
                     }
                 } elseif ($null -eq $closeRequestedAt -and ([DateTimeOffset]::UtcNow - $worldLoadedAt).TotalSeconds -ge 10 -and
+                    (-not $MeasurePerformance -or ($null -ne $perfClock -and ($LedgerConfigPath -or $perfClock.Elapsed.TotalSeconds -ge 16))) -and
                     (Test-SE2CloseReady $CloseAfterObservation $worldLoadedAt $CloseCapSeconds $CloseAfterEngineLog $loadedEngineLog)) {
                     $closedWindowCount = [IFWindowClose]::CloseGameWindows($loadedEnginePid)
                     if ($closedWindowCount -gt 0) { $closeRequestedAt = [DateTimeOffset]::UtcNow }
@@ -358,6 +382,7 @@ function Invoke-SE2OwnedLaunch {
             foreignProcessCount = $foreign.Count; crashReporterCount = $reporters.Count
             crashReporterImages = @($reporterImages); protectedProcessCount = $protected.Count }
         foreach ($key in @($focus.Keys)) { $controllerResult[$key] = $focus[$key] }
+        if ($MeasurePerformance) { $controllerResult['performanceSamples'] = @($perfSamples.ToArray()) }
         $controllerResult | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $root $ControllerResultName) -Encoding utf8
     }
     $focusViolation = Get-SE2FocusViolationMessage $focus
@@ -408,6 +433,7 @@ function Invoke-SE2OwnedLaunch {
     if ($gameLog.Count -ne 1) { throw 'One matching isolated engine log is required.' }
     return [pscustomobject](@{ Process = $process; ExitCode = $exitCode; Owned = $owned; StoppedCount = $stoppedCount
         Focus = $focus; ClosedWindowCount = $closedWindowCount; DriverResult = $driverResult; EnginePid = $enginePid
+        PerformanceSamples = @($perfSamples.ToArray())
         GameLog = $gameLog; GameLines = @(Get-Content -LiteralPath $gameLog[0].FullName) } + $observed)
 }
 if ($Mode -eq 'SessionMarker') {
@@ -544,6 +570,11 @@ if ($Mode -eq 'Ledger') {
             closeWindowCount = $launch.ClosedWindowCount; stoppedProcessCount = $launch.StoppedCount
             protectedProcessCount = $protected.Count; phases = @($events | ForEach-Object { Get-SE2EventValue $_ 'phase' }) }
         if ($launch.Focus) { foreach ($key in @($launch.Focus.Keys)) { $check[$key] = $launch.Focus[$key] } }
+        if ($Options.ContainsKey('MeasurePerformance')) {
+            $check['performanceNative'] = Get-SE2LedgerPerformanceNative -GameLines $lines
+            $check['performanceSamples'] = @($launch.PerformanceSamples)
+            $check['addedPluginArguments'] = @($launchArguments | Where-Object { $_ -clike '-plugins:*' }).Count
+        }
         if ($Probe -and $Probe.Contains('Ui')) {
             # The probe's in-process frames and tree dumps, by path relative to this run's appdata.
             $check['uiFiles'] = @(Get-SE2LedgerUiFiles -AppData $appData -ModPanel:($Probe.Ui -cin 'Panel', 'PanelAbsent'))
@@ -732,6 +763,34 @@ if ($Mode -eq 'Ledger') {
                     if ($verdict.status -ne 'passed') {
                         $case.failure = "$uiProbe probe: " + ($verdict.failures -join ', ')
                         return
+                    }
+                }
+            }
+        }
+        if ($LedgerCase -contains 'Performance') {
+            Invoke-SE2LedgerCase 'Performance' {
+                param($case)
+                for ($pass = 1; $pass -le 3; $pass++) {
+                    $conditions = if ($pass % 2 -eq 1) { @('off', 'enabled') } else { @('enabled', 'off') }
+                    foreach ($condition in $conditions) {
+                        Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                        $enabled = $condition -ceq 'enabled'
+                        $probe = if ($enabled) { New-SE2LedgerProbe -RunId $runId -Perf } else { $null }
+                        $close = if ($enabled) { '"phase":"perf(Done|Failed)"' } else { '' }
+                        $read = Invoke-SE2LedgerLaunch ('perf-{0}-{1}' -f $pass, $condition) $probe '-startContent:EmptyWorld' $close @{
+                            MeasurePerformance = $true; EnableLedgerPanel = $enabled; CloseCapSeconds = 110; LaunchTimeoutSeconds = 160 }
+                        $read.Check['performancePass'] = $pass
+                        $read.Check['performanceCondition'] = $condition
+                        if (-not $enabled) {
+                            $read.Check['modAbsentSave'] = (Get-SE2ModAbsentSave -SaveGames (Join-Path $appData 'AppData/SaveGames')).ok
+                        }
+                        $result = Test-SE2LedgerPerformance -Events $read.Events -RunId $runId -Check $read.Check -Enabled:$enabled
+                        $read.Check['performance'] = $result
+                        $case.launches += $read.Check
+                        if ($result.failures.Count) {
+                            $case.failure = "Performance run $pass $condition failed: " + ($result.failures -join ', ')
+                            return
+                        }
                     }
                 }
             }

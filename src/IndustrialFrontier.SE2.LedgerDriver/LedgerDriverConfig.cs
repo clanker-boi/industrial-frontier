@@ -29,7 +29,7 @@ internal sealed class LedgerDriverConfig
     // requires IF_R00_LEDGER_DEBUG=1. Panel additionally requires IF_R00_LEDGER_PANEL=1 and a
     // run-bound save for the post-close metadata check. Other UI probes do not save.
     private sealed record Input(Guid RunId, int Steps, bool Fill, bool Initialize, string? SaveName = null,
-        string? Plant = null, string? Panel = null, string? Ui = null);
+        string? Plant = null, string? Panel = null, string? Ui = null, bool Perf = false);
     private static readonly JsonSerializerOptions Strict = new()
     {
         RespectRequiredConstructorParameters = true,
@@ -44,6 +44,8 @@ internal sealed class LedgerDriverConfig
     public string? Plant { get; }
     public string? Panel { get; }
     public string? Ui { get; }
+    public bool Perf { get; }
+    public const string PerfSignalName = "ledger-perf-start.marker";
     /// <summary>The validated isolated appData folder (the run folder's appdata child).</summary>
     public string AppData { get; }
     private readonly string reportFile;
@@ -59,6 +61,7 @@ internal sealed class LedgerDriverConfig
         Plant = input.Plant;
         Panel = input.Panel;
         Ui = input.Ui;
+        Perf = input.Perf;
         AppData = appData;
         this.reportFile = reportFile;
     }
@@ -101,6 +104,8 @@ internal sealed class LedgerDriverConfig
         if (!IsValidPlant(args, input.Plant, input.Fill, input.Initialize)) return null;
         if (!IsValidPanel(args, input.Panel, ledgerDebug, input.Steps, input.Fill, input.Initialize, input.SaveName, input.Plant)) return null;
         if (!IsValidUi(args, input.Ui, ledgerDebug, input.Steps, input.Fill, input.Initialize, input.SaveName, input.Plant, input.Panel, ledgerPanel)) return null;
+        if (input.Perf && !IsValidPerf(args, ledgerPanel, ledgerDebug, input.Steps, input.Fill, input.Initialize,
+                input.SaveName, input.Plant, input.Panel, input.Ui)) return null;
         return new LedgerDriverConfig(input, reportFile, appData);
     }
 
@@ -211,6 +216,20 @@ internal sealed class LedgerDriverConfig
             if (Path.GetDirectoryName(scan) is null) break;
         }
         return false;
+    }
+
+    internal static bool IsValidPerf(IReadOnlyList<string> args, string? ledgerPanel, string? ledgerDebug, int steps,
+        bool fill, bool initialize, string? saveName, string? plant, string? panel, string? ui) =>
+        ledgerPanel == "1" && ledgerDebug is null && steps == 0 && !fill && !initialize &&
+        saveName is null && plant is null && panel is null && ui is null &&
+        args.Contains("-startContent:EmptyWorld", StringComparer.Ordinal) &&
+        !args.Contains("-enableMultiplayer", StringComparer.OrdinalIgnoreCase);
+
+    internal bool NativeSaveSignalReady()
+    {
+        var path = Path.Combine(Path.GetDirectoryName(reportFile)!, PerfSignalName);
+        if (HasReparseAncestor(path) || !File.Exists(path)) return false;
+        return Guid.TryParseExact(File.ReadAllText(path).Trim(), "N", out var run) && run == RunId;
     }
 
 #if IF_CONTRACT_TESTS
