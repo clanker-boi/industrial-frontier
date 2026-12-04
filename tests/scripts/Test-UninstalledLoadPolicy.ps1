@@ -113,7 +113,7 @@ Write-Host 'PASS: the verdict passes only predicted loss or a clean refusal with
 
 # ---- launcher wiring (source checks) ----
 $launcher = Get-Content -LiteralPath (Join-Path $repo 'scripts/Test-SE2Lifecycle.ps1') -Raw
-Assert-True ($launcher.Contains("'ModAbsent', 'UninstalledLoad')][string[]]`$LedgerCase = @('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad')")) 'UninstalledLoad must be a default ledger case.'
+Assert-True ($launcher -cmatch '\$LedgerCase\s*=\s*@\([^\r\n)]*''UninstalledLoad''') 'UninstalledLoad must be a default ledger case.'
 Assert-True ($launcher.Contains("Invoke-SE2LedgerLaunch 'uninstalled' `$null ('-start:' + `$save) '' @{ Observe = `$true")) 'The uninstalled load must start the copied save with no plugins.'
 Assert-True ($launcher.Contains("CloseAfterEngineLog = '\[Saving\] Finished (autosave|save) .*: Success|Loading of save .* ended with exception'") -and $launcher.Contains('NoLoadCloseSeconds = 150')) 'The uninstalled load must wait for the engine autosave and close a world that never loads.'
 Assert-True ($launcher.Contains("Invoke-SE2LedgerStep 'reload-with-plugin' (New-SE2LedgerProbe -RunId `$runId -Steps 1) ('-start:' + `$reloadSave)")) 'The result save must be reloaded with the plugins.'

@@ -41,7 +41,8 @@ function Copy-SE2LedgerSmokeBuild {
 
 # ledger-probe.json for LedgerDriverConfig. Explicit 'D' strings keep PS5.1 and PS7 JSON identical.
 function New-SE2LedgerProbe {
-    param([string]$RunId, [int]$Steps = 0, [switch]$Fill, [switch]$Initialize, [string]$SaveName, [string]$Plant)
+    param([string]$RunId, [int]$Steps = 0, [switch]$Fill, [switch]$Initialize, [string]$SaveName, [string]$Plant,
+        [ValidateSet('Absent', 'Exercise')][string]$Panel)
     Assert-SE2SaveCondition ($Steps -ge 0 -and $Steps -le 256) 'ledger steps'
     $probe = [ordered]@{ RunId = [Guid]::ParseExact($RunId, 'N').ToString('D'); Steps = $Steps
         Fill = [bool]$Fill; Initialize = [bool]$Initialize }
@@ -53,7 +54,17 @@ function New-SE2LedgerProbe {
         Assert-SE2SaveCondition (($Plant -ceq 'FutureVersion' -or $Plant -ceq 'Oversize') -and -not $Fill -and -not $Initialize) 'ledger plant'
         $probe['Plant'] = $Plant
     }
+    if ($Panel) {
+        Assert-SE2SaveCondition ($Steps -eq 0 -and -not $Fill -and -not $Initialize -and -not $SaveName -and -not $Plant) 'ledger panel'
+        $probe['Panel'] = $Panel
+    }
     return $probe
+}
+
+function Set-SE2LedgerDebugEnvironment {
+    param([Diagnostics.ProcessStartInfo]$StartInfo, [switch]$Enabled)
+    $StartInfo.EnvironmentVariables.Remove('IF_R00_LEDGER_DEBUG')
+    if ($Enabled) { $StartInfo.EnvironmentVariables['IF_R00_LEDGER_DEBUG'] = '1' }
 }
 
 # Per-launch gate shared by every ledger launch: exit 0, the engine-disposal line, zero logged
@@ -204,6 +215,87 @@ function Test-SE2LedgerLaunch {
         }
     } elseif ($requested.Count -or $completed.Count) { $failures.Add('unexpectedSave') }
     return [pscustomobject]@{ ok = ($failures.Count -eq 0); failures = @($failures); facts = $facts }
+}
+
+# Compare the exact ledger payload identities across the two branches and the final reload.
+function Get-SE2LedgerRollbackFailures {
+    param($R1, $R2, $Fork, $Reload)
+    if ($R1.savedRevision -ne 8 -or $R2.loadedRevision -ne 8 -or $R2.savedRevision -ne 16 -or
+        $Fork.loadedRevision -ne 8 -or $Fork.savedRevision -ne 11 -or $Reload.loadedRevision -ne 11) { 'rollbackRevision' }
+    if ($R1.savedSha -cne $R2.loadedSha -or $R1.savedSha -cne $Fork.loadedSha -or $Fork.savedSha -cne $Reload.loadedSha) { 'rollbackChain' }
+    $hashes = @($R1.savedSha, $R2.savedSha, $Fork.savedSha)
+    if (@($hashes | Where-Object { $_ -cnotmatch '^[0-9A-F]{64}$' }).Count -or @($hashes | Select-Object -Unique).Count -ne 3) { 'rollbackHashes' }
+    if ([string]$R1.worldId -cnotmatch '^[0-9a-f]{32}$' -or $R1.worldId -cne $R2.worldId -or
+        $R1.worldId -cne $Fork.worldId -or $R1.worldId -cne $Reload.worldId) { 'rollbackWorldId' }
+}
+
+function Test-SE2LedgerPanel {
+    param([object[]]$Events, [string]$RunId, $Check, [ValidateSet('Absent', 'Exercise')][string]$Panel)
+    $failed = @($Events | Where-Object { $_.phase -ceq 'panelFailed' })
+    $done = @($Events | Where-Object { $_.phase -ceq 'panelDone' })
+    $observations = @($Events | Where-Object { $_.phase -ceq 'panelObserve' })
+    $registry = @($Events | Where-Object { $_.phase -ceq 'panelRegistry' })
+    $added = @($Events | Where-Object { $_.phase -ceq 'panelRegistered' })
+    $values = @($Events | Where-Object { $_.phase -ceq 'panelValues' })
+    $invoked = @($Events | Where-Object { $_.phase -ceq 'panelInvoke' })
+    $disposed = @($Events | Where-Object { $_.phase -ceq 'panelDisposed' })
+    $init = @($Events | Where-Object { $_.phase -ceq 'ledgerInit' })
+    $ready = @($Events | Where-Object { $_.phase -ceq 'ledgerReady' })
+    $plugins = @($Events | Where-Object { $_.phase -ceq 'pluginLoaded' })
+    # An explicit timeout waiting for registration is the only blocked verdict. Other driver
+    # failures and all shutdown/engine errors still fail the case.
+    $waiting = $Panel -ceq 'Exercise' -and $failed.Count -eq 1 -and $failed[0].errorType -ceq 'NotRegistered' -and
+        $failed[0].stage -ceq 'awaitRegistration' -and $done.Count -eq 0
+    $validEvents = @($Events | Where-Object { -not ($waiting -and $_.phase -ceq 'panelFailed') })
+    $failures = New-Object 'Collections.Generic.List[string]'
+    foreach ($f in @(Get-SE2LedgerLaunchFailures -Check $Check -Events $validEvents -RunId $RunId)) { $failures.Add($f) }
+    if (@($Events | Where-Object { $_.runId -cne $RunId }).Count) {
+        if (-not $failures.Contains('foreignRunEvent')) { $failures.Add('foreignRunEvent') }
+    }
+    if ($plugins.Count -ne 1 -or $plugins[0].ledgerEnabled -ne $true -or $plugins[0].panel -cne $Panel -or
+        $init.Count -ne 1 -or $init[0].status -cne 'Missing' -or $init[0].mode -cne 'Uninitialized' -or
+        $ready.Count -ne 1 -or $ready[0].mode -cne 'Uninitialized') { $failures.Add('panelFixture') }
+    if ($observations.Count -ne 1 -or $observations[0].panel -cne $Panel -or $registry.Count -lt 1 -or
+        $disposed.Count -ne 1 -or $disposed[0].finished -ne $true -or
+        (-not $waiting -and $done.Count -ne 1)) { $failures.Add('panelLifecycle') }
+    $terminal = $(if ($waiting) { $failed[0] } elseif ($done.Count -eq 1) { $done[0] })
+    if ($terminal -and $disposed.Count -eq 1 -and [array]::IndexOf($Events, $terminal) -ge [array]::IndexOf($Events, $disposed[0])) {
+        $failures.Add('panelDisposedBeforeCompletion')
+    }
+    $expectedCount = $(if ($Panel -ceq 'Exercise' -and -not $waiting) { 1 } else { 0 })
+    if ($null -eq $terminal -or $terminal.panel -cne $Panel -or $terminal.count -ne $expectedCount -or
+        $terminal.maxCount -ne $expectedCount -or $terminal.unregistrations -ne 0 -or
+        ($terminal.registeredBeforeObserve + $terminal.registrations) -ne $expectedCount -or
+        $added.Count -ne $terminal.registrations -or $Check.panelRegistrationLogs -ne $expectedCount -or
+        @($registry | Where-Object { $_.count -gt $expectedCount }).Count) { $failures.Add('panelRegistration') }
+    if ($expectedCount -eq 0) {
+        if ($values.Count -or $invoked.Count) { $failures.Add('unexpectedPanelActions') }
+    } else {
+        $stages = @('initial', 'advanceBeforeInitialize', 'initialize', 'advance')
+        $modes = @('Uninitialized', 'Uninitialized', 'Active', 'Active')
+        $revisions = @([string][char]0x2014, [string][char]0x2014, '0', '1')
+        $actions = @('Command refused. Uninitialized.', 'World ledger initialized.', 'Advanced one simulation tick.')
+        $buttons = @('Advance one tick', 'Initialize world ledger', 'Advance one tick')
+        $sequence = @($Events | Where-Object { $_.phase -cin 'panelValues', 'panelInvoke' })
+        if ($values.Count -ne 4 -or $invoked.Count -ne 3 -or ($sequence.phase -join ',') -cne
+            'panelValues,panelInvoke,panelValues,panelInvoke,panelValues,panelInvoke,panelValues') { $failures.Add('panelActions') }
+        elseif ((@($values[0].buttons) -join '|') -cne 'Advance one tick|Initialize world ledger' -or
+            $values[0].values.'World data' -cnotmatch 'Select Initialize') { $failures.Add('panelInstruction') }
+        else {
+            for ($i = 0; $i -lt $stages.Count; $i++) {
+                if ($values[$i].stage -cne $stages[$i] -or $values[$i].values.Mode -cne $modes[$i] -or
+                    $values[$i].values.Revision -cne $revisions[$i] -or
+                    ($i -gt 0 -and ($values[$i].values.'Last action' -cne $actions[$i - 1] -or
+                        $invoked[$i - 1].stage -cne $stages[$i] -or $invoked[$i - 1].button -cne $buttons[$i - 1]))) {
+                    $failures.Add('panelValues-' + $stages[$i])
+                }
+            }
+        }
+    }
+    $status = $(if ($failures.Count) { 'failed' } elseif ($waiting) { 'blocked' } else { 'passed' })
+    if ($status -eq 'blocked') { $failures.Add('Debug Menu entry did not register in the hidden-window run') }
+    return [pscustomobject]@{ status = $status; failures = @($failures); registrations = $Check.panelRegistrationLogs
+        values = @($values | ForEach-Object { [ordered]@{ stage = $_.stage; displayed = $_.values } }) }
 }
 
 # A copy of one disposable save directory: physical paths only, destination must not exist, and

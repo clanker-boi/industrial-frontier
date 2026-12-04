@@ -53,6 +53,10 @@ namespace Keen.VRage.Core.DebugMenu
 
     public sealed class DebugMenuManager
     {
+        public delegate void DebugObjectAddedHandler(DebugMenuItem item);
+        public delegate void DebugObjectRemovedHandler(DebugMenuItem item);
+        public event DebugObjectAddedHandler? OnObjectRegistered;
+        public event DebugObjectRemovedHandler? OnObjectUnregistered;
         private readonly List<DebugMenuItem> items = [];
         public int Registrations { get; private set; }
         public int Refreshes { get; private set; }
@@ -61,9 +65,18 @@ namespace Keen.VRage.Core.DebugMenu
         {
             if (items.Any(x => x.Category == category && x.Name == name)) throw new InvalidOperationException("Duplicate registration.");
             Registrations++;
-            items.Add(new(category, name, item));
+            var added = new DebugMenuItem(category, name, item);
+            items.Add(added);
+            OnObjectRegistered?.Invoke(added);
         }
-        public void UnregisterObject(IAccessible item) => items.RemoveAll(x => ReferenceEquals(x.Instance, item));
+        public void UnregisterObject(IAccessible item)
+        {
+            var index = items.FindIndex(x => ReferenceEquals(x.Instance, item));
+            if (index < 0) return;
+            var removed = items[index];
+            items.RemoveAt(index);
+            OnObjectUnregistered?.Invoke(removed);
+        }
         public void RefreshObjectValues(IAccessible item) => Refreshes++;
     }
 }
@@ -73,13 +86,14 @@ namespace Keen.VRage.Library.Collections.Readers
     public readonly record struct ListReader<T>(List<T> Values)
     {
         public static implicit operator ListReader<T>(List<T> values) => new(values);
+        public List<T>.Enumerator GetEnumerator() => Values.GetEnumerator();
     }
 }
 
 namespace Keen.VRage.Library.Serialization
 {
     public interface IAccessible { AccessibleTypeInfo GetTypeInfo(); }
-    public interface IMemberAccessor { bool CanWrite { get; } }
+    public interface IMemberAccessor { bool CanWrite { get; } object? Get(object instance); }
 
     public sealed class ClassMemberAccessor<T, TValue> : IMemberAccessor
     {
@@ -90,17 +104,25 @@ namespace Keen.VRage.Library.Serialization
             Type memberType, Func<AccessibleTypeInfo?>? accessibleTypeInfo, GetMemberValue? read, SetMemberValue? write, GetMemberRef? byRef)
         {
             CanWrite = write is not null;
+            this.read = read;
         }
+        private readonly GetMemberValue? read;
         public bool CanWrite { get; }
+        public object? Get(object instance) => read is null ? null : read((T)instance);
     }
 
     public sealed record AccessibleTypeInfo(Type Type, string? Documentation, IEnumerable<(string Name, IMemberAccessor Accessor)> Members,
         ImmutableDictionary<MemberInfo, int> Order, ImmutableDictionary<MemberInfo, string?> Descriptions,
-        ImmutableDictionary<MemberInfo, ListReader<Attribute>> Attributes);
+        ImmutableDictionary<MemberInfo, ListReader<Attribute>> Attributes)
+    {
+        // Retail names: MembersAttributes and a by-name member indexer whose Get reads the value.
+        public ImmutableDictionary<MemberInfo, ListReader<Attribute>> MembersAttributes => Attributes;
+        public IMemberAccessor this[string memberName] => Members.Single(m => m.Name == memberName).Accessor;
+    }
 }
 
 namespace Keen.VRage.Library.UI.PropertyInspector
 {
-    public sealed class LabelAttribute(string label) : Attribute { public string Label => label; }
+    public sealed class LabelAttribute(string label) : Attribute { public string Text => label; }
     public sealed class ButtonAttribute(string? content = null) : Attribute { public string? Content => content; }
 }

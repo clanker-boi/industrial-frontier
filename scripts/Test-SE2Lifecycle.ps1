@@ -15,8 +15,10 @@ param(
     [ValidatePattern('^([0-9a-f]{32})?$')][string]$PreparedBuild = '',
     [string]$MarkerBuildInfo,
     [ValidatePattern('^[0-9a-f]{40}$')][string]$MarkerSource,
-    # -Mode Ledger only (EDGE-013, EDGE-015): which cases to run. Transfer reuses Roundtrip's final save.
-    [ValidateSet('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad')][string[]]$LedgerCase = @('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'),
+    # -Mode Ledger only. Transfer reuses Roundtrip's final save. DebugPanel checks default-off,
+    # and -LedgerDebug adds the opt-in exercise in a separate game process.
+    [ValidateSet('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad', 'Rollback', 'DebugPanel')][string[]]$LedgerCase = @('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'),
+    [switch]$LedgerDebug,
     [switch]$Run,
     [switch]$AllowExistingInstances
 )
@@ -24,10 +26,14 @@ param(
 . (Join-Path $PSScriptRoot 'SE2.PlaytestPolicy.ps1')
 . (Join-Path $PSScriptRoot 'SE2.SaveGuard.ps1')
 . (Join-Path $PSScriptRoot 'SE2.PreparedBuild.ps1')
+. (Join-Path $PSScriptRoot 'SE2.LedgerSmoke.ps1')
 $repo = Split-Path $PSScriptRoot -Parent
 if ($env:OS -ne 'Windows_NT') { throw 'The retail lifecycle fixture requires Windows.' }
 $installation = Resolve-SE2Installation -Game2Dir $Game2Dir -SteamDir $SteamDir
 if ($Flow -ne 'Reload' -and $Mode -ne 'Cycle') { throw 'Save flows need the Cycle driver.' }
+if ($LedgerDebug -and ($Mode -ne 'Ledger' -or $LedgerCase -notcontains 'DebugPanel')) {
+    throw '-LedgerDebug requires -Mode Ledger and the DebugPanel case.'
+}
 # Ledger (EDGE-013) reuses the SessionMarker isolation rules: pinned manifest, EmptyWorld, exclusive.
 $markerMode = $Mode -eq 'SessionMarker' -or $Mode -eq 'Ledger'
 if ($markerMode) {
@@ -101,7 +107,6 @@ if ($Mode -eq 'SessionMarker') {
 } elseif ($Mode -eq 'Ledger') {
     # -MarkerBuildInfo/-MarkerSource pin the Build-SE2Ledger.ps1 manifest (3 allowlisted DLLs).
     . (Join-Path $PSScriptRoot 'SE2.MarkerSmoke.ps1')
-    . (Join-Path $PSScriptRoot 'SE2.LedgerSmoke.ps1')
     $names = @(Copy-SE2LedgerSmokeBuild -ManifestPath $MarkerBuildInfo -ExpectedSource $MarkerSource -GameIdentity $compileIdentity -Destination $deploy)
 } elseif ($PreparedBuild) {
     $prepared = Read-SE2PreparedBuild -RepositoryRoot $repo -RunId $PreparedBuild -ExpectedRevision $sourceRevision -CurrentBuild (Get-SE2BuildInfo -Installation $installation)
@@ -218,7 +223,7 @@ function Invoke-SE2OwnedLaunch {
     param([string[]]$LaunchArguments, [string]$MarkerConfigPath, [string]$ControllerResultName = 'controller-result.json',
         [string]$CloseAfterObservation, [string]$LedgerConfigPath, [switch]$Observe, [string]$CloseAfterEngineLog = '',
         [ValidateRange(10, 560)][int]$CloseCapSeconds = 100, [ValidateRange(0, 600)][int]$LaunchTimeoutSeconds = 0,
-        [ValidateRange(0, 600)][int]$NoLoadCloseSeconds = 0)
+        [ValidateRange(0, 600)][int]$NoLoadCloseSeconds = 0, [switch]$EnableLedgerDebug)
     $start = [Diagnostics.ProcessStartInfo]::new()
     $start.FileName = Join-Path $installation.Game2Dir 'SpaceEngineers2.exe'
     $start.WorkingDirectory = $root
@@ -234,6 +239,10 @@ function Invoke-SE2OwnedLaunch {
     Set-SE2PlaytestEnvironment -StartInfo $start -Mode $environmentMode -ConfigPath $config -PluginLogDirectory $pluginLogs -StorageBlock $StorageBlock
     if ($MarkerConfigPath) { $start.EnvironmentVariables['IF_R00_MARKER_CONFIG'] = $MarkerConfigPath }
     if ($LedgerConfigPath) { $start.EnvironmentVariables['IF_R00_LEDGER_CONFIG'] = $LedgerConfigPath }
+    Set-SE2LedgerDebugEnvironment -StartInfo $start -Enabled:$EnableLedgerDebug
+    if ($Mode -eq 'Ledger' -and @(Get-Process SpaceEngineers2* -ErrorAction SilentlyContinue).Count) {
+        throw 'A foreign SpaceEngineers2 process is running. Ledger launch cancelled.'
+    }
     $started = [DateTimeOffset]::UtcNow
     $process = [Diagnostics.Process]::Start($start)
     $owned = [Collections.Generic.HashSet[int]]::new()
@@ -419,7 +428,7 @@ if ($Mode -eq 'SessionMarker') {
         if (-not $saveResult.ok) {
             throw ('SessionMarker run A (save) acceptance failed: ' + ($saveResult.failures -join ', ') + '. Run B was NOT launched.')
         }
-        if (@(Get-Process SpaceEngineers2 -ErrorAction SilentlyContinue).Count) {
+        if (@(Get-Process SpaceEngineers2* -ErrorAction SilentlyContinue).Count) {
             throw 'Not launching run B: a SpaceEngineers2 process is still running after run A.'
         }
         New-SE2SessionMarkerProbe -RunId $runId -FixtureId $sessionFixture -Nonce ([Guid]::NewGuid()) |
@@ -513,6 +522,11 @@ if ($Mode -eq 'Ledger') {
             worldLoads = @($lines | Where-Object { $_.Contains('LOADING_TIME_FULL|WorldTransitionToGame') }).Count
             closeWindowCount = $launch.ClosedWindowCount; stoppedProcessCount = $launch.StoppedCount
             protectedProcessCount = $protected.Count; phases = @($events | ForEach-Object { Get-SE2EventValue $_ 'phase' }) }
+        if ($Probe -and $Probe.Contains('Panel')) {
+            $pluginLog = Join-Path $pluginLogs ('lifecycle-' + $launch.EnginePid + '.log')
+            $check['panelRegistrationLogs'] = @(Get-Content -LiteralPath $pluginLog -ErrorAction SilentlyContinue |
+                Where-Object { $_.EndsWith('Ledger debug menu registered for the local host.') }).Count
+        }
         if ($Probe -and $Probe.Contains('SaveName')) {
             $check['saveContainerOnDisk'] = Test-Path -LiteralPath (Get-SE2LedgerSaveDir $Probe.SaveName) -PathType Container
             $check['saveFinishedLogLines'] = @($lines | Where-Object { $_.Contains('[Saving] Finished save ' + $Probe.SaveName + ': Success') }).Count
@@ -589,6 +603,67 @@ if ($Mode -eq 'Ledger') {
                     Mode = 'Active'; Steps = 0; Save = $false; LoadedSha = $final.sha; LoadedRevision = $final.revision; WorldId = $final.worldId }
                 $case.launches += $step.check
                 if (-not $step.ok) { $case.failure = 'transfer acceptance: ' + ($step.check.failures -join ', ') }
+            }
+        }
+        if ($LedgerCase -contains 'Rollback') {
+            Invoke-SE2LedgerCase 'Rollback' {
+                param($case)
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case['runIds'] = [ordered]@{ original = $runId; restored = $null }
+                $save = 'IF-R00-' + $runId
+                $r1 = Invoke-SE2LedgerStep 'r1' (New-SE2LedgerProbe -RunId $runId -Steps 8 -Initialize -SaveName $save) '-startContent:EmptyWorld' @{
+                    Status = 'Missing'; Mode = 'Uninitialized'; Initialize = $true; Steps = 8; Save = $true; Message = 'saved without the mod' }
+                $case.launches += $r1.check
+                if (-not $r1.ok) { $case.failure = 'R1: ' + ($r1.check.failures -join ', '); return }
+                $r1Copy = Join-Path $root 'saves/r1'
+                $r2 = Invoke-SE2LedgerStep 'r2' (New-SE2LedgerProbe -RunId $runId -Steps 8 -SaveName $save) ('-start:' + $save) @{
+                    Status = 'Valid'; Mode = 'Active'; Steps = 8; Save = $true; LoadedSha = $r1.facts.savedSha
+                    LoadedRevision = $r1.facts.savedRevision; WorldId = $r1.facts.worldId }
+                $case.launches += $r2.check
+                if (-not $r2.ok) { $case.failure = 'R2: ' + ($r2.check.failures -join ', '); return }
+
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case.runIds.restored = $runId
+                $save = 'IF-R00-' + $runId
+                $case['restoredCopy'] = @(Copy-SE2LedgerSave -Source $r1Copy -Destination (Get-SE2LedgerSaveDir $save))
+                $copyDiff = Compare-SE2LedgerSaveManifest -Before $r1.check.saveCopy -After $case.restoredCopy
+                if ($copyDiff.changed.Count -or $copyDiff.added.Count -or $copyDiff.removed.Count) {
+                    $case.failure = 'The restored directory differs from the preserved R1 snapshot.'; return
+                }
+                $fork = Invoke-SE2LedgerStep 'rollback-save' (New-SE2LedgerProbe -RunId $runId -Steps 3 -SaveName $save) ('-start:' + $save) @{
+                    Status = 'Valid'; Mode = 'Active'; Steps = 3; Save = $true; LoadedSha = $r1.facts.savedSha
+                    LoadedRevision = $r1.facts.savedRevision; WorldId = $r1.facts.worldId }
+                $case.launches += $fork.check
+                if (-not $fork.ok) { $case.failure = 'Rollback: ' + ($fork.check.failures -join ', '); return }
+                $reload = Invoke-SE2LedgerStep 'rollback-reload' (New-SE2LedgerProbe -RunId $runId) ('-start:' + $save) @{
+                    Status = 'Valid'; Mode = 'Active'; Steps = 0; Save = $false; LoadedSha = $fork.facts.savedSha
+                    LoadedRevision = $fork.facts.savedRevision; WorldId = $r1.facts.worldId }
+                $case.launches += $reload.check
+                if (-not $reload.ok) { $case.failure = 'Rollback reload: ' + ($reload.check.failures -join ', '); return }
+                $failures = @(Get-SE2LedgerRollbackFailures -R1 $r1.facts -R2 $r2.facts -Fork $fork.facts -Reload $reload.facts)
+                if ($failures.Count) { $case.failure = 'Rollback evidence: ' + ($failures -join ', ') }
+            }
+        }
+        if ($LedgerCase -contains 'DebugPanel') {
+            Invoke-SE2LedgerCase 'DebugPanel' {
+                param($case)
+                $case['exerciseRequested'] = [bool]$LedgerDebug
+                $panels = @('Absent')
+                if ($LedgerDebug) { $panels += 'Exercise' }
+                foreach ($panel in $panels) {
+                    Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                    $probe = New-SE2LedgerProbe -RunId $runId -Panel $panel
+                    $read = Invoke-SE2LedgerLaunch ('panel-' + $panel.ToLowerInvariant()) $probe '-startContent:EmptyWorld' '"phase":"panel(Done|Failed)"' @{
+                        EnableLedgerDebug = ($panel -ceq 'Exercise') }
+                    $verdict = Test-SE2LedgerPanel -Events $read.Events -RunId $runId -Check $read.Check -Panel $panel
+                    $read.Check['panel'] = $verdict
+                    $case.launches += $read.Check
+                    if ($verdict.status -ne 'passed') {
+                        $case.status = $verdict.status
+                        $case.failure = "$panel probe: " + ($verdict.failures -join ', ')
+                        return
+                    }
+                }
             }
         }
         foreach ($plant in @('FutureVersion', 'Oversize')) {
