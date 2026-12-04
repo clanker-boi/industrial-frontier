@@ -59,17 +59,16 @@ public sealed class LedgerPanelScreen : ScreenView
                 }
             }
         };
+        // ScreenManager supplies the initial model in the base constructor.
+        if (DataContext is LedgerPanelViewModel initial)
+        {
+            model = initial;
+            initial.InitializeControls();
+            initial.AttachScreen(this);
+        }
     }
 
     internal bool WasDisposed => Volatile.Read(ref wasDisposed) != 0;
-
-    public override void AttachViewModel(ScreenViewModel newViewModel)
-    {
-        base.AttachViewModel(newViewModel);
-        model = (LedgerPanelViewModel)newViewModel;
-        model.InitializeControls();
-        model.AttachScreen(this);
-    }
 
     internal void Apply(PanelView view)
     {
