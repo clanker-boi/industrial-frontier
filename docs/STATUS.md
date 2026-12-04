@@ -1,5 +1,43 @@
 # Industrial Frontier — DEV-003 native marker compile checkpoint
 
+## EDGE-017 Debug Menu host fix and in-process UI probe, December 3
+
+The device run used clean source `8b49bcd`, on draft PR #40, with Steam build
+26536832. SHA-256 prefixes for Plugin, Core and LedgerDriver were
+`B2E88167C392`, `6CD1FEB2FFA6` and `2B8F5C94C229`.
+
+Follow-up static review: there is NO supported, persisted way to enable the retail Debug Menu in
+an isolated profile. The enable flag is internal and not persisted. The developer chord is a hash
+compiled into the engine. Replacing `IDebugMenuComponent.Confirmer` would bypass the user's
+confirmation, so it is not used. The hidden unattended Debug Menu lane therefore stays BLOCKED by
+design. A real menu press needs a person to press the chord in a visible, disposable world. Note
+that menu use marks the save with `UsedDebugMenu`.
+
+- **Root cause of the EDGE-016 (h) block.** Retail adds the game-session host
+  component only under its provider tags, so the plugin's untagged lookup never
+  found a host. The plugin now looks it up under `IHostedGameSessionProvider`,
+  which still requires the exact component, and it logs each host check to its
+  own report log. The run's log showed `hostTagged=True hostDefaultTag=False`.
+- **(h) DebugPanel passed.** Absent registered nothing. Exercise registered once
+  and showed Uninitialized, then a refused Advance, then Active revision 0 and
+  Active revision 1.
+- **(i) UiProbe BLOCKED by the retail developer-mode gate, as designed.** The
+  engine Debug Menu exists, and `SelectTab("Industrial Frontier", "World ledger")`
+  succeeded. `ToggleView` left the menu closed, because opening it needs the
+  developer key chord and a confirmation dialog. The probe does not bypass that
+  gate, so it pressed nothing and the ledger stayed Uninitialized.
+  - **Frames.** The game's own 1280x720 frames from the hidden window are not
+    black: frame0 has mean 54.56 and variance 812.7, with the full EmptyWorld HUD.
+    frame1 is unchanged, with no menu shown.
+  - **Tree dump.** The closed menu screen has 15 logical nodes: LeftPanel,
+    RightPanel and RightPanelTabs, plus "No Global Settings Object Registered!".
+    It has no buttons, no visual children and no top level.
+- **(a) Roundtrip passed.** Saved revisions were 128, 144, 160 and 176, and each
+  reload matched the previous save.
+- **Every launch** exited 0 with a clean engine shutdown and no logged warnings.
+  The new read-only focus monitor recorded zero owned foreground samples in
+  1,115 samples over seven launches. Evidence stays local, outside the repository.
+
 ## EDGE-016 retail ledger rollback and Debug Menu, December 3
 
 The device run used clean source `7b0142a`, on the authority work from PR #39,

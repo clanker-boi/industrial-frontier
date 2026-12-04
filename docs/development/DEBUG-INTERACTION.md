@@ -36,3 +36,27 @@ The plugin diagnostic log records registration and the action results.
 Leaving the world should remove the entry. Repeat without the debug
 variable and confirm the entry is absent. Check the owned process for a
 clean exit as the native menu records its used-debug-menu flag.
+
+## Retail findings, EDGE-016 and EDGE-017
+
+- **Host lookup.** Retail adds the game-session host component only under its
+  provider tags, so an untagged lookup returns nothing. The entry looks the host
+  up under `IHostedGameSessionProvider`. With that fix it registers once for the
+  local host in a hidden-window run, and the Initialize and Advance buttons work
+  through the registered object.
+- **The stock menu is not open to ordinary players.** `IDebugMenu.ToggleView`
+  opens the menu only after developer mode is on. Developer mode needs a hashed
+  developer key chord and an in-game confirmation dialog. Without them the menu
+  view is created but stays closed, and `SelectTab` still succeeds. So the
+  "normal single-player client UI" route above actually needs a developer to
+  unlock the menu by hand. Tests must not bypass that gate, whether by reflection
+  on the menu's enabled flag or by opening the screen directly.
+- **Opt-in UI probe.** The EDGE-017 driver option `"Ui": "Probe"` is test-only
+  and runs only with `IF_R00_LEDGER_DEBUG=1`. It captures the game's own render
+  output, dumps the menu screen's control tree, and presses buttons through
+  Avalonia automation peers, but only while the engine reports the menu open.
+  With the gate closed it reports BLOCKED.
+- **Interaction proof.** A real menu press still needs a hands-on check: unlock
+  developer mode in a visible, disposable world. An unattended alternative is a
+  hidden desktop, which is described but not implemented. Frames from the hidden
+  window are not black, so that fallback is not needed for capture.

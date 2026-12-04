@@ -1,4 +1,5 @@
-# Optional retail-only fixture. Own hidden process, fresh data, no UI automation.
+# Optional retail-only fixture. Own hidden process, fresh data, no external UI automation, no desktop
+# capture; a read-only focus monitor fails any launch whose game window reaches the foreground.
 # Save flows are test-only. LoadSave requires accepted, unchanged evidence and file hashes.
 param(
     [string]$Game2Dir = $env:SE2_GAME2_DIR,
@@ -17,7 +18,8 @@ param(
     [ValidatePattern('^[0-9a-f]{40}$')][string]$MarkerSource,
     # -Mode Ledger only. Transfer reuses Roundtrip's final save. DebugPanel checks default-off,
     # and -LedgerDebug adds the opt-in exercise in a separate game process.
-    [ValidateSet('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad', 'Rollback', 'DebugPanel')][string[]]$LedgerCase = @('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'),
+    # UiProbe (EDGE-017) is always opt-in by name and drives the Debug Menu in-process only.
+    [ValidateSet('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad', 'Rollback', 'DebugPanel', 'UiProbe')][string[]]$LedgerCase = @('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'),
     [switch]$LedgerDebug,
     [switch]$Run,
     [switch]$AllowExistingInstances
@@ -27,6 +29,7 @@ param(
 . (Join-Path $PSScriptRoot 'SE2.SaveGuard.ps1')
 . (Join-Path $PSScriptRoot 'SE2.PreparedBuild.ps1')
 . (Join-Path $PSScriptRoot 'SE2.LedgerSmoke.ps1')
+. (Join-Path $PSScriptRoot 'SE2.FocusMonitor.ps1')
 $repo = Split-Path $PSScriptRoot -Parent
 if ($env:OS -ne 'Windows_NT') { throw 'The retail lifecycle fixture requires Windows.' }
 $installation = Resolve-SE2Installation -Game2Dir $Game2Dir -SteamDir $SteamDir
@@ -243,8 +246,11 @@ function Invoke-SE2OwnedLaunch {
     if ($Mode -eq 'Ledger' -and @(Get-Process SpaceEngineers2* -ErrorAction SilentlyContinue).Count) {
         throw 'A foreign SpaceEngineers2 process is running. Ledger launch cancelled.'
     }
+    # EDGE-017: read-only foreground sampling for the whole owned launch (see SE2.FocusMonitor.ps1).
+    $focusMonitor = Start-SE2FocusMonitor
+    $focus = $null
     $started = [DateTimeOffset]::UtcNow
-    $process = [Diagnostics.Process]::Start($start)
+    try { $process = [Diagnostics.Process]::Start($start) } catch { $null = $focusMonitor.Stop(); throw }
     $owned = [Collections.Generic.HashSet[int]]::new()
     $null = $owned.Add($process.Id)
     $foreign = [Collections.Generic.HashSet[int]]::new()
@@ -335,14 +341,21 @@ function Invoke-SE2OwnedLaunch {
             }
         }
         if ($process.HasExited) { $exitCode = $process.ExitCode }
-        [ordered]@{ runId = $runId; mode = $Mode; timedOut = $timedOut; finished = $loopFinished; exitCode = $exitCode
+        $focus = Get-SE2FocusSummary -Samples $focusMonitor.Stop() -OwnedPids @($owned)
+        $controllerResult = [ordered]@{ runId = $runId; mode = $Mode; timedOut = $timedOut; finished = $loopFinished; exitCode = $exitCode
             processId = $process.Id; loadedEnginePid = $loadedEnginePid; worldLoadObserved = ($null -ne $worldLoadedAt); closeWindowCount = $closedWindowCount
             noLoadClose = ($null -ne $noLoadClosedAt)
             closeAfterLoadSeconds = $(if ($closeRequestedAt -and $worldLoadedAt) { [Math]::Round(($closeRequestedAt - $worldLoadedAt).TotalSeconds, 1) } else { $null })
             ownedProcessCount = $owned.Count; stoppedProcessCount = $stoppedCount
             foreignProcessCount = $foreign.Count; crashReporterCount = $reporters.Count
-            crashReporterImages = @($reporterImages); protectedProcessCount = $protected.Count } | ConvertTo-Json |
-            Set-Content -LiteralPath (Join-Path $root $ControllerResultName) -Encoding utf8
+            crashReporterImages = @($reporterImages); protectedProcessCount = $protected.Count }
+        foreach ($key in @($focus.Keys)) { $controllerResult[$key] = $focus[$key] }
+        $controllerResult | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $root $ControllerResultName) -Encoding utf8
+    }
+    $focusViolation = Get-SE2FocusViolationMessage $focus
+    if ($focusViolation) {
+        Write-Host $focusViolation -ForegroundColor Red
+        if (-not $Observe) { throw $focusViolation }
     }
     if ($timedOut -and -not $Observe) { throw 'Owned test process timed out and was stopped. This is NOT a clean-shutdown pass.' }
     $reportRestartLogged = @(Get-ChildItem -LiteralPath $isolatedLogs -Filter 'SpaceEngineers2_*.log' -File -ErrorAction SilentlyContinue |
@@ -375,7 +388,7 @@ function Invoke-SE2OwnedLaunch {
         CloseAfterLoadSeconds = $(if ($closeRequestedAt -and $worldLoadedAt) { [Math]::Round(($closeRequestedAt - $worldLoadedAt).TotalSeconds, 1) } else { $null }) }
     if ($Observe -and $null -eq $enginePid) {
         return [pscustomobject](@{ Process = $process; ExitCode = $exitCode; Owned = $owned; StoppedCount = $stoppedCount
-            ClosedWindowCount = $closedWindowCount; DriverResult = $null; EnginePid = $null; GameLog = @(); GameLines = @() } + $observed)
+            Focus = $focus; ClosedWindowCount = $closedWindowCount; DriverResult = $null; EnginePid = $null; GameLog = @(); GameLines = @() } + $observed)
     }
     if ($Mode -ne 'Cycle' -and $null -eq $enginePid) { throw 'No owned engine log reached world load.' }
     if ($Mode -eq 'Cycle') {
@@ -386,7 +399,7 @@ function Invoke-SE2OwnedLaunch {
     $gameLog = @(Get-ChildItem -LiteralPath $isolatedLogs -Filter ('SpaceEngineers2_*_' + $enginePid + '.log') -File)
     if ($gameLog.Count -ne 1) { throw 'One matching isolated engine log is required.' }
     return [pscustomobject](@{ Process = $process; ExitCode = $exitCode; Owned = $owned; StoppedCount = $stoppedCount
-        ClosedWindowCount = $closedWindowCount; DriverResult = $driverResult; EnginePid = $enginePid
+        Focus = $focus; ClosedWindowCount = $closedWindowCount; DriverResult = $driverResult; EnginePid = $enginePid
         GameLog = $gameLog; GameLines = @(Get-Content -LiteralPath $gameLog[0].FullName) } + $observed)
 }
 if ($Mode -eq 'SessionMarker') {
@@ -522,6 +535,11 @@ if ($Mode -eq 'Ledger') {
             worldLoads = @($lines | Where-Object { $_.Contains('LOADING_TIME_FULL|WorldTransitionToGame') }).Count
             closeWindowCount = $launch.ClosedWindowCount; stoppedProcessCount = $launch.StoppedCount
             protectedProcessCount = $protected.Count; phases = @($events | ForEach-Object { Get-SE2EventValue $_ 'phase' }) }
+        if ($launch.Focus) { foreach ($key in @($launch.Focus.Keys)) { $check[$key] = $launch.Focus[$key] } }
+        if ($Probe -and $Probe.Contains('Ui')) {
+            # The probe's in-process frames and tree dumps, by path relative to this run's appdata.
+            $check['uiFiles'] = @(Get-SE2LedgerUiFiles -AppData $appData)
+        }
         if ($Probe -and $Probe.Contains('Panel')) {
             $pluginLog = Join-Path $pluginLogs ('lifecycle-' + $launch.EnginePid + '.log')
             $check['panelRegistrationLogs'] = @(Get-Content -LiteralPath $pluginLog -ErrorAction SilentlyContinue |
@@ -663,6 +681,26 @@ if ($Mode -eq 'Ledger') {
                         $case.failure = "$panel probe: " + ($verdict.failures -join ', ')
                         return
                     }
+                }
+            }
+        }
+        if ($LedgerCase -contains 'UiProbe') {
+            # EDGE-017 (i): the real Debug Menu UI, driven in-process through public engine/Avalonia API.
+            # Always opt-in (IF_R00_LEDGER_DEBUG=1); BLOCKED when the retail developer-mode gate keeps
+            # the menu closed. Frames are the game's own render output, never a desktop capture.
+            Invoke-SE2LedgerCase 'UiProbe' {
+                param($case)
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $probe = New-SE2LedgerProbe -RunId $runId -Ui Probe
+                $read = Invoke-SE2LedgerLaunch 'ui-probe' $probe '-startContent:EmptyWorld' '"phase":"ui(Done|Failed)"' @{
+                    EnableLedgerDebug = $true; CloseCapSeconds = 180 }
+                $verdict = Test-SE2LedgerUiProbe -Events $read.Events -RunId $runId -Check $read.Check
+                $read.Check['ui'] = $verdict
+                $case.launches += $read.Check
+                $case['frames'] = $verdict.frames
+                if ($verdict.status -ne 'passed') {
+                    $case.status = $verdict.status
+                    $case.failure = 'UI probe: ' + ($verdict.failures -join ', ')
                 }
             }
         }

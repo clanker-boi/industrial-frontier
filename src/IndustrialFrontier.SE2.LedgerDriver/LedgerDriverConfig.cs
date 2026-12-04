@@ -25,8 +25,11 @@ internal sealed class LedgerDriverConfig
     // no Fill, Initialize, SaveName or Plant. Exercise requires IF_R00_LEDGER_DEBUG=1 and invokes the
     // registered Debug Menu object's own button methods (LedgerPanelProbe); Absent requires the flag
     // unset and only observes the registry. Neither issues a ledger command of its own.
+    // Ui: optional, only Probe (EDGE-017). Same fresh-world rules as Panel, never together with Panel,
+    // and requires IF_R00_LEDGER_DEBUG=1. LedgerUiProbe captures the game's own frames into
+    // <appdata>/ui and presses the Debug Menu's real buttons; it issues no ledger command of its own.
     private sealed record Input(Guid RunId, int Steps, bool Fill, bool Initialize, string? SaveName = null,
-        string? Plant = null, string? Panel = null);
+        string? Plant = null, string? Panel = null, string? Ui = null);
     private static readonly JsonSerializerOptions Strict = new()
     {
         RespectRequiredConstructorParameters = true,
@@ -40,10 +43,13 @@ internal sealed class LedgerDriverConfig
     public string? SaveName { get; }
     public string? Plant { get; }
     public string? Panel { get; }
+    public string? Ui { get; }
+    /// <summary>The validated isolated appData folder (the run folder's appdata child).</summary>
+    public string AppData { get; }
     private readonly string reportFile;
     private readonly object eventGate = new();
 
-    private LedgerDriverConfig(Input input, string reportFile)
+    private LedgerDriverConfig(Input input, string reportFile, string appData)
     {
         RunId = input.RunId;
         Steps = input.Steps;
@@ -52,6 +58,8 @@ internal sealed class LedgerDriverConfig
         SaveName = input.SaveName;
         Plant = input.Plant;
         Panel = input.Panel;
+        Ui = input.Ui;
+        AppData = appData;
         this.reportFile = reportFile;
     }
 
@@ -91,7 +99,8 @@ internal sealed class LedgerDriverConfig
         if (!IsGuardedLaunch(args, appData) || !IsRunBoundStart(args, input.RunId, input.SaveName)) return null;
         if (!IsValidPlant(args, input.Plant, input.Fill, input.Initialize)) return null;
         if (!IsValidPanel(args, input.Panel, ledgerDebug, input.Steps, input.Fill, input.Initialize, input.SaveName, input.Plant)) return null;
-        return new LedgerDriverConfig(input, reportFile);
+        if (!IsValidUi(args, input.Ui, ledgerDebug, input.Steps, input.Fill, input.Initialize, input.SaveName, input.Plant, input.Panel)) return null;
+        return new LedgerDriverConfig(input, reportFile, appData);
     }
 
     internal static bool IsGuardedLaunch(IReadOnlyList<string> args, string appData)
@@ -165,6 +174,25 @@ internal sealed class LedgerDriverConfig
         return starts.Length == 1 && starts[0] == "-startContent:EmptyWorld";
     }
 
+    public const string UiProbe = "Probe";
+
+    /// <summary>
+    /// A UI probe is exactly Probe, needs the debug flag exactly "1", and runs only on a fresh
+    /// single-player EmptyWorld start without scripted steps, Fill, Initialize, a save, a plant or a
+    /// panel probe: the Debug Menu's own buttons are then the only route to a ledger command.
+    /// </summary>
+    internal static bool IsValidUi(IReadOnlyList<string> args, string? ui, string? ledgerDebug, int steps,
+        bool fill, bool initialize, string? saveName, string? plant, string? panel)
+    {
+        if (ui is null) return true;
+        if (ui != UiProbe || ledgerDebug != "1" || panel is not null) return false;
+        if (steps != 0 || fill || initialize || saveName is not null || plant is not null) return false;
+        if (args.Contains("-enableMultiplayer", StringComparer.OrdinalIgnoreCase)) return false;
+        var starts = args.Where(a => a.StartsWith("-startContent:", StringComparison.Ordinal) ||
+            a.StartsWith("-start:", StringComparison.Ordinal)).ToArray();
+        return starts.Length == 1 && starts[0] == "-startContent:EmptyWorld";
+    }
+
     private static bool HasReparseAncestor(string path)
     {
         for (string? scan = path; scan is not null; scan = Path.GetDirectoryName(scan))
@@ -179,13 +207,15 @@ internal sealed class LedgerDriverConfig
 
 #if IF_CONTRACT_TESTS
     internal static LedgerDriverConfig ForContract(string reportFile, int steps, bool fill = false,
-        bool initialize = true, string? saveName = null, string? plant = null, Guid? runId = null, string? panel = null) =>
-        new(new Input(runId ?? Guid.NewGuid(), steps, fill, initialize, saveName, plant, panel), reportFile);
+        bool initialize = true, string? saveName = null, string? plant = null, Guid? runId = null, string? panel = null,
+        string? ui = null, string? appData = null) =>
+        new(new Input(runId ?? Guid.NewGuid(), steps, fill, initialize, saveName, plant, panel, ui), reportFile,
+            appData ?? Path.Combine(Path.GetDirectoryName(reportFile)!, "appdata"));
 
     internal static LedgerDriverConfig? ParseForContract(string json, string reportFile)
     {
         var input = JsonSerializer.Deserialize<Input>(json, Strict);
-        return input is null ? null : new(input, reportFile);
+        return input is null ? null : new(input, reportFile, Path.Combine(Path.GetDirectoryName(reportFile)!, "appdata"));
     }
 #endif
 
