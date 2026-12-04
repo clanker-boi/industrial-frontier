@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TieredCompilation>false</TieredCompilation>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/IndustrialFrontier.Core/IndustrialFrontier.Core.csproj" />
+    <ProjectReference Include="../../src/IndustrialFrontier.SE2/IndustrialFrontier.SE2.csproj" />
+  </ItemGroup>
+</Project>
