@@ -102,3 +102,15 @@ that can cloud code the opt-in marker-only listener and freeze
 a private-fixture, source-pinned native test packet. No
 physical inventory writes, player credits, compensation,
 personal save use or multiplayer is permitted.
+
+## Follow-on opt-in native proof (PR #29)
+
+The detached port remains separate. PR #29 adds a private
+`IndustrialFrontier.SE2.MarkerPlaytest` assembly with a builder-time
+server-only Harmony hook, strict 4 KiB fixture record, native named-file
+IWorldSessionSaveGameListener and compile-only build script. It is not
+enabled by the normal plugin. See [the retail proof contract](MARKER-RETAIL-PLAYTEST.md)
+and the [EDGE-007 packet](EDGE-007-COMPILE.md). The listener captures
+only test-owned data, not native inventory; it never authorizes payment.
+Edge findings 005/006 narrow registration and readiness but do not
+prove global capture/write exclusion.

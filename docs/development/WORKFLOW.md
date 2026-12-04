@@ -7,11 +7,17 @@ supersedes the old requirement to send one question per PC handoff. See
 
 ## Ownership
 
+The user assigned local Codex to the cloud role temporarily. Local Claude can
+run ordinary unit and contract tests on a pinned revision as well as the
+installed-game checks below. Use those results for quick iterations and
+exercise the hosted matrix and artifact verification on integration PRs.
+Record the source SHA, executed tests and remaining gates for the next owner.
+
 ChatGPT owns gameplay design, architecture, ordinary source implementation,
 known-API adapters, tests, diagnostic/build scripts, CI diagnosis, review and
-integration. PC agents own only work that requires installed assemblies or the
-licensed engine: bounded signature/semantics checks, retail compilation, prepared
-runtime cases and reviewed sanitized observations. Do not transfer CI debugging,
+integration. Alongside local unit testing, PC agents handle installed-assembly
+signature checks, retail compilation, prepared runtime cases and reviewed
+sanitized observations. Do not transfer CI debugging,
 subsystem implementation or merge cleanup to the gaming PC.
 
 Missing native evidence gates native use, not unrelated cloud development. Build

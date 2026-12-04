@@ -119,3 +119,31 @@ after successful fake-container I/O. Missing, corrupt and
 cross-world payloads do not silently reset a live world. The
 registration and save barrier are still unknown and are
 targeted by metadata-only BRIDGE-FACTS-005 (issue #3).
+
+
+## Update — BRIDGE-FACTS-005/006 and PR #29
+
+The edge's [metadata results 005](../integration/BRIDGE-FACTS-005-RESULT.md)
+and [006](../integration/BRIDGE-FACTS-006-RESULT.md)
+verify in the installed build that a listener must be attached
+to the **game-server core EntityBuilder** before construction;
+its type must be indexed via PluginHost assembly metadata.
+Raw OpenWriteStream writes `if-marker.vrb` into the same native
+save transaction without a custom object-builder serializer.
+Its synchronous prefix is after the native entity and
+session-component captures. No listener-file acceptance is
+proof of a capture barrier against OTHER writers, and an
+AggregateException corner can report Success without commit.
+
+PR #29 implements a **separate opt-in test-only** native listener
+and a strict <=4KiB fixture, with user-approved narrowly scoped
+Lib.Harmony/2.4.3 dependency and exact SHA512 pin. It includes
+compile-only stage and source-contract tests, but is NOT retail
+compiled or executed yet. Production plugin, ownership, trading,
+credits and inventory writes remain unchanged. The listener's
+async helpers are static (no component instance retained) and
+load evidence is generation-fenced, preventing old completions
+from masquerading as current. This addresses test reliability,
+not native global writer exclusion. The next edge step is
+a clean SHA **retail compilation only**, then one cohesive
+private-file Save/reload/copied-save batch after cloud review.

@@ -17,7 +17,7 @@ function Set-SE2PlaytestEnvironment {
     }
     # ProcessStartInfo copies the parent's environment. Clear inherited test overrides only
     # in the child copy: a blank selector must really mean OFF, not an ambient old selection.
-    foreach ($name in @('IF_R00_PLAYTEST_CONFIG', 'IF_R00_LOG_DIR', 'IF_R00_STORAGE_BLOCK')) {
+    foreach ($name in @('IF_R00_PLAYTEST_CONFIG', 'IF_R00_LOG_DIR', 'IF_R00_STORAGE_BLOCK', 'IF_R00_MARKER_CONFIG')) {
         $StartInfo.EnvironmentVariables.Remove($name)
     }
     $StartInfo.EnvironmentVariables['SteamAppId'] = '1133870'

@@ -3,6 +3,7 @@ $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot '../../scripts/SE2.Common.ps1')
 . (Join-Path $PSScriptRoot '../../scripts/SE2.SaveGuard.ps1')
 . (Join-Path $PSScriptRoot '../../scripts/SE2.PreparedBuild.ps1')
+. (Join-Path $PSScriptRoot '../../scripts/SE2.MarkerSmoke.ps1')
 function Check-Prepared([bool]$condition,[string]$why) { if (-not $condition) { throw $why } }
 function Refuses-Prepared([scriptblock]$action) {
     $caught=$false; try { $null=& $action } catch { $caught=$true }
@@ -82,6 +83,39 @@ try {
     $roundTrip=$live | ConvertTo-Json -Depth 8 | ConvertFrom-Json
     Check-Prepared ((Get-SE2PreparedIdentity $live) -ceq (Get-SE2PreparedIdentity $roundTrip)) 'Dictionary and JSON build identities differ.'
     Check-Prepared ((Get-SE2PreparedIdentity $live).IndexOf('Game2.Client.dll') -lt (Get-SE2PreparedIdentity $live).IndexOf('VRage.Library.dll')) 'Dictionary assemblies were not sorted.'
+    $identity = Get-SE2PreparedIdentity $live
+    $sessionRoot = Join-Path $base 'session-marker'
+    $sessionDeploy = Join-Path $sessionRoot 'deploy'
+    $sessionStage = Join-Path $base 'session-marker-stage'
+    New-Item -ItemType Directory -Path $sessionDeploy, $sessionStage | Out-Null
+    $sessionDll = Join-Path $sessionDeploy 'IndustrialFrontier.SE2.SessionMarker.dll'
+    Set-Content -LiteralPath $sessionDll -Value 'synthetic session marker'
+    $sessionManifest = Join-Path $sessionRoot 'marker-build-info.json'
+    function Write-SessionManifest($kind = 'compile-only-private-session-marker', $package = $null, $files = $null) {
+        if ($null -eq $files) { $files = @(@{ name='IndustrialFrontier.SE2.SessionMarker.dll'; sha256=(Get-FileHash -LiteralPath $sessionDll).Hash }) }
+        @{ schema=1; kind=$kind; sourceRevision=$revision; sourceDirty=$false; noLaunch=$true; package=$package
+            game=$roundTrip; files=@($files) } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $sessionManifest
+    }
+    Write-SessionManifest
+    Refuses-Prepared { Copy-SE2SessionMarkerSmokeBuild $sessionManifest ('b'*40) $identity $sessionStage }
+    Refuses-Prepared { Copy-SE2SessionMarkerSmokeBuild $sessionManifest $revision 'wrong-game' $sessionStage }
+    $sessionNames = @(Copy-SE2SessionMarkerSmokeBuild $sessionManifest $revision $identity $sessionStage)
+    Check-Prepared ($sessionNames.Count -eq 1 -and $sessionNames[0] -ceq 'IndustrialFrontier.SE2.SessionMarker.dll') 'Session marker stage must contain exactly the one verified DLL.'
+    Check-Prepared ((Get-FileHash -LiteralPath (Join-Path $sessionStage $sessionNames[0])).Hash -ceq (Get-FileHash -LiteralPath $sessionDll).Hash) 'Session marker staged bytes differ.'
+    Remove-Item -LiteralPath (Join-Path $sessionStage $sessionNames[0])
+    Write-SessionManifest -kind 'compile-only-private-marker'
+    Refuses-Prepared { Copy-SE2SessionMarkerSmokeBuild $sessionManifest $revision $identity $sessionStage }
+    Write-SessionManifest -package 'Lib.Harmony/2.4.3'
+    Refuses-Prepared { Copy-SE2SessionMarkerSmokeBuild $sessionManifest $revision $identity $sessionStage }
+    Write-SessionManifest -files @(@{ name='IndustrialFrontier.SE2.SessionMarker.dll'; sha256=('A'*12) })
+    Refuses-Prepared { Copy-SE2SessionMarkerSmokeBuild $sessionManifest $revision $identity $sessionStage }
+    Write-SessionManifest
+    Set-Content -LiteralPath (Join-Path $sessionDeploy '0Harmony.dll') -Value 'extra'
+    Refuses-Prepared { Copy-SE2SessionMarkerSmokeBuild $sessionManifest $revision $identity $sessionStage }
+    Remove-Item -LiteralPath (Join-Path $sessionDeploy '0Harmony.dll')
+    Add-Content -LiteralPath $sessionDll -Value 'changed'
+    Refuses-Prepared { Copy-SE2SessionMarkerSmokeBuild $sessionManifest $revision $identity $sessionStage }
+    Write-Host 'PASS: session marker manifest pins kind, source, game identity, no package and the one full DLL hash.'
     $windowSource=Get-Content -LiteralPath (Join-Path $PSScriptRoot '../../scripts/Test-DeviceWindow.ps1') -Raw
     Check-Prepared (-not ($windowSource -match 'File\]::Replace\([^)]*\$null\)')) 'File.Replace receives $null, which PowerShell converts to an empty path.'
     $replaceProbe=Join-Path $base 'replace-probe'

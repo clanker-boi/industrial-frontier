@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <IsTestProject>true</IsTestProject>
+    <DefineConstants>$(DefineConstants);IF_CONTRACT_TESTS</DefineConstants>
     <IsPackable>false</IsPackable>
     <IsPublishable>false</IsPublishable>
   </PropertyGroup>
@@ -16,5 +17,14 @@
     <Compile Include="../../src/IndustrialFrontier.SE2.Plugin/StorageSnapshot.cs" Link="StorageSnapshot.cs" />
     <Compile Include="../../src/IndustrialFrontier.SE2.Playtest/LifecyclePlaytestPlugin.cs" Link="LifecyclePlaytestPlugin.cs" />
     <Compile Include="../../src/IndustrialFrontier.SE2.Playtest/DisposableSave.cs" Link="DisposableSave.cs" />
+    <!-- Opt-in SessionMarker sources against original doubles. Its AssemblyMetadata.cs is NOT
+         linked: assembly-level index attributes must stay out of the shared test assembly. -->
+    <Compile Include="../../src/IndustrialFrontier.SE2.SessionMarker/SessionMarkerRecord.cs" Link="SessionMarker/SessionMarkerRecord.cs" />
+    <Compile Include="../../src/IndustrialFrontier.SE2.SessionMarker/SessionMarkerConfig.cs" Link="SessionMarker/SessionMarkerConfig.cs" />
+    <Compile Include="../../src/IndustrialFrontier.SE2.SessionMarker/SessionMarkerPlugin.cs" Link="SessionMarker/SessionMarkerPlugin.cs" />
+    <Compile Include="../../src/IndustrialFrontier.SE2.SessionMarker/SessionMarkerIndexer.cs" Link="SessionMarker/SessionMarkerIndexer.cs" />
+    <Compile Include="../../src/IndustrialFrontier.SE2.SessionMarker/SessionMarkerComponent.cs" Link="SessionMarker/SessionMarkerComponent.cs" />
+    <Compile Include="../../src/IndustrialFrontier.SE2.SessionMarker/SessionMarkerObjectBuilder.cs" Link="SessionMarker/SessionMarkerObjectBuilder.cs" />
+    <Compile Include="../../src/IndustrialFrontier.SE2.SessionMarker/SessionMarkerSaveTrigger.cs" Link="SessionMarker/SessionMarkerSaveTrigger.cs" />
   </ItemGroup>
 </Project>

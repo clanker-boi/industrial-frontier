@@ -1,39 +1,45 @@
-# Edge handoff - active BRIDGE-FACTS-005 (metadata-only)
+# Edge handoff — EDGE-007 compile-only next (NO game window)
 
-On December 2, 2026 the edge returned a **new static listener trace** on
-[issue #3](https://github.com/clanker-boi/industrial-frontier/issues/3#issuecomment-7361302328).
-The cloud accepted its findings. Follow-up assignment:
-[BRIDGE-FACTS-005](https://github.com/clanker-boi/industrial-frontier/issues/3#issuecomment-7361404670),
-also preserved in `docs/development/BRIDGE-FACTS-005.md`.
+> **Retired (R00 landing, 2026-12-04).** The Harmony-based `IndustrialFrontier.SE2.MarkerPlaytest`
+> project, `scripts/Build-SE2Marker.ps1` and the lifecycle `-Mode Marker` were removed. SE2 4.0.0.3169
+> blacklists `0Harmony.dll`; the project uses the Harmony-free session-component route instead
+> (EDGE-012, `IndustrialFrontier.SE2.SessionMarker`). This page is kept as history only.
 
-**This is NOT an executable EDGE-004 playtest.** Do not launch SE2,
-compile/rewrite repo code, install tools, patch the engine, save a game,
-mutate inventories, or access a personal save. Up to 24 focused named
-types from the installed build/cache may be read for registration,
-file API, save callback/barrier and marker-only test-seam contracts.
-Return one sanitized comment on issue #3. See the packet for exact
-evidence standards. Cloud owns implementation, CI and integration.
-The local agent may stop with UNKNOWN; do not scan unrelated engine
-modules or claim runtime evidence.
+Current branch `chatgpt/dev003-retail-marker-listener` / PR #29.
+Read AGENTS.md, docs/STATUS.md and
+docs/development/MARKER-RETAIL-PLAYTEST.md before any action.
+The executable handoff is
+[EDGE-007-COMPILE.md](EDGE-007-COMPILE.md). This note is not an
+independent permission to run it before cloud's exact-SHA dispatch.
 
-## Accepted work — do not repeat
+## Completed edge work
 
-EDGE-003 at clean 8a2f0de reported seven successful native cases
-including lifecycle, fixed-fixture read and disposable save/reload/
-copied-save process B. BRIDGE-FACTS-004 returned 12 cached types,
-correcting allowPartial=false and establishing incomplete session
-component/indexer and trusted identity contracts; see
-`docs/integration/BRIDGE-FACTS-004-RESULT.md`.
-The seven-type save-listener static lookup is also accepted; do not
-repeat it. All installed references must be version-stamped.
+- EDGE-003 seven retail read/save/copy cases accepted at clean
+  8a2f0de. No repeat. Game 4.0.0.3169, Steam 26536832.
+- BRIDGE-FACTS-004, 005 and 006 all RETURNED as static observations,
+  not runtime acceptance; evidence is preserved in docs/integration
+  and issue #3. No broad index/full decompile redo.
+- The local edge relayed the user's narrow approval for Harmony only
+  for an isolated server-only marker listener hook, with pinned
+  dependency. This is NOT blanket permission to patch a normal game.
 
-Cloud PRs #25, #26 and #27 are merged; current PR #28 implements a
-detached marker save/load boundary and original tests. It does not
-register a game listener or enable inventory mutation. No native
-acceptance is claimed.
+## What the agent does next
 
-Raw game binaries, proprietary decompiled bodies, full indexes,
-logs, private paths and save files stay local. No interaction with
-running SE2, no forced process cleanup, no reset or force-push.
-The user has a limited test window; preserve it for a later
-source-pinned, hosted-tested marker-only batch.
+After the issue #3 exact-SHA dispatch, a clean **separate** detached
+worktree and the existing isolated .NET SDK perform one compile-only
+run via `scripts/Build-SE2Marker.ps1`. The script validates its
+local package restore hash and stages exactly four project/Harmony
+DLLs under ignored disposable artifacts; it does NOT launch SE2
+or touch the user's save files. Read the entire EDGE-007 packet
+for source pin, hard stops and the aggregate sanitized report.
+
+**DO NOT** run `Test-SE2Lifecycle.ps1`, `Test-DeviceWindow.ps1`
+or launch a game; do not edit C# or retry with different packages,
+make local commits, remove an in-flight process, reset branches,
+alter Steam or global PATH, or inspect personal saves. If game/
+source fingerprints have changed, stop and report UNKNOWN.
+
+A later consolidated, hosted-tested private-fixture marker
+save/load/process-B packet will be separate and explicit.
+Normal inventory mutation, credit change, payments and multiplayer
+remain prohibited. Cloud handles all code/CI/debugging.

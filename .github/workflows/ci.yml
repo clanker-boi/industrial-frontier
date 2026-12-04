@@ -39,6 +39,9 @@ jobs:
           ./tests/scripts/Test-DeviceBatch.ps1
           ./tests/scripts/Test-SaveGuard.ps1
           ./tests/scripts/Test-PreparedBuild.ps1
+          ./tests/scripts/Test-MarkerBuildPolicy.ps1
+          ./tests/scripts/Test-SessionMarkerBuildPolicy.ps1
+          ./tests/scripts/Test-SessionMarkerSmokePolicy.ps1
       - name: Windows PowerShell 5.1 script checks
         if: runner.os == 'Windows'
         shell: powershell
@@ -51,6 +54,9 @@ jobs:
           ./tests/scripts/Test-DeviceBatch.ps1
           ./tests/scripts/Test-SaveGuard.ps1
           ./tests/scripts/Test-PreparedBuild.ps1
+          ./tests/scripts/Test-MarkerBuildPolicy.ps1
+          ./tests/scripts/Test-SessionMarkerBuildPolicy.ps1
+          ./tests/scripts/Test-SessionMarkerSmokePolicy.ps1
       - name: Package instructions, verifiers and source provenance
         shell: pwsh
         env:

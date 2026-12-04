@@ -1,126 +1,238 @@
-# Industrial Frontier - cloud DEV-003 save-listener checkpoint
+# Industrial Frontier — DEV-003 native marker compile checkpoint
 
-December 2, 2026. Temporary-chat handoff. This file is on
-`chatgpt/dev003-save-listener-boundary` / draft PR #28. Refresh live
-PRs, issue #3 comments and exact-SHA Actions before reporting results.
-Start with `AGENTS.md`.
+## Local Claude lead, December 3 early
 
-## Merged baseline and accepted evidence
+Local Claude is now the project lead. Local Codex handed off on December 3
+(user-signed LAN-mail); its later work is on `codex/frontier-lead-handoff`.
 
-`main` was **fc217c763a23e485b8b24e8086941b6d08560370**
-when PR #28 branched. PRs #25, #26 and #27 are merged. PR #27
-introduced `ProjectMarkerModel`/`ProjectMarkerCodec`, a pure world/marker/
-session scoped revision and receipt model plus strict, bounded JSON.
-PR #27 final source/docs head 96fc2446 passed all four hosted jobs
-[46988916946](https://github.com/clanker-boi/industrial-frontier/actions/runs/46988916946)
-(162 core +130 contract =292 tests on each OS, no failures/skips).
-Its separate `main` push run
-[46989333514](https://github.com/clanker-boi/industrial-frontier/actions/runs/46989333514)
-also passed. No retail marker persistence has been tested.
+EDGE-012, the Harmony-free SessionMarker save/reload smoke, PASSED once on
+Steam 26536832 (assemblies 4.0.0.3169), at source `a4a66bf` on branch
+`local/r00-session-marker`. The package is one DLL, SHA-256 prefix
+`FF1ACA24DD64`, with no Harmony. The plugin registers through `IndexMetadata`,
+`MetadataDependencies`, `ModuleMetadataIndexers` (an `ISessionConfigurator`
+indexer), `ModuleIndexedAttributes` and `ModuleCustomSerializers` (a
+hand-written string serializer).
 
-Earlier cloud gameplay: `--frontier`, `--claims` and `--recovery`
-offer the fully simulated two-market loop, contested finite ridge,
-independently funded rival, three claim choices and crash/restart lab.
-Windows/Linux downloaded workbench verification remains intact.
-These modes cannot exchange real SE2 cargo or claim native terrain.
+- Run A (EmptyWorld): the phases were pluginLoaded, indexerActive (server),
+  sessionConfigured, componentInit (loadedFromSave=false) and serializerCalled
+  (seq 1). The disposable save then returned Success and the save directory
+  existed.
+- Run B (`-start:` that save): componentInit reported loadedFromSave=true.
+  The restored fixture, nonce and seq 1 matched exactly what run A wrote.
+- Both runs exited 0 with the engine-disposal log line and zero logged
+  warnings. Process counts were 0 forced, 0 foreign and 0 crash reporters.
 
-The accepted EDGE-003 report at clean 8a2f0de (game 4.0.0.3169 /
-Steam build 26536832) passed all seven lifecycle, read, save/reload
-and copied-save checks for a stationary fixture. It did NOT establish
-project marker saving, physical mutation or authority. The cached
-BRIDGE-FACTS-004 trace on issue #2 corrected the false assumption
-that `allowPartial: false` means atomic native transfer: debit may
-precede stack-limit rejection. PR #26 implemented conservative
-detached transfer preflight, exact arithmetic and outcome quarantine.
-No native transfer or payment is enabled.
+The raw evidence is kept locally.
 
-## New edge static evidence — issue #3
+This is the first observed project-owned state that survives a native save
+and reload. It is a fixed test fixture only: it carries no gameplay state and
+no native writes, and save-time writer exclusion is still unproven. Next:
+hosted CI on the integration PR, then move the production persistence design
+onto the session-component route.
 
-The edge posted [its seven-type save listener report](https://github.com/clanker-boi/industrial-frontier/issues/3#issuecomment-7361302328),
-using existing game 4.0.0.3169 decompilation and hash-matched
-references. Nothing was executed, compiled, saved or mutated.
+## Local Codex handoff, December 2 evening
 
-Key findings: `IWorldSessionSaveGameListener` resides in
-`Keen.Game2.Simulation.RuntimeSystems.Saves` with
-`OnGameSaving(EntityContainerSerializer<WorldSessionSaveGameMetaData>)`
-and the analogous `OnGameLoading`; return type is Keen's Task.
-`WorldSessionComponent` invokes listeners on its OWN game-server
-core entity. Indexing a component type does not attach an instance.
-Save takes native entity/offloading/session snapshots first,
-then invokes listeners synchronously before the first async
-suspension. Listener tasks complete before native `CommitAsync`,
-and named files are written in the SAME save container. On load,
-listeners are invoked before native entities and components restore,
-and their asynchronous bodies may overlap restoration.
+Local Codex is acting in the cloud role. Local Claude runs quick unit and
+contract tests and the installed-game checks. Hosted Windows/Linux builds
+and downloaded-package checks continue on integration PRs.
 
-**Unknowns remain:** opt-in plugin listener attachment/indexer,
-exact accessible file API, native capture thread/exclusion against
-parallel writers, and a reliable load barrier/world binding.
-Same container transaction != same-instant inventory snapshot;
-there is no proven durable inventory-operation witness.
+Runtime patching: Harmony is out of the production path. SE2 4.0.0.3169 flags
+`0Harmony.dll` as a blacklisted module, and shutdown then fails via
+`FirstLogMessageException` (EDGE-008). The supported session-component
+("sidecar") route is the plan of record. An opt-in, dev-only runtime patcher
+is DEFERRED; revisit it only if that route cannot meet a concrete need. It
+would never ship enabled by default, and it would not be built to evade the
+blacklist. See [ADR-006](architecture/ADR-006-RUNTIME-PATCHING-DEFERRED.md).
 
-The edge now has [BRIDGE-FACTS-005](https://github.com/clanker-boi/industrial-frontier/issues/3#issuecomment-7361404670):
-up to 24 targeted types for registration, file API, callback ordering,
-and a marker-only test seam. Read `docs/development/BRIDGE-FACTS-005.md`.
-It is **metadata-only**. No game window, build or code changes requested.
-Do not resend previously answered questions or the seven EDGE-003 cases.
+EDGE-007 failed at source `41a6625` against Steam build 26536832. Four CS0246
+errors traced to the namespace of `WorldSessionSaveGameMetaData`. The source
+and its test double now use `Keen.VRage.Core.Worlds` in `cf2c561`. The retry
+packet for that exact source went to the local test agent via LAN-mail.
+[Retail failure report](https://github.com/clanker-boi/industrial-frontier/issues/3#issuecomment-7363219791).
+[Fix PR #30, targeting draft #29](https://github.com/clanker-boi/industrial-frontier/pull/30).
 
-## Current cloud PR #28
+Claude ran 162 core and 156 contract tests at `cf2c561`; all passed. The
+retail compile succeeded but staging lacked Harmony. At `1fa0535` all four
+DLLs copied, then the fingerprint comparison failed on its capture timestamp.
+At `1d47841f1c0cb31d655b6e7b0c1ba5eea649d528` the corrected compile and stage
+passed with zero warnings and errors on Steam 26536832, assemblies 4.0.0.3169,
+SDK 10.0.404. The package receipt matched Lib.Harmony 2.4.3. Claude retained
+the manifest and package locally. SHA-256 prefixes are MarkerPlaytest
+`28751FC355EC`, SE2 `77083F743EAE`, Core `DE527FA5849E` and 0Harmony
+`DA13884801BE`. All four hosted jobs passed at the final executable source.
+[Windows/Linux checks](https://github.com/clanker-boi/industrial-frontier/actions/runs/47009472973).
 
-Source: `src/IndustrialFrontier.SE2/MarkerSaveBoundary.cs`.
-Tests: `tests/IndustrialFrontier.SE2.ContractTests/MarkerSaveBoundaryTests.cs`.
-Contract: `docs/development/MARKER-NATIVE-LISTENER.md`.
+EDGE-008 on Steam build 26536832 used launcher `7a35632` and the retained
+`1d47841` package. Identity and all four DLL hashes passed. The private
+EmptyWorld loaded and reported, in order, `hookInstalled`,
+`attachedToServerBuilder`, `loadMissing`, `capturedBeforeAwait` and
+`fileWriteReturnedNotCommitted`. A 172-byte `if-marker.vrb` appeared.
+The owned process exited -1 without the final engine-disposal log. The
+engine logged a blacklisted module warning for `0Harmony.dll` and followed
+the diagnostic report path at shutdown. No foreign or forced stops occurred.
+Source: signed LAN-mail project thread `0012-windows.145794`. The run failed
+clean-shutdown acceptance. Committed-save and reload evidence remain open.
 
-- `CaptureBeforeAwait` freezes and validates a cloned immutable JSON
-  payload before any container-port await. Unknown native binding,
-  server/session identity, active capture phase or writer exclusion
-  refuses. All proof flags are only **test-controlled host facts**;
-  this class cannot authenticate the game.
-- `WriteCapturedAsync` revalidates the payload and writes through a
-  fixed-name injected async container port. Returning successfully
-  means FILE WRITE RETURNED, NOT native commit or payment evidence.
-- `MarkerLoadStager` fences async callback tokens by core entity/
-  generation, rejects stale and duplicate completions, missing/
-  corrupt/oversized files, and requires verified restore completion
-  and matching external world/marker binding before proposing state.
-  No proposed state is installed in native memory.
-- All writes, payment and native installation flags stay false. No
-  game DLL, Harmony hook, reflection patch, listener component, raw
-  game code, personal save or game launch is involved.
+EDGE-009 found no supported server-core listener registration path in the
+inspected 4.0.0.3169 surfaces. The native core builder composes a fixed list.
+The listener scan walks only that core entity, during creation on load and
+again at each save. The plugin-host hooks, transition listeners, definition
+content and session configurators supply no server-core component entry.
+This is a bounded static result. Source: signed LAN-mail
+`0015-windows.145794`. The Harmony-backed marker stays a test candidate.
 
-Executable head **f420852631909af8c6f8dfa4f01647d445734844**
-passed Windows/Linux BUILD and xUnit jobs in initial run
-[46990493899](https://github.com/clanker-boi/industrial-frontier/actions/runs/46990493899):
-162 core +142 adapter contracts = **304 passed per OS**, zero
-warnings/errors in the inspected logs. The full workflow's
-downloaded-package verification status must be checked separately.
-A following defensive-copy/doc revision has new CI and must not
-inherit the old result.
+EDGE-010 traced a separate persistence candidate. Plugin metadata
+`ModuleMetadataIndexers` can supply an `ISessionConfigurator`, and
+`ConfigureSession` runs before the server deserializes its snapshot.
+Each snapshot archive builds its own type table. Load resolves the
+polymorphic object builder through the active metadata context, which
+retains the plugin assembly. This narrows the registration questions in
+BRIDGE-FACTS-004. Source: signed LAN-mail `0017-windows.145794`.
 
-## Next work allocation
+The next gate is a supported `ISerializable<T>` implementation for an
+original plugin-owned object builder, including the file serializer and
+its metadata. Verify the shipped generator or a documented equivalent
+before writing a fixed-fixture prototype. Runtime snapshot restoration,
+serializer versioning and the default metadata context order still need
+evidence. Keep game launches on hold pending review.
 
-**Cloud:** inspect exact-head CI, fix regressions, review native
-registration/file API answers as they arrive, and implement/test
-the opt-in marker-only native listener only on verified signatures.
-A listener must be on the server core entity BEFORE save enumeration.
-It should snapshot project data synchronously, then write one named
-native-container file; after load it must stage until the game
-finishes restoration and the world binding is independently known.
-Never infer save barrier safety from a synchronous callback alone.
+The earlier checkpoint below describes the candidate before the compile retry.
 
-**Edge:** follow only `BRIDGE-FACTS-005` from issue #3 using existing
-local tooling, up to 24 focused types. Return one sanitized report.
-No game launch/compile/edit or installed-game test is dispatched now.
-Future test should be one frozen private-fixture, default-off,
-marker-only batch with copied-save process B and refusal cases.
-No physical inventory mutation, payments, personal save changes,
-dedicated servers or unsupported network command routing.
+Date: December 2, 2026 (US Eastern; UTC jobs may fall on December 3).
+This is the **temporary-chat durable handoff** on PR #29 branch
+`chatgpt/dev003-retail-marker-listener`. Start at AGENTS.md, refresh
+live refs, source SHA, issue #3 and exact-SHA CI before taking action.
 
-No automatic background execution. Cloud account AND Git author:
-**2clanker2furious**, not SensorOps. Preserve branches, worktrees,
-earlier pins, raw-test results and engine process isolation. No
-force-push/reset. Keep game DLLs, raw decompilation, caches, logs,
-saves, private paths and secrets off public GitHub.
+## Integrated baseline
 
-DEV-002 physical authority/mutation, DEV-003 actual in-save marker
+`main` at branch creation: **845bc4b1b495a42a195bc9ece76377f173ec07d5**,
+merging PR #28. Its tested head ff46d4d passed all four jobs
+[46990891718](https://github.com/clanker-boi/industrial-frontier/actions/runs/46990891718):
+162 core + 142 SE2 source-contract tests = 304 per OS. The post-merge
+main push also passed. PR #28 established detached immutable marker
+capture before await, strict async staged loading and explicit
+native-commit/payment refusal. PR #27 provides world-bound command
+idempotence/full-intent receipts; all native execution flags remain OFF.
+The simulated markets, First Claim and recovery lab are also on main.
+
+EDGE-003: seven retail checks passed at clean 8a2f0de, game 4.0.0.3169,
+Steam build 26536832: lifecycle, default-off, read-only target,
+empty-world, disposable Save/reload and copied-save process B. This
+did not persist a project-owned marker or authorize physical writes.
+See docs/integration/EDGE-003-RESULT.md.
+
+BRIDGE-FACTS-004 and 005/006 are **STATIC only** evidence. The native
+transfer's `allowPartial:false` is NOT atomic at a stack boundary.
+No durable native operation receipt, proven host command route or
+global capture-vs-writer exclusion has been established.
+See docs/integration/BRIDGE-FACTS-004-RESULT.md and ADR-005.
+
+## Edge static updates — completed
+
+[BRIDGE-FACTS-005](https://github.com/clanker-boi/industrial-frontier/issues/3#issuecomment-7361582438):
+retail 4.0.0.3169, cached hash-verified API facts. Listener must be
+attached on the SERVER CORE EntityBuilder before instantiation.
+`CreateBaseGame(ref EntityBuilder,bool isServer,...)` is the narrow
+opt-in server-only Harmony hook; `PluginHost` indexes assemblies with
+`IndexMetadata`, `MetadataDependencies`,
+`ModuleIndexedAttributes(IndexedComponentAttribute,...)`.
+`Entity.ForEach(IWorldSessionSaveGameListener)` scans components
+on that core entity during load. Raw `Container.OpenWriteStream`
+saves one extra file (with .vrb suffix) inside the same native
+transaction. `TryOpenReadStream` reads it. A file-write return
+does not mean CommitAsync returned; an aggregate-failure corner can
+report SaveResults.Success without committing. No runtime test.
+
+[BRIDGE-FACTS-006](https://github.com/clanker-boi/industrial-frontier/issues/3#issuecomment-7363035462):
+14 targeted types, hash verified, static only. Save starts in an
+in-process network story then calls `TrySaveWorldSession`, but the
+continuation after `MoveTo.Server` is unknown and NO global writer
+exclusion is established. The scene's DCS queue is sequential after
+job groups, but being in that queue during save is unproven. On entity
+creation all components are allocated before their `[Init]`; prefix
+registration avoids relying on a listener's `[Init]` timing.
+The core-scene dynamic composite registration is a no-op; listener
+can be a stateless component, no custom object builder needed for
+a raw named JSON file. A listener's async lifetime adapter is not
+fully known. The implementation now keeps `this` out of async
+continuations. `SessionMarshal.MarkReadyForSimulation` runs after
+native load and listener tasks, leading to `OnSessionLoaded()`
+on session components. **Do not mistake a finished listener read
+for a restored, authoritative gameplay session.**
+
+[Owner approval](https://github.com/clanker-boi/industrial-frontier/issues/3#issuecomment-7362825509):
+local edge relayed explicit approval of **Harmony only for this
+isolated, server-only marker listener hook**, with a pinned
+dependency, no native cargo effects. No other patching approved.
+
+## Cloud PR #29: source and evidence
+
+- `src/IndustrialFrontier.SE2/MarkerFixtureCodec.cs`: strict
+  <=4096-byte original proof record (fixture GUID, nonce, seq),
+  bounded strict UTF8/missing/wrong/corrupt parser and regressions.
+  Fixture ID is NOT an authenticated game-world GUID.
+- `src/IndustrialFrontier.SE2.MarkerPlaytest/*`: a NEW test-only
+  net9 IPlugin with opt-in private `IF_R00_MARKER_CONFIG`, matching
+  run marker, exact private appData, single hidden start world,
+  reparse-point rejection, Harmony prefix on server-builder only,
+  index metadata and IWorldSessionSaveGameListener. The listener
+  freezes test-owned bytes before its first await, uses static async
+  helpers that do not retain a Component instance, reads a named
+  `if-marker.vrb` via native container, fails save on error and
+  catches load errors. Each load has a generation ticket; delayed
+  previous-world completions cannot masquerade as current.
+- `scripts/Build-SE2Marker.ps1` is COMPILE-ONLY, never launches SE2.
+  Requires clean detached checkout, matches installed game and
+  project DLL hashes, rejects linked staging/appData/NuGet paths.
+  Restores Lib.Harmony/2.4.3 into ignored `.local/nuget-packages`
+  and checks exact NuGet SHA-512:
+  `L2tOzbr2fiCEkI1vZRDi10zOT7AWCkoOIGqOC/SLsTVwPSYTjgroNge90aiZSaQBfqrc/nvqNX0e9VZpM1adaw==`.
+  No installed game DLLs are staged; no package is copied into
+  the production plugin.
+- `tests/IndustrialFrontier.SE2.ContractTests` compiles the ACTUAL
+  test-only listener source against ORIGINAL fake game interfaces
+  and the real pinned Harmony package. All source/policy tests are
+  hosted cross-platform plus Windows PowerShell 5.1.
+
+**Last fully verified executable head:** ebf78481e0521f1f3129ebd9467f6c60935126f3,
+[47001847743](https://github.com/clanker-boi/industrial-frontier/actions/runs/47001847743):
+ALL FOUR jobs passed; 162 core + 154 contract = 316 tests per OS,
+zero failed/skipped, zero compiler warnings/errors, both
+downloaded-workbench checks passed.
+
+**Newer executable head:** 41a662513ba296ccb0fbce982ffaf49ab078fbeb, with additional stale-load
+generation fencing, linked-path refusal and original regression
+cases; its own hosted run must be checked before dispatch.
+A subsequent documentation-only commit gets separate CI.
+The chat sandbox has no native game, dotnet or pwsh. Hosted CI
+does NOT prove retail ABI/indexer/actual world save compatibility.
+
+## Exact next actions
+
+1. Cloud: inspect all four jobs for the latest PR #29 executable
+   SHA; repair failures and update the tested source pin. Keep
+   PR #29 DRAFT until retail compile evidence is accepted.
+2. Cloud: review source/docs, then post **EDGE-007 compile-only**
+   issue #3 handoff with exact tested SOURCE and docs revisions.
+   Local edge compiles the standalone marker plugin against retail
+   game in an isolated worktree. Do not ask for a game launch.
+3. Edge: return one sanitized compile report at that SHA, with
+   exact compiler error codes/type names or success, game hash
+   fingerprint, pinned package and staged four-file hash prefixes.
+   Do not fix code, vary package, install system tools or open SE2.
+4. After compiler acceptance, cloud designs a **single larger
+   opt-in disposable marker Save/reload/copy-process-B window**
+   reusing owned-process isolation and accepted-save evidence;
+   actual listener registration and native file commit must be
+   observed before claiming DEV-003. No native inventory writes.
+5. Continue pure gameplay and recovery in parallel; do not block
+   cloud mechanics on unproven SE2 save-barrier writers.
+
+Account: **2clanker2furious ONLY**, never SensorOps. Preserve
+dirty worktrees, historical results, tested source pins, local
+game processes and branch histories. Do not force-push/reset.
+No raw game binaries/decompilation/logs/saves/paths or credentials
+on GitHub. No automatic background execution.
+
+DEV-002 physical trading/authority, DEV-003 native save
 acceptance, R00 and native R01/R02 remain OPEN.
