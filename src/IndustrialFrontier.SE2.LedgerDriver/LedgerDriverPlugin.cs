@@ -49,7 +49,8 @@ internal static class LedgerDriverRuntime
                 ["saveName"] = cfg.SaveName,
                 ["plant"] = cfg.Plant,
                 ["panel"] = cfg.Panel,
-                ["ui"] = cfg.Ui
+                ["ui"] = cfg.Ui,
+                ["perf"] = cfg.Perf
             });
             if (!enabled) return false;
             active = driver;
@@ -134,6 +135,14 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
             ["mode"] = state.Mode.ToString(),
             ["revision"] = state.Capture().Revision
         });
+        if (cfg.Perf)
+        {
+            ILedgerUiProbe? probe;
+            lock (gate) probe = uiProbe ??= LedgerPerformanceProbes.Create(cfg, state, server);
+            if (probe is null) cfg.WriteEvent("perfFailed", "Unavailable");
+            else probe.Start();
+            return;
+        }
         if (cfg.Ui is not null)
         {
             // The UI probe drives the ledger only through the actual buttons, and owns any post-close save.
@@ -231,6 +240,18 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
 internal interface ILedgerUiProbe : IDisposable
 {
     void Start();
+}
+
+internal static class LedgerPerformanceProbes
+{
+    public static ILedgerUiProbe? Create(LedgerDriverConfig cfg, LedgerSessionState state, Session? server)
+    {
+#if IF_CONTRACT_TESTS
+        return null;
+#else
+        return server is null ? null : new LedgerPerformanceProbe(cfg, state, server);
+#endif
+    }
 }
 
 /// <summary>

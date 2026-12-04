@@ -42,7 +42,7 @@ function Copy-SE2LedgerSmokeBuild {
 # ledger-probe.json for LedgerDriverConfig. Explicit 'D' strings keep PS5.1 and PS7 JSON identical.
 function New-SE2LedgerProbe {
     param([string]$RunId, [int]$Steps = 0, [switch]$Fill, [switch]$Initialize, [string]$SaveName, [string]$Plant,
-        [ValidateSet('Absent', 'Exercise')][string]$Panel, [ValidateSet('Probe', 'Panel', 'PanelAbsent')][string]$Ui)
+        [ValidateSet('Absent', 'Exercise')][string]$Panel, [ValidateSet('Probe', 'Panel', 'PanelAbsent')][string]$Ui, [switch]$Perf)
     Assert-SE2SaveCondition ($Steps -ge 0 -and $Steps -le 256) 'ledger steps'
     $probe = [ordered]@{ RunId = [Guid]::ParseExact($RunId, 'N').ToString('D'); Steps = $Steps
         Fill = [bool]$Fill; Initialize = [bool]$Initialize }
@@ -63,6 +63,10 @@ function New-SE2LedgerProbe {
         Assert-SE2SaveCondition (($Ui -cin 'Probe', 'Panel', 'PanelAbsent') -and $Steps -eq 0 -and -not $Fill -and -not $Initialize -and
             ([bool]$SaveName -eq ($Ui -ceq 'Panel')) -and -not $Plant -and -not $Panel) 'ledger ui probe'
         $probe['Ui'] = $Ui
+    }
+    if ($Perf) {
+        Assert-SE2SaveCondition ($Steps -eq 0 -and -not ($Fill -or $Initialize -or $SaveName -or $Plant -or $Panel -or $Ui)) 'ledger performance probe'
+        $probe['Perf'] = $true
     }
     return $probe
 }
