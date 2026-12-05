@@ -23,8 +23,11 @@ param(
     # EmptyWorld; they are never in the default set. PhysicalRoundtrip reuses Mutation's final save.
     # Untouched, NeverInitialized, Withheld and LateDeclare are the R00.5 phase 3 opt-in spike
     # (docs/integration/OPTIN-SPIKE-RESULT.md); never in the default set.
-    [ValidateSet('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad', 'Rollback', 'DebugPanel', 'UiProbe', 'LedgerPanel', 'Performance', 'Mutation', 'PhysicalRoundtrip', 'Untouched', 'NeverInitialized', 'Withheld', 'LateDeclare')][string[]]$LedgerCase = @('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'),
+    # PlayerFresh and EnableFlow are R00.5 phase 4 (per-world opt-in); never in the default set. PlayerFresh loads
+    # the PLAYER plugin (-PlayerBuildDir: a Build-SE2.ps1 stage of this clean revision) instead of the Dev pair.
+    [ValidateSet('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad', 'Rollback', 'DebugPanel', 'UiProbe', 'LedgerPanel', 'Performance', 'Mutation', 'PhysicalRoundtrip', 'Untouched', 'NeverInitialized', 'Withheld', 'LateDeclare', 'PlayerFresh', 'EnableFlow')][string[]]$LedgerCase = @('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'),
     [switch]$LedgerDebug,
+    [string]$PlayerBuildDir,
     [switch]$Run,
     [switch]$AllowExistingInstances
 )
@@ -40,6 +43,18 @@ $repo = Split-Path $PSScriptRoot -Parent
 if ($env:OS -ne 'Windows_NT') { throw 'The retail lifecycle fixture requires Windows.' }
 $installation = Resolve-SE2Installation -Game2Dir $Game2Dir -SteamDir $SteamDir
 if ($Flow -ne 'Reload' -and $Mode -ne 'Cycle') { throw 'Save flows need the Cycle driver.' }
+if ($Mode -eq 'Ledger' -and $LedgerCase -contains 'PlayerFresh') {
+    if (-not $PlayerBuildDir -or -not (Test-Path -LiteralPath (Join-Path $PlayerBuildDir 'IndustrialFrontier.SE2.Plugin.dll') -PathType Leaf) -or
+        -not (Test-Path -LiteralPath (Join-Path $PlayerBuildDir 'IndustrialFrontier.Core.dll') -PathType Leaf)) {
+        throw 'The PlayerFresh case needs -PlayerBuildDir with the Player IndustrialFrontier.SE2.Plugin.dll and IndustrialFrontier.Core.dll.'
+    }
+    $playerInfo = Join-Path $PlayerBuildDir 'build-info.json'
+    if (-not (Test-Path -LiteralPath $playerInfo -PathType Leaf)) { throw 'The Player build has no build-info.json.' }
+    $playerManifest = Get-Content -LiteralPath $playerInfo -Raw | ConvertFrom-Json
+    if ($playerManifest.sourceDirty -ne $false -or $playerManifest.sourceRevision -cne (& git -C (Split-Path $PSScriptRoot -Parent) rev-parse HEAD)) {
+        throw 'The Player build must come from this clean revision.'
+    }
+} elseif ($PlayerBuildDir) { throw '-PlayerBuildDir is only for the PlayerFresh ledger case.' }
 if ($LedgerDebug -and ($Mode -ne 'Ledger' -or $LedgerCase -notcontains 'DebugPanel')) {
     throw '-LedgerDebug requires -Mode Ledger and the DebugPanel case.'
 }
@@ -84,6 +99,14 @@ $build = Join-Path $root 'build'
 $deploy = Join-Path $root 'deploy'
 $appData = Join-Path $root 'appdata'
 $pluginLogs = Join-Path $root 'plugin-logs'
+# R00.5 phase 4: the plugin writes the rotated session log session-<UTC yyyyMMdd-HHmmss>-<pid>.log (IF_R00_LOG_DIR
+# moves only the logs folder in Dev). Builds before phase 4 wrote lifecycle-<pid>.log; that name is the fallback.
+function Get-SE2PluginSessionLog([string]$Folder, [int]$ProcessId) {
+    $session = @(Get-ChildItem -LiteralPath $Folder -Filter ('session-*-' + $ProcessId + '.log') -File -ErrorAction SilentlyContinue |
+        Sort-Object Name)
+    if ($session.Count -gt 0) { return $session[-1].FullName }
+    return (Join-Path $Folder ('lifecycle-' + $ProcessId + '.log'))
+}
 New-Item -ItemType Directory -Path $root, $deploy, $appData, $pluginLogs -Force | Out-Null
 $runId | Set-Content -LiteralPath (Join-Path $root 'disposable.marker') -Encoding ascii
 # Never write this in the game installation.
@@ -582,6 +605,13 @@ if ($Mode -eq 'Ledger') {
         Assert-SE2NoReparseAncestor $observed
         Assert-SE2SaveCondition (-not (Test-Path -LiteralPath $observed) -and -not (Test-Path -LiteralPath $probePath)) 'stale ledger launch files'
         $launchArguments = @('-allowMultiple', '-hiddenWindow', '-nosplash', '-windowed', '-forceDisableCrashReporting', $Start, ('-appData:' + $appData))
+        if ($Options.ContainsKey('Plugins')) {
+            # PlayerFresh: the Player plugin alone, with no driver and no probe file.
+            Assert-SE2SaveCondition (-not $Probe) 'a plugin override has no driver probe'
+            $launchArguments += $Options.Plugins
+            $Options = $Options.Clone()
+            $Options.Remove('Plugins')
+        }
         if ($Probe) {
             $launchArguments += $pluginArgument
             $Probe | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $probePath -Encoding ascii
@@ -612,7 +642,7 @@ if ($Mode -eq 'Ledger') {
             $check['uiFiles'] = @(Get-SE2LedgerUiFiles -AppData $appData -ModPanel:($Probe.Ui -cin 'Panel', 'PanelAbsent'))
         }
         if ($Probe -and $Probe.Contains('Panel')) {
-            $pluginLog = Join-Path $pluginLogs ('lifecycle-' + $launch.EnginePid + '.log')
+            $pluginLog = Get-SE2PluginSessionLog $pluginLogs $launch.EnginePid
             $check['panelRegistrationLogs'] = @(Get-Content -LiteralPath $pluginLog -ErrorAction SilentlyContinue |
                 Where-Object { $_.EndsWith('Ledger debug menu registered for the local host.') }).Count
         }
@@ -1219,6 +1249,115 @@ if ($Mode -eq 'Ledger') {
                 if (-not $again.ok) { $case.failure = 'late-reload acceptance: ' + ($again.check.failures -join ', ') }
             }
         }
+        if ($LedgerCase -contains 'PlayerFresh') {
+            Invoke-SE2LedgerCase 'PlayerFresh' {
+                param($case)
+                # R00.5 phase 4 (a): the PLAYER build alone on a fresh EmptyWorld. Nothing is declared, the start
+                # autosave is vanilla: it loads with NO plugins, and again with the Player plugin without declaring.
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case.runId = $runId
+                $playerDeploy = Join-Path $root 'player-deploy'
+                New-Item -ItemType Directory -Path $playerDeploy -Force | Out-Null
+                $case['playerFiles'] = @(foreach ($name in @('IndustrialFrontier.SE2.Plugin.dll', 'IndustrialFrontier.Core.dll')) {
+                    Copy-Item -LiteralPath (Join-Path $PlayerBuildDir $name) -Destination $playerDeploy
+                    [ordered]@{ name = $name; sha256 = (Get-FileHash -LiteralPath (Join-Path $playerDeploy $name) -Algorithm SHA256).Hash }
+                })
+                $case['playerSourceRevision'] = $playerManifest.sourceRevision
+                $plugins = '-plugins:' + (Join-Path $playerDeploy 'IndustrialFrontier.SE2.Plugin.dll')
+                function Test-PlayerGate($check, [int]$Loads = 1) {
+                    $gate = @(Get-SE2LedgerLaunchFailures -Check $check -Events @() -RunId $runId -NoPlugins | Where-Object { $_ -cne 'pluginLoadedTags' })
+                    if ($check.pluginLoadedTags -lt 1) { $gate += 'playerPluginNotLoaded' }
+                    return @($gate)
+                }
+                $fresh = Invoke-SE2LedgerLaunch 'player-fresh' $null '-startContent:EmptyWorld' '' @{ Plugins = $plugins
+                    CloseAfterEngineLog = '\[Saving\] Finished (autosave|save) .*: Success'; CloseCapSeconds = 120 }
+                $fresh.Check['player'] = Get-SE2PlayerLogFacts (Join-Path $appData 'IndustrialFrontier/logs')
+                $fresh.Check['failures'] = @(Test-PlayerGate $fresh.Check)
+                $p = $fresh.Check.player
+                if ($p.declared -ne 0 -or $p.savedEntryReads -ne 0) { $fresh.Check['failures'] += 'declaredOnFreshWorld' }
+                if ($p.constructed -ne 1 -or $p.settings -lt 1 -or $p.hotkey -lt 1 -or $p.routeBound -lt 1 -or $p.disposed -ne 1) { $fresh.Check['failures'] += 'playerLog' }
+                $case.launches += $fresh.Check
+                if (@($fresh.Check.failures).Count) { $case.failure = 'player-fresh: ' + ($fresh.Check.failures -join ', '); return }
+                $saves = @(Get-ChildItem -LiteralPath (Join-Path $appData 'AppData/SaveGames') -Directory -Force -ErrorAction SilentlyContinue)
+                if ($saves.Count -ne 1) { $case.failure = "fresh save count $($saves.Count)"; return }
+                $case['freshSave'] = Get-SE2LedgerSaveInfo $saves[0].FullName
+                $snapshot = Join-Path $root 'saves/player-fresh'
+                $null = Copy-SE2LedgerSave -Source $saves[0].FullName -Destination $snapshot
+
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case['plainRunId'] = $runId
+                $plainSave = 'IF-R00-' + $runId
+                $null = Copy-SE2LedgerSave -Source $snapshot -Destination (Get-SE2LedgerSaveDir $plainSave)
+                $plain = Invoke-SE2LedgerLaunch 'no-plugins' $null ('-start:' + $plainSave) '' @{ Observe = $true
+                    CloseAfterEngineLog = 'Loading of save .* ended with exception'; CloseCapSeconds = 30; NoLoadCloseSeconds = 150 }
+                $plain.Check['gateFailures'] = @(Get-SE2LedgerLaunchFailures -Check $plain.Check -Events $plain.Events -RunId $runId -NoPlugins)
+                $case.launches += $plain.Check
+                if ($plain.Check.timedOut -or -not $plain.Check.worldLoadObserved -or $plain.Check.loadFailed -or @($plain.Check.gateFailures).Count) {
+                    $case.failure = 'the fresh Player save did not load cleanly without plugins'; return
+                }
+
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case['reloadRunId'] = $runId
+                $reloadSave = 'IF-R00-' + $runId
+                $null = Copy-SE2LedgerSave -Source $snapshot -Destination (Get-SE2LedgerSaveDir $reloadSave)
+                $again = Invoke-SE2LedgerLaunch 'player-reload' $null ('-start:' + $reloadSave) '' @{ Plugins = $plugins }
+                $again.Check['player'] = Get-SE2PlayerLogFacts (Join-Path $appData 'IndustrialFrontier/logs')
+                $again.Check['failures'] = @(Test-PlayerGate $again.Check)
+                if ($again.Check.player.declared -ne 0 -or $again.Check.player.savedEntryReads -ne 0) { $again.Check['failures'] += 'declaredOnVanillaSave' }
+                $case.launches += $again.Check
+                if (@($again.Check.failures).Count) { $case.failure = 'player-reload: ' + ($again.Check.failures -join ', ') }
+            }
+        }
+        if ($LedgerCase -contains 'EnableFlow') {
+            Invoke-SE2LedgerCase 'EnableFlow' {
+                param($case)
+                # R00.5 phase 4 (c): a vanilla save of a fresh world (nothing declared), then the product Enable
+                # flow on it (save in place, arm, reload, initialize, save), then a reload of the result that must
+                # declare from the saved entry and load the same Active ledger.
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case['freshRunId'] = $runId
+                $read = Invoke-SE2LedgerLaunch 'fresh' (New-SE2LedgerProbe -RunId $runId -Declare OnSavedEntry) '-startContent:EmptyWorld' '' @{
+                    CloseAfterEngineLog = '\[Saving\] Finished (autosave|save) .*: Success'; CloseCapSeconds = 120 }
+                $fresh = Test-SE2WithheldLaunch -Events $read.Events -RunId $runId -Check $read.Check -Declare OnSavedEntry
+                $read.Check['failures'] = $fresh.failures
+                $case.launches += $read.Check
+                if (-not $fresh.ok) { $case.failure = 'fresh: ' + ($fresh.failures -join ', '); return }
+                $saves = @(Get-ChildItem -LiteralPath (Join-Path $appData 'AppData/SaveGames') -Directory -Force -ErrorAction SilentlyContinue)
+                if ($saves.Count -ne 1) { $case.failure = "fresh save count $($saves.Count)"; return }
+                $snapshot = Join-Path $root 'saves/fresh'
+                $null = Copy-SE2LedgerSave -Source $saves[0].FullName -Destination $snapshot
+
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case.runId = $runId
+                $save = 'IF-R00-' + $runId
+                $before = Copy-SE2LedgerSave -Source $snapshot -Destination (Get-SE2LedgerSaveDir $save)
+                $enable = Invoke-SE2LedgerLaunch 'enable' (New-SE2LedgerProbe -RunId $runId -SaveName $save -Declare EnableFlow) ('-start:' + $save) `
+                    '"phase":"enableFinished"' @{ CloseCapSeconds = 300; LaunchTimeoutSeconds = 560 }
+                $verdict = Test-SE2EnableFlowLaunch -Events $enable.Events -RunId $runId -Check $enable.Check
+                $enable.Check['failures'] = $verdict.failures
+                $enable.Check['facts'] = $verdict.facts
+                $case.launches += $enable.Check
+                if (-not $verdict.ok) { $case.failure = 'enable: ' + ($verdict.failures -join ', '); return }
+                $result = Select-SE2UninstalledResultSave -SaveGames (Join-Path $appData 'AppData/SaveGames') -LoadedName $save -Before $before
+                $resultPath = $(if ($result.loadedPresent -and $result.loadedDiff -and $result.loadedDiff.rewritten) { Get-SE2LedgerSaveDir $save } else { $result.path })
+                $case['resultSave'] = [ordered]@{ kind = $result.kind; loadedPresent = $result.loadedPresent; loadedDiff = $result.loadedDiff
+                    otherSaves = $result.otherSaves; used = $(if ($resultPath) { Split-Path $resultPath -Leaf } else { $null }) }
+                if (-not $resultPath) { $case.failure = 'the Enable flow left no changed save'; return }
+                $enabledCopy = Join-Path $root 'saves/enabled'
+                $null = Copy-SE2LedgerSave -Source $resultPath -Destination $enabledCopy
+                $case.resultSave['save'] = Get-SE2LedgerSaveInfo $enabledCopy
+
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case['reloadRunId'] = $runId
+                $reloadSave = 'IF-R00-' + $runId
+                $null = Copy-SE2LedgerSave -Source $enabledCopy -Destination (Get-SE2LedgerSaveDir $reloadSave)
+                $reload = Invoke-SE2LedgerStep 'reload' (New-SE2LedgerProbe -RunId $runId -Declare OnSavedEntry) ('-start:' + $reloadSave) @{
+                    Declare = 'OnSavedEntry'; Status = 'Valid'; Mode = 'Active'; Steps = 0; Save = $false
+                    LoadedSha = $verdict.facts.savedSha; LoadedRevision = $verdict.facts.savedRevision; WorldId = $verdict.facts.worldId }
+                $case.launches += $reload.check
+                if (-not $reload.ok) { $case.failure = 'reload: ' + ($reload.check.failures -join ', ') }
+            }
+        }
         $failed = @($ledgerSummary.cases.Keys | Where-Object { $ledgerSummary.cases[$_].status -ne 'passed' })
         if ($failed.Count) { throw ('Ledger smoke case(s) not passed: ' + ($failed -join ', ') + '.') }
         $ledgerSummary.status = 'passed'
@@ -1260,7 +1399,7 @@ if ($Mode -eq 'Plain') {
     Write-Host "Plain launch without plugins passed for owned PID $enginePid (loaded $Content, window close, exit 0)."
     return
 }
-$log = Join-Path $pluginLogs ('lifecycle-' + $enginePid + '.log')
+$log = Get-SE2PluginSessionLog $pluginLogs $enginePid
 $summaryJson = & (Join-Path $PSScriptRoot 'Collect-SE2Diagnostics.ps1') -PluginLog $log -GameLog $gameLog[0].FullName
 $summaryJson | Set-Content -LiteralPath (Join-Path $root 'lifecycle-summary.json') -Encoding utf8
 $summary = $summaryJson | ConvertFrom-Json

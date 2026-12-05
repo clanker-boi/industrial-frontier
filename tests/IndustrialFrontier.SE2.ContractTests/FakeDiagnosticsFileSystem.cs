@@ -79,6 +79,24 @@ internal sealed class FakeDiagnosticsFileSystem : IDiagnosticsFileSystem
         files.Remove(Key(path));
     }
 
+    public List<(string Source, string Destination)> Moves { get; } = [];
+    /// <summary>When set, the next MoveFile throws, as a locked or full disk would.</summary>
+    public bool FailNextMove { get; set; }
+
+    public void MoveFile(string source, string destination, bool overwrite)
+    {
+        if (FailNextMove)
+        {
+            FailNextMove = false;
+            throw new IOException("fake move failure");
+        }
+        if (!files.TryGetValue(Key(source), out var file)) throw new FileNotFoundException(source);
+        if (!overwrite && FileExists(destination)) throw new IOException("exists");
+        Moves.Add((Key(source), Key(destination)));
+        files.Remove(Key(source));
+        files[Key(destination)] = file;
+    }
+
     private static string Key(string path) => Path.GetFullPath(path);
 
     private sealed class Capture(FakeDiagnosticsFileSystem owner, string path, byte[] existing) : MemoryStream

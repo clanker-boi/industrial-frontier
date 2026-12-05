@@ -61,7 +61,7 @@ public sealed partial class LifecyclePlugin
         Environment.GetEnvironmentVariable("IF_R00_LEDGER_PANEL") != "1" &&
         !Environment.GetCommandLineArgs().Contains("-enableMultiplayer", StringComparer.OrdinalIgnoreCase);
 
-    static partial void OverrideLogFolder(ref string folder)
+    static partial void OverrideLogFolder(ref string? folder)
     {
         var logOverride = Environment.GetEnvironmentVariable("IF_R00_LOG_DIR");
         if (!string.IsNullOrWhiteSpace(logOverride)) folder = Path.GetFullPath(logOverride);

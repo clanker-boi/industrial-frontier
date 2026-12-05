@@ -89,58 +89,51 @@ public static partial class LedgerRuntime
         }
     }
 
-    // Opt-in spike: with the ledger NOT enabled, remember the server session builder and declare the component on it
-    // only if the engine reads a saved ledger entry for that load (between ConfigureSession and snapshot Apply).
-    private static bool declareOnSavedEntry;
-    private static SessionBuilder? withheldServerBuilder;
-    private static bool lateDeclared;
+    // R00.5 phase 3 opt-in spike modes, kept for the retail cases. Declare-on-saved-entry is product behaviour
+    // since phase 4 (LedgerSessionComponent.cs); the driver can only OBSERVE its outcomes (OnSavedEntry) or
+    // WITHHOLD it (Withhold, which reproduces the spike's "entry silently dropped" case b).
+    private static bool observeSavedEntry;
+    private static bool withholdSavedEntry;
 
     internal static bool TryArmDeclareOnSavedEntry(ILedgerSessionObserver sessionObserver)
     {
         lock (Gate)
         {
-            if (enabled || declareOnSavedEntry) return false;
-            declareOnSavedEntry = true;
+            if (enabled || observeSavedEntry || withholdSavedEntry) return false;
+            observeSavedEntry = true;
             observer = sessionObserver;
             return true;
         }
     }
 
-    internal static void RememberWithheldServerBuilder(SessionBuilder? sessionBuilder)
+    internal static bool TryWithholdDeclareOnSavedEntry()
     {
-        if (sessionBuilder is null || !sessionBuilder.IsServer) return;
         lock (Gate)
         {
-            if (!declareOnSavedEntry || enabled) return;
-            withheldServerBuilder = sessionBuilder;
-            lateDeclared = false;
+            if (enabled || observeSavedEntry || withholdSavedEntry) return false;
+            withholdSavedEntry = true;
+            return true;
         }
     }
 
-    internal static void DeclareOnSavedEntry()
+    /// <summary>Dev driver EnableFlow mode: observe the ledger the product Enable flow declares, without TryEnable.</summary>
+    internal static bool TryObserve(ILedgerSessionObserver sessionObserver)
     {
-        string outcome;
         lock (Gate)
         {
-            if (!declareOnSavedEntry) return;
-            if (withheldServerBuilder is null) outcome = "NoBuilder";
-            else if (lateDeclared) outcome = "AlreadyDeclared";
-            else
-            {
-                try
-                {
-                    ref var components = ref withheldServerBuilder.SessionComponents;
-                    components.WithComponent<LedgerSessionComponent>(new IndustrialFrontierLedgerObjectBuilder());
-                    lateDeclared = true;
-                    outcome = "Declared";
-                }
-                catch (Exception ex)
-                {
-                    outcome = "Failed:" + ex.GetType().Name;
-                }
-            }
+            if (enabled || observer is not null) return false;
+            observer = sessionObserver;
+            return true;
         }
-        Notify("savedEntryRead", o => (o as ILedgerLateDeclareObserver)?.LedgerSavedEntryRead(outcome));
+    }
+
+    static partial void WithholdSavedEntry(ref bool withheld) => withheld = withholdSavedEntry;
+
+    static partial void SavedEntryOutcome(string outcome)
+    {
+        bool observed;
+        lock (Gate) observed = observeSavedEntry;
+        if (observed) Notify("savedEntryRead", o => (o as ILedgerLateDeclareObserver)?.LedgerSavedEntryRead(outcome));
     }
 
     static partial void ResetDevHooks()
@@ -148,9 +141,8 @@ public static partial class LedgerRuntime
         observer = null;
         fixtureKey = null;
         fixtureGrant = null;
-        declareOnSavedEntry = false;
-        withheldServerBuilder = null;
-        lateDeclared = false;
+        observeSavedEntry = false;
+        withholdSavedEntry = false;
     }
 
     internal static void Notify(string phase, Action<ILedgerSessionObserver> callback)
@@ -169,14 +161,6 @@ public sealed partial class LedgerSessionIndexer
 {
     static partial void NotifyConfigureFailed(Exception error) =>
         LedgerRuntime.Notify("sessionConfigure", o => o.LedgerFailed("sessionConfigure", error));
-
-    static partial void WithheldServerSession(SessionBuilder? sessionBuilder) =>
-        LedgerRuntime.RememberWithheldServerBuilder(sessionBuilder);
-}
-
-public sealed partial class IndustrialFrontierLedgerObjectBuilderSerializer
-{
-    static partial void SavedEntryRead() => LedgerRuntime.DeclareOnSavedEntry();
 }
 
 public sealed partial class LedgerSessionComponent

@@ -9,7 +9,7 @@
 $script:IFHarmonyName = 'Har' + 'mony'
 $script:IFForbiddenTypes = '^(ILedgerSessionObserver|ILedgerFixturePlanter|LedgerCaptureThread|IFixtureInventory|Fixture(WriteGrant|Observation|Read|Stack|ItemTraits|Preflight|Verification|CommandResult|Refusal)|LedgerDebug(Menu|Entry)|Storage\w+)$'
 $script:IFForbiddenMembers = '^(TryGrantFixtureWrites|FixtureGrantFor|ApplyFixture|PlantForMissingLedger|TryToggleLedgerPanel|GetCompletedStorageInspection|Notify|NotifyConfigureFailed|get_Observer|Observer|observer|fixtureKey|fixtureGrant|activePanel|Completions|CompletionGate|storageFilter|storageCompletion|ledgerDebug|DevStorageFilterFromEnvironment|DevLedgerDebugFromEnvironment|OverrideLogFolder|ProbeStorage|ProbeLedgerDebug|ServerChanged|InspectionSettleProbes)$'
-$script:IFForbiddenStrings = 'IF_R00_STORAGE_BLOCK|IF_R00_LEDGER_DEBUG|IF_R00_LOG_DIR|IF_R00_LEDGER_CONFIG|IF_R00_PLAYTEST_CONFIG|IF_R00_MARKER_CONFIG|IF_DEV|-hiddenWindow|disposable\.marker'
+$script:IFForbiddenStrings = 'IF_R00_STORAGE_BLOCK|IF_R00_LEDGER_DEBUG|IF_R00_LEDGER_PANEL|IF_R00_LOG_DIR|IF_R00_LEDGER_CONFIG|IF_R00_PLAYTEST_CONFIG|IF_R00_MARKER_CONFIG|IF_DEV|-hiddenWindow|disposable\.marker'
 $script:IFForbiddenRefs = "^(IndustrialFrontier\.SE2|IndustrialFrontier\.SE2\.(LedgerDriver|Playtest|SessionMarker)|0$($script:IFHarmonyName)|$($script:IFHarmonyName)|MonoMod.*|xunit.*)$"
 
 # ---- Package layout ------------------------------------------------------------------------------------------
@@ -29,10 +29,9 @@ $script:IFBuildInfoGameKeys = @('appId', 'steamBuildId', 'builtAgainst', 'minimu
 $script:IFBuildInfoCheckKeys = @('packagePolicy', 'retailCompile', 'playerSmoke')
 # Optional: a release built against the private reference stubs records stubCompile, not retailCompile.
 $script:IFBuildInfoOptionalCheckKeys = @('stubCompile')
-# Release blocker until R00.5 phase 4: the Player build has no path that declares the ledger component for a world
-# whose save already holds a ledger entry, so such a world would silently lose its ledger on the next save
-# (docs/integration/OPTIN-SPIKE-RESULT.md, case b). Phase 4 adds declare-on-saved-entry and sets this assembly
-# metadata; until then no Player release package may be built. Dev and CI checks of the doubles build do not need it.
+# Release guard (set since R00.5 phase 4): a Player build without declare-on-saved-entry would silently drop an
+# existing world's ledger on its next save (docs/integration/OPTIN-SPIKE-RESULT.md, case b). PluginSources.props sets
+# this assembly metadata for the build that has the path; a release package must carry exactly this value.
 $script:IFReleaseLedgerDeclareKey = 'IF.PlayerLedgerDeclare'
 $script:IFReleaseLedgerDeclareValue = 'on-saved-entry'
 $script:IFZipName = '^IndustrialFrontier-(?<mod>\d+\.\d+\.\d+)-se2-(?<game>\d+\.\d+\.\d+\.\d+)\.zip$'
@@ -281,7 +280,7 @@ function Get-IFReleaseReadinessViolations($Dump, [string]$File = 'IndustrialFron
     if (($values -join ',') -ceq $script:IFReleaseLedgerDeclareValue) { return @() }
     $shown = if ($values.Count -eq 0) { 'no marker' } else { "'$($values -join ',')'" }
     return @("$File is not release-ready: it carries $shown for $($script:IFReleaseLedgerDeclareKey), not '$($script:IFReleaseLedgerDeclareValue)'. " +
-        'Release blocker until R00.5 phase 4: without declare-on-saved-entry, a world that already has a ledger would lose it on its next save (OPTIN-SPIKE-RESULT case b).')
+        'Release guard (R00.5 phase 4): without declare-on-saved-entry, a world that already has a ledger would lose it on its next save (OPTIN-SPIKE-RESULT case b).')
 }
 
 # Checks an unpacked package folder. Returns violation messages; an empty result means the package passed.

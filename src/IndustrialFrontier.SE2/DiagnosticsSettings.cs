@@ -1,5 +1,3 @@
-using System.Text;
-using System.Text.Json;
 using System.Text.Json.Nodes;
 
 namespace IndustrialFrontier.SE2;
@@ -11,7 +9,7 @@ namespace IndustrialFrontier.SE2;
 public sealed record DiagnosticsSettings(bool VerboseLogging = false, bool KeepVerboseOn = false)
 {
     public const string SectionName = "diagnostics";
-    public const int MaxSettingsBytes = 64 * 1024;
+    public const int MaxSettingsBytes = SettingsFile.MaxSettingsBytes;
 
     public static DiagnosticsSettings Default { get; } = new();
 
@@ -28,7 +26,7 @@ public sealed record DiagnosticsSettings(bool VerboseLogging = false, bool KeepV
     {
         ArgumentNullException.ThrowIfNull(files);
         ArgumentNullException.ThrowIfNull(paths);
-        var document = TryReadDocument(files, paths.Settings);
+        var document = SettingsFile.TryRead(files, paths);
         if (document is null) return new(Default, false, false);
         var stored = FromSection(document[SectionName] as JsonObject);
         if (!stored.VerboseLogging || stored.KeepVerboseOn) return new(stored, false, true);
@@ -39,22 +37,10 @@ public sealed record DiagnosticsSettings(bool VerboseLogging = false, bool KeepV
     }
 
     /// <summary>Stores these settings from the panel, preserving any other sections of the file. A file that
-    /// exists but cannot be parsed is not overwritten (it may be the player's hand edit); this returns false.</summary>
-    public bool Save(IDiagnosticsFileSystem files, DiagnosticsPaths paths)
-    {
-        ArgumentNullException.ThrowIfNull(files);
-        ArgumentNullException.ThrowIfNull(paths);
-        JsonObject document;
-        if (files.FileExists(paths.Settings))
-        {
-            var existing = TryReadDocument(files, paths.Settings);
-            if (existing is null) return false;
-            document = existing;
-        }
-        else document = new JsonObject();
-        Write(files, paths, document, this);
-        return true;
-    }
+    /// exists but cannot be parsed is not overwritten (it may be the player's hand edit); this returns false.
+    /// The write is atomic (<see cref="SettingsFile.WriteAtomic"/>).</summary>
+    public bool Save(IDiagnosticsFileSystem files, DiagnosticsPaths paths) =>
+        SettingsFile.TrySaveSection(files, paths, SectionName, ToSection());
 
     internal static DiagnosticsSettings FromSection(JsonObject? section)
     {
@@ -73,20 +59,6 @@ public sealed record DiagnosticsSettings(bool VerboseLogging = false, bool KeepV
     private static void Write(IDiagnosticsFileSystem files, DiagnosticsPaths paths, JsonObject document, DiagnosticsSettings settings)
     {
         document[SectionName] = settings.ToSection();
-        var bytes = Encoding.UTF8.GetBytes(document.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
-        files.CreateDirectory(paths.Root);
-        using var stream = files.OpenWrite(paths.Settings, createNew: false);
-        stream.Write(bytes);
-    }
-
-    private static JsonObject? TryReadDocument(IDiagnosticsFileSystem files, string path)
-    {
-        try
-        {
-            if (!files.FileExists(path) || files.GetLength(path) > MaxSettingsBytes) return null;
-            using var stream = files.OpenRead(path);
-            return JsonNode.Parse(stream) as JsonObject;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { return null; }
+        SettingsFile.WriteAtomic(files, paths, document);
     }
 }

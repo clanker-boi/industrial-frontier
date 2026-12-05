@@ -4,7 +4,7 @@
 #                                                     The release script (phase 7) and release-verify run this.
 #   ... -Package <zip or folder> -Release              Also requires the plugin's release-readiness marker
 #                                                     (IF.PlayerLedgerDeclare=on-saved-entry, set by phase 4).
-#                                                     Until phase 4 lands, every release package fails here.
+#                                                     A plugin without it fails here.
 #   Test-PlayerPackage.ps1                            Self-test (CI): builds a clean package from the
 #                                                     doubles-compiled Player DLL, asserts it passes, then plants
 #                                                     each violation in turn and asserts each one fails.
@@ -284,10 +284,10 @@ try {
     AssertTrue ($null -ne $failure -and $failure -match "^FAIL: player package 'case04' has \d+ violation" -and $failure -match 'notes\.txt') "-Package must throw a clear failure. Got: $failure"
     Write-Host 'PASS: -Package mode passes the clean zip and throws a readable failure list on a planted violation.'
 
-    # ---- Release mode fails closed until phase 4 sets IF.PlayerLedgerDeclare=on-saved-entry --------------------
-    $failure = $null
-    try { & $PSCommandPath -Package $cleanZip -Release -DotNet $DotNet -Tool $Tool } catch { $failure = $_.Exception.Message }
-    AssertTrue ($null -ne $failure -and $failure -match 'not release-ready: it carries no marker for IF\.PlayerLedgerDeclare' -and $failure -match 'phase 4') "-Release must refuse a package without the phase 4 marker. Got: $failure"
+    # ---- Release mode: the phase 4 build carries IF.PlayerLedgerDeclare=on-saved-entry; a dump without it fails -----
+    & $PSCommandPath -Package $cleanZip -Release -DotNet $DotNet -Tool $Tool
+    $missing = @(Get-IFReleaseReadinessViolations ([pscustomobject]@{ assemblyAttributes = @() }))
+    AssertTrue ($missing.Count -eq 1 -and $missing[0] -match 'not release-ready: it carries no marker for IF\.PlayerLedgerDeclare' -and $missing[0] -match 'phase 4') "A plugin without the phase 4 marker must not be release-ready. Got: $($missing -join ' | ')"
     function New-Dump([string[]]$Values) {
         [pscustomobject]@{ assemblyAttributes = @($Values | ForEach-Object { [pscustomobject]@{ type = 'System.Reflection.AssemblyMetadataAttribute'; arguments = @('IF.PlayerLedgerDeclare', $_) } }) }
     }
@@ -295,7 +295,7 @@ try {
     AssertTrue (@(@(Get-IFReleaseReadinessViolations (New-Dump @('always'))) | Where-Object { $_ -match "carries 'always'" }).Count -eq 1) 'A wrong marker value must be refused.'
     AssertTrue (@(Get-IFReleaseReadinessViolations (New-Dump @('on-saved-entry', 'on-saved-entry'))).Count -eq 1) 'A duplicated marker must be refused.'
     $script:rejected += 3
-    Write-Host 'PASS: -Release refuses a package without the phase 4 IF.PlayerLedgerDeclare marker (release blocker until phase 4); the exact marker passes, a wrong or duplicated one fails.'
+    Write-Host 'PASS: -Release passes the clean phase 4 package (IF.PlayerLedgerDeclare=on-saved-entry); a missing, wrong or duplicated marker fails.'
     Write-Host "PASS: player package check (clean Player package passes; $($script:rejected) planted violations rejected)."
 } finally {
     if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }

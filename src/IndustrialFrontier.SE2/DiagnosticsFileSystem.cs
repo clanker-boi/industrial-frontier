@@ -18,6 +18,9 @@ public interface IDiagnosticsFileSystem
     Stream OpenAppend(string path);
     void CreateDirectory(string path);
     void DeleteFile(string path);
+    /// <summary>Moves a file in one step, replacing the destination when <paramref name="overwrite"/> is set.
+    /// Settings use it to swap a fully written temp file into place.</summary>
+    void MoveFile(string source, string destination, bool overwrite);
 }
 
 /// <summary>The real disk. Reads share the file, so a game log that is still being written can be read.</summary>
@@ -45,6 +48,7 @@ public sealed class PhysicalDiagnosticsFileSystem : IDiagnosticsFileSystem
 
     public void CreateDirectory(string path) => Directory.CreateDirectory(path);
     public void DeleteFile(string path) => File.Delete(path);
+    public void MoveFile(string source, string destination, bool overwrite) => File.Move(source, destination, overwrite);
 }
 
 /// <summary>
@@ -52,11 +56,12 @@ public sealed class PhysicalDiagnosticsFileSystem : IDiagnosticsFileSystem
 /// it. Diagnostics read and write only under <see cref="Root"/>; the one exception is reading the game log
 /// excerpt, which the composer is given explicitly.
 /// </summary>
-public sealed record DiagnosticsPaths(string Root)
+/// <param name="LogsOverride">Dev harness only: a private folder for the session logs instead of Root\logs.</param>
+public sealed record DiagnosticsPaths(string Root, string? LogsOverride = null)
 {
     public const string SettingsFileName = "settings.json";
 
-    public string Logs => Path.Combine(Root, "logs");
+    public string Logs => LogsOverride ?? Path.Combine(Root, "logs");
     public string BugReports => Path.Combine(Root, "bug-reports");
     public string Settings => Path.Combine(Root, SettingsFileName);
 

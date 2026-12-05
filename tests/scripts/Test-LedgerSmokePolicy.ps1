@@ -185,8 +185,8 @@ Assert-True ($launcher.Contains('ledger-smoke-summary.json') -and $launcher.Cont
 $enters = @([regex]::Matches($launcher, 'Enter-SE2LedgerRun (\S.*)') | ForEach-Object { $_.Groups[1].Value.Trim() })
 # Both mod panel probe variants use a fresh folder, as do the existing launcher sites.
 # The only re-entries are (f) and the opt-in spike's NeverInitialized and Withheld cases reloading their own
-# seed save in place. Eight of the fresh folders belong to the opt-in spike cases.
-Assert-True (@($enters | Where-Object { $_ -ceq "([Guid]::NewGuid().ToString('N'))" }).Count -eq 23 -and
+# seed save in place. Eight of the fresh folders belong to the opt-in spike cases, six to phase 4's PlayerFresh and EnableFlow.
+Assert-True (@($enters | Where-Object { $_ -ceq "([Guid]::NewGuid().ToString('N'))" }).Count -eq 29 -and
     (@($enters | Where-Object { $_ -cne "([Guid]::NewGuid().ToString('N'))" }) -join ';') -ceq '$seedRun -Reenter;$seed.run -Reenter;$seed.run -Reenter') 'Every ledger case must use a fresh run folder (the suite folder already exists).'
 foreach ($forbidden in @('-startLast', 'AllowExistingInstances = $true', 'Stop-Process -Name')) {
     Assert-True (-not $launcher.Contains($forbidden)) "Forbidden launcher construct: $forbidden"

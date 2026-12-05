@@ -23,7 +23,31 @@ public sealed record BugReportLedger(LedgerSessionMode Mode, WorldLedgerDecodeSt
         if (snapshot is null) return None;
         ReadOnlyMemory<byte>? payload = snapshot.Payload;
         if (payload is null && snapshot.Text is { } text) payload = Encoding.UTF8.GetBytes(text);
-        return new(snapshot.Mode, snapshot.InitStatus, snapshot.Revision, snapshot.Ledger?.Version, payload, snapshot.Ledger);
+        // The STORED schema version: a v1 world read by a v2 build is migrated in memory (Ledger.Version is then 2),
+        // but its saved bytes stay v1 until the next accepted command rewrites them.
+        return new(snapshot.Mode, snapshot.InitStatus, snapshot.Revision,
+            StoredSchemaVersion(payload) ?? snapshot.Ledger?.Version, payload, snapshot.Ledger);
+    }
+
+    /// <summary>The top-level "Version" number of a stored ledger payload, or null when the payload is empty,
+    /// not a JSON object or has no integer Version. Reads only; never throws.</summary>
+    public static int? StoredSchemaVersion(ReadOnlyMemory<byte>? payload)
+    {
+        if (payload is not { Length: > 0 } bytes) return null;
+        try
+        {
+            var reader = new Utf8JsonReader(bytes.Span, new JsonReaderOptions { MaxDepth = 64 });
+            if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject) return null;
+            while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+            {
+                var isVersion = reader.ValueTextEquals("Version");
+                if (!reader.Read()) return null;
+                if (isVersion) return reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out var v) ? v : null;
+                reader.Skip();
+            }
+            return null;
+        }
+        catch (JsonException) { return null; }
     }
 }
 

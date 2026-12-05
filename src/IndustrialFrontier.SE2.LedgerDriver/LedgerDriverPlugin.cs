@@ -76,19 +76,28 @@ internal static class LedgerDriverRuntime
     // like an enabled one. Called under Gate.
     private static bool TryActivateWithheld(LedgerDriverConfig cfg, LedgerScriptDriver driver)
     {
-        var armed = cfg.Declare == LedgerDriverConfig.DeclareOnSavedEntry && LedgerRuntime.TryArmDeclareOnSavedEntry(driver);
-        var ok = cfg.Declare == LedgerDriverConfig.DeclareWithhold ? !LedgerRuntime.Enabled : armed;
+        // Phase 4: declare-on-saved-entry is product behaviour. OnSavedEntry observes it; Withhold suppresses it.
+        var armed = cfg.Declare switch
+        {
+            LedgerDriverConfig.DeclareOnSavedEntry => LedgerRuntime.TryArmDeclareOnSavedEntry(driver),
+            LedgerDriverConfig.DeclareEnableFlow => LedgerRuntime.TryObserve(driver),
+            _ => LedgerRuntime.TryWithholdDeclareOnSavedEntry()
+        };
+        var ok = !LedgerRuntime.Enabled && armed;
         cfg.WriteEvent("pluginLoaded", ok ? null : "DeclareNotArmed", new Dictionary<string, object?>
         {
             ["ledgerEnabled"] = LedgerRuntime.Enabled,
             ["declare"] = cfg.Declare,
-            ["armed"] = armed,
+            ["armed"] = armed && cfg.Declare == LedgerDriverConfig.DeclareOnSavedEntry,
+            ["withheld"] = armed && cfg.Declare == LedgerDriverConfig.DeclareWithhold,
+            ["observing"] = armed && cfg.Declare == LedgerDriverConfig.DeclareEnableFlow,
             ["steps"] = cfg.Steps,
             ["saveName"] = cfg.SaveName
         });
         if (!ok) return false;
         active = driver;
         if (cfg.Declare == LedgerDriverConfig.DeclareWithhold) driver.StartWithheldSave();
+        if (cfg.Declare == LedgerDriverConfig.DeclareEnableFlow) driver.StartEnableFlow();
         return true;
     }
 
@@ -173,6 +182,8 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
             ["mode"] = state.Mode.ToString(),
             ["revision"] = state.Capture().Revision
         });
+        // EnableFlow: the product flow initializes and saves; the driver only observes.
+        if (cfg.Declare == LedgerDriverConfig.DeclareEnableFlow) return;
         if (cfg.Perf)
         {
             ILedgerUiProbe? probe;
@@ -331,6 +342,91 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
         wait?.Dispose();
     }
 
+    // ---- EnableFlow (phase 4): wait for the loaded world to settle, start the product flow once, record it. -------
+    private const int EnableSettleTicks = 10;
+    private Timer? enableWait;
+    private int enableQueued;
+    private int enableTicks;
+    private bool enableStarted;
+    private LedgerEnableStage enableStage = LedgerEnableStage.Idle;
+
+    public void StartEnableFlow()
+    {
+        lock (gate) enableWait ??= new Timer(_ => QueueEnableTick(), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+    }
+
+    private void QueueEnableTick()
+    {
+        if (Interlocked.CompareExchange(ref enableQueued, 1, 0) != 0) return;
+        try
+        {
+            if (!VRageCore.HasValue) { Interlocked.Exchange(ref enableQueued, 0); return; }
+            Singleton<VRageCore>.Instance.UpdateQueue.Enqueue(() =>
+            {
+                try { EnableTick(); }
+                catch (Exception ex)
+                {
+                    StopEnableWait();
+                    cfg.WriteEvent("enableFinished", ex.GetType().Name);
+                }
+                finally { Interlocked.Exchange(ref enableQueued, 0); }
+            });
+        }
+        catch (Exception ex)
+        {
+            StopEnableWait();
+            cfg.WriteEvent("enableFinished", ex.GetType().Name);
+        }
+    }
+
+    // Engine queue.
+    private void EnableTick()
+    {
+        var scene = Singleton<VRageCore>.Instance.Engine?.Scene?.UserObject as GameCoreScene;
+        if (!enableStarted)
+        {
+            if (LedgerEnable.Unavailable(scene) is not null) { enableTicks = 0; return; }
+            if (++enableTicks < EnableSettleTicks) return;
+            enableStarted = true;
+            var accepted = LedgerEnable.TryStart(scene, line => cfg.WriteEvent("enableLog", null,
+                new Dictionary<string, object?> { ["message"] = line }));
+            cfg.WriteEvent("enableStarted", accepted ? null : "Refused", new Dictionary<string, object?> { ["accepted"] = accepted });
+            if (!accepted) StopEnableWait();
+            return;
+        }
+        var status = LedgerEnable.Status;
+        if (status.Stage != enableStage)
+        {
+            enableStage = status.Stage;
+            cfg.WriteEvent("enableStage", null, new Dictionary<string, object?> { ["stage"] = status.Stage.ToString() });
+        }
+        if (status.Stage is not (LedgerEnableStage.Completed or LedgerEnableStage.Failed)) return;
+        StopEnableWait();
+        var host = LedgerHostCommands.FindHost(scene, out var hostGate);
+        var snapshot = (host?.State ?? LedgerHostCommands.FindState(scene))?.Capture();
+        cfg.WriteEvent("enableFinished", status.Stage == LedgerEnableStage.Completed ? null : "EnableFailed", new Dictionary<string, object?>
+        {
+            ["stage"] = status.Stage.ToString(),
+            ["message"] = status.Message,
+            ["gate"] = hostGate.ToString(),
+            ["mode"] = snapshot?.Mode.ToString(),
+            ["revision"] = snapshot?.Revision,
+            ["worldId"] = snapshot?.Ledger?.WorldBindingId.ToString("N"),
+            ["saveId"] = scene?.GameServer?.TryGet<WorldSessionComponent>()?.SaveContainerId?.ToString()
+        });
+    }
+
+    private void StopEnableWait()
+    {
+        Timer? wait;
+        lock (gate)
+        {
+            wait = enableWait;
+            enableWait = null;
+        }
+        wait?.Dispose();
+    }
+
     public void LedgerSavedEntryRead(string outcome) =>
         cfg.WriteEvent("savedEntryRead", outcome.StartsWith("Failed", StringComparison.Ordinal) ? outcome : null,
             new Dictionary<string, object?> { ["outcome"] = outcome });
@@ -356,6 +452,7 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
             uiProbe = null;
         }
         StopServerWait();
+        StopEnableWait();
         trigger?.Dispose();
         probe?.Dispose();
         ui?.Dispose();

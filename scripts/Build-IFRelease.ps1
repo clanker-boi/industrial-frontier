@@ -8,8 +8,8 @@ approval; also runnable locally against a stub folder from scripts/Publish-RefSt
   2. Builds the Player plugin against only those stubs (IFReferenceStubs=true), deterministic.
   3. Reads the plugin metadata (tests/IndustrialFrontier.AssemblyPolicy): IF.Flavor=player, configuration Player, no
      InternalsVisibleTo, IF.BuiltAgainstGame / IF.SteamBuild equal to the pin (R00.5 phase 6), and the release
-     blocker: IF.PlayerLedgerDeclare=on-saved-entry, which R00.5 phase 4 sets. Until phase 4 lands this step fails
-     closed, so no Player release can be built while a world's existing ledger could be dropped on save.
+     guard: IF.PlayerLedgerDeclare=on-saved-entry, which R00.5 phase 4 sets (PluginSources.props). A plugin without
+     it fails closed, so no Player release can be built while a world's existing ledger could be dropped on save.
   4. Stages the player package (our two DLLs, the phase 7 launcher and README, LICENSE.txt, build-info.json,
      SHA256SUMS.txt), zips it as IndustrialFrontier-<mod>-se2-<game>.zip and writes <zip>.sha256.
   5. Runs tests/scripts/Test-PlayerBuild.ps1 and tests/scripts/Test-PlayerPackage.ps1 -Package <zip> -Release.
@@ -80,7 +80,7 @@ try {
     if (($builtAgainst -join ',') -cne $gameVersion) { $problems += "IF.BuiltAgainstGame is '$($builtAgainst -join ',')', the pin is '$gameVersion'." }
     $steamMeta = @(Metadata 'IF.SteamBuild')
     if (($steamMeta -join ',') -cne $steamBuildId) { $problems += "IF.SteamBuild is '$($steamMeta -join ',')', the pin is '$steamBuildId'." }
-    # Release blocker until R00.5 phase 4 (fail closed): see Get-IFReleaseReadinessViolations in SE2.PlayerPackage.ps1.
+    # Release guard (R00.5 phase 4, fail closed): see Get-IFReleaseReadinessViolations in SE2.PlayerPackage.ps1.
     $problems += @(Get-IFReleaseReadinessViolations $dump)
     if ($problems.Count -gt 0) { throw ("The Player plugin failed its metadata check:" + [Environment]::NewLine + (($problems | ForEach-Object { "  - $_" }) -join [Environment]::NewLine)) }
 

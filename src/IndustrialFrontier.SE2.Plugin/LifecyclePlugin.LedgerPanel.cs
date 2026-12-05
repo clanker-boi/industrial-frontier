@@ -4,13 +4,14 @@ namespace IndustrialFrontier.SE2.Plugin;
 
 public sealed partial class LifecyclePlugin
 {
-    private readonly bool panelEnabled = Environment.GetEnvironmentVariable("IF_R00_LEDGER_PANEL") == "1";
-    private readonly bool panelKeyEnabled = Environment.GetEnvironmentVariable("IF_R00_LEDGER_PANEL_F3") == "1";
     private LedgerPanel? ledgerPanel;
 
+    // R00.5 phase 4: the panel is part of the product in both flavors. It is created on the first probe and
+    // binds to each loaded world's client session; the raw-device hotkey (settings.json hotkey.togglePanel,
+    // default Ctrl+Shift+I) opens it. No environment variable and no game key mapping is involved.
     partial void ProbeLedgerPanel(GameCoreScene? scene)
     {
-        if (!panelEnabled || !LedgerRuntime.Enabled || Volatile.Read(ref disposed) != 0)
+        if (Volatile.Read(ref disposed) != 0)
         {
             DisposeLedgerPanel();
             return;
@@ -18,7 +19,7 @@ public sealed partial class LifecyclePlugin
         var panel = Volatile.Read(ref ledgerPanel);
         if (panel is null)
         {
-            panel = new LedgerPanel(Log, panelKeyEnabled);
+            panel = new LedgerPanel(Log, PlayerDiagnostics.Settings.Hotkey);
             Volatile.Write(ref ledgerPanel, panel);
             PanelCreated(panel);
             if (Volatile.Read(ref disposed) != 0)

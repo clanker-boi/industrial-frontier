@@ -24,19 +24,15 @@ internal static class LedgerHostCommands
 
     internal enum HostGate
     {
-        Ready, LedgerDisabled, Multiplayer, DedicatedServer, NoScene, NoGameServer, NoHostComponent,
+        Ready, Multiplayer, DedicatedServer, NoScene, NoGameServer, NoHostComponent,
         NoServerSession, ServerUnloading, NoClientSession, ClientUnloading, SameSession,
         NoClientDebugMenu, NoLedgerComponent, LedgerNotReady, UnknownAuthorityEnvironment
     }
 
+    // R00.5 phase 4: no global enable gate. A world has a ledger exactly when its server session has the
+    // component (a saved entry, or the Enable flow); NoLedgerComponent is the panel's "not enabled" state.
     internal static Host? FindHost(GameCoreScene? scene, out HostGate gate)
     {
-        if (!LedgerRuntime.Enabled)
-        {
-            gate = HostGate.LedgerDisabled;
-            return null;
-        }
-
         var serverEntity = scene?.GameServer;
         var server = serverEntity?.TryGet<WorldSessionComponent>()?.OwnedSession;
         var environment = LedgerSessionComponent.ClassifyAuthority(server);
@@ -65,7 +61,7 @@ internal static class LedgerHostCommands
     internal static LedgerSessionState? FindState(GameCoreScene? scene)
     {
         var server = scene?.GameServer?.TryGet<WorldSessionComponent>()?.OwnedSession;
-        return LedgerRuntime.Enabled && server is { IsUnloading: false }
+        return server is { IsUnloading: false }
             ? server.SessionComponents.TryGet<LedgerSessionComponent>()?.ReadyState : null;
     }
 
@@ -74,7 +70,7 @@ internal static class LedgerHostCommands
         HostGate.Ready => LedgerCommandRefusal.None,
         HostGate.Multiplayer => LedgerCommandRefusal.MultiplayerUnsupported,
         HostGate.DedicatedServer => LedgerCommandRefusal.DedicatedServerUnsupported,
-        HostGate.LedgerDisabled or HostGate.NoLedgerComponent => LedgerCommandRefusal.NotLoaded,
+        HostGate.NoLedgerComponent => LedgerCommandRefusal.NotLoaded,
         HostGate.LedgerNotReady => LedgerCommandRefusal.NotReady,
         HostGate.ServerUnloading or HostGate.ClientUnloading => LedgerCommandRefusal.StaleSessionGeneration,
         _ => LedgerCommandRefusal.UnknownAuthorityEnvironment
@@ -100,7 +96,7 @@ internal static class LedgerHostCommands
             {
                 var context = new LedgerCommandContext(ResolveCaller(selected.Server, selected.Client),
                     selected.State.SessionGeneration, expectedRevision);
-                var result = LedgerRuntime.Enabled && isActive() ? Execute(selected.State, action, context) : null;
+                var result = isActive() ? Execute(selected.State, action, context) : null;
                 feedback = result switch
                 {
                     { Accepted: true } when action == LedgerHostAction.Initialize => "World ledger initialized.",

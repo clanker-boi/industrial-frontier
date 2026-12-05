@@ -43,7 +43,7 @@ function Copy-SE2LedgerSmokeBuild {
 function New-SE2LedgerProbe {
     param([string]$RunId, [int]$Steps = 0, [switch]$Fill, [switch]$Initialize, [string]$SaveName, [string]$Plant,
         [ValidateSet('Absent', 'Exercise')][string]$Panel, [ValidateSet('Probe', 'Panel', 'PanelAbsent')][string]$Ui, [switch]$Perf,
-        [Collections.IDictionary]$Fixture, [ValidateSet('Withhold', 'OnSavedEntry')][string]$Declare)
+        [Collections.IDictionary]$Fixture, [ValidateSet('Withhold', 'OnSavedEntry', 'EnableFlow')][string]$Declare)
     Assert-SE2SaveCondition ($Steps -ge 0 -and $Steps -le 256) 'ledger steps'
     $probe = [ordered]@{ RunId = [Guid]::ParseExact($RunId, 'N').ToString('D'); Steps = $Steps
         Fill = [bool]$Fill; Initialize = [bool]$Initialize }
@@ -77,8 +77,9 @@ function New-SE2LedgerProbe {
     }
     if ($Declare) {
         # R00.5 phase 3 opt-in spike: the ledger stays disabled. Withhold runs no steps; either mode may save its run.
+        # R00.5 phase 4 EnableFlow: no steps, and this run's own save (the flow saves it in place and reloads it).
         Assert-SE2SaveCondition (-not ($Fill -or $Initialize -or $Plant -or $Panel -or $Ui -or $Perf -or $Fixture) -and
-            ($Declare -ceq 'OnSavedEntry' -or $Steps -eq 0)) 'ledger declare mode'
+            ($Declare -ceq 'OnSavedEntry' -or $Steps -eq 0) -and ($Declare -cne 'EnableFlow' -or $SaveName)) 'ledger declare mode'
         $probe['Declare'] = $Declare
     }
     return $probe
@@ -720,6 +721,59 @@ function Test-SE2WithheldLaunch {
     }
     if ($others.Count) { $failures.Add('ledgerActivity:' + (($others | Select-Object -Unique) -join '+')) }
     return [pscustomobject]@{ ok = ($failures.Count -eq 0); failures = @($failures) }
+}
+
+# R00.5 phase 4 case EnableFlow, the Enable launch: the plugins load with the ledger never enabled (the driver only
+# observes), the product flow is started once on this run's own vanilla save, the game reloads it (two world loads),
+# the reloaded world gets the component with no entry (ledgerInit Missing / Uninitialized), and the flow finishes
+# Completed with the ledger Active. facts.savedSha is the last Active capture before enableFinished (the final save).
+function Test-SE2EnableFlowLaunch {
+    param([object[]]$Events, [string]$RunId, $Check)
+    $failures = New-Object 'Collections.Generic.List[string]'
+    foreach ($f in @(Get-SE2LedgerLaunchFailures -Check $Check -Events $Events -RunId $RunId)) { $failures.Add($f) }
+    $Events = @($Events)
+    $phases = @($Events | ForEach-Object { [string](Get-SE2EventValue $_ 'phase') })
+    if ($Events.Count -lt 1 -or $phases[0] -cne 'pluginLoaded' -or (Get-SE2EventValue $Events[0] 'ledgerEnabled') -ne $false -or
+        (Get-SE2EventValue $Events[0] 'declare') -cne 'EnableFlow' -or (Get-SE2EventValue $Events[0] 'observing') -ne $true) { $failures.Add('pluginLoaded') }
+    if ($Check.worldLoads -ne 2) { $failures.Add('worldLoads:' + $Check.worldLoads) }
+    $started = @(0..($Events.Count - 1) | Where-Object { $phases[$_] -ceq 'enableStarted' })
+    if ($started.Count -ne 1 -or (Get-SE2EventValue $Events[$started[0]] 'accepted') -ne $true) { $failures.Add('enableStarted') }
+    $inits = @(0..($Events.Count - 1) | Where-Object { $phases[$_] -ceq 'ledgerInit' })
+    if ($inits.Count -ne 1 -or (Get-SE2EventValue $Events[$inits[0]] 'status') -cne 'Missing' -or
+        (Get-SE2EventValue $Events[$inits[0]] 'mode') -cne 'Uninitialized' -or ($started.Count -eq 1 -and $inits[0] -lt $started[0])) { $failures.Add('ledgerInit') }
+    $finished = @(0..($Events.Count - 1) | Where-Object { $phases[$_] -ceq 'enableFinished' })
+    $done = $(if ($finished.Count -eq 1) { $Events[$finished[0]] } else { $null })
+    if ($null -eq $done -or (Get-SE2EventValue $done 'stage') -cne 'Completed' -or (Get-SE2EventValue $done 'mode') -cne 'Active') { $failures.Add('enableFinished') }
+    $captures = @(0..($Events.Count - 1) | Where-Object { $phases[$_] -ceq 'captureCalled' -and ($finished.Count -ne 1 -or $_ -lt $finished[0]) })
+    $active = @($captures | Where-Object { (Get-SE2EventValue $Events[$_] 'mode') -ceq 'Active' })
+    if ($active.Count -lt 1) { $failures.Add('noActiveCapture') }
+    if (@($phases | Where-Object { $_ -ceq 'savedEntryRead' }).Count) { $failures.Add('unexpectedSavedEntryRead') }
+    $last = $(if ($active.Count) { $Events[$active[-1]] } else { $null })
+    $facts = [ordered]@{
+        stages = @($Events | Where-Object { (Get-SE2EventValue $_ 'phase') -ceq 'enableStage' } | ForEach-Object { Get-SE2EventValue $_ 'stage' })
+        enableLog = @($Events | Where-Object { (Get-SE2EventValue $_ 'phase') -ceq 'enableLog' } | ForEach-Object { Get-SE2EventValue $_ 'message' })
+        message = Get-SE2EventValue $done 'message'; mode = Get-SE2EventValue $done 'mode'; revision = Get-SE2EventValue $done 'revision'
+        worldId = Get-SE2EventValue $done 'worldId'; saveIdPresent = -not [string]::IsNullOrEmpty([string](Get-SE2EventValue $done 'saveId'))
+        captures = $captures.Count; savedSha = Get-SE2EventValue $last 'sha256'; savedRevision = Get-SE2EventValue $last 'revision'
+        savedBytes = Get-SE2EventValue $last 'bytes'; captureOnServerSceneThread = Get-SE2EventValue $last 'onServerSceneThread'
+        worldLoads = $Check.worldLoads; saveFinishedLogLines = $Check.saveFinishedLogLines }
+    if ($last -and (Get-SE2EventValue $last 'worldId') -cne $facts.worldId) { $failures.Add('captureWorldId') }
+    return [pscustomobject]@{ ok = ($failures.Count -eq 0); failures = @($failures); facts = $facts }
+}
+
+# R00.5 phase 4 case PlayerFresh: the PLAYER plugin's own session log for one launch. Nothing may be declared on a
+# world without a saved entry; the panel route, hotkey and settings lines show the product started.
+function Get-SE2PlayerLogFacts {
+    param([string]$LogsFolder)
+    $logs = @(Get-ChildItem -LiteralPath $LogsFolder -Filter 'session-*.log' -File -ErrorAction SilentlyContinue | Sort-Object Name)
+    $lines = @($logs | ForEach-Object { Get-Content -LiteralPath $_.FullName })
+    $count = { param($pattern) @($lines | Where-Object { $_ -match $pattern }).Count }
+    return [ordered]@{ sessionLogs = $logs.Count; lines = $lines.Count
+        constructed = (& $count 'Plugin constructed;'); disposed = (& $count 'Plugin disposed\.')
+        settings = (& $count ' Settings: '); hotkey = (& $count 'Ledger panel hotkey: Ctrl\+Shift\+(I|Home) ')
+        routeBound = (& $count 'Ledger panel screen route bound')
+        declared = (& $count 'Ledger component declared|Saved ledger entry read: Declared|Ledger loaded:')
+        savedEntryReads = (& $count 'Saved ledger entry read:'); failures = (& $count 'failed|Failed') }
 }
 
 # Case Untouched: a fresh world with the plugins loaded and the ledger off, then its save loaded with NO plugins.

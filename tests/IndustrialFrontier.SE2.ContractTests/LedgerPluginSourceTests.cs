@@ -373,7 +373,7 @@ public sealed class LedgerPluginSourceTests(Xunit.Abstractions.ITestOutputHelper
     }
 
     // R00.5 phase 3 opt-in spike (docs/integration/OPTIN-SPIKE-RESULT.md): Dev-only Declare modes of the driver.
-    private static IndustrialFrontierLedgerObjectBuilder? ReadSavedEntry(string payload)
+    internal static IndustrialFrontierLedgerObjectBuilder? ReadSavedEntry(string payload)
     {
         var serializer = IndustrialFrontierLedgerObjectBuilderSerializer.Instance;
         IndustrialFrontierLedgerObjectBuilder? value = new() { Payload = payload };
@@ -440,11 +440,12 @@ public sealed class LedgerPluginSourceTests(Xunit.Abstractions.ITestOutputHelper
         }
         finally { LedgerDriverRuntime.Deactivate(); }
 
-        // Disabled again: reads are inert and configure adds nothing.
+        // Phase 4: without any driver, configure still adds nothing, and the product declares on a saved entry.
         var after = new SessionBuilder { IsServer = true };
         new LedgerSessionIndexer().ConfigureSession(after);
-        Assert.NotNull(ReadSavedEntry("payload"));
         Assert.Empty(after.SessionComponents.Types);
+        Assert.NotNull(ReadSavedEntry("payload"));
+        Assert.Equal(typeof(LedgerSessionComponent), Assert.Single(after.SessionComponents.Types));
     }
 
     [Fact]
@@ -459,6 +460,9 @@ public sealed class LedgerPluginSourceTests(Xunit.Abstractions.ITestOutputHelper
         Assert.False(LedgerDriverConfig.IsValidDeclare(args, "OnSavedEntry", 0, false, true, null, null, null, null, false, false));
         Assert.False(LedgerDriverConfig.IsValidDeclare(args, "OnSavedEntry", 0, true, false, null, null, null, null, false, false));
         Assert.False(LedgerDriverConfig.IsValidDeclare(args, "OnSavedEntry", 0, false, false, null, "FutureVersion", null, null, false, false));
+        Assert.True(LedgerDriverConfig.IsValidDeclare(args, "EnableFlow", 0, false, false, "s", null, null, null, false, false));
+        Assert.False(LedgerDriverConfig.IsValidDeclare(args, "EnableFlow", 0, false, false, null, null, null, null, false, false));
+        Assert.False(LedgerDriverConfig.IsValidDeclare(args, "EnableFlow", 1, false, false, "s", null, null, null, false, false));
         Assert.False(LedgerDriverConfig.IsValidDeclare(args, "OnSavedEntry", 0, false, false, null, null, "Absent", null, false, false));
         Assert.False(LedgerDriverConfig.IsValidDeclare(args, "OnSavedEntry", 0, false, false, null, null, null, "Probe", false, false));
         Assert.False(LedgerDriverConfig.IsValidDeclare(args, "OnSavedEntry", 0, false, false, null, null, null, null, true, false));

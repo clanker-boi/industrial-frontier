@@ -3,23 +3,43 @@ using System.Reflection;
 namespace IndustrialFrontier.SE2.Plugin;
 
 /// <summary>
-/// R00.5 phase 5: the thin plugin side of player diagnostics. It supplies the real disk, the real folders and
-/// this machine's sanitizer context to the engine-free core (DiagnosticsSettings, DiagnosticsLog,
-/// BugReportComposer, LedgerDiagnosticsView), and nothing else. BCL only, so it also compiles against the
-/// original doubles.
+/// R00.5 phase 5/4: the thin plugin side of player diagnostics. It supplies the real disk, the real folders and
+/// this machine's sanitizer context to the engine-free core (PlayerSettings, DiagnosticsLog, BugReportComposer,
+/// LedgerDiagnosticsView), and holds what the plugin loaded at launch for the panel's Diagnostics and Settings
+/// tabs. BCL only, so it also compiles against the original doubles.
 ///
-/// NOT WIRED YET. Nothing calls this class. The Diagnostics tab and the "Save bug report" button belong in the
-/// panel, and the panel's access path (environment variables, F3, the enable gate) is phase 4's to replace; the
-/// session log stays the R00 lifecycle log until the harness reads the rotated logs. See
-/// docs/releases/R00.5-INSTALLABLE.md, "Phase status".
+/// The mod folder follows the game's own -appData:&lt;folder&gt; argument (which replaces
+/// %APPDATA%\SpaceEngineers2): &lt;folder&gt;\IndustrialFrontier, otherwise
+/// %APPDATA%\SpaceEngineers2\IndustrialFrontier.
 /// </summary>
 internal static class PlayerDiagnostics
 {
     internal const string UnknownValue = "unknown";
+    private const string AppDataArgument = "-appData:";
 
     internal static string AppData => Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
 
-    internal static DiagnosticsPaths DefaultPaths() => DiagnosticsPaths.UnderAppData(AppData);
+    /// <summary>The game's data folder: the -appData: value when the game was started with one, else
+    /// %APPDATA%\SpaceEngineers2.</summary>
+    internal static string GameDataFolder() => GameDataFolder(Environment.GetCommandLineArgs(), AppData);
+
+    internal static string GameDataFolder(IReadOnlyList<string> args, string appData)
+    {
+        foreach (var arg in args)
+        {
+            if (!arg.StartsWith(AppDataArgument, StringComparison.OrdinalIgnoreCase)) continue;
+            var value = arg[AppDataArgument.Length..].Trim().Trim('"');
+            if (value.Length > 0 && Path.IsPathFullyQualified(value)) return Path.GetFullPath(value);
+        }
+        return Path.Combine(appData, "SpaceEngineers2");
+    }
+
+    internal static DiagnosticsPaths DefaultPaths() => new(Path.Combine(GameDataFolder(), "IndustrialFrontier"));
+
+    /// <summary>What the plugin loaded at launch. Defaults until LifecyclePlugin starts its file log.</summary>
+    internal static PlayerSettings Settings { get; set; } = PlayerSettings.Defaults;
+    internal static DiagnosticsPaths? Paths { get; set; }
+    internal static DiagnosticsLog? SessionLog { get; set; }
 
     /// <summary>This machine's values for the sanitizer. The Steam library is the one the game runs from.</summary>
     internal static SanitizerContext MachineContext() => new(
@@ -43,9 +63,13 @@ internal static class PlayerDiagnostics
 
     /// <summary>The newest game log in %APPDATA%\SpaceEngineers2\Temp\Logs, or null. The excerpt is read from
     /// this one file only.</summary>
-    internal static string? FindGameLog(IDiagnosticsFileSystem files, string appData)
+    internal static string? FindGameLog(IDiagnosticsFileSystem files, string appData) =>
+        FindGameLogIn(files, Path.Combine(appData, "SpaceEngineers2"));
+
+    /// <summary>The newest game log in &lt;game data folder&gt;\Temp\Logs, or null.</summary>
+    internal static string? FindGameLogIn(IDiagnosticsFileSystem files, string gameDataFolder)
     {
-        var folder = Path.Combine(appData, "SpaceEngineers2", "Temp", "Logs");
+        var folder = Path.Combine(gameDataFolder, "Temp", "Logs");
         try
         {
             return files.ListFiles(folder, "*.log")
@@ -94,7 +118,25 @@ internal static class PlayerDiagnostics
     internal static Task<BugReportResult> SaveBugReportAsync(BugReportSnapshot snapshot) => Task.Run(() =>
     {
         var files = PhysicalDiagnosticsFileSystem.Instance;
-        var composer = new BugReportComposer(files, DefaultPaths(), new DiagnosticsSanitizer(MachineContext()));
-        return composer.Compose(snapshot, FindGameLog(files, AppData));
+        var composer = new BugReportComposer(files, Paths ?? DefaultPaths(), new DiagnosticsSanitizer(MachineContext()));
+        return composer.Compose(snapshot, FindGameLogIn(files, GameDataFolder()));
     });
+
+    /// <summary>Turns verbose logging on or off for this session and stores the choice. Returns false when
+    /// settings.json could not be written (the session setting still applies).</summary>
+    internal static bool SetDiagnostics(DiagnosticsSettings settings)
+    {
+        if (SessionLog is { } log) log.Verbose = settings.VerboseLogging;
+        Settings = Settings with { Diagnostics = settings };
+        return settings.Save(PhysicalDiagnosticsFileSystem.Instance, Paths ?? DefaultPaths());
+    }
+
+    /// <summary>Applies and stores the "Allow on untested build" choice.</summary>
+    internal static bool SetAllowUntestedBuild(bool allow)
+    {
+        LedgerRuntime.AllowUntestedBuild = allow;
+        var compatibility = new CompatibilitySettings(allow);
+        Settings = Settings with { Compatibility = compatibility };
+        return PlayerSettings.SaveCompatibility(PhysicalDiagnosticsFileSystem.Instance, Paths ?? DefaultPaths(), compatibility);
+    }
 }
