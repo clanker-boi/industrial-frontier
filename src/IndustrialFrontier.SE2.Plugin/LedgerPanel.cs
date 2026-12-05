@@ -2,7 +2,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Threading;
-using Keen.Game2.Client.UI.HUD.Notification;
+using Keen.Game2.Client.UI.Shared.SystemNotification;
 using Keen.Game2.Client.UI.InGame;
 using Keen.Game2.Client.UI.Library;
 using Keen.Game2.Game.SessionComponents;
@@ -171,7 +171,9 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
         try
         {
             if (!VRageCore.HasValue) return;
-            var manager = Singleton<VRageCore>.Instance.Engine.Get<InputEngineComponent>().DeviceManager;
+            // Before the first client session the input component may not exist yet: try again next time, quietly.
+            var manager = Singleton<VRageCore>.Instance.Engine?.Get<InputEngineComponent>()?.DeviceManager;
+            if (manager is null) return;
             inputHandler = OnInput;
             manager.OnBeforeProcessInput += inputHandler;
             devices = manager;
@@ -179,7 +181,7 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
         catch (Exception ex)
         {
             inputHandler = null;
-            if (Interlocked.Exchange(ref inputErrorLogged, 1) == 0) report($"Ledger panel hotkey unavailable ({ex.GetType().Name}).");
+            if (route is not null && Interlocked.Exchange(ref inputErrorLogged, 1) == 0) report($"Ledger panel hotkey unavailable ({ex.GetType().Name}).");
         }
     }
 
@@ -227,7 +229,7 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
     private void AnnounceHotkey()
     {
         if (route is not { } selected || ReferenceEquals(announcedFor, selected.Client) || Volatile.Read(ref chord) is not { } current) return;
-        if (ShowHudLine(selected.Client, $"Industrial Frontier: press {current.Hotkey} for the panel.")) announcedFor = selected.Client;
+        if (ShowHudLine(selected.Client, $"Loaded. Press {current.Hotkey} for the panel.")) announcedFor = selected.Client;
     }
 
     private void AnnounceEnableResult()
@@ -236,7 +238,7 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
         if (status == lastEnable) return;
         lastEnable = status;
         if (status.Stage is not (LedgerEnableStage.Completed or LedgerEnableStage.Failed) || route is not { } selected) return;
-        ShowHudLine(selected.Client, $"Industrial Frontier: {status.Message}");
+        ShowHudLine(selected.Client, status.Message ?? status.Stage.ToString());
     }
 
     private bool ShowHudLine(Session client, string text)
@@ -245,12 +247,9 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
         {
             var ui = client.TryGet<InGameUI>() ?? client.SessionComponents.TryGet<SessionInGameUISessionComponent>();
             if (ui is null) return false;
-            OnUi(() =>
-            {
-                var icon = Singleton<DefinitionManager>.Instance.GetConfiguration<IconsConfiguration>().InfoIcon;
-                ui.ShowNotification(HudNotification.CreateTextNotification(icon, LocKey.FromString(text),
-                    NotificationPriority.Normal, NotificationType.Info));
-            });
+            // A plain-text toast: a LocKey HUD line would look the text up as a localization key and log a
+            // missing-key warning, which the game treats as a diagnostic report.
+            OnUi(() => ui.DisplayNotification(new NotificationViewModel("Industrial Frontier", text, TimeSpan.FromSeconds(8))));
             return true;
         }
         catch (Exception ex)
