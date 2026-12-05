@@ -19,6 +19,33 @@ docs/integration/GAME-COMPAT.md.
 - Not run: `Publish-RefStubs.ps1 -Verify` with the new step. SE2 was running
   (another agent's slot), and the script refuses while SE2 runs.
 
+## R01 E2 ledger schema v3 and E6 ADR-010, December 5
+
+The owner answered the ten R01 questions (signed lan-mail
+REF 20261205-2141-r01-trading-plan-accept-my-10-recommenda,
+0002-user.windows-tui): 2 to 10 as recommended, and 1 with two new W1 spikes,
+S7 (native trade station) and S8 (a spawned station grid that survives save,
+reload and copy). Port binding stays the baseline. Recorded in
+docs/architecture/ADR-010-PHYSICAL-STATION-EXCHANGE.md and docs/releases/R01.md.
+
+Ledger schema v3 (Core only, no plugin wiring): the optional `Exchange`
+section (commodity, port bindings, clock, paused flag, a 1,024-receipt ring),
+`ExpectedRevision` on station orders, with order IDs bound to it, and `AccountId`
+on station receipts. `StationExchange.Admit` resolves replays and conflicts
+before the revision check (review P1). Port eligibility requires an isolated
+port or an attributable native count, and S2 gains a masked-transfer case
+(review P1).
+v2 migrates by changing only the version. Frozen v3 goldens; v1 and v2 map
+byte for byte to them. A v2 build reads any v3 world as FutureVersion
+("Please update the mod"). `IF.LedgerSchema` is now 3.
+
+- Headless: Core 301 and contract 493 tests passed. Test-Headless -Publish and
+  every tests/scripts check passed locally. No retail run, no game launch.
+- Merge after `v0.1.0` is cut, or cut `v0.1.0` from a commit before this:
+  `main` writes v3 once this merges.
+- Next: E3, E4 and E5 (phase 4 is merged), and W1's static notes for S1 to S5,
+  S7 and S8.
+
 ## R00.5 phase 7 release tooling, December 5
 
 Branch `local/r01-phase7` (draft PR #58, rebased onto main `ff57172`). It adds:

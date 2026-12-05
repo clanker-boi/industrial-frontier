@@ -28,7 +28,7 @@ public sealed class WorldLedgerCodecTests(ITestOutputHelper output)
     private static byte[] Golden(string name) => File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Golden", name));
 
     // Every field at its widest valid canonical (2-decimal) value, per FrontierMarket's caps.
-    private static FrontierState MaxState(int receipts = FrontierMarket.MaxReceipts)
+    internal static FrontierState MaxState(int receipts = FrontierMarket.MaxReceipts)
     {
         const decimal money = 999_999_999_999.99m;
         var stations = Enumerable.Range(0, 32).Select(i => new FrontierStation(
@@ -53,7 +53,7 @@ public sealed class WorldLedgerCodecTests(ITestOutputHelper output)
         Assert.Equal(bytes, WorldLedgerCodec.Encode(decoded.Ledger!));
         Assert.Equal(bytes, WorldLedgerCodec.Encode(WorldLedger.Create(3, Traded())));
         var text = Encoding.UTF8.GetString(bytes);
-        Assert.StartsWith("""{"Kind":"industrial-frontier-world","Version":2,"WorldBindingId":""", text);
+        Assert.StartsWith("""{"Kind":"industrial-frontier-world","Version":3,"WorldBindingId":""", text);
         Assert.EndsWith("""],"Receipts":[{"WorldId":"eb9e495e-e96d-419f-a39f-eaf20350d62d","Intent":{"CommandId":"5d1f7c0e-3a52-4b8e-9c61-2f04d8a7b913","StationId":"quarry","Side":"Buy","Units":20},"Tick":0,"Total":75.86}]},"Pending":null,"Mode":"Active"}""", text);
         Assert.DoesNotContain('\n', text);
         Assert.DoesNotContain(": ", text);
@@ -92,16 +92,21 @@ public sealed class WorldLedgerCodecTests(ITestOutputHelper output)
         Assert.Equal(WorldLedgerDecodeStatus.Valid, WorldLedgerCodec.Decode(bytes).Status);
     }
 
-    [Fact]
-    public void NearMaximumStateWithSourcePendingJournalEncodesUnderTheCap()
+    // Pending carries a full Before snapshot, roughly doubling the payload.
+    internal static WorldLedger MaxPendingLedger()
     {
-        // Pending carries a full Before snapshot, roughly doubling the payload.
         var before = MaxState(FrontierMarket.MaxReceipts - 1) with { Cargo = 0 };
         before = before with { Stations = [before.Stations[0] with { Credits = 0m }, .. before.Stations[1..]] };
         var journal = FrontierRecovery.BeginNext(FrontierRecovery.Prepare(before, before.WorldId,
             new(Pending, before.Location, TradeSide.Buy, 1), Binding));
         Assert.Equal(RecoveryPhase.SourcePending, journal.Phase);
-        var bytes = WorldLedgerCodec.Encode(WorldLedger.Create(long.MaxValue, MaxState(), journal, WorldLedgerMode.Quarantined));
+        return WorldLedger.Create(long.MaxValue, MaxState(), journal, WorldLedgerMode.Quarantined);
+    }
+
+    [Fact]
+    public void NearMaximumStateWithSourcePendingJournalEncodesUnderTheCap()
+    {
+        var bytes = WorldLedgerCodec.Encode(MaxPendingLedger());
         // Measured 2,069,879 bytes (cap 4,194,304).
         output.WriteLine($"Max-state + SourcePending world ledger payload: {bytes.Length} bytes of {WorldLedgerCodec.MaxPayloadBytes}.");
         Assert.True(bytes.Length <= WorldLedgerCodec.MaxPayloadBytes);
@@ -175,14 +180,14 @@ public sealed class WorldLedgerCodecTests(ITestOutputHelper output)
                      "Pending":null,"Mode":"Active"}
                      """)]
     [InlineData("""
-                "Version":2.0,
+                "Version":3.0,
                 """, """
-                     "Version":2,
+                     "Version":3,
                      """)]
     [InlineData("""
                 "Version":0,
                 """, """
-                     "Version":2,
+                     "Version":3,
                      """)]
     [InlineData("""
                 "Revision":-1,
@@ -219,9 +224,9 @@ public sealed class WorldLedgerCodecTests(ITestOutputHelper output)
         var json = Text(WorldLedger.Create(3, Traded()));
         Assert.Equal(WorldLedgerDecodeStatus.WrongKind,
             Status(json.Replace("\"industrial-frontier-world\"", "\"industrial-frontier-market-preview\"")));
-        Assert.Equal(WorldLedgerDecodeStatus.FutureVersion, Status(json.Replace("\"Version\":2,", "\"Version\":3,")));
+        Assert.Equal(WorldLedgerDecodeStatus.FutureVersion, Status(json.Replace("\"Version\":3,", "\"Version\":4,")));
         Assert.Equal(WorldLedgerDecodeStatus.FutureVersion,
-            Status("""{"Kind":"industrial-frontier-world","Version":3,"Unknown":[]}"""));
+            Status("""{"Kind":"industrial-frontier-world","Version":4,"Unknown":[]}"""));
         Assert.Equal(WorldLedgerDecodeStatus.WorldMismatch, Status(json.Replace(
             $"\"WorldBindingId\":\"{FrontierState.FixtureWorld}\"", $"\"WorldBindingId\":\"{Guid.NewGuid()}\"")));
         Assert.Equal(WorldLedgerDecodeStatus.WrongKind, Status(FrontierSaveCodec.Encode(Traded())));
@@ -232,7 +237,7 @@ public sealed class WorldLedgerCodecTests(ITestOutputHelper output)
     {
         var other = PendingJournal(Traded(Guid.NewGuid()));
         Assert.Throws<InvalidDataException>(() => WorldLedger.Create(1, Traded(), other));
-        foreach (var version in new[] { 1, 3 })
+        foreach (var version in new[] { 1, 2, 4 })
         {
             // Encode writes the current version only: never an older or a future one.
             var ledger = new WorldLedger(WorldLedgerCodec.Kind, version, FrontierState.FixtureWorld, 1, Traded(), null, WorldLedgerMode.Active);
@@ -240,29 +245,37 @@ public sealed class WorldLedgerCodecTests(ITestOutputHelper output)
         }
     }
 
-    // Frozen pairs: each v1 file was written by the v1 encoder (the -fixture-receipts one by the R00 build
-    // after ADR-008, before this bump); its v2 file is the canonical migration result. Never regenerate.
+    // Frozen chain: each v1 file was written by the v1 encoder (the -fixture-receipts one by the R00 build
+    // after ADR-008, before the v2 bump); each v2 file by the R00.5 v2 encoder; each v3 file is the canonical
+    // migration result of both. Never regenerate any of them.
     [Theory]
     [InlineData("active", 3L, WorldLedgerMode.Active, false, 0)]
     [InlineData("pending", 4L, WorldLedgerMode.Quarantined, true, 0)]
     [InlineData("fixture-receipts", 2L, WorldLedgerMode.Active, false, 2)]
-    public void FrozenVersionOneGoldenMigratesToTheFrozenVersionTwoGolden(string name, long revision,
+    public void FrozenOlderGoldensMigrateToTheFrozenVersionThreeGolden(string name, long revision,
         WorldLedgerMode mode, bool pending, int fixtureReceipts)
     {
         var v1 = Golden($"world-ledger-v1-{name}.json");
         var v2 = Golden($"world-ledger-v2-{name}.json");
-        var migrated = WorldLedgerCodec.Decode(v1);
-        var current = WorldLedgerCodec.Decode(v2);
+        var v3 = Golden($"world-ledger-v3-{name}.json");
+        var fromV1 = WorldLedgerCodec.Decode(v1);
+        var fromV2 = WorldLedgerCodec.Decode(v2);
+        var current = WorldLedgerCodec.Decode(v3);
 
-        Assert.Equal(WorldLedgerDecodeStatus.Valid, migrated.Status);
+        Assert.Equal(WorldLedgerDecodeStatus.Valid, fromV1.Status);
+        Assert.Equal(WorldLedgerDecodeStatus.Valid, fromV2.Status);
         Assert.Equal(WorldLedgerDecodeStatus.Valid, current.Status);
-        Assert.Equal(2, migrated.Ledger!.Version);
-        Assert.Equal(v2, WorldLedgerCodec.Encode(migrated.Ledger));
-        Assert.Equal(v2, WorldLedgerCodec.Encode(current.Ledger!));
-        // Nothing but the version differs: no field is dropped, added or reordered by the migration.
+        Assert.Equal(3, fromV1.Ledger!.Version);
+        Assert.Equal(3, fromV2.Ledger!.Version);
+        Assert.Equal(v3, WorldLedgerCodec.Encode(fromV1.Ledger));
+        Assert.Equal(v3, WorldLedgerCodec.Encode(fromV2.Ledger));
+        Assert.Equal(v3, WorldLedgerCodec.Encode(current.Ledger!));
+        // Nothing but the version differs: no field is dropped, added or reordered by either migration.
         Assert.Equal(Encoding.UTF8.GetString(v1).Replace("\"Version\":1,", "\"Version\":2,"), Encoding.UTF8.GetString(v2));
-        foreach (var ledger in new[] { migrated.Ledger, current.Ledger! })
+        Assert.Equal(Encoding.UTF8.GetString(v2).Replace("\"Version\":2,", "\"Version\":3,"), Encoding.UTF8.GetString(v3));
+        foreach (var ledger in new[] { fromV1.Ledger, fromV2.Ledger, current.Ledger! })
         {
+            Assert.Null(ledger.Exchange);
             Assert.Equal(revision, ledger.Revision);
             Assert.Equal(mode, ledger.Mode);
             Assert.Equal(pending, ledger.Pending is not null);
@@ -271,29 +284,34 @@ public sealed class WorldLedgerCodecTests(ITestOutputHelper output)
         }
     }
 
-    [Fact]
-    public void DecodingVersionOneNeverWritesBackOrChangesTheInputBytes()
+    [Theory]
+    [InlineData("v1")]
+    [InlineData("v2")]
+    public void DecodingAnOlderVersionNeverWritesBackOrChangesTheInputBytes(string version)
     {
-        var v1 = Golden("world-ledger-v1-fixture-receipts.json");
-        var copy = v1.ToArray();
-        Assert.True(WorldLedgerCodec.Decode(v1).IsValid);
-        Assert.Equal(copy, v1);
+        var old = Golden($"world-ledger-{version}-fixture-receipts.json");
+        var copy = old.ToArray();
+        Assert.True(WorldLedgerCodec.Decode(old).IsValid);
+        Assert.Equal(copy, old);
     }
 
     [Theory]
-    [InlineData("active")]
-    [InlineData("fixture-receipts")]
-    public void VersionOneIsHeldToTheSameStrictCanonicalRulesAsVersionTwo(string name)
+    [InlineData(1, "active")]
+    [InlineData(1, "fixture-receipts")]
+    [InlineData(2, "active")]
+    [InlineData(2, "fixture-receipts")]
+    public void OlderVersionsAreHeldToTheSameStrictCanonicalRulesAsTheCurrentOne(int version, string name)
     {
-        var json = Encoding.UTF8.GetString(Golden($"world-ledger-v1-{name}.json"));
+        var json = Encoding.UTF8.GetString(Golden($"world-ledger-v{version}-{name}.json"));
+        var tag = $"\"Version\":{version},";
         Assert.Equal(WorldLedgerDecodeStatus.Corrupt, Status(json + " "));
         Assert.Equal(WorldLedgerDecodeStatus.Corrupt, Status(json.Replace("{\"Kind\"", "{\"Extra\":0,\"Kind\"")));
         Assert.Equal(WorldLedgerDecodeStatus.Corrupt, Status(json.Replace("\"Mode\":\"Active\"", "\"Mode\":\"active\"")));
-        Assert.Equal(WorldLedgerDecodeStatus.Corrupt, Status(json.Replace("\"Version\":1,", "\"Version\":1.0,")));
-        // Non-canonical whitespace or member order was Corrupt for v1 before the bump and still is.
-        Assert.Equal(WorldLedgerDecodeStatus.Corrupt, Status(json.Replace("\"Version\":1,", "\"Version\": 1,")));
+        Assert.Equal(WorldLedgerDecodeStatus.Corrupt, Status(json.Replace(tag, $"\"Version\":{version}.0,")));
+        // Non-canonical whitespace or member order was Corrupt for older versions before each bump and still is.
+        Assert.Equal(WorldLedgerDecodeStatus.Corrupt, Status(json.Replace(tag, $"\"Version\": {version},")));
         Assert.Equal(WorldLedgerDecodeStatus.Corrupt, Status(json.Replace(
-            "{\"Kind\":\"industrial-frontier-world\",\"Version\":1,", "{\"Version\":1,\"Kind\":\"industrial-frontier-world\",")));
+            "{\"Kind\":\"industrial-frontier-world\"," + tag, "{" + tag + "\"Kind\":\"industrial-frontier-world\",")));
     }
 
     [Fact]
@@ -325,7 +343,7 @@ public sealed class WorldLedgerCodecTests(ITestOutputHelper output)
     [Fact]
     public void MigrationChainIsContiguousAndEndsAtTheCurrentVersion()
     {
-        Assert.Equal(2, WorldLedgerCodec.Version);
+        Assert.Equal(3, WorldLedgerCodec.Version);
         Assert.Equal(WorldLedgerCodec.Version, WorldLedgerCodec.Migrations.Count + 1);
         for (var index = 0; index < WorldLedgerCodec.Migrations.Count; index++)
             Assert.Equal(index + 1, WorldLedgerCodec.Migrations[index].FromVersion);
