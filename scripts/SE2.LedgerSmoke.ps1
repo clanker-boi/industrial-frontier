@@ -3,11 +3,12 @@
 # lookup, DLL load or native process. Requires SE2.Common.ps1, SE2.SaveGuard.ps1 and
 # SE2.MarkerSmoke.ps1 (Get-SE2EventValue, Test-SE2EventSequence). PowerShell 5.1 and 7 compatible.
 
-$script:SE2LedgerNames = @('IndustrialFrontier.SE2.Plugin.dll', 'IndustrialFrontier.Core.dll', 'IndustrialFrontier.SE2.LedgerDriver.dll')
+$script:SE2LedgerNames = @('IndustrialFrontier.SE2.Plugin.dll', 'IndustrialFrontier.Core.dll', 'IndustrialFrontier.SE2.LedgerDriver.dll', 'IndustrialFrontier.SE2.SaveProbe.dll')
 $script:SE2LedgerPlugins = @('IndustrialFrontier.SE2.Plugin.dll', 'IndustrialFrontier.SE2.LedgerDriver.dll')
 
-# The compile-only ledger package (Build-SE2Ledger.ps1): exactly the three allowlisted DLLs, no
-# package, full-hash pinned, production plugin loaded before the test driver.
+# The compile-only ledger package (Build-SE2Ledger.ps1): exactly the four allowlisted DLLs, no
+# package, full-hash pinned, production plugin loaded before the test driver. The standalone save probe is
+# staged but is not in the pinned load order: only the PlayerLateDeclare case loads it, beside the Player plugin.
 function Copy-SE2LedgerSmokeBuild {
     param([string]$ManifestPath, [string]$ExpectedSource, [string]$GameIdentity, [string]$Destination)
     Assert-SE2NoReparseAncestor $ManifestPath
@@ -773,7 +774,46 @@ function Get-SE2PlayerLogFacts {
         settings = (& $count ' Settings: '); hotkey = (& $count 'Ledger panel hotkey: Ctrl\+Shift\+(I|Home) ')
         routeBound = (& $count 'Ledger panel screen route bound')
         declared = (& $count 'Ledger component declared|Saved ledger entry read: Declared|Ledger loaded:')
-        savedEntryReads = (& $count 'Saved ledger entry read:'); failures = (& $count 'failed|Failed') }
+        savedEntryReads = (& $count 'Saved ledger entry read:'); failures = (& $count 'failed|Failed')
+        # PlayerLateDeclare: each declare-on-read outcome, each "Ledger loaded: <Mode> (<Status>)", configure-time
+        # declarations (an Enable arm; never expected here) and the Player's own ledger failure lines.
+        savedEntryOutcomes = @($lines | ForEach-Object { if ($_ -match 'Saved ledger entry read: (\S+?)\.\s*$') { $Matches[1] } })
+        ledgerLoaded = @($lines | ForEach-Object { if ($_ -match 'Ledger loaded: (.+?)\.\s*$') { $Matches[1] } })
+        configureDeclared = (& $count 'Ledger component declared at configure')
+        ledgerFailures = (& $count 'Ledger ledgerInit failed|Ledger component declare failed|Saved ledger entry read: Failed') }
+}
+
+# PlayerLateDeclare: one launch of the PLAYER plugin on a save that already holds a ledger entry (seeded by the Dev
+# pair). The session log must show exactly one declare-on-read with outcome Declared, exactly one "Ledger loaded:"
+# line with -ExpectLoaded (e.g. 'Active (Valid)' or 'Rejected (FutureVersion)'), no configure-time declare and no
+# ledger failure line. -Events: the save probe's observations when it was loaded beside the Player plugin (it must
+# have saved this run's world exactly once); otherwise the launch must have no observations at all.
+function Test-SE2PlayerLateDeclareLaunch {
+    param($Check, $Player, [object[]]$Events, [string]$RunId, [string]$ExpectLoaded, [switch]$Saved)
+    $failures = New-Object 'Collections.Generic.List[string]'
+    $gateEvents = @($Events)
+    if ($Saved) { $gateEvents = @() }
+    foreach ($f in @(Get-SE2LedgerLaunchFailures -Check $Check -Events $gateEvents -RunId $RunId -NoPlugins)) {
+        if ($f -cne 'pluginLoadedTags') { $failures.Add($f) }
+    }
+    if ($Check.pluginLoadedTags -lt 1) { $failures.Add('playerPluginNotLoaded') }
+    if ($null -eq $Player) { $failures.Add('noPlayerLog') }
+    else {
+        if ($Player.constructed -ne 1 -or $Player.disposed -ne 1) { $failures.Add('playerLifecycle') }
+        if ((@($Player.savedEntryOutcomes) -join ',') -cne 'Declared') { $failures.Add('savedEntryRead:' + (@($Player.savedEntryOutcomes) -join '+')) }
+        if ((@($Player.ledgerLoaded) -join ',') -cne $ExpectLoaded) { $failures.Add('ledgerLoaded:' + (@($Player.ledgerLoaded) -join '+')) }
+        if ($Player.configureDeclared -ne 0) { $failures.Add('configureDeclared') }
+        if ($Player.ledgerFailures -ne 0) { $failures.Add('ledgerFailureLogged') }
+    }
+    if ($Saved) {
+        $Events = @($Events)
+        if (@($Events | Where-Object { (Get-SE2EventValue $_ 'runId') -cne $RunId }).Count) { $failures.Add('foreignRunEvent') }
+        $phases = @($Events | ForEach-Object { [string](Get-SE2EventValue $_ 'phase') })
+        if (($phases -join ',') -cne 'pluginLoaded,saveRequested,saveCompleted') { $failures.Add('saveProbe:' + ($phases -join '+')) }
+        if ($Check.saveFinishedLogLines -ne 1) { $failures.Add('saveFinishedLogLines') }
+        if (-not $Check.saveContainerOnDisk) { $failures.Add('saveContainerOnDisk') }
+    }
+    return [pscustomobject]@{ ok = ($failures.Count -eq 0); failures = @($failures) }
 }
 
 # Case Untouched: a fresh world with the plugins loaded and the ledger off, then its save loaded with NO plugins.

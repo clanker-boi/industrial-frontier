@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    SEPARATE, opt-in, retail-only save trigger for the Player LateDeclare case (R00.5 release check). Test-only.
+    It references NO project code: it is loaded beside the PLAYER plugin, which has no driver seams, and only saves
+    the loaded run-own world once, in place. It declares no session component and registers no serializer or
+    bundle, so it adds nothing to the save. No Harmony, no patching and no package dependencies. Never shipped.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <!-- Test-only, so Dev only (built by Build-SE2Ledger.ps1 beside the ledger driver). -->
+    <Configurations>Dev</Configurations>
+    <PathMap>$(MSBuildProjectDirectory)=/_/IndustrialFrontier.SE2.SaveProbe</PathMap>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Game2.Game: WorldSessionComponent, to find the loaded server session (as the ledger driver's withheld save). -->
+    <GameAssembly Include="VRage.Library;VRage.Core;VRage.DCS;VRage.Core.Game;VRage.Multiplayer;Game2.Simulation;Game2.Game" />
+    <Reference Include="@(GameAssembly)">
+      <HintPath>$(Game2Dir)/%(Identity).dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+  <ItemGroup>
+    <!-- The EDGE-003 disposable-save entry and the EDGE-012 save trigger, linked verbatim (no fork). -->
+    <Compile Include="../IndustrialFrontier.SE2.Playtest/DisposableSave.cs" Link="Shared/DisposableSave.cs" />
+    <Compile Include="../IndustrialFrontier.SE2.SessionMarker/SessionMarkerSaveTrigger.cs" Link="Shared/SessionMarkerSaveTrigger.cs" />
+  </ItemGroup>
+  <Target Name="CheckDevConfiguration" BeforeTargets="ResolveAssemblyReferences;CoreCompile">
+    <Error Condition="'$(Configuration)' != 'Dev'" Text="The save probe is test-only and builds only with -c Dev." />
+  </Target>
+  <Target Name="CheckRetailGame" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="'$(Game2Dir)' == '' Or !Exists('$(Game2Dir)/SpaceEngineers2.exe') Or !Exists('$(Game2Dir)/Game2.Simulation.dll')" Text="Retail-only save probe requires an explicit installed Steam Game2Dir. Not a production plugin." />
+    <Error Condition="!Exists('$(Game2Dir)/%(GameAssembly.Identity).dll')" Text="Retail-only save probe missing %(GameAssembly.Identity).dll." />
+  </Target>
+</Project>

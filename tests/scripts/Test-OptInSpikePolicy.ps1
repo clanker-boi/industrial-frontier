@@ -159,4 +159,57 @@ foreach ($case in @('PlayerFresh', 'EnableFlow')) {
     Assert-True ($launcher.Contains("Invoke-SE2LedgerCase '$case'")) "Launcher case $case missing."
 }
 Assert-True ($launcher.Contains("'declaredOnFreshWorld'") -and $launcher.Contains("'declaredOnVanillaSave'")) 'PlayerFresh must gate on nothing declared.'
+
+# ---- v0.1.0 release check: PlayerLateDeclare (the PLAYER plugin on saves that already hold a ledger entry) ----
+$logs = Join-Path ([IO.Path]::GetTempPath()) ('if-player-late-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $logs | Out-Null
+try {
+    @('2026-12-05 10:00:00.000 [Info] Plugin constructed; Player build.',
+        '2026-12-05 10:00:05.000 [Info] Saved ledger entry read: Declared.',
+        '2026-12-05 10:00:05.100 [Info] Ledger loaded: Rejected (FutureVersion).',
+        '2026-12-05 10:01:00.000 [Info] Plugin disposed.') | Set-Content -LiteralPath (Join-Path $logs 'session-20261205-100000-42.log')
+    $facts = Get-SE2PlayerLogFacts $logs
+    Assert-True ((@($facts.savedEntryOutcomes) -join ',') -ceq 'Declared' -and (@($facts.ledgerLoaded) -join ',') -ceq 'Rejected (FutureVersion)' -and
+        $facts.configureDeclared -eq 0 -and $facts.ledgerFailures -eq 0) 'Player log facts not parsed.'
+} finally { Remove-Item -LiteralPath $logs -Recurse -Force }
+function PlayerFacts([string[]]$Outcomes = @('Declared'), [string[]]$Loaded = @('Active (Valid)'), [int]$Configure = 0, [int]$Failures = 0) {
+    [ordered]@{ constructed = 1; disposed = 1; savedEntryOutcomes = $Outcomes; ledgerLoaded = $Loaded; configureDeclared = $Configure; ledgerFailures = $Failures }
+}
+$playerCheck = [ordered]@{ exitCode = 0; cleanEngineShutdown = $true; loggedWarningsOrErrors = 0; worldLoads = 1; closeWindowCount = 1
+    stoppedProcessCount = 0; protectedProcessCount = 0; pluginLoadedTags = 1 }
+$v = Test-SE2PlayerLateDeclareLaunch -Check $playerCheck -Player (PlayerFacts) -Events @() -RunId $run -ExpectLoaded 'Active (Valid)'
+Assert-True $v.ok ('Player late-declare load rejected: ' + ($v.failures -join ', '))
+$v = Test-SE2PlayerLateDeclareLaunch -Check $playerCheck -Player (PlayerFacts -Outcomes @()) -Events @() -RunId $run -ExpectLoaded 'Active (Valid)'
+Assert-True (-not $v.ok -and $v.failures -contains 'savedEntryRead:') 'A Player load without a declare-on-read accepted.'
+$v = Test-SE2PlayerLateDeclareLaunch -Check $playerCheck -Player (PlayerFacts -Outcomes @('Declared', 'AlreadyDeclared')) -Events @() -RunId $run -ExpectLoaded 'Active (Valid)'
+Assert-True (-not $v.ok) 'A second saved-entry read accepted.'
+$v = Test-SE2PlayerLateDeclareLaunch -Check $playerCheck -Player (PlayerFacts -Loaded @()) -Events @() -RunId $run -ExpectLoaded 'Active (Valid)'
+Assert-True (-not $v.ok -and $v.failures -contains 'ledgerLoaded:') 'A Player load without "Ledger loaded" accepted (the entry would be dropped).'
+$v = Test-SE2PlayerLateDeclareLaunch -Check $playerCheck -Player (PlayerFacts -Loaded @('Missing (Uninitialized)')) -Events @() -RunId $run -ExpectLoaded 'Rejected (FutureVersion)'
+Assert-True (-not $v.ok) 'A wrong loaded state accepted.'
+$v = Test-SE2PlayerLateDeclareLaunch -Check $playerCheck -Player (PlayerFacts -Configure 1) -Events @() -RunId $run -ExpectLoaded 'Active (Valid)'
+Assert-True (-not $v.ok -and $v.failures -contains 'configureDeclared') 'A configure-time declare accepted.'
+$v = Test-SE2PlayerLateDeclareLaunch -Check $playerCheck -Player (PlayerFacts -Failures 1) -Events @() -RunId $run -ExpectLoaded 'Active (Valid)'
+Assert-True (-not $v.ok -and $v.failures -contains 'ledgerFailureLogged') 'A logged ledger failure accepted.'
+$noPlugin = [ordered]@{} + $playerCheck
+$noPlugin.pluginLoadedTags = 0
+$v = Test-SE2PlayerLateDeclareLaunch -Check $noPlugin -Player (PlayerFacts) -Events @() -RunId $run -ExpectLoaded 'Active (Valid)'
+Assert-True (-not $v.ok -and $v.failures -contains 'playerPluginNotLoaded') 'A launch without the Player plugin accepted.'
+$v = Test-SE2PlayerLateDeclareLaunch -Check $playerCheck -Player (PlayerFacts) -Events @(Ev 'pluginLoaded' @{}) -RunId $run -ExpectLoaded 'Active (Valid)'
+Assert-True (-not $v.ok -and $v.failures -contains 'unexpectedEvents') 'Observations in a Player-alone launch accepted.'
+$savedCheck = [ordered]@{} + $playerCheck
+$savedCheck['saveFinishedLogLines'] = 1
+$savedCheck['saveContainerOnDisk'] = $true
+$saveEvents = @((Ev 'pluginLoaded' @{ saveName = $save }), (Ev 'saveRequested' @{ saveName = $save }), (Ev 'saveCompleted' @{ saveName = $save; result = 'Success' }))
+$v = Test-SE2PlayerLateDeclareLaunch -Check $savedCheck -Player (PlayerFacts) -Events $saveEvents -RunId $run -ExpectLoaded 'Active (Valid)' -Saved
+Assert-True $v.ok ('Player save launch rejected: ' + ($v.failures -join ', '))
+$v = Test-SE2PlayerLateDeclareLaunch -Check $savedCheck -Player (PlayerFacts) -Events @($saveEvents[0], $saveEvents[1], (Ev 'saveFailed' @{})) -RunId $run -ExpectLoaded 'Active (Valid)' -Saved
+Assert-True (-not $v.ok) 'A failed Player save accepted.'
+$noSaveLine = [ordered]@{} + $savedCheck
+$noSaveLine.saveFinishedLogLines = 0
+$v = Test-SE2PlayerLateDeclareLaunch -Check $noSaveLine -Player (PlayerFacts) -Events $saveEvents -RunId $run -ExpectLoaded 'Active (Valid)' -Saved
+Assert-True (-not $v.ok -and $v.failures -contains 'saveFinishedLogLines') 'A save without the engine log line accepted.'
+Assert-True ($launcher.Contains("Invoke-SE2LedgerCase 'PlayerLateDeclare'") -and $launcher.Contains("foreach (`$variant in @('Active', 'FutureVersion'))") -and
+    $launcher.Contains("Invoke-SE2LedgerStep 'dev-verify'") -and $launcher.Contains("`$options['SaveProbe'] = `$save")) 'PlayerLateDeclare wiring (seeds, Player save, Dev byte check) missing.'
+Assert-True ($launcher.Contains("'IF_R00_SAVE_PROBE_CONFIG'") -and $launcher.Contains('The save probe runs only in a Ledger launch without the ledger driver.')) 'The save probe must never run with the ledger driver.'
 Write-Host 'Opt-in spike policy checks passed.'

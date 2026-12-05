@@ -9,8 +9,8 @@
 $script:IFHarmonyName = 'Har' + 'mony'
 $script:IFForbiddenTypes = '^(ILedgerSessionObserver|ILedgerFixturePlanter|LedgerCaptureThread|IFixtureInventory|Fixture(WriteGrant|Observation|Read|Stack|ItemTraits|Preflight|Verification|CommandResult|Refusal)|LedgerDebug(Menu|Entry)|Storage\w+)$'
 $script:IFForbiddenMembers = '^(TryGrantFixtureWrites|FixtureGrantFor|ApplyFixture|PlantForMissingLedger|TryToggleLedgerPanel|GetCompletedStorageInspection|Notify|NotifyConfigureFailed|get_Observer|Observer|observer|fixtureKey|fixtureGrant|activePanel|Completions|CompletionGate|storageFilter|storageCompletion|ledgerDebug|DevStorageFilterFromEnvironment|DevLedgerDebugFromEnvironment|OverrideLogFolder|ProbeStorage|ProbeLedgerDebug|ServerChanged|InspectionSettleProbes)$'
-$script:IFForbiddenStrings = 'IF_R00_STORAGE_BLOCK|IF_R00_LEDGER_DEBUG|IF_R00_LEDGER_PANEL|IF_R00_LOG_DIR|IF_R00_LEDGER_CONFIG|IF_R00_PLAYTEST_CONFIG|IF_R00_MARKER_CONFIG|IF_DEV|-hiddenWindow|disposable\.marker'
-$script:IFForbiddenRefs = "^(IndustrialFrontier\.SE2|IndustrialFrontier\.SE2\.(LedgerDriver|Playtest|SessionMarker)|0$($script:IFHarmonyName)|$($script:IFHarmonyName)|MonoMod.*|xunit.*)$"
+$script:IFForbiddenStrings = 'IF_R00_STORAGE_BLOCK|IF_R00_LEDGER_DEBUG|IF_R00_LEDGER_PANEL|IF_R00_LOG_DIR|IF_R00_LEDGER_CONFIG|IF_R00_PLAYTEST_CONFIG|IF_R00_MARKER_CONFIG|IF_R00_SAVE_PROBE_CONFIG|IF_DEV|-hiddenWindow|disposable\.marker'
+$script:IFForbiddenRefs = "^(IndustrialFrontier\.SE2|IndustrialFrontier\.SE2\.(LedgerDriver|Playtest|SessionMarker|SaveProbe)|0$($script:IFHarmonyName)|$($script:IFHarmonyName)|MonoMod.*|xunit.*)$"
 
 # ---- Package layout ------------------------------------------------------------------------------------------
 $script:IFPackageRequired = @('IndustrialFrontier.SE2.Plugin.dll', 'IndustrialFrontier.Core.dll', 'launch.cmd',

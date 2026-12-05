@@ -1,6 +1,6 @@
 # Compile-only ledger package for EDGE-013: the plugin in its Dev configuration (default-off ledger
-# session component plus the *.Dev.cs test seams the driver needs), Core, and the separate test-only
-# ledger driver. Dev only: the driver project refuses any other configuration (R00.5 build split). NEVER launches SE2, installs a game
+# session component plus the *.Dev.cs test seams the driver needs), Core, the separate test-only
+# ledger driver, and the standalone test-only save probe (Player LateDeclare case; no project references). Dev only: the driver project refuses any other configuration (R00.5 build split). NEVER launches SE2, installs a game
 # plugin or copies any engine assemblies. No Harmony and no NuGet packages. Sibling of
 # Build-SE2SessionMarker.ps1 (left unchanged); the production Build-SE2.ps1 is unchanged.
 param(
@@ -36,9 +36,10 @@ if ($LASTEXITCODE -ne 0 -or $revision -notmatch '^[0-9a-f]{40}$') { throw 'Sourc
 $dirty = @(& git -C $repo status --porcelain)
 if ($LASTEXITCODE -ne 0 -or $dirty.Count -ne 0) { throw 'A clean exact checkout is required for ledger compilation.' }
 $project = Join-Path $repo 'src/IndustrialFrontier.SE2.LedgerDriver/IndustrialFrontier.SE2.LedgerDriver.csproj'
+$saveProbeProject = Join-Path $repo 'src/IndustrialFrontier.SE2.SaveProbe/IndustrialFrontier.SE2.SaveProbe.csproj'
 # Defence in depth: every compiled project and linked source must stay patch- and package-free.
 $sources = @()
-foreach ($dir in @('src/IndustrialFrontier.Core', 'src/IndustrialFrontier.SE2.Plugin', 'src/IndustrialFrontier.SE2.LedgerDriver')) {
+foreach ($dir in @('src/IndustrialFrontier.Core', 'src/IndustrialFrontier.SE2.Plugin', 'src/IndustrialFrontier.SE2.LedgerDriver', 'src/IndustrialFrontier.SE2.SaveProbe')) {
     $sources += @(Get-ChildItem -LiteralPath (Join-Path $repo $dir) -File -Recurse -Include '*.cs', '*.csproj', '*.props' |
         Where-Object { $_.FullName -notmatch '[\\/](obj|bin)[\\/]' })
 }
@@ -59,8 +60,8 @@ Assert-LedgerPhysicalPath $build
 Assert-LedgerPhysicalPath $deploy
 New-Item -ItemType Directory -Path $build, $deploy -Force | Out-Null
 $gameIdentity = Get-SE2BuildInfo -Installation $installation
-# Explicit allowlist: production plugin + Core, then the test-only driver. No game DLLs, no Harmony.
-$names = @('IndustrialFrontier.SE2.Plugin.dll', 'IndustrialFrontier.Core.dll', 'IndustrialFrontier.SE2.LedgerDriver.dll')
+# Explicit allowlist: production plugin + Core, the test-only driver, then the test-only save probe. No game DLLs, no Harmony.
+$names = @('IndustrialFrontier.SE2.Plugin.dll', 'IndustrialFrontier.Core.dll', 'IndustrialFrontier.SE2.LedgerDriver.dll', 'IndustrialFrontier.SE2.SaveProbe.dll')
 # No packages are expected; an ignored private cache still avoids touching the global one.
 $privatePackages = Join-Path $repo '.local/nuget-packages'
 Assert-LedgerPhysicalPath $privatePackages
@@ -68,13 +69,18 @@ $priorPackages = $env:NUGET_PACKAGES
 $env:NUGET_PACKAGES = $privatePackages
 Push-Location $repo
 try {
-    & $DotNet restore $project "-p:Game2Dir=$($installation.Game2Dir)" --packages $privatePackages
-    if ($LASTEXITCODE -ne 0) { throw 'Isolated ledger restore failed.' }
+    foreach ($restore in @($project, $saveProbeProject)) {
+        & $DotNet restore $restore "-p:Game2Dir=$($installation.Game2Dir)" --packages $privatePackages
+        if ($LASTEXITCODE -ne 0) { throw 'Isolated ledger restore failed.' }
+    }
     # Version metadata (PluginVersion.props): the Steam build ID, and the phase 6 override when requested.
     $versionArgs = @("-p:IFSteamBuild=$($installation.SteamBuildId)")
     if ($BuiltAgainstGameOverride) { $versionArgs += "-p:IFBuiltAgainstGame=$BuiltAgainstGameOverride" }
     & $DotNet build $project -c Dev "-p:Game2Dir=$($installation.Game2Dir)" @versionArgs -o $build --no-incremental --no-restore
     if ($LASTEXITCODE -ne 0) { throw 'Ledger retail compile failed. This does NOT authorize a game launch.' }
+    # The save probe references only game assemblies (Private=false), so it adds exactly one DLL to the same output.
+    & $DotNet build $saveProbeProject -c Dev "-p:Game2Dir=$($installation.Game2Dir)" -o $build --no-incremental --no-restore
+    if ($LASTEXITCODE -ne 0) { throw 'Save probe retail compile failed. This does NOT authorize a game launch.' }
 } finally {
     Pop-Location
     if ([string]::IsNullOrEmpty($priorPackages)) { Remove-Item Env:NUGET_PACKAGES -ErrorAction SilentlyContinue }
