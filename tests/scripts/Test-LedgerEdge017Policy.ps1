@@ -39,6 +39,47 @@ foreach ($forbidden in @('SetForegroundWindow', 'ShowWindow', 'SetWindowPos', 'B
 }
 Write-Host 'PASS: the focus monitor is read-only, counts owned foreground samples and fails a launch on any.'
 
+# ---- foreground lock (December 5 focus steal during renderer device creation) ----
+. (Join-Path $repo 'scripts/SE2.ForegroundLock.ps1')
+$lockSource = Get-Content -LiteralPath (Join-Path $repo 'scripts/SE2.ForegroundLock.ps1') -Raw
+Assert-True (([regex]::Matches($lockSource, 'DllImport')).Count -eq 1 -and $lockSource.Contains('private static extern bool LockSetForegroundWindow(uint code);')) 'The foreground lock may import LockSetForegroundWindow only.'
+foreach ($forbidden in @('ShowWindow', 'SetWindowPos', 'BringWindowToTop', 'SetFocus', 'keybd_event', 'SendInput', 'SystemParametersInfo',
+        'ForegroundLockTimeout', 'Registry', 'HKCU:', 'HKLM:', 'AllowSetForegroundWindow')) {
+    Assert-True (-not $lockSource.Contains($forbidden)) ('The foreground lock must not touch windows, input or settings: ' + $forbidden)
+}
+# The lock wraps exactly the one game start, is released in the launch's finally (and if the start throws), and is recorded.
+Assert-True (([regex]::Matches($launcher, '\[Diagnostics\.Process\]::Start\(')).Count -eq 1) 'Exactly one game start site, wrapped by the lock.'
+function Test-SE2LockWiring([string]$Source) {
+    # Lock right before the one start, unlock if the start throws, and unlock in the launch's finally block.
+    $text = $Source -replace "`r`n", "`n"
+    $start = $text.IndexOf("        `$foregroundLock = Lock-SE2Foreground`n        `$process = [Diagnostics.Process]::Start(`$start)`n    } catch { Unlock-SE2Foreground `$foregroundLock; ")
+    $release = $text.IndexOf("        Unlock-SE2Foreground `$foregroundLock`n        `$focus = Get-SE2FocusSummary")
+    if ($start -lt 0 -or $release -lt $start) { return $false }
+    $finally = $text.LastIndexOf("`n    } finally {`n", $release)
+    return ($finally -gt $start -and $text.IndexOf("`n    }`n", $finally + 1) -gt $release)
+}
+Assert-True (Test-SE2LockWiring $launcher) 'Lock right before the game start; release it if the start throws and in the launch''s finally block.'
+Assert-True (-not (Test-SE2LockWiring ($launcher.Replace('$foregroundLock = Lock-SE2Foreground', '$foregroundLock = $null')))) 'Lock wiring check missed a missing lock.'
+Assert-True (-not (Test-SE2LockWiring ($launcher -replace '(?m)^        Unlock-SE2Foreground \$foregroundLock\r?\n', ''))) 'Lock wiring check missed a missing release.'
+Assert-True ($launcher.Contains('foreach ($key in @($foregroundLock.Keys)) { $controllerResult[$key] = $foregroundLock[$key] }')) 'The lock outcome must be recorded in the controller result.'
+Assert-True ($launcher.Contains('if (-not $Observe) { throw $focusViolation }')) 'The focus monitor must stay the backstop.'
+Unlock-SE2Foreground $null
+$refused = [ordered]@{ foregroundLockRequested = $true; foregroundLocked = $false; foregroundLockError = 5; foregroundLockReleased = $false }
+Unlock-SE2Foreground $refused
+Assert-True (-not $refused.foregroundLockReleased) 'A refused lock must not be released.'
+if ($env:OS -eq 'Windows_NT') {
+    # Live: take and release the lock once. A CI session may refuse it (not foreground); either outcome must be recorded.
+    $record = Lock-SE2Foreground
+    try {
+        Assert-True ($record.foregroundLockRequested -and ($record.foregroundLocked -or $null -ne $record.foregroundLockError)) 'Lock outcome not recorded.'
+    } finally { Unlock-SE2Foreground $record }
+    Assert-True ($record.foregroundLockReleased -eq $record.foregroundLocked) 'A taken lock must be released.'
+} else {
+    $record = Lock-SE2Foreground
+    Assert-True (-not $record.foregroundLocked -and $record.foregroundLockError -ceq 'NotWindows') 'Off Windows the lock is recorded as unavailable.'
+}
+Write-Host 'PASS: the runner locks the foreground right before the game starts, releases it after, and keeps the focus monitor as the check.'
+
 # ---- probe config ----
 $run = [guid]::NewGuid().ToString('N')
 Assert-True ((New-SE2LedgerProbe -RunId $run -Ui Probe).Ui -ceq 'Probe') 'Probe config omitted Ui.'
