@@ -750,19 +750,19 @@ public sealed class PlayerSettingsTests
 
 public sealed class StoredSchemaVersionTests
 {
-    private static string V2() => Encoding.UTF8.GetString(WorldLedgerCodec.Encode(WorldLedger.Create(5, FrontierState.Fixture())));
+    private static string Current() => Encoding.UTF8.GetString(WorldLedgerCodec.Encode(WorldLedger.Create(5, FrontierState.Fixture())));
 
     [Fact]
     public void AVersionOneWorldShowsItsStoredVersionNotTheCodecs()
     {
-        var v1 = V2().Replace("\"Version\":2,", "\"Version\":1,");
+        var v1 = Current().Replace($"\"Version\":{WorldLedgerCodec.Version},", "\"Version\":1,");
         var session = new LedgerSessionState(true, WorldLedgerCodec.MaxPayloadBytes, LedgerAuthorityEnvironment.SinglePlayer);
         session.Init(v1);
         session.MarkReady();
-        Assert.Equal(2, session.Capture().Ledger!.Version); // migrated in memory
+        Assert.Equal(WorldLedgerCodec.Version, session.Capture().Ledger!.Version); // migrated in memory
         var ledger = BugReportLedger.From(session.Capture());
         Assert.Equal(1, ledger.SchemaVersion);
-        Assert.StartsWith("1 (this build reads up to 2)", LedgerDiagnosticsView.Format(ledger).Schema);
+        Assert.StartsWith($"1 (this build reads up to {WorldLedgerCodec.Version})", LedgerDiagnosticsView.Format(ledger).Schema);
     }
 
     [Theory]

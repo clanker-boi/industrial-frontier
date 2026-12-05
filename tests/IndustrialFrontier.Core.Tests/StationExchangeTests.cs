@@ -9,7 +9,7 @@ public sealed class StationExchangeTests
     private const string Port = "station-port-1";
 
     private static StationOrder Order(TradeSide side, long units, long expectedBefore, decimal limit, string station = "foundry",
-        Guid? id = null) => new(id ?? Guid.NewGuid(), station, side, units, limit, Port, Item, expectedBefore);
+        Guid? id = null, long revision = 0) => new(id ?? Guid.NewGuid(), station, side, units, limit, Port, Item, expectedBefore, revision);
 
     private static decimal Money(FrontierState state) => state.Credits + state.Stations.Sum(s => s.Credits);
     private static long Stock(FrontierState state) => state.Stations.Sum(s => s.Stock);
@@ -58,7 +58,7 @@ public sealed class StationExchangeTests
     {
         var state = FrontierState.Fixture();
         var quote = FrontierMarket.Quote(state, "quarry", TradeSide.Buy, 25);
-        var (after, receipt) = Settled(StationExchange.Settle(state, null, Order(TradeSide.Buy, 25, 0, quote.Total, "quarry"), 0, 7));
+        var (after, receipt) = Settled(StationExchange.Settle(state, null, Order(TradeSide.Buy, 25, 0, quote.Total, "quarry", revision: 6), 0, 7));
         Assert.Equal(25, receipt.AfterUnits);
         Assert.Equal(7, receipt.Revision);
         Assert.Equal(state.Credits - quote.Total, after.Credits);
@@ -73,7 +73,7 @@ public sealed class StationExchangeTests
         var buyQuote = FrontierMarket.Quote(state, "quarry", TradeSide.Buy, 50).Total;
         var (bought, first) = Settled(StationExchange.Settle(state, null, Order(TradeSide.Buy, 50, 0, buyQuote, "quarry"), 0, 1));
         var sellQuote = FrontierMarket.Quote(bought, "quarry", TradeSide.Sell, 50).Total;
-        var (sold, _) = Settled(StationExchange.Settle(bought, [first], Order(TradeSide.Sell, 50, 50, sellQuote, "quarry"), 50, 2));
+        var (sold, _) = Settled(StationExchange.Settle(bought, [first], Order(TradeSide.Sell, 50, 50, sellQuote, "quarry", revision: 1), 50, 2));
         Assert.True(sold.Credits < state.Credits);
         Assert.Equal(state.Stations[0].Stock, sold.Stations[0].Stock);
         Assert.Equal(Money(state), Money(sold));
@@ -167,16 +167,105 @@ public sealed class StationExchangeTests
     }
 
     [Fact]
-    public void RevisionsMustIncreaseAndAFullJournalStopsTrading()
+    public void RevisionsMustIncreaseAndAnOrderAppliesOnlyAtItsOwnRevision()
     {
         var state = FrontierState.Fixture();
-        var (_, first) = Settled(StationExchange.Settle(state, null, Order(TradeSide.Sell, 1, 5, 1m), 5, 3));
-        Refused(state, StationExchange.Settle(state, [first], Order(TradeSide.Sell, 1, 4, 1m), 4, 3), "revision must increase");
+        var (_, first) = Settled(StationExchange.Settle(state, null, Order(TradeSide.Sell, 1, 5, 1m, revision: 2), 5, 3));
+        Assert.Equal(StationExchange.HostAccountId, first.AccountId);
+        Refused(state, StationExchange.Settle(state, [first], Order(TradeSide.Sell, 1, 4, 1m, revision: 2), 4, 3), "revision must increase");
         Refused(state, StationExchange.Settle(state, null, Order(TradeSide.Sell, 1, 4, 1m), 4, 0), "revision must increase");
+        // An order made against revision 3 cannot apply as revision 5 (or 3): the player saw an older ledger.
+        Refused(state, StationExchange.Settle(state, [first], Order(TradeSide.Sell, 1, 4, 1m, revision: 3), 4, 5), "ledger changed");
+        Refused(state, StationExchange.Settle(state, [first], Order(TradeSide.Sell, 1, 4, 1m, revision: 4), 4, 4), "ledger changed");
+        Settled(StationExchange.Settle(state, [first], Order(TradeSide.Sell, 1, 4, 1m, revision: 4), 4, 5));
+        Refused(state, StationExchange.Settle(state, null, Order(TradeSide.Sell, 1, 4, 1m), 4, 1, "has space"), "account is required");
+        Assert.NotNull(StationExchange.CheckOrder(Order(TradeSide.Sell, 1, 4, 1m, revision: -1)));
+        Assert.NotNull(StationExchange.CheckOrder(Order(TradeSide.Sell, 1, 4, 1m, revision: long.MaxValue)));
+    }
 
-        var journal = Enumerable.Range(1, StationExchange.MaxReceipts)
-            .Select(i => first with { Order = first.Order with { OrderId = Guid.NewGuid() }, Revision = i }).ToArray();
-        Refused(state, StationExchange.Settle(state, journal, Order(TradeSide.Sell, 1, 4, 1m), 4, 5_000), "journal is full");
+    // Settles count real sell/buy pairs at consecutive revisions, appending each receipt to the ring.
+    private static (FrontierState State, StationReceipt[] Journal, long Port, List<StationOrder> Orders) Trade(int count)
+    {
+        var state = FrontierState.Fixture() with { Credits = 1_000_000m };
+        StationReceipt[]? journal = null;
+        var orders = new List<StationOrder>();
+        long port = 10;
+        for (var revision = 0L; revision < count; revision++)
+        {
+            var side = revision % 2 == 0 ? TradeSide.Sell : TradeSide.Buy;
+            var order = Order(side, 1, port, side == TradeSide.Buy ? 1_000m : 0.01m, "quarry", revision: revision);
+            var (next, receipt) = Settled(StationExchange.Settle(state, journal, order, port, revision + 1));
+            var appended = StationExchange.Append(journal, receipt, WorldLedgerMode.Active);
+            Assert.Null(appended.Error);
+            (state, journal, port) = (next, appended.Journal, receipt.AfterUnits!.Value);
+            orders.Add(order);
+        }
+        return (state, journal!, port, orders);
+    }
+
+    [Fact]
+    public void TheJournalIsARingOfTheNewestReceiptsAndNeverStopsTrading()
+    {
+        Assert.Equal(1_024, StationExchange.MaxReceipts);
+        var (state, journal, _, orders) = Trade(StationExchange.MaxReceipts + 5);
+        Assert.Equal(StationExchange.MaxReceipts, journal.Length);
+        // The five oldest were dropped; the newest is last; revisions stay strictly increasing.
+        Assert.Equal(6, journal[0].Revision);
+        Assert.Equal(orders[5].OrderId, journal[0].Order.OrderId);
+        Assert.Equal(orders[^1].OrderId, journal[^1].Order.OrderId);
+        StationExchange.Validate(journal, state, StationExchange.MaxReceipts + 5);
+    }
+
+    [Fact]
+    public void AReplayedOrderWhoseReceiptLeftTheRingIsRefusedNeverAppliedTwice()
+    {
+        var (state, journal, port, orders) = Trade(StationExchange.MaxReceipts + 1);
+        var pruned = orders[0];
+        // Its receipt is gone, so replay lookup no longer recognizes it...
+        Assert.Equal(FixtureReplay.None, StationExchange.Lookup(journal, pruned).Kind);
+        // ...but it was made against revision 0 and the ledger is now at 1,025: stale, refused, state unchanged.
+        var next = StationExchange.MaxReceipts + 2L;
+        Refused(state, StationExchange.Settle(state, journal, pruned with { ExpectedBeforeUnits = port }, port, next), "ledger changed");
+        Refused(state, StationExchange.Settle(state, journal, pruned, pruned.ExpectedBeforeUnits, next), "ledger changed");
+        // A receipt still in the ring is a replay as before.
+        Assert.Equal(FixtureReplay.Replay, StationExchange.Lookup(journal, orders[1]).Kind);
+    }
+
+    [Fact]
+    public void AppendRefusesStaleOrReusedReceiptsAndKeepsTheJournal()
+    {
+        var (_, journal, _, _) = Trade(3);
+        var last = journal[^1];
+        var stale = StationExchange.Append(journal, last with { Order = last.Order with { OrderId = Guid.NewGuid() } }, WorldLedgerMode.Active);
+        Assert.Contains("must increase", stale.Error);
+        Assert.Equal(journal, stale.Journal);
+        var reused = StationExchange.Append(journal, last with { Revision = 9 }, WorldLedgerMode.Active);
+        Assert.Contains("already has a receipt", reused.Error);
+        Assert.Equal(journal, reused.Journal);
+        var first = StationExchange.Append(null, journal[0], WorldLedgerMode.Active);
+        Assert.Null(first.Error);
+        Assert.Equal([journal[0]], first.Journal!);
+    }
+
+    [Fact]
+    public void AnUncertainReceiptIsNeverDroppedWhileQuarantined()
+    {
+        var (_, full, _, _) = Trade(StationExchange.MaxReceipts);
+        var withUncertain = full.ToArray();
+        withUncertain[0] = StationExchange.Uncertain(withUncertain[0]);
+        var nextOrder = full[^1].Order with { OrderId = Guid.NewGuid(), ExpectedRevision = full[^1].Revision };
+        var next = full[^1] with { Order = nextOrder, Revision = full[^1].Revision + 1 };
+
+        var refused = StationExchange.Append(withUncertain, next, WorldLedgerMode.Quarantined);
+        Assert.Contains("quarantined", refused.Error);
+        Assert.Equal(withUncertain, refused.Journal);
+        // Applied receipts may still drop while quarantined, and an Uncertain one may drop once Active again.
+        Assert.Null(StationExchange.Append(full, next, WorldLedgerMode.Quarantined).Error);
+        var resumed = StationExchange.Append(withUncertain, next, WorldLedgerMode.Active);
+        Assert.Null(resumed.Error);
+        Assert.DoesNotContain(resumed.Journal!, r => r.Outcome == FixtureOutcome.Uncertain);
+        // Below capacity nothing drops, so a quarantined append is fine.
+        Assert.Null(StationExchange.Append(withUncertain[..10], next, WorldLedgerMode.Quarantined).Error);
     }
 
     [Fact]
@@ -199,7 +288,7 @@ public sealed class StationExchangeTests
     {
         var state = FrontierState.Fixture();
         var (s1, r1) = Settled(StationExchange.Settle(state, null, Order(TradeSide.Sell, 10, 10, 1m), 10, 1));
-        var (s2, r2) = Settled(StationExchange.Settle(s1, [r1], Order(TradeSide.Buy, 5, 0, 1_000m, "quarry"), 0, 2));
+        var (s2, r2) = Settled(StationExchange.Settle(s1, [r1], Order(TradeSide.Buy, 5, 0, 1_000m, "quarry", revision: 1), 0, 2));
         StationExchange.Validate(null, s2, 2);
         StationExchange.Validate([r1, r2], s2, 2);
 
@@ -217,6 +306,10 @@ public sealed class StationExchangeTests
             [r1 with { BeforeUnits = 11 }],
             [r1 with { Order = r1.Order with { StationId = "nowhere" } }],
             [r1 with { Revision = 3 }],
+            [r1 with { Order = r1.Order with { ExpectedRevision = 1 } }],
+            [r1 with { AccountId = "" }],
+            [r1 with { AccountId = "two words" }],
+            Enumerable.Range(0, StationExchange.MaxReceipts + 1).Select(i => r1).ToArray(),
         ];
         foreach (var journal in bad)
             Assert.Throws<InvalidDataException>(() => StationExchange.Validate(journal, s2, 2));
@@ -244,7 +337,7 @@ public sealed class StationExchangeTests
             var station = random.Next(2) == 0 ? "quarry" : "foundry";
             var units = random.Next(1, 30);
             var limit = side == TradeSide.Buy ? 1_000_000m : 0.01m;
-            var result = StationExchange.Settle(state, journal, Order(side, units, port, limit, station), port, revision + 1);
+            var result = StationExchange.Settle(state, journal, Order(side, units, port, limit, station, revision: revision), port, revision + 1);
             if (!result.Success) { Assert.Same(state, result.State); continue; }
             state = result.State;
             port = result.Receipt!.AfterUnits!.Value;

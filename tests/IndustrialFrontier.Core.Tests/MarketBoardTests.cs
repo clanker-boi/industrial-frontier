@@ -125,8 +125,8 @@ public sealed class MarketBoardTests
     [Fact]
     public void StationReceiptLineIsStableAndCultureInvariant()
     {
-        var order = new StationOrder(Id, "foundry", TradeSide.Sell, 20, 300m, "port", "248b2687-a9c6-4806-8c55-d0fe4ba65784", 30);
-        var receipt = new StationReceipt(order, FixtureOutcome.Applied, 30, 10, 312.40m, 4, 12);
+        var order = new StationOrder(Id, "foundry", TradeSide.Sell, 20, 300m, "port", "248b2687-a9c6-4806-8c55-d0fe4ba65784", 30, 11);
+        var receipt = new StationReceipt(order, FixtureOutcome.Applied, 30, 10, 312.40m, 4, 12, StationExchange.HostAccountId);
         const string expected = "r12 t4 SOLD 20 to Foundry Exchange for 312.40 cr (15.62/u) port 30->10 [01234567]";
         var previous = CultureInfo.CurrentCulture;
         try

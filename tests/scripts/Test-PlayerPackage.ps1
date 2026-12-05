@@ -162,7 +162,7 @@ try {
             schemaVersion = 2; kind = 'se2-plugin'; flavor = 'player'; modVersion = '0.1.0'
             sourceCommit = ('0123456789abcdef' * 3).Substring(0, 40); sourceTag = 'v0.1.0'
             game = [ordered]@{ appId = 1133870; steamBuildId = '26536832'; builtAgainst = '4.0.0.3169'; minimum = '4.0.0.3169'; testedOn = @('4.0.0.3169') }
-            runtime = [ordered]@{ tfm = 'net9.0' }; ledgerSchema = 2; files = $files
+            runtime = [ordered]@{ tfm = 'net9.0' }; ledgerSchema = 3; files = $files
             checks = [ordered]@{ packagePolicy = 'passed'; retailCompile = 'not-run'; playerSmoke = 'not-run' }
         }
     }
@@ -259,7 +259,7 @@ try {
         param($i) $i.game.builtAgainst = '4.0.0.3170'; $i.game.testedOn = @('4.0.0.3170') }
     Invoke-Case 'A steamBuildId that disagrees with IF.SteamBuild' @("IF\.SteamBuild '26536832', which does not match build-info\.json game\.steamBuildId '26536833'") -EditInfo {
         param($i) $i.game.steamBuildId = '26536833' }
-    Invoke-Case 'A ledgerSchema that disagrees with IF.LedgerSchema' @("IF\.LedgerSchema '2', which does not match build-info\.json ledgerSchema '1'") -EditInfo {
+    Invoke-Case 'A ledgerSchema that disagrees with IF.LedgerSchema' @("IF\.LedgerSchema '3', which does not match build-info\.json ledgerSchema '1'") -EditInfo {
         param($i) $i.ledgerSchema = 1 }
     Invoke-Case 'A modVersion that disagrees with the DLL version' @("mod version '0\.1\.0[^']*' does not match build-info\.json modVersion '0\.2\.0'") -EditInfo {
         param($i) $i.modVersion = '0.2.0'; $i.sourceTag = 'v0.2.0' }

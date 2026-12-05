@@ -18,30 +18,36 @@ public sealed record WorldLedgerMigration(int FromVersion, Func<JsonObject, Json
 /// Canonical compact UTF-8 ledger payload. Decode(Encode(x)) re-encodes to identical bytes, and a
 /// current-version payload that does not is Corrupt. Data errors return a status; never a silent reset.
 ///
-/// Schema history (R00 review finding 7, R00.5 phase 6):
+/// Schema history (R00 review finding 7, R00.5 phase 6, R01 phase E2):
 /// - v1: the R00 envelope. ADR-008 later added the optional FixtureReceipts field WITHOUT a version bump, so
 ///   a pre-ADR-008 v1 reader sees an unknown member in a v1 payload that carries receipts and reports Corrupt.
 /// - v2: the same shape, with FixtureReceipts part of the schema. Encode always writes v2. A v1 payload,
 ///   with or without receipts, migrates to v2 in memory; the stored bytes are not rewritten by decoding.
 ///   Every v1 reader already checks the version before the body, so it reports a v2 payload as
 ///   FutureVersion ("update the mod"), never Corrupt.
+/// - v3: adds the optional Exchange section (R01, ADR-010), omitted while null. A v2 payload migrates by
+///   changing only the version, exactly like v1 to v2, and keeps its stored bytes until a command publishes.
+///   No v1 or v2 payload may carry an Exchange member: that is Corrupt, not a silent upgrade. Every v2 reader
+///   checks the version before the body, so it reports any v3 payload as FutureVersion ("update the mod").
 /// Future versions must keep Kind and Version as the first two members with these names and types, so any
 /// older reader can still classify them as FutureVersion before it looks at the body.
 /// </summary>
 public static class WorldLedgerCodec
 {
     public const string Kind = "industrial-frontier-world";
-    public const int Version = 2;
+    public const int Version = 3;
     public const int MaxPayloadBytes = 4_194_304;
 
-    // v1 and v2 share one body shape, so a v1 payload is held to the same canonical-bytes rule as v2:
-    // re-encoding it at its own version must reproduce it exactly. Raise this when a migration changes shape.
+    // v1, v2 and v3 share one body shape (v3 only adds an optional member that older versions never carry), so
+    // an older payload is held to the same canonical-bytes rule as the current one: re-encoding it at its own
+    // version must reproduce it exactly. Raise this when a migration changes shape.
     private const int SameShapeSinceVersion = 1;
 
     // Ordered and contiguous: Migrations[i].FromVersion == i + 1, ending at Version - 1.
     public static IReadOnlyList<WorldLedgerMigration> Migrations { get; } =
     [
-        new(1, UpgradeV1ToV2)
+        new(1, UpgradeV1ToV2),
+        new(2, UpgradeV2ToV3)
     ];
 
     // v1 -> v2: only the version changes. FixtureReceipts, when present, is kept exactly as stored.
@@ -50,6 +56,16 @@ public static class WorldLedgerCodec
         var v2 = (JsonObject)v1.DeepClone();
         v2["Version"] = 2;
         return v2;
+    }
+
+    // v2 -> v3: only the version changes. The Exchange section did not exist before v3, so an older payload that
+    // carries one was not written by any encoder: Corrupt (the caller maps InvalidDataException).
+    private static JsonObject UpgradeV2ToV3(JsonObject v2)
+    {
+        if (v2.ContainsKey("Exchange")) throw new InvalidDataException("Exchange is not part of world ledger v2.");
+        var v3 = (JsonObject)v2.DeepClone();
+        v3["Version"] = 3;
+        return v3;
     }
 
     private static readonly JsonSerializerOptions Options = new()
@@ -147,6 +163,12 @@ public static class WorldLedgerCodec
             FrontierMarket.Validate(ledger.State);
             if (ledger.Pending is not null) FrontierRecovery.Validate(ledger.Pending);
             FixtureExchange.Validate(ledger.FixtureReceipts, ledger.Revision);
+            WorldExchange.Validate(ledger.Exchange, ledger.State, ledger.Revision);
+            // One ID names one operation across every journal: simulated trades (checked by the station journal),
+            // fixture operations and station orders.
+            if (ledger.Exchange?.Receipts is { } station && ledger.FixtureReceipts is { } fixture &&
+                station.Select(r => r.Order.OrderId).Intersect(fixture.Select(f => f.Intent.OperationId)).Any())
+                return WorldLedgerDecodeStatus.Corrupt;
         }
         catch (InvalidDataException) { return WorldLedgerDecodeStatus.Corrupt; }
         return ledger.WorldBindingId != ledger.State.WorldId ||
