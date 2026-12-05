@@ -1,0 +1,43 @@
+using Keen.Game2.Simulation.GameSystems.Economy;
+using Keen.Game2.Simulation.Utils;
+using Keen.Game2.Simulation.WorldObjects.Items;
+using Keen.VRage.Core.Game.Definitions;
+using Keen.VRage.Core.Game.Systems;
+using Keen.VRage.DCS.Components;
+using Keen.VRage.Library.Mathematics;
+using Keen.VRage.Physics.Data;
+
+namespace IndustrialFrontier.SE2.LedgerDriver;
+
+// DEV/TEST ONLY (R01 W1 spike window, docs/integration/R01-SPIKES.md). The ledger driver project builds only with
+// -c Dev and is never part of the Player package. This file is the ONLY spike file that names a native write; the
+// contract test OnlyTheTestDriverAdapterNamesNativeInventoryMutation pins its exact call set. Every caller runs on the
+// server scene thread of a disposable SurvivalNOFTUE run (LedgerDriverConfig.IsValidSpike: Survey only). No Harmony,
+// no patching, no reflection.
+internal static class LedgerSpikeNative
+{
+    /// <summary>S2: all-or-nothing deposit, the same engine path ADR-008 uses. Returns the engine's reported amount.</summary>
+    public static decimal Deposit(InventoryComponent inventory, ItemDefinition item, decimal amount) =>
+        (decimal)inventory.AddItemByDef(item, null, (FixedPoint)amount, allowPartial: false);
+
+    /// <summary>S2: exact-amount withdrawal. Returns the amount of the stack the engine reports as removed.</summary>
+    public static decimal Withdraw(InventoryComponent inventory, ItemDefinition item, decimal amount) =>
+        (decimal)inventory.RemoveItemByDef(item, (FixedPoint)amount).Amount;
+
+    /// <summary>S7: the public per-identity balance change of the engine's PlayerCreditsData.</summary>
+    public static void Credit(PlayerCreditsData credits, int amount) => credits.ModifyCredits(amount);
+
+    /// <summary>
+    /// S8: one static grid with one cargo container block, built through the engine's public GridBuilder and the
+    /// session's IEntitySpawner (the path the game's own debug pillars use). Returns the spawned grid entity.
+    /// </summary>
+    public static Entity SpawnStaticPort(Session server, PrefabDefinition gridPrefab, PrefabDefinition cargoBlock, Vector3D position)
+    {
+        var builder = new GridBuilder(server, gridPrefab.Get());
+        builder.SetDebugName("IF-W1-Port");
+        builder.SetPosition(position);
+        builder.SetMotionType(BodyArgs.Motion.Static);
+        builder.AddBlock(Vector3I.Zero, IntegerOrientation.Identity, cargoBlock);
+        return builder.BuildOne();
+    }
+}
