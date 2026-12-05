@@ -18,14 +18,18 @@ or patching, and the release zip ships only our own DLLs. No game files are
 included; references resolve against the player's own install, as EULA
 section 9A describes.
 
-I have two questions:
+I have one note and one question:
 
-1. **Building in CI.** Today I build releases on my own PC against my
-   installed game, because hosted CI has no game assemblies. Would you allow
-   us to keep the SE2 DLLs our plugin references, or reference assemblies
-   generated from them, in a private GitHub repository used only by our CI to
-   build this free plugin? They would never be published or shipped. If you
-   would rather we did not, we will keep building locally.
+1. **Building in CI.** Hosted CI has no game assemblies. So I generate
+   reference stubs of the 14 SE2 assemblies the plugin compiles against, on my
+   own PC from my own install. The stubs are metadata only: public type and
+   member signatures, with no method bodies, resources or data. They live in a
+   private GitHub repository. Only a release-only workflow reads them, after
+   I approve each run, to build this free plugin. The stubs are never
+   published, shipped or put in build artifacts, and the release zip still
+   contains only our DLLs. I read "a lawful local installation" in 9A.1 as
+   local to the build. If you would rather I did not do this, tell me: I will
+   delete the repository and build releases on my PC again.
 2. **The Prototype Hub.** Would you consider listing Industrial Frontier in
    the SE2 Prototype Hub? I am happy to follow any packaging or review
    requirements you have.

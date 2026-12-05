@@ -57,6 +57,35 @@ docs/releases/R00.5-INSTALLABLE.md, "Phase status".
   settles panel access. Then do the phase's hidden retail run, which writes
   one bundle; publish only its manifest.
 
+## R00.5 release CI against reference stubs, December 5
+
+The owner approved a release-only CI route (lan-mail 0012), then changed it to
+store metadata-only reference stubs instead of raw DLLs (0014). The work is on
+branch `local/r01-ref-dll-ci`, stacked on PR #47. Details are in
+docs/integration/HOSTED-CI.md. Owner steps are in
+docs/releases/OWNER-SETUP-RELEASE-CI.md.
+
+- `scripts/Publish-RefStubs.ps1` is owner-run. Agents may run it only with
+  `-WhatIf` or `-Verify`.
+- `.github/workflows/release.yml`: `v*` tags, or a manual run from a tag; the
+  `release` environment; a draft holding only the zip and `.sha256`.
+- **Local `-Verify` and `-WhatIf` at Steam build 26536832 (4.0.0.3169).**
+  Nothing was pushed, and the stubs stayed in the git-ignored `.local/`.
+  - All 14 stubs had no method bodies, resources or field data, and public
+    types only.
+  - Their identities matched the game's, including the Avalonia token
+    `c8d484a7012f9a8b`.
+  - Player built against the stubs was byte-identical to Player built against
+    the install: Plugin
+    `53e7f286ac25d64fafb15032bda33f5ab898ed21d960c05071276ed4b5e7af0c`.
+    Rebuilt with phase 6 merged, the two were still identical.
+  - Stub generation is deterministic: two runs gave the same hashes.
+- A package built with phase 2 merged passed `Test-PlayerPackage.ps1`.
+- **Blocked on the owner:** create the stub repo, the token, the `release`
+  environment and the secret, then push the stubs.
+- **Blocked on phases:** phase 2 (`Test-PlayerPackage.ps1`), and phase 7
+  (`packaging/player/launch.cmd` and `README.txt`).
+
 ## R00.5 phase 1 build split, December 4
 
 The plugin now builds as `Player` (the release source set) or `Dev` (test

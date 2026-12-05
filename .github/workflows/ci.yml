@@ -54,6 +54,8 @@ jobs:
           ./tests/scripts/Test-PlayerBuild.ps1
           ./tests/scripts/Test-PlayerPackage.ps1
           ./tests/scripts/Test-LauncherVersion.ps1
+          ./tests/scripts/Test-RefStubs.ps1
+          ./tests/scripts/Test-ReleaseWorkflow.ps1
       - name: Windows PowerShell 5.1 script checks
         if: runner.os == 'Windows'
         shell: powershell
@@ -81,6 +83,8 @@ jobs:
           ./tests/scripts/Test-PlayerBuild.ps1
           ./tests/scripts/Test-PlayerPackage.ps1
           ./tests/scripts/Test-LauncherVersion.ps1
+          ./tests/scripts/Test-RefStubs.ps1
+          ./tests/scripts/Test-ReleaseWorkflow.ps1
       - name: Package instructions, verifiers and source provenance
         shell: pwsh
         env:

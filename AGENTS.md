@@ -139,3 +139,15 @@ raw logs, personal paths and saves remain local/ignored; never commit or upload 
 A clean exit is not a passed assertion. Synthetic passes do not close authority,
 persistence or physical gameplay gates. R00/DEV-002/DEV-003 and native R01/R02 are
 still open. No work continues automatically after the chat response.
+
+**Exception, reference stubs (owner-approved, lan-mail REF
+20261204-2331-industrial-frontier-the-install-plan-is, 0012 and 0014).** Reference
+stubs (metadata only: public API, no IL bodies, no resources, no field data) of
+the game assemblies the plugin compiles against may exist ONLY in the owner's
+PRIVATE stub repo. Only the owner's scripts/Publish-RefStubs.ps1 pushes them;
+agents never push there and may run it only with -WhatIf or -Verify, with output
+in the git-ignored .local/. Only .github/workflows/release.yml fetches them, after
+"release" environment approval. Raw game DLLs stay forbidden everywhere off the
+owner's PC. Stubs stay forbidden in this repo, artifacts, caches, logs, releases,
+mail and chat. See docs/integration/HOSTED-CI.md and
+docs/releases/OWNER-SETUP-RELEASE-CI.md.

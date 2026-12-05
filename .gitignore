@@ -12,3 +12,6 @@ artifacts/
 saves/
 
 Game2Dir.local.props
+
+# Release workflow only: the private reference-stub checkout (never committed, cached or uploaded).
+.se2-ref/
