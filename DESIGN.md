@@ -46,7 +46,7 @@ A player may combine any of these roles. A late-game merchant should still be ab
 ### 2.3 What this project is not
 
 - Not a rewrite of VRAGE3, a replacement for SE2's construction system, or an attempt to build a new game engine.
-- Not an infinite procedural galaxy at launch. Start with a curated region of the existing world; procedural content is a later extension.
+- Not an infinite procedural galaxy at launch. Start with a curated region of the existing world. New planets and systems are a later extension: generated offline, curated, and shipped identically to every player, not generated per player at runtime (see [WORLDGEN](docs/design/WORLDGEN.md)).
 - Not a combat-only survival mod, an endless raid generator, or a mandatory scripted campaign.
 - Not a fully simulated MMO in which every NPC, factory and ship is physically loaded at all times.
 - Not a commitment to a release calendar or to every eventual feature. Releases are gated by feasibility and playtest results.
@@ -134,6 +134,7 @@ The catalog below is a backlog, not a mandate to implement all features. Each se
 | Diplomacy (`DIP`) | Standing; access rights; trade agreements; non-aggression; alliances; sanctions; ceasefires; negotiated concessions | Resolve a disputed claim through trade or diplomacy instead of combat. |
 | Research (`RES`) | Research project; laboratory; material investment; prerequisites; recovered data; unlocks; licenses; prototype machinery | Unlock a machine that enables a genuinely new production process. |
 | Presentation (`UX`) | Terminal shell; event feed; map; market view; production dashboard; faction dossier; fleet view; notifications; filters; onboarding; accessibility | Understand what is happening and take action without reading logs. |
+| World generation (`GEN`) | Offline system generator; star types and orbits as generator inputs; planet terrain, biome and material maps; skyboxes; deposit and site seeding; system manifest for the region registry; validation tools; versioned content packs; abstract off-map systems; travel between systems | Land on a curated generated moon whose terrain and deposits change where you build. |
 | Administration (`DEV`) | Test scenarios; spawn fixtures; clock stepping; inspection; configuration; telemetry; consistency checks; migration diagnostics | Reproduce a mechanic in minutes without a full survival playthrough. |
 
 ### 5.1 Faction AI is a capability ladder, not a separate endgame module
@@ -329,6 +330,8 @@ The roadmap is ordered to validate the central game hypothesis early: **does ind
 
 The key ordering change from a conventional economy-first roadmap is R02–R03: rivals and a finite threat appear before building a large industrial system. This tests whether competition actually improves the physical game. It also reveals early whether combat, spawning and territory control are realistic integration targets. If SE2 combat hooks are blocked, use an explicitly authored encounter or a temporary abstract rival-pressure scenario instead of falsely presenting unimplemented tactical AI as complete.
 
+World generation (`GEN`) is a parallel content track, not a numbered release. Cheap feasibility spikes may run any time after R01 without blocking R01–R03. The first generated body (one moon in the existing system) ships as a content pack alongside R10, when factions need new places to expand into, provided SE2's official planet modding (not yet supported) has arrived. A second, generated system, with its own skybox and a first inter-system travel model, arrives with R13, where it is the main exploration payoff. R14 integrates it into scenario setup. Until a body has physical assets, it exists only as an abstract off-map region. See [WORLDGEN](docs/design/WORLDGEN.md).
+
 ### 7.1 First playable milestone in detail (R00–R03)
 
 Use one region, two market locations, one player starting outpost, one rival and one useful commodity. The stations may use existing grids and UI where supported. A small deterministic test scenario is more useful than a large procedural map at this stage.
@@ -505,7 +508,7 @@ The following choices remain deliberately open until practical tests or playtest
 | Alien content | Initially authored rival assets or existing NPC capabilities, later distinct mechanics and visuals | Common faction behavior and encounter integration work. |
 | Offline simulation | Pause by default in small co-op; configurable persistence later | Host lifecycle and reconnect behavior are proven. |
 | Win condition | Open sandbox with optional campaign objectives | A sustained faction campaign demonstrates whether a victory state improves replayability. |
-| Procedural planets | Deferred | Native world customization and performance are demonstrated. |
+| Procedural planets | Offline-generated, curated content packs on the `GEN` track; no runtime per-player generation | The GEN spikes show that a content mod can add and spawn a planet, and saves survive a pack update. |
 
 ## 12. Immediate next steps
 
