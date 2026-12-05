@@ -103,6 +103,7 @@ try {
             "Steam Launch Options: `"-plugins:C:\Users\<you>\Documents\IndustrialFrontier\0.1.0\IndustrialFrontier.SE2.Plugin.dll`"`r`n" +
             "Logs: %APPDATA%\SpaceEngineers2\Temp\Logs\  Settings: %APPDATA%\SpaceEngineers2\IndustrialFrontier\`r`n" +
             "This package contains no game files.`r`n")
+        Copy-Item -LiteralPath (Join-Path $repo 'LICENSE') -Destination (Join-Path $Dir 'LICENSE.txt')
     }
     function New-BuildInfo([string]$Dir) {
         $files = @(Get-ChildItem -LiteralPath $Dir -File -Force | Where-Object { $_.Name -cne 'build-info.json' -and $_.Name -cne 'SHA256SUMS.txt' } |
@@ -160,10 +161,9 @@ try {
     # ---- Clean packages pass --------------------------------------------------------------------------------
     Invoke-Case 'The clean Player package (folder)' | Out-Null
     $cleanZip = Invoke-Case 'The clean Player package (zip)' -Zip $zipName
-    Invoke-Case 'The clean Player package with the optional launcher, LICENSE and NOTICE' -Before {
+    Invoke-Case 'The clean Player package with the optional launcher and NOTICE' -Before {
         param($d)
         Write-Text (Join-Path $d 'Launch-IndustrialFrontier.ps1') "param()`nWrite-Host 'self-test launcher placeholder'`n"
-        Write-Text (Join-Path $d 'LICENSE.txt') "Self-test placeholder; the licence is an open owner decision.`n"
         Write-Text (Join-Path $d 'NOTICE.txt') "No game files are included.`n"
     } | Out-Null
 
@@ -202,6 +202,7 @@ try {
     Invoke-Case 'A missing build-info.json field' @("missing the field 'sourceCommit'") -EditInfo { param($i) $i.Remove('sourceCommit') }
     Invoke-Case 'A missing nested build-info.json field' @("missing the field 'game\.minimum'") -EditInfo { param($i) $i.game.Remove('minimum') }
     Invoke-Case 'A missing required file' @("missing the required file 'README\.txt'") -Before { param($d) Remove-Item -LiteralPath (Join-Path $d 'README.txt') }
+    Invoke-Case 'A missing LICENSE.txt' @("missing the required file 'LICENSE\.txt'") -Before { param($d) Remove-Item -LiteralPath (Join-Path $d 'LICENSE.txt') }
     Invoke-Case 'A build manifest (.deps.json)' @('a build manifest') -Before { param($d) Copy-Item -LiteralPath (Join-Path $work 'Player/IndustrialFrontier.SE2.Plugin.deps.json') -Destination $d }
     Invoke-Case 'A non-assembly under a DLL name' @('IndustrialFrontier\.Core\.dll is not a managed \.NET assembly') -Before { param($d) Write-Text (Join-Path $d 'IndustrialFrontier.Core.dll') 'not a PE image' }
     Invoke-Case 'A local path in README.txt' @("README\.txt contains an absolute local path: 'C:\\Users\\example-user") -Before { param($d) Add-Content -LiteralPath (Join-Path $d 'README.txt') -Value "Installed to $userPath" }

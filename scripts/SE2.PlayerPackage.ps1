@@ -14,10 +14,10 @@ $script:IFForbiddenRefs = "^(IndustrialFrontier\.SE2|IndustrialFrontier\.SE2\.(L
 
 # ---- Package layout ------------------------------------------------------------------------------------------
 $script:IFPackageRequired = @('IndustrialFrontier.SE2.Plugin.dll', 'IndustrialFrontier.Core.dll', 'launch.cmd',
-    'build-info.json', 'SHA256SUMS.txt', 'README.txt')
-# The launcher script arrives with phase 7; the licence is an open owner decision (Q1), so LICENSE/NOTICE are
-# allowed but never required.
-$script:IFPackageOptional = @('Launch-IndustrialFrontier.ps1', 'LICENSE.txt', 'NOTICE.txt')
+    'build-info.json', 'SHA256SUMS.txt', 'README.txt', 'LICENSE.txt')
+# The owner chose MIT (Q1): the repo-root LICENSE ships as LICENSE.txt and is required. The launcher script
+# arrives with phase 7; NOTICE is allowed but never required.
+$script:IFPackageOptional = @('Launch-IndustrialFrontier.ps1', 'NOTICE.txt')
 # Our assemblies: file name -> assembly simple name. Allowed public key tokens: none (ours are not strong-named).
 $script:IFPackageAssemblies = @{ 'IndustrialFrontier.SE2.Plugin.dll' = 'IndustrialFrontier.SE2.Plugin'; 'IndustrialFrontier.Core.dll' = 'IndustrialFrontier.Core' }
 $script:IFAllowedPublicKeyTokens = @('')
