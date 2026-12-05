@@ -82,13 +82,13 @@ Orders take `limit=<cr>` (defaults to the current quote) and
 `expect=<port units>` (defaults to the port's current count). Order IDs follow
 ADR-010: each is bound to the ledger revision the order is made against, as 16
 hex digits of the revision followed by a non-zero nonce. `rev=<revision>`
-(default: the current one) makes the order against an earlier revision, which is
-refused as Stale, or as BeyondJournal once that revision's receipts may have left
-the ring. `nonce=<hex>` (1 to 16 hex digits, default random) fixes the ID for
-scripts. `id=<guid>` resends an exact ID instead of minting one, and is refused
+(default: the current one) makes the order against another revision, which is
+refused as Stale, or, for an old revision, as BeyondJournal once its receipts may
+have left the ring. `nonce=<hex>` (exactly 16 hex digits, default random) fixes
+the ID for scripts. `id=<guid>` resends an exact ID instead of minting one, and is refused
 unless it is bound to `rev=`. There is no free-form order GUID any more.
-`replay <guid>` (or a unique prefix of the 8-digit short ID a receipt shows,
-which is the start of the nonce) resubmits a retained order unchanged at any
+`replay <guid>` (or a unique prefix of the nonce, 4 to 16 hex digits, such as
+the 8-digit short ID a receipt shows) resubmits a retained order unchanged at any
 later revision and changes nothing. `fault conveyor <units>` or
 `fault drop` races the next port effect: the order becomes Uncertain and the
 exchange quarantines, as ADR-008 requires. The save kind is separate (version

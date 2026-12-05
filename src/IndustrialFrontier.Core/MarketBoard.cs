@@ -112,7 +112,7 @@ public static class MarketBoard
 /// Stable, culture-invariant one-line receipts for the panel, the diagnostics view and bug reports. The
 /// "cr" amounts are simulated project-ledger credits. The short ID is 8 hex digits of the order ID: for a
 /// simulated trade its first 8; for a station order the first 8 of its nonce, because a station order ID
-/// starts with 16 hex digits of its revision (StationExchange.NewOrderId), which the line already shows.
+/// starts with 16 hex digits of its ExpectedRevision (StationExchange.NewOrderId), which are nearly all zero.
 /// </summary>
 public static class ReceiptText
 {

@@ -34,8 +34,8 @@ internal static class ExchangeWorkbench
     /// <summary>Save envelope version. 2: orders carry ExpectedRevision and revision-bound IDs, receipts carry AccountId.</summary>
     public const int SaveVersion = 2;
     private const string Help = "board | status | quote buy|sell <station> <units> | buy|sell <station> <units> [limit=<cr>] [expect=<units>] [rev=<revision>] [nonce=<hex>|id=<guid>] | replay <guid|short id> | deposit|withdraw <station> <units> | wait <seconds> | haul <from> <to> <units> [ticks] | fault conveyor <units>|drop|none | receipts | save <path> | load <path> | quit\n" +
-        "Order IDs are bound to the revision an order is made against (rev=, default the current one): 16 hex digits of the revision, then a non-zero nonce (nonce=, default random). id= resends an exact ID, which must be bound to rev=. A receipt's [short id] is the first 8 hex digits of the nonce.";
-    private const string OrderOptions = "Options are limit=<cr>, expect=<units>, rev=<revision> and nonce=<hex> or id=<guid>.";
+        "Order IDs are bound to the revision an order is made against (rev=, default the current one): 16 hex digits of the revision, then a non-zero nonce (nonce=, exactly 16 hex digits, default random). id= resends an exact ID, which must be bound to rev=. A receipt's [short id] is the first 8 hex digits of the nonce.";
+    private const string OrderOptions = "Options are limit=<cr>, expect=<units>, rev=<revision> and nonce=<16 hex digits> or id=<guid>.";
     private const ulong DemoBuy = 0x0c7e9f2a6b1d4e53;
     private const ulong DemoSell = 0x9b42d6e13f8a4c07;
     private const ulong DemoGuard = 0xe5d13a7c82f94b60;
@@ -289,7 +289,8 @@ internal static class ExchangeWorkbench
                 case "limit": limit = decimal.Parse(pair[1], NumberStyles.Number, CultureInfo.InvariantCulture); break;
                 case "id": id = Guid.Parse(pair[1]); break;
                 case "nonce":
-                    if (pair[1].Length is < 1 or > 16 || !pair[1].All(Uri.IsHexDigit)) throw new ArgumentException("A nonce is 1 to 16 hex digits.");
+                    // Exactly 16 digits, so the receipt's short ID (the nonce's first 8) is what was typed.
+                    if (pair[1].Length != 16 || !pair[1].All(Uri.IsHexDigit)) throw new ArgumentException("A nonce is exactly 16 hex digits.");
                     nonce = ulong.Parse(pair[1], NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture);
                     break;
                 case "rev": revision = long.Parse(pair[1], NumberStyles.Integer, CultureInfo.InvariantCulture); break;
@@ -322,7 +323,7 @@ internal static class ExchangeWorkbench
         }
     }
 
-    private static string Nonce(ulong value) => "nonce=" + value.ToString("x", CultureInfo.InvariantCulture);
+    private static string Nonce(ulong value) => "nonce=" + value.ToString("x16", CultureInfo.InvariantCulture);
 
     /// <summary>A vanilla move between the ship hold and a port: not a ledger command, so no publish.</summary>
     private static ExchangeLab Move(ExchangeLab lab, string stationId, long delta)

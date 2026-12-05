@@ -73,7 +73,7 @@ try {
     # An identical resend at a later revision is a replay; the same ID with a different order is a conflict; the ID
     # sent against another revision is not bound to it; a new order made against an old revision is stale.
     $out = Invoke-Exchange @('load route save.json', "replay $sell", 'replay 9b42d6e1', "sell foundry 19 rev=2 id=$sell",
-        "sell foundry 20 id=$sell", 'sell foundry 1 rev=2 nonce=5e1f', 'save replay.json', 'quit')
+        "sell foundry 20 id=$sell", 'sell foundry 1 rev=2 nonce=5e1f00000000c0de', 'save replay.json', 'quit')
     Assert-Exchange (([regex]::Matches($out, 'REPLAY r3 t4 SOLD 20 to Foundry Exchange .*\[9b42d6e1\]')).Count -eq 2) 'Replay by full ID or receipt short ID did not return the receipt.'
     Assert-Exchange ($out.Contains('REJECTED: Conflict: Order ID already names a different order.') -and
         $out.Contains('REJECTED: Invalid: The order ID is not bound to its revision.') -and
@@ -87,11 +87,11 @@ try {
 
     # Receipt ring (ADR-010 decision 8): 1,025 real one-unit trades at r0..r1024 push the r0 order out of the ring.
     $ring = [Collections.Generic.List[string]]::new()
-    for ($i = 1; $i -le 1025; $i++) { $ring.Add($(if ($i % 2) { 'buy' } else { 'sell' }) + (' quarry 1 nonce={0:x}' -f $i)) }
+    for ($i = 1; $i -le 1025; $i++) { $ring.Add($(if ($i % 2) { 'buy' } else { 'sell' }) + (' quarry 1 nonce={0:x16}' -f $i)) }
     $evicted = '00000000-0000-0000-0000-000000000001'
     $oldest = '00000000-0000-0001-0000-000000000002'
     $ring.AddRange([string[]]@('save ring full.json', "replay $evicted", "replay $oldest", "buy quarry 1 rev=0 expect=0 id=$evicted",
-        "buy quarry 1 expect=0 id=$evicted", 'buy quarry 1 rev=1024 nonce=ffff', 'save ring after.json', 'quit'))
+        "buy quarry 1 expect=0 id=$evicted", 'buy quarry 1 rev=1024 nonce=ffff00000000ffff', 'save ring after.json', 'quit'))
     $out = Invoke-Exchange $ring.ToArray()
     $full = Read-Exchange 'ring full.json'
     $kept = @(Get-Receipts $full)
@@ -111,12 +111,12 @@ try {
     Write-Host 'PASS: an immediate round trip at one station loses the spread.'
 
     $out = Invoke-Exchange @('sell quarry 1', 'buy quarry 20 limit=0.01', 'sell foundry 5 limit=1.00 expect=3', 'buy quarry 10001',
-        'buy nowhere 1', 'withdraw quarry 1', 'deposit foundry 1', 'wait -1', 'buy quarry 0', 'buy quarry 1 nonce=0',
-        'buy quarry 1 nonce=1 id=00000000-0000-0000-0000-000000000001', 'buy quarry 1 nonce=12345678901234567', 'buy quarry 1 rev=5',
+        'buy nowhere 1', 'withdraw quarry 1', 'deposit foundry 1', 'wait -1', 'buy quarry 0', 'buy quarry 1 nonce=0000000000000000',
+        'buy quarry 1 nonce=0000000000000001 id=00000000-0000-0000-0000-000000000001', 'buy quarry 1 nonce=abcd', 'buy quarry 1 rev=5',
         'buy quarry 1 color=red', 'save rejected.json', 'quit')
     foreach ($reason in @('insufficient units', 'above your limit', 'changed since it was observed', 'Trade quantity must be',
             'Unknown station', 'Port holds fewer', 'Hold has fewer', 'Seconds must be', 'Units must be positive', 'nonce must be non-zero',
-            'nonce= or id=, not both', '1 to 16 hex digits', 'Stale: ', 'Options are limit=')) {
+            'nonce= or id=, not both', 'exactly 16 hex digits', 'Stale: ', 'Options are limit=')) {
         Assert-Exchange ($out.Contains("REJECTED: ") -and $out.Contains($reason)) "Expected refusal missing: $reason"
     }
     $rejected = Read-Exchange 'rejected.json'
