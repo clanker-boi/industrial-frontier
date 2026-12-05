@@ -5,8 +5,10 @@ using System.Reflection.PortableExecutable;
 using System.Text.Json;
 
 // Usage: IndustrialFrontier.AssemblyPolicy <assembly.dll>
-// Prints one JSON object: assembly identity, assembly references, assembly-level attributes with decoded
-// arguments, every type definition with its member names, and every user string. Exit 2 on bad input.
+// Prints one JSON object: assembly identity (with public key token), assembly references (names, plus
+// details with versions and public key tokens), assembly-level attributes with decoded arguments, the PE
+// debug-directory entry types, every type definition with its member names, and every user string.
+// Exit 2 on bad input (missing file, not a PE image, or no metadata).
 if (args.Length != 1 || !File.Exists(args[0]))
 {
     Console.Error.WriteLine("Usage: IndustrialFrontier.AssemblyPolicy <assembly.dll>");
@@ -15,12 +17,18 @@ if (args.Length != 1 || !File.Exists(args[0]))
 
 using var stream = File.OpenRead(args[0]);
 using var pe = new PEReader(stream);
-if (!pe.HasMetadata)
+MetadataReader md;
+try
+{
+    if (!pe.HasMetadata) throw new BadImageFormatException();
+    md = pe.GetMetadataReader();
+    if (!md.IsAssembly) throw new BadImageFormatException();
+}
+catch (BadImageFormatException)
 {
     Console.Error.WriteLine("Not a managed assembly.");
     return 2;
 }
-var md = pe.GetMetadataReader();
 var provider = new AttributeTypes();
 var definition = md.GetAssemblyDefinition();
 
@@ -74,16 +82,38 @@ var userStrings = new List<string>();
 for (var handle = MetadataTokens.UserStringHandle(1); !handle.IsNil; handle = md.GetNextHandle(handle))
     userStrings.Add(md.GetUserString(handle));
 
+var references = md.AssemblyReferences.Select(r => md.GetAssemblyReference(r)).ToArray();
 var result = new
 {
-    assembly = new { name = md.GetString(definition.Name), version = definition.Version.ToString() },
-    assemblyReferences = md.AssemblyReferences.Select(r => md.GetString(md.GetAssemblyReference(r).Name)).ToArray(),
+    assembly = new
+    {
+        name = md.GetString(definition.Name),
+        version = definition.Version.ToString(),
+        culture = md.GetString(definition.Culture),
+        publicKeyToken = Token(md.GetBlobBytes(definition.PublicKey), isToken: false)
+    },
+    assemblyReferences = references.Select(r => md.GetString(r.Name)).ToArray(),
+    assemblyReferenceDetails = references.Select(r => new
+    {
+        name = md.GetString(r.Name),
+        version = r.Version.ToString(),
+        publicKeyToken = Token(md.GetBlobBytes(r.PublicKeyOrToken), (r.Flags & System.Reflection.AssemblyFlags.PublicKey) == 0)
+    }).ToArray(),
+    debugDirectory = pe.ReadDebugDirectory().Select(e => e.Type.ToString()).ToArray(),
     assemblyAttributes = definition.GetCustomAttributes().Select(h => Attribute(md.GetCustomAttribute(h))).ToArray(),
     types,
     userStrings
 };
 Console.Out.Write(JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = false }));
 return 0;
+
+// Lower-case hex public key token (the last 8 bytes of SHA-1 over the key, reversed), or "" when unsigned.
+static string Token(byte[] keyOrToken, bool isToken)
+{
+    if (keyOrToken.Length == 0) return "";
+    var token = isToken ? keyOrToken : System.Security.Cryptography.SHA1.HashData(keyOrToken)[^8..].Reverse().ToArray();
+    return Convert.ToHexString(token).ToLowerInvariant();
+}
 
 static string FullName(MetadataReader md, TypeDefinitionHandle handle)
 {

@@ -13,6 +13,7 @@ param([string]$DotNet = 'dotnet')
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
+. (Join-Path $repo 'scripts/SE2.PlayerPackage.ps1')
 function AssertTrue([bool]$ok, [string]$why) { if (-not $ok) { throw "FAIL: $why" } }
 function Full([string]$relative) { [IO.Path]::GetFullPath((Join-Path $repo $relative)) }
 function Invoke-DotNetText([string[]]$Arguments) {
@@ -51,7 +52,6 @@ $pluginDir = Full 'src/IndustrialFrontier.SE2.Plugin'
 $pluginProject = Join-Path $pluginDir 'IndustrialFrontier.SE2.Plugin.csproj'
 $sourcesProps = Join-Path $pluginDir 'PluginSources.props'
 $doublesProject = Full 'tests/IndustrialFrontier.SE2.PluginDoubles/IndustrialFrontier.SE2.PluginDoubles.csproj'
-$toolProject = Full 'tests/IndustrialFrontier.AssemblyPolicy/IndustrialFrontier.AssemblyPolicy.csproj'
 $writePathRelative = @('src/IndustrialFrontier.SE2/LedgerSessionState.Fixture.Dev.cs', 'src/IndustrialFrontier.SE2/FixtureInventoryCommand.Dev.cs')
 $writePath = @($writePathRelative | ForEach-Object { Full $_ })
 
@@ -145,8 +145,7 @@ $work = Join-Path ([IO.Path]::GetTempPath()) ('if-player-build-' + [Guid]::NewGu
 try {
     New-Item -ItemType Directory -Path $work | Out-Null
     $toolOut = Join-Path $work 'tool'
-    Invoke-DotNetText @('build', $toolProject, '-c', 'Release', '-nologo', '-v', 'q', '-o', $toolOut) | Out-Null
-    $tool = Join-Path $toolOut 'IndustrialFrontier.AssemblyPolicy.dll'
+    $tool = Build-IFAssemblyPolicyTool $DotNet $repo $toolOut
     $scan = @{}
     foreach ($configuration in @('Player', 'Dev')) {
         $out = Join-Path $work $configuration
@@ -170,27 +169,12 @@ try {
         AssertTrue ($ids[0] -ceq "IndustrialFrontier.SE2.Plugin|IndustrialFrontier.SE2.Plugin|$name") "Frozen identity changed: $($ids[0])"
     }
 
-    $lib = 'Har' + 'mony'
-    $forbiddenTypes = '^(ILedgerSessionObserver|ILedgerFixturePlanter|LedgerCaptureThread|IFixtureInventory|Fixture(WriteGrant|Observation|Read|Stack|ItemTraits|Preflight|Verification|CommandResult|Refusal)|LedgerDebug(Menu|Entry)|Storage\w+)$'
-    $forbiddenMembers = '^(TryGrantFixtureWrites|FixtureGrantFor|ApplyFixture|PlantForMissingLedger|TryToggleLedgerPanel|GetCompletedStorageInspection|Notify|NotifyConfigureFailed|get_Observer|Observer|observer|fixtureKey|fixtureGrant|activePanel|Completions|CompletionGate|storageFilter|storageCompletion|ledgerDebug|DevStorageFilterFromEnvironment|DevLedgerDebugFromEnvironment|OverrideLogFolder|ProbeStorage|ProbeLedgerDebug|ServerChanged|InspectionSettleProbes)$'
-    $forbiddenStrings = 'IF_R00_STORAGE_BLOCK|IF_R00_LEDGER_DEBUG|IF_R00_LOG_DIR|IF_R00_LEDGER_CONFIG|IF_R00_PLAYTEST_CONFIG|IF_R00_MARKER_CONFIG|IF_DEV|-hiddenWindow|disposable\.marker'
-    $forbiddenRefs = "^(IndustrialFrontier\.SE2|IndustrialFrontier\.SE2\.(LedgerDriver|Playtest|SessionMarker)|0$lib|$lib|MonoMod.*|xunit.*)$"
+    # The dev-only type, member, string, reference, friend and Debug-build rules are shared with the package
+    # check (scripts/SE2.PlayerPackage.ps1, used by Test-PlayerPackage.ps1); the Player flavor is added here.
     function Violations($dump) {
-        $found = @()
-        $found += @($dump.types | Where-Object { $_.name -cmatch $forbiddenTypes } | ForEach-Object { "type $($_.fullName)" })
-        foreach ($type in @($dump.types)) {
-            $members = @($type.methods) + @($type.fields) + @($type.properties) + @($type.events)
-            $found += @($members | Where-Object { $_ -cmatch $forbiddenMembers } | ForEach-Object { "member $($type.fullName)::$_" })
-        }
-        $found += @($dump.userStrings | Where-Object { $_ -match $forbiddenStrings } | ForEach-Object { "string $_" })
-        $found += @($dump.assemblyReferences | Where-Object { $_ -match $forbiddenRefs } | ForEach-Object { "reference $_" })
-        $found += @($dump.assemblyAttributes | Where-Object { $_.type -ceq 'System.Runtime.CompilerServices.InternalsVisibleToAttribute' } |
-            ForEach-Object { "InternalsVisibleTo $($_.arguments -join ',')" })
-        $flavor = @($dump.assemblyAttributes | Where-Object { $_.type -ceq 'System.Reflection.AssemblyMetadataAttribute' -and $_.arguments[0] -ceq 'IF.Flavor' } |
-            ForEach-Object { $_.arguments[1] })
+        $found = @(Get-IFDevContentViolations $dump)
+        $flavor = @(Get-IFAssemblyFlavor $dump)
         if (-not (Same $flavor @('player'))) { $found += "flavor $($flavor -join ',')" }
-        $debuggable = @($dump.assemblyAttributes | Where-Object { $_.type -ceq 'System.Diagnostics.DebuggableAttribute' })
-        if (@($debuggable | Where-Object { $null -eq $_.arguments -or (([int]$_.arguments[0]) -band 256) -ne 0 }).Count -gt 0) { $found += 'unoptimized (JIT optimizer disabled)' }
         return $found
     }
 

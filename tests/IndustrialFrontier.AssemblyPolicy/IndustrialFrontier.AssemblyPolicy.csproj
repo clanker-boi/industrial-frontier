@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!--
-    TEST-ONLY metadata dump for the R00.5 build-split checks (tests/scripts/Test-PlayerBuild.ps1). Reads an
+    TEST-ONLY metadata dump for the R00.5 build-split and package checks (tests/scripts/Test-PlayerBuild.ps1,
+    tests/scripts/Test-PlayerPackage.ps1, rules in scripts/SE2.PlayerPackage.ps1). Reads an
     assembly's tables with System.Reflection.Metadata, without loading it or resolving any reference, so it
     needs no game DLLs and behaves the same under Windows PowerShell 5.1 and PowerShell 7. Policy decisions
     stay in the PowerShell test. No packages. Not in the solution and never shipped.
