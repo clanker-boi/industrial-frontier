@@ -44,13 +44,16 @@ if ($env:OS -ne 'Windows_NT') { throw 'The retail lifecycle fixture requires Win
 $installation = Resolve-SE2Installation -Game2Dir $Game2Dir -SteamDir $SteamDir
 if ($Flow -ne 'Reload' -and $Mode -ne 'Cycle') { throw 'Save flows need the Cycle driver.' }
 if ($Mode -eq 'Ledger' -and $LedgerCase -contains 'PlayerFresh') {
-    if (-not $PlayerBuildDir -or -not (Test-Path -LiteralPath (Join-Path $PlayerBuildDir 'IndustrialFrontier.SE2.Plugin.dll') -PathType Leaf) -or
-        -not (Test-Path -LiteralPath (Join-Path $PlayerBuildDir 'IndustrialFrontier.Core.dll') -PathType Leaf)) {
-        throw 'The PlayerFresh case needs -PlayerBuildDir with the Player IndustrialFrontier.SE2.Plugin.dll and IndustrialFrontier.Core.dll.'
+    # -PlayerBuildDir is a Build-SE2.ps1 -StageDir: build-info.json at its root, the plugin pair under deploy\.
+    $playerDeployDir = if ($PlayerBuildDir) { Join-Path $PlayerBuildDir 'deploy' } else { $null }
+    if (-not $PlayerBuildDir -or -not (Test-Path -LiteralPath (Join-Path $playerDeployDir 'IndustrialFrontier.SE2.Plugin.dll') -PathType Leaf) -or
+        -not (Test-Path -LiteralPath (Join-Path $playerDeployDir 'IndustrialFrontier.Core.dll') -PathType Leaf)) {
+        throw 'The PlayerFresh case needs -PlayerBuildDir: a Build-SE2.ps1 stage with deploy\IndustrialFrontier.SE2.Plugin.dll and IndustrialFrontier.Core.dll.'
     }
     $playerInfo = Join-Path $PlayerBuildDir 'build-info.json'
     if (-not (Test-Path -LiteralPath $playerInfo -PathType Leaf)) { throw 'The Player build has no build-info.json.' }
     $playerManifest = Get-Content -LiteralPath $playerInfo -Raw | ConvertFrom-Json
+    if ($playerManifest.configuration -cne 'Player') { throw 'The PlayerFresh case needs a Player configuration build.' }
     if ($playerManifest.sourceDirty -ne $false -or $playerManifest.sourceRevision -cne (& git -C (Split-Path $PSScriptRoot -Parent) rev-parse HEAD)) {
         throw 'The Player build must come from this clean revision.'
     }
@@ -1259,7 +1262,7 @@ if ($Mode -eq 'Ledger') {
                 $playerDeploy = Join-Path $root 'player-deploy'
                 New-Item -ItemType Directory -Path $playerDeploy -Force | Out-Null
                 $case['playerFiles'] = @(foreach ($name in @('IndustrialFrontier.SE2.Plugin.dll', 'IndustrialFrontier.Core.dll')) {
-                    Copy-Item -LiteralPath (Join-Path $PlayerBuildDir $name) -Destination $playerDeploy
+                    Copy-Item -LiteralPath (Join-Path $playerDeployDir $name) -Destination $playerDeploy
                     [ordered]@{ name = $name; sha256 = (Get-FileHash -LiteralPath (Join-Path $playerDeploy $name) -Algorithm SHA256).Hash }
                 })
                 $case['playerSourceRevision'] = $playerManifest.sourceRevision
