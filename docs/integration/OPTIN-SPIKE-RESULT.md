@@ -257,13 +257,25 @@ All four ran on the build above. The earlier attempts on an intermediate build
 - Withheld was blocked waiting for an autosave, which led to the driver-side
   save.
 
+## Phase 4 follow-up (December 5)
+
+Phase 4 built the product on this result. The Player build declares on a
+saved entry (`IF.PlayerLedgerDeclare=on-saved-entry`), and the panel's Enable
+flow saves, reloads with a one-shot declare, initializes and saves. Hidden
+retail runs: `PlayerFresh` (`7eda05bf`, the Player DLL on a fresh world, with
+nothing declared), `LateDeclare` (`31d3d556`) and `EnableFlow` (`4a4ac251`) all
+passed. See docs/releases/R00.5-INSTALLABLE.md, "Phase status".
+
 ## How to rerun
 
 Dev and retail only, and never part of the default set:
 
 ```
 scripts/Build-SE2Ledger.ps1
-scripts/Test-SE2Lifecycle.ps1 -Mode Ledger -LedgerCase <Untouched|NeverInitialized|Withheld|LateDeclare> `
+scripts/Test-SE2Lifecycle.ps1 -Mode Ledger -LedgerCase <Untouched|NeverInitialized|Withheld|LateDeclare|EnableFlow> `
+    -MarkerBuildInfo <manifest> -MarkerSource <sha> -Run
+# PlayerFresh also needs a Build-SE2.ps1 stage of the same clean revision:
+scripts/Test-SE2Lifecycle.ps1 -Mode Ledger -LedgerCase PlayerFresh -PlayerBuildDir <stage> `
     -MarkerBuildInfo <manifest> -MarkerSource <sha> -Run
 ```
 
