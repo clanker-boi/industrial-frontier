@@ -2,7 +2,7 @@
 
 ## R00.5 phase 7 release tooling, December 5
 
-Branch `local/r01-phase7` (draft PR #58, rebased onto main `87cc9a0`). It adds:
+Branch `local/r01-phase7` (draft PR #58, rebased onto main `86cecb2`). It adds:
 - the owner-run local release fallback `scripts/Publish-IFRelease.ps1`, which
   makes a draft release only and supports `-WhatIf`;
 - the player launcher (`packaging/player/launch.cmd` and
