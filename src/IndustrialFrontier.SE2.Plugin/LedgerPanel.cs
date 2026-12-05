@@ -1,13 +1,22 @@
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Threading;
+using Keen.Game2.Client.UI.Shared.SystemNotification;
+using Keen.Game2.Client.UI.InGame;
 using Keen.Game2.Client.UI.Library;
 using Keen.Game2.Game.SessionComponents;
 using Keen.Game2.Simulation.RuntimeSystems.CoreScenes;
+using Keen.VRage.Core;
 using Keen.VRage.Core.EngineComponents;
 using Keen.VRage.Core.Game.Components;
 using Keen.VRage.Core.Game.Systems;
 using Keen.VRage.Core.Input;
+using Keen.VRage.Core.Platform;
 using Keen.VRage.DCS.Components;
 using Keen.VRage.Input;
+using Keen.VRage.Input.EngineComponents;
+using Keen.VRage.Library.Definitions;
 using Keen.VRage.Library.Localization;
 using Keen.VRage.Library.Utils;
 using Keen.VRage.UI.EngineComponents;
@@ -16,18 +25,39 @@ using Keen.VRage.UI.Shared.ViewModels;
 
 namespace IndustrialFrontier.SE2.Plugin;
 
-/// <summary>Handles session discovery on the engine queue and presents immutable state on Avalonia.</summary>
-internal sealed class LedgerPanel(Action<string> report, bool enablePhysicalBinding) : IDisposable
+/// <summary>
+/// The Industrial Frontier panel. Session discovery runs on the engine queue at the lifecycle probe's cadence;
+/// immutable presentations are applied on Avalonia. R00.5 phase 4: it binds to every loaded world, opens on a
+/// raw-device hotkey (no game key mapping is added or changed), and has Ledger, Diagnostics and Settings tabs.
+/// </summary>
+internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredHotkey) : IDisposable
 {
-    internal sealed record Presentation(PanelView View, LedgerHostCommands.Host? Host, long Revision);
+    /// <summary>Everything the screen shows. Records of strings and flags only, so equal state is not re-applied.</summary>
+    internal sealed record Presentation(PanelView View, LedgerHostCommands.Host? Host, long Revision, PanelExtras Extras);
+
+    internal sealed record PanelExtras(
+        bool LedgerPresent,
+        string? EnableUnavailable,
+        string EnableStatus,
+        string DiagnosticsSummary,
+        string DiagnosticsDetail,
+        string ReportStatus,
+        bool ReportBusy,
+        bool VerboseLogging,
+        bool KeepVerboseOn,
+        string Hotkey,
+        bool AllowUntestedBuild,
+        string SettingsStatus,
+        string? CompatibilityBanner);
 
     private sealed record ClientRoute(Session Client, IViewModelFactory Factory,
         SharedUIComponent? SharedUI, IScreenManager? Screens, GameInputProcessorComponent? Input);
 
+    // Input names (KeyboardInputs) resolved once per chosen chord; replaced whole, read by the input thread.
+    private sealed record Chord(PanelHotkey Hotkey, IReadOnlyDictionary<string, InputId> Ids);
+
     internal static readonly InputActionDefinition ToggleAction = new(LocKey.FromString("Industrial Frontier panel"));
     private ClientRoute? route;
-    private InputContext? inputContext;
-    private bool mapped;
     private GameCoreScene? scene;
     private string? feedback;
     private Presentation? lastPresentation;
@@ -35,12 +65,24 @@ internal sealed class LedgerPanel(Action<string> report, bool enablePhysicalBind
     private LedgerPanelViewModel? model;
     private IDisposable? screenHandle;
     private bool closing;
+    private Chord? chord;
+    private readonly PanelHotkeyEdge edge = new();
+    private InputDeviceManager? devices;
+    private Action<InputDeviceManager>? inputHandler;
+    private int inputErrorLogged;
+    private int focusErrorLogged;
+    private Session? announcedFor;
+    private (LedgerEnableStage Stage, string? Message) lastEnable;
+    private string reportStatus = string.Empty;
+    private bool reportBusy;
+    private string settingsStatus = string.Empty;
 
     // Called on the engine queue, at the lifecycle probe's one-second cadence.
     internal void Update(GameCoreScene? currentScene)
     {
         if (Volatile.Read(ref disposed) != 0) return;
         scene = currentScene;
+        EnsureInput();
         var client = scene?.GameClient?.TryGet<WorldSessionComponent>()?.OwnedSession;
         if (client is not { IsUnloading: false }) client = null;
         if (!ReferenceEquals(route?.Client, client))
@@ -48,6 +90,8 @@ internal sealed class LedgerPanel(Action<string> report, bool enablePhysicalBind
             DetachRoute();
             if (client is not null) BindRoute(scene!, client);
         }
+        AnnounceHotkey();
+        AnnounceEnableResult();
         Refresh();
     }
 
@@ -76,37 +120,171 @@ internal sealed class LedgerPanel(Action<string> report, bool enablePhysicalBind
         var input = client.TryGet<GameInputProcessorComponent>();
         Volatile.Write(ref route, new ClientRoute(client, factory, shared, screens, input));
         report($"Ledger panel screen route bound via {lookup}. Factory resolved via {factoryLookup}.");
-        if (input is null)
-        {
-            report("Ledger panel input processor unavailable.");
-            return;
-        }
-        inputContext = new InputContext(new InputContextDefinition("Industrial Frontier panel", ToggleAction));
-        inputContext.SetHandler<bool>(ToggleAction, (_, _) => LedgerHostCommands.Dispatch(() => Toggle(), report),
-            ControlActivationFlags.Start);
-        input.ActivateContext(inputContext);
+        ChooseHotkey(input);
+    }
 
-        if (!enablePhysicalBinding) return;
-        var key = new DigitalControl(KeyboardInputs.F3);
-        var mapping = input.Mapping;
-        foreach (var pair in mapping)
+    // Owner decision Q8: Ctrl+Shift+I (or the settings.json chord); when a game control already uses that chord,
+    // Ctrl+Shift+Home. The game's own mapping is only read, never changed.
+    private void ChooseHotkey(GameInputProcessorComponent? input)
+    {
+        var shared = 0;
+        bool Conflicts(PanelHotkey candidate)
         {
-            if (!pair.Key.Equals(key)) continue;
-            report("Ledger panel F3 binding skipped because F3 already has a mapping.");
-            return;
+            if (input is null) return false;
+            var conflict = false;
+            foreach (var pair in input.Mapping)
+            {
+                var names = pair.Key.Inputs.Select(id => KeyboardInputs.TryGetName(id, out var name) ? name : null).ToArray();
+                switch (candidate.Classify(names))
+                {
+                    case HotkeyConflict.Conflict: conflict = true; break;
+                    case HotkeyConflict.SharesKey: if (candidate == configuredHotkey) shared++; break;
+                }
+            }
+            return conflict;
         }
-        var builder = mapping.ToBuilder();
-        builder.AddControl(ToggleAction, key);
-        input.SetMapping(builder.ToMapping());
-        mapped = true;
+        PanelHotkey chosen;
+        string reason;
+        try { (chosen, reason) = PanelHotkey.Choose(configuredHotkey, Conflicts); }
+        catch (Exception ex)
+        {
+            (chosen, reason) = (configuredHotkey, $"the control check failed ({ex.GetType().Name})");
+        }
+        var ids = new Dictionary<string, InputId>(StringComparer.Ordinal);
+        foreach (var name in chosen.InputNames)
+        {
+            if (KeyboardInputs.TryGetInputFromName("Keyboard::" + name) is { } id) ids[name] = id;
+            else
+            {
+                report($"Ledger panel hotkey {chosen} has no keyboard input named {name}; the hotkey is off.");
+                Volatile.Write(ref chord, null);
+                return;
+            }
+        }
+        Volatile.Write(ref chord, new Chord(chosen, ids));
+        report($"Ledger panel hotkey: {chosen} ({reason}){(input is null ? "; the game's controls were not available to check" : string.Empty)}" +
+            $"{(shared > 0 ? $"; {shared} game control(s) use {configuredHotkey.Key} alone, which still fires with the chord" : string.Empty)}.");
+    }
+
+    private void EnsureInput()
+    {
+        if (inputHandler is not null) return;
+        try
+        {
+            if (!VRageCore.HasValue) return;
+            // Before the first client session the input component may not exist yet: try again next time, quietly.
+            var manager = Singleton<VRageCore>.Instance.Engine?.Get<InputEngineComponent>()?.DeviceManager;
+            if (manager is null) return;
+            inputHandler = OnInput;
+            manager.OnBeforeProcessInput += inputHandler;
+            devices = manager;
+        }
+        catch (Exception ex)
+        {
+            inputHandler = null;
+            if (route is not null && Interlocked.Exchange(ref inputErrorLogged, 1) == 0) report($"Ledger panel hotkey unavailable ({ex.GetType().Name}).");
+        }
+    }
+
+    // The game's input thread, once per input update, before game controls are processed. Reads key state only.
+    private void OnInput(InputDeviceManager manager)
+    {
+        try
+        {
+            var current = Volatile.Read(ref chord);
+            var keyboard = manager.Keyboard;
+            var down = current is not null && keyboard is not null && Volatile.Read(ref route) is not null &&
+                current.Hotkey.IsDown(name => current.Ids.TryGetValue(name, out var id) && keyboard.GetDigitalState(id));
+            if (!edge.Update(down) || !WindowActive()) return;
+            LedgerHostCommands.Dispatch(() => Toggle(fromHotkey: true), report);
+        }
+        catch (Exception ex)
+        {
+            if (Interlocked.Exchange(ref inputErrorLogged, 1) == 0) report($"Ledger panel hotkey failed ({ex.GetType().Name}).");
+        }
+    }
+
+    // Fails closed: when the window state cannot be read, the hotkey does nothing (logged once).
+    private bool WindowActive()
+    {
+        try { return Singleton<VRageCore>.Instance.Engine.Single<IPlatformWindows>().Window.IsActive; }
+        catch (Exception ex)
+        {
+            if (Interlocked.Exchange(ref focusErrorLogged, 1) == 0) report($"Ledger panel hotkey ignored: window state unavailable ({ex.GetType().Name}).");
+            return false;
+        }
+    }
+
+    // UI thread. A focused text box (chat, a name field, the panel's own note) owns the keys. Fails closed: when
+    // focus cannot be determined (an unknown app lifetime, no top level, an exception), the hotkey is treated as
+    // typed into a text box and ignored (logged once).
+    private bool TextInputFocused()
+    {
+        try
+        {
+            Visual? root = Application.Current?.ApplicationLifetime switch
+            {
+                ISingleViewApplicationLifetime single => single.MainView,
+                IClassicDesktopStyleApplicationLifetime desktop => desktop.MainWindow,
+                _ => null
+            };
+            var focus = root is null ? null : TopLevel.GetTopLevel(root)?.FocusManager;
+            if (focus is null)
+            {
+                if (Interlocked.Exchange(ref focusErrorLogged, 1) == 0) report("Ledger panel hotkey ignored: keyboard focus unavailable.");
+                return true;
+            }
+            return focus.GetFocusedElement() is TextBox;
+        }
+        catch (Exception ex)
+        {
+            if (Interlocked.Exchange(ref focusErrorLogged, 1) == 0) report($"Ledger panel hotkey ignored: keyboard focus unavailable ({ex.GetType().Name}).");
+            return true;
+        }
+    }
+
+    // Once per loaded world: a HUD line naming the key, so the panel (and Enable) can be found.
+    private void AnnounceHotkey()
+    {
+        if (route is not { } selected || ReferenceEquals(announcedFor, selected.Client) || Volatile.Read(ref chord) is not { } current) return;
+        if (ShowHudLine(selected.Client, $"Loaded. Press {current.Hotkey} for the panel.")) announcedFor = selected.Client;
+    }
+
+    private void AnnounceEnableResult()
+    {
+        var status = LedgerEnable.Status;
+        if (status == lastEnable) return;
+        lastEnable = status;
+        if (status.Stage is not (LedgerEnableStage.Completed or LedgerEnableStage.Failed) || route is not { } selected) return;
+        ShowHudLine(selected.Client, status.Message ?? status.Stage.ToString());
+    }
+
+    private bool ShowHudLine(Session client, string text)
+    {
+        try
+        {
+            var ui = client.TryGet<InGameUI>() ?? client.SessionComponents.TryGet<SessionInGameUISessionComponent>();
+            if (ui is null) return false;
+            // A plain-text toast: a LocKey HUD line would look the text up as a localization key and log a
+            // missing-key warning, which the game treats as a diagnostic report.
+            OnUi(() => ui.DisplayNotification(new NotificationViewModel("Industrial Frontier", text, TimeSpan.FromSeconds(8))));
+            return true;
+        }
+        catch (Exception ex)
+        {
+            report($"Ledger panel notification failed ({ex.GetType().Name}).");
+            return true; // do not retry every second
+        }
     }
 
     // Engine queue only. No screen is constructed until there is a client factory and route.
-    internal bool Toggle()
+    internal bool Toggle() => Toggle(fromHotkey: false);
+
+    private bool Toggle(bool fromHotkey)
     {
         if (Volatile.Read(ref disposed) != 0 || route is not { } selected) return false;
         var initial = Compose();
-        OnUi(() => ToggleOnUi(selected, initial));
+        OnUi(() => ToggleOnUi(selected, initial, fromHotkey));
         return true;
     }
 
@@ -114,17 +292,38 @@ internal sealed class LedgerPanel(Action<string> report, bool enablePhysicalBind
     {
         var host = LedgerHostCommands.FindHost(scene, out var gate);
         var snapshot = (host?.State ?? LedgerHostCommands.FindState(scene))?.Capture();
+        var present = gate != LedgerHostCommands.HostGate.NoLedgerComponent;
         var refusal = LedgerHostCommands.RefusalFor(gate) switch
         {
             LedgerCommandRefusal.None => null,
+            _ when !present => null,
             LedgerCommandRefusal.MultiplayerUnsupported => "Ledger commands are disabled in multiplayer and listen-server sessions.",
             LedgerCommandRefusal.DedicatedServerUnsupported => "Ledger commands are disabled on dedicated servers.",
             var reason => $"Ledger commands unavailable. {reason}."
         };
         // Phase 6: on an untested game build, commands pause (unless the player opted in); reading stays on.
         var paused = LedgerRuntime.CommandsPaused;
-        var view = LedgerPanelView.Format(snapshot, feedback, host is not null && !paused, refusal, LedgerRuntime.CompatibilityBanner);
-        return new(view, host, snapshot?.Revision ?? -1);
+        var banner = LedgerRuntime.CompatibilityBanner;
+        var view = LedgerPanelView.Format(snapshot, feedback, host is not null && !paused, refusal, banner);
+        var diagnostics = LedgerDiagnosticsView.Format(snapshot);
+        var enable = LedgerEnable.Status;
+        var unavailable = present ? null : LedgerEnable.Unavailable(scene);
+        var settings = PlayerDiagnostics.Settings;
+        var extras = new PanelExtras(
+            present,
+            unavailable,
+            enable.Stage == LedgerEnableStage.Idle ? string.Empty : enable.Message ?? enable.Stage.ToString(),
+            LedgerPanelView.DiagnosticsSummary(diagnostics),
+            LedgerPanelView.DiagnosticsDetail(diagnostics),
+            reportStatus,
+            reportBusy,
+            settings.Diagnostics.VerboseLogging,
+            settings.Diagnostics.KeepVerboseOn,
+            Volatile.Read(ref chord)?.Hotkey.ToString() ?? configuredHotkey.ToString(),
+            LedgerRuntime.AllowUntestedBuild,
+            settingsStatus,
+            banner);
+        return new(view, host, snapshot?.Revision ?? -1, extras);
     }
 
     private void Refresh()
@@ -139,15 +338,17 @@ internal sealed class LedgerPanel(Action<string> report, bool enablePhysicalBind
         });
     }
 
-    private void ToggleOnUi(ClientRoute selected, Presentation initial)
+    private void ToggleOnUi(ClientRoute selected, Presentation initial, bool fromHotkey)
     {
         if (Volatile.Read(ref disposed) != 0 || !ReferenceEquals(Volatile.Read(ref route), selected)) return;
+        if (fromHotkey && TextInputFocused()) return;
         if (model is not null)
         {
             CloseOnUi();
             return;
         }
-        var next = new LedgerPanelViewModel(selected.Factory, initial, Request, OnModelDisposed);
+        var next = new LedgerPanelViewModel(selected.Factory, initial, new LedgerPanelActions(
+            Request, OnModelDisposed, Enable, SaveBugReport, SetDiagnostics, SetAllowUntestedBuild));
         Volatile.Write(ref model, next);
         try
         {
@@ -162,16 +363,102 @@ internal sealed class LedgerPanel(Action<string> report, bool enablePhysicalBind
         }
     }
 
+    private bool IsActive(LedgerPanelViewModel source) => Volatile.Read(ref disposed) == 0 && !Volatile.Read(ref closing) &&
+        !source.IsClosing && ReferenceEquals(Volatile.Read(ref model), source);
+
     private void Request(LedgerPanelViewModel source, LedgerHostAction action, Presentation displayed)
     {
         if (displayed.Host is not { } host) return;
-        bool IsActive() => Volatile.Read(ref disposed) == 0 && !Volatile.Read(ref closing) && !source.IsClosing &&
-            ReferenceEquals(Volatile.Read(ref model), source);
-        LedgerHostCommands.Queue(host, action, displayed.Revision, IsActive, message =>
+        LedgerHostCommands.Queue(host, action, displayed.Revision, () => IsActive(source), message =>
         {
             feedback = message;
             Refresh();
         }, report);
+    }
+
+    // UI thread: the player confirmed the warning. The panel closes so the save and reload run unobstructed.
+    private void Enable(LedgerPanelViewModel source)
+    {
+        if (!IsActive(source)) return;
+        LedgerHostCommands.Dispatch(() =>
+        {
+            if (Volatile.Read(ref disposed) != 0) return;
+            if (!LedgerEnable.TryStart(scene, report)) feedback = LedgerEnable.Unavailable(scene) ?? "Enable could not start.";
+            Refresh();
+        }, report);
+        CloseOnUi();
+    }
+
+    // UI thread click; the snapshot is taken on the engine queue and the zip is written on a worker thread.
+    private void SaveBugReport(LedgerPanelViewModel source, string? note)
+    {
+        if (!IsActive(source)) return;
+        LedgerHostCommands.Dispatch(() =>
+        {
+            if (reportBusy || Volatile.Read(ref disposed) != 0) return;
+            var host = LedgerHostCommands.FindHost(scene, out var gate);
+            var snapshot = (host?.State ?? LedgerHostCommands.FindState(scene))?.Capture();
+            BugReportSnapshot captured;
+            try
+            {
+                captured = PlayerDiagnostics.Capture(snapshot, SessionType(gate), RunningGame(),
+                    PlayerDiagnostics.Settings.Diagnostics, note, DateTimeOffset.UtcNow);
+            }
+            catch (Exception ex)
+            {
+                reportStatus = $"The bug report could not be prepared ({ex.GetType().Name}).";
+                Refresh();
+                return;
+            }
+            reportBusy = true;
+            reportStatus = "Saving the bug report...";
+            Refresh();
+            PlayerDiagnostics.SaveBugReportAsync(captured).ContinueWith(task => LedgerHostCommands.Dispatch(() =>
+            {
+                reportBusy = false;
+                reportStatus = task.IsCompletedSuccessfully
+                    ? $"Saved: {task.Result.ZipPath}"
+                    : $"The bug report could not be saved ({task.Exception?.GetBaseException().GetType().Name ?? "cancelled"}).";
+                report(task.IsCompletedSuccessfully ? "Bug report saved." : reportStatus);
+                Refresh();
+            }, report), TaskScheduler.Default);
+        }, report);
+    }
+
+    private void SetDiagnostics(DiagnosticsSettings settings) => PlayerDiagnostics.QueueSettingsChange(() =>
+    {
+        var saved = PlayerDiagnostics.SetDiagnostics(settings);
+        report($"Diagnostics settings: verbose {settings.VerboseLogging}, keep on {settings.KeepVerboseOn}{(saved ? string.Empty : " (settings.json not written)")}.");
+        LedgerHostCommands.Dispatch(() =>
+        {
+            settingsStatus = saved ? string.Empty : "settings.json could not be written; the change applies to this session only.";
+            Refresh();
+        }, report);
+    }, report);
+
+    private void SetAllowUntestedBuild(bool allow) => PlayerDiagnostics.QueueSettingsChange(() =>
+    {
+        var saved = PlayerDiagnostics.SetAllowUntestedBuild(allow);
+        report($"Allow on untested build: {allow}{(saved ? string.Empty : " (settings.json not written)")}.");
+        LedgerHostCommands.Dispatch(() =>
+        {
+            settingsStatus = saved ? string.Empty : "settings.json could not be written; the change applies to this session only.";
+            Refresh();
+        }, report);
+    }, report);
+
+    private static string SessionType(LedgerHostCommands.HostGate gate) => gate switch
+    {
+        LedgerHostCommands.HostGate.Multiplayer => "Multiplayer",
+        LedgerHostCommands.HostGate.DedicatedServer => "DedicatedServer",
+        LedgerHostCommands.HostGate.NoScene or LedgerHostCommands.HostGate.NoGameServer => "NoWorld",
+        _ => "SinglePlayer"
+    };
+
+    private static string RunningGame()
+    {
+        try { return typeof(VRageCore).Assembly.GetName().Version?.ToString() ?? PlayerDiagnostics.UnknownValue; }
+        catch (Exception) { return PlayerDiagnostics.UnknownValue; }
     }
 
     private void CloseOnUi()
@@ -193,16 +480,10 @@ internal sealed class LedgerPanel(Action<string> report, bool enablePhysicalBind
     {
         var previous = Interlocked.Exchange(ref route, null);
         if (previous is null) return;
+        Volatile.Write(ref chord, null);
         lastPresentation = null;
         feedback = null;
         OnUi(CloseOnUi);
-        if (previous.Input is not { } input || inputContext is null) return;
-        input.DeactivateContext(inputContext);
-        inputContext = null;
-        if (!mapped) return;
-        mapped = false;
-        var builder = input.Mapping.ToBuilder();
-        if (builder.RemoveAction(ToggleAction)) input.SetMapping(builder.ToMapping());
     }
 
     private void OnUi(Action action)
@@ -219,6 +500,20 @@ internal sealed class LedgerPanel(Action<string> report, bool enablePhysicalBind
     public void Dispose()
     {
         if (Interlocked.Exchange(ref disposed, 1) != 0) return;
+        try
+        {
+            if (devices is not null && inputHandler is not null) devices.OnBeforeProcessInput -= inputHandler;
+        }
+        catch (Exception) { }
         LedgerHostCommands.Dispatch(DetachRoute, report);
     }
 }
+
+/// <summary>What the screen can ask of the panel. Every callback runs on the UI thread.</summary>
+internal sealed record LedgerPanelActions(
+    Action<LedgerPanelViewModel, LedgerHostAction, LedgerPanel.Presentation> Command,
+    Action<LedgerPanelViewModel> Disposed,
+    Action<LedgerPanelViewModel> Enable,
+    Action<LedgerPanelViewModel, string?> SaveBugReport,
+    Action<DiagnosticsSettings> SetDiagnostics,
+    Action<bool> SetAllowUntestedBuild);

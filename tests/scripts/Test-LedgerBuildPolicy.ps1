@@ -42,7 +42,7 @@ foreach ($name in @('VRage.UI', 'VRage.UI.Shared', 'VRage.Input', 'Avalonia.Base
 AssertTrue ($builder -match '(?m)^namespace IndustrialFrontier\.SE2\.Plugin;' -and
     $builder -match 'public sealed class IndustrialFrontierLedgerObjectBuilder : ISerializable' -and
     $normal -notmatch '<AssemblyName') 'The ledger object builder type and assembly names are frozen.'
-AssertTrue ($component -match 'if \(!LedgerRuntime\.Enabled \|\| sessionBuilder is null \|\| !sessionBuilder\.IsServer\) return;') 'Default off and server only: the indexer adds nothing without opt-in.'
+AssertTrue ($component.Contains('if (sessionBuilder is null || !sessionBuilder.IsServer) return;') -and $component.Contains('if (!LedgerRuntime.ServerSessionConfiguring(sessionBuilder, out var reason)) return;')) 'Server only, and per-world opt-in (phase 4): configure declares only for an armed Enable or the Dev driver; a saved entry declares later.'
 AssertTrue ($component -match '\[Init\]' -and $component -match '\[Serializer\]' -and $component -match 'OnSessionLoaded') 'Component needs native load, ready and save entry points.'
 AssertTrue ($component -notmatch '\bInventoryComponent\b|\bPlayerCreditsData\b|\bTransferBy') 'No inventory or payment access in the ledger component.'
 AssertTrue ($metadata -match '\[assembly: IndexMetadata\]' -and $metadata -match 'ModuleMetadataIndexers' -and

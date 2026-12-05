@@ -1,5 +1,44 @@
 # Industrial Frontier — DEV-003 native marker compile checkpoint
 
+## R00.5 phase 4 per-world opt-in, panel hotkey, settings, Diagnostics tab, December 5
+
+The Player build now declares the ledger only for a world whose save already
+holds one, and never for a fresh world (Q2). A player turns the mod on for a
+world from the panel's **Enable Industrial Frontier for this world**: the game
+saves, reloads that save with a one-shot declare, initializes the ledger and
+saves again.
+
+The panel opens in any loaded world with Ctrl+Shift+I, read from the raw
+keyboard (Q8). The key is rebindable in `settings.json`, and the panel falls
+back to Ctrl+Shift+Home when a game control uses the chord. `settings.json`
+holds the diagnostics, compatibility ("Allow on untested build", Q3) and
+hotkey sections, written atomically. The panel has Ledger, Diagnostics (with
+Save bug report) and Settings tabs. The plugin carries
+`IF.PlayerLedgerDeclare=on-saved-entry`, so the release guard is lifted.
+Details, the owner key-check steps and what is deferred are in
+docs/releases/R00.5-INSTALLABLE.md, "Phase status".
+
+- Headless: 483 contract tests passed. Test-Headless and every
+  tests/scripts check passed locally.
+- Hidden retail runs on Steam build 26536832:
+
+  | Case | Suite | Result |
+  | --- | --- | --- |
+  | PlayerFresh (a) | `7eda05bf` | passed |
+  | LateDeclare (b) | `31d3d556` | passed |
+  | EnableFlow (c) | `4a4ac251` | passed |
+  | LedgerPanel | `a2275f82` | passed |
+  | Default set | `b00d75d0`, `c02ef6fd`, `adeb9ecd` | passed (two reruns after a game-side analytics error at shutdown) |
+
+  The first PlayerFresh attempt failed on a `LocKey` HUD line, which the game
+  reported as a missing localization key. A plain-text toast fixed it.
+- Retail compile at `ed0125e`, 0 warnings:
+  - Player: Plugin `D1EE58702EFE72B0DFA49D31F93D42D5C5901F76A4D5992D038201FD55E18333`, Core `D2A4A532D3739A618E21C53ADDE6DACADD307D2116850E5BEAA069BEADEB1B8E`.
+  - Dev: Plugin `C6ADFBE6C7788EEE84A71E7E3558D2D9920673DC2C8DA9349C9D0E6A46DA2C5E`, LedgerDriver `47DC8662A9FAF560BF86EFE6AF523930E769719E75744001D07618D95042684D`.
+- Waiting on the owner: the physical key check (steps in the release doc).
+  Deferred: optional case (d), meaning the untested-build banner run and a v1
+  world in the v2 build (phase 6's deferred retail steps).
+
 ## R00.5 phase 6 versioning and compatibility, December 5
 
 The plugin now carries its version metadata. On a game build it was not

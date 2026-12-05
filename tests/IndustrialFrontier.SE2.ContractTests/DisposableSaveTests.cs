@@ -52,7 +52,7 @@ public sealed class DisposableSaveTests
         public Keen.VRage.Library.Threading.Task<SaveResults> Pending { get; } = new();
         public int SaveCalls;
         public bool ThrowExistence;
-        public Keen.VRage.Library.Threading.Task<SaveResults> SaveGameImplementation(string name) { SaveCalls++; return Pending; }
+        public Keen.VRage.Library.Threading.Task<SaveResults> SaveGameImplementation(string? name) { SaveCalls++; return Pending; }
         public Keen.VRage.Library.Threading.Task<bool> DoesSaveExistImplementation(ContainerId id) =>
             ThrowExistence ? throw new IOException("fake existence") : Keen.VRage.Library.Threading.Task<bool>.FromResult(true);
     }

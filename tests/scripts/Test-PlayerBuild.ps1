@@ -220,7 +220,16 @@ try {
             @('IndustrialFrontier.SE2.DiagnosticsLog', 'StartSession'),
             @('IndustrialFrontier.SE2.DiagnosticsSettings', 'LoadForLaunch'),
             @('IndustrialFrontier.SE2.LedgerDiagnosticsView', 'Format'),
-            @('IndustrialFrontier.SE2.Plugin.PlayerDiagnostics', 'SaveBugReportAsync'))) {
+            @('IndustrialFrontier.SE2.Plugin.PlayerDiagnostics', 'SaveBugReportAsync'),
+            # R00.5 phase 4: per-world opt-in, the Enable flow, settings.json and the panel hotkey ship in Player.
+            @('IndustrialFrontier.SE2.Plugin.LedgerRuntime', 'DeclareOnSavedEntry'),
+            @('IndustrialFrontier.SE2.Plugin.LedgerRuntime', 'ArmEnable'),
+            @('IndustrialFrontier.SE2.Plugin.LedgerEnable', 'TryStart'),
+            @('IndustrialFrontier.SE2.LedgerEnableFlow', 'WorldAttached'),
+            @('IndustrialFrontier.SE2.PlayerSettings', 'LoadForLaunch'),
+            @('IndustrialFrontier.SE2.SettingsFile', 'WriteAtomic'),
+            @('IndustrialFrontier.SE2.PanelHotkey', 'TryParse'),
+            @('IndustrialFrontier.SE2.PanelHotkey', 'Choose'))) {
         AssertTrue (Has $p $required[0] $required[1]) "Player lost a required player member: $($required -join '::')"
     }
     AssertTrue (@($p.assemblyReferences) -contains 'IndustrialFrontier.Core') 'Player references Core (the 4 MiB codec cap lives there).'
@@ -236,8 +245,8 @@ try {
             ForEach-Object { $_.arguments[1] })
     }
     $expectedMetadata = @{
-        Player = @{ 'IF.BuiltAgainstGame' = '4.0.0.3169'; 'IF.TestedOnGame' = '4.0.0.3169'; 'IF.SteamBuild' = '26536832'; 'IF.LedgerSchema' = $schema }
-        Dev = @{ 'IF.BuiltAgainstGame' = 'unknown'; 'IF.TestedOnGame' = 'unknown'; 'IF.SteamBuild' = 'unknown'; 'IF.LedgerSchema' = $schema }
+        Player = @{ 'IF.BuiltAgainstGame' = '4.0.0.3169'; 'IF.TestedOnGame' = '4.0.0.3169'; 'IF.SteamBuild' = '26536832'; 'IF.LedgerSchema' = $schema; 'IF.PlayerLedgerDeclare' = 'on-saved-entry' }
+        Dev = @{ 'IF.BuiltAgainstGame' = 'unknown'; 'IF.TestedOnGame' = 'unknown'; 'IF.SteamBuild' = 'unknown'; 'IF.LedgerSchema' = $schema; 'IF.PlayerLedgerDeclare' = 'on-saved-entry' }
     }
     foreach ($configuration in @('Player', 'Dev')) {
         foreach ($entry in $expectedMetadata[$configuration].GetEnumerator()) {

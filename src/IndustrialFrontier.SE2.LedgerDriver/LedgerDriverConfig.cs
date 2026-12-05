@@ -37,9 +37,11 @@ internal sealed class LedgerDriverConfig
     // Declare (R00.5 phase 3 opt-in spike, docs/integration/OPTIN-SPIKE-RESULT.md): optional. Withhold loads the
     // plugins but never enables the ledger, so the component is not declared for the session (Steps 0; an
     // optional SaveName saves the loaded world once).
-    // OnSavedEntry also leaves it disabled but arms the Dev-only late declaration: the component is added to the
-    // server session builder only when the engine reads a saved ledger entry. Neither allows Fill, Initialize, a
-    // plant, panel, UI, performance or fixture probe.
+    // OnSavedEntry also leaves it disabled and observes the product's declare-on-saved-entry (phase 4): the component
+    // is added to the server session builder only when the engine reads a saved ledger entry. EnableFlow (phase 4)
+    // leaves it disabled, observes, and starts the product Enable flow (save, arm, reload, initialize, save) on this
+    // run's own save (SaveName required, Steps 0). None allows Fill, Initialize, a plant, panel, UI, performance or
+    // fixture probe.
     private sealed record Input(Guid RunId, int Steps, bool Fill, bool Initialize, string? SaveName = null,
         string? Plant = null, string? Panel = null, string? Ui = null, bool Perf = false, FixtureScriptInput? Fixture = null,
         string? Declare = null);
@@ -63,6 +65,8 @@ internal sealed class LedgerDriverConfig
     public string? Declare { get; }
     public const string DeclareWithhold = "Withhold";
     public const string DeclareOnSavedEntry = "OnSavedEntry";
+    // R00.5 phase 4: observe the product's "Enable Industrial Frontier for this world" flow on this run's own save.
+    public const string DeclareEnableFlow = "EnableFlow";
     public const string PerfSignalName = "ledger-perf-start.marker";
     /// <summary>The validated isolated appData folder (the run folder's appdata child).</summary>
     public string AppData { get; }
@@ -267,9 +271,11 @@ internal sealed class LedgerDriverConfig
         string? saveName, string? plant, string? panel, string? ui, bool perf, bool fixture)
     {
         if (declare is null) return true;
-        if (declare is not (DeclareWithhold or DeclareOnSavedEntry)) return false;
+        if (declare is not (DeclareWithhold or DeclareOnSavedEntry or DeclareEnableFlow)) return false;
         if (fill || initialize || plant is not null || panel is not null || ui is not null || perf || fixture) return false;
         if (declare == DeclareWithhold && steps != 0) return false;
+        // EnableFlow runs no steps and needs this run's own save: the flow saves it in place and reloads it.
+        if (declare == DeclareEnableFlow && (steps != 0 || saveName is null)) return false;
         return !args.Contains("-enableMultiplayer", StringComparer.OrdinalIgnoreCase);
     }
 

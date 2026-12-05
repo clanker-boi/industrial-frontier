@@ -118,4 +118,45 @@ foreach ($case in @('Untouched', 'NeverInitialized', 'Withheld', 'LateDeclare'))
 Assert-True ($launcher -match "\`$LedgerCase = @\('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'\)") 'The spike cases must stay out of the default set.'
 Assert-True ($launcher.Contains('New-SE2LedgerProbe -RunId $runId -SaveName $save -Declare Withhold') -and
     $launcher.Contains('-Declare Withhold -Observe -Saved')) 'The withheld launch must save its own run save and require it.'
+
+# ---- R00.5 phase 4: EnableFlow probe, launch verdict and the PlayerFresh / EnableFlow launcher cases ----
+$p = New-SE2LedgerProbe -RunId $run -SaveName $save -Declare EnableFlow
+Assert-True ($p.Declare -ceq 'EnableFlow' -and $p.Steps -eq 0 -and $p.SaveName -ceq $save) 'EnableFlow probe.'
+Assert-Throws { New-SE2LedgerProbe -RunId $run -Declare EnableFlow } 'EnableFlow without its run save accepted.'
+Assert-Throws { New-SE2LedgerProbe -RunId $run -Steps 1 -SaveName $save -Declare EnableFlow } 'EnableFlow with steps accepted.'
+$sha = 'B' * 64
+$wid = 'c' * 32
+function EnableEvents([string]$Stage = 'Completed', [string]$InitStatus = 'Missing', [switch]$NoCapture, [switch]$EntryRead) {
+    Ev 'pluginLoaded' @{ ledgerEnabled = $false; declare = 'EnableFlow'; armed = $false; withheld = $false; observing = $true }
+    Ev 'enableStarted' @{ accepted = $true }
+    Ev 'enableStage' @{ stage = 'Saving' }
+    Ev 'enableLog' @{ message = 'Enable: armed the one-shot declare; reloading the saved world.' }
+    Ev 'enableStage' @{ stage = 'Reloading' }
+    Ev 'ledgerInit' @{ status = $InitStatus; mode = 'Uninitialized'; revision = -1; sha256 = $null; worldId = $null }
+    if ($EntryRead) { Ev 'savedEntryRead' @{ outcome = 'Declared' } }
+    Ev 'ledgerReady' @{ mode = 'Uninitialized'; revision = -1 }
+    if (-not $NoCapture) { Ev 'captureCalled' @{ mode = 'Active'; revision = 0; sha256 = $sha; bytes = 900; worldId = $wid; onServerSceneThread = $true } }
+    Ev 'enableStage' @{ stage = $Stage }
+    Ev 'enableFinished' @{ stage = $Stage; mode = 'Active'; revision = 0; worldId = $wid; saveId = 'x'; message = 'done' }
+}
+$enableCheck = [ordered]@{ exitCode = 0; cleanEngineShutdown = $true; loggedWarningsOrErrors = 0; worldLoads = 2; closeWindowCount = 1
+    stoppedProcessCount = 0; protectedProcessCount = 0; saveFinishedLogLines = 2 }
+$v = Test-SE2EnableFlowLaunch -Events @(EnableEvents) -RunId $run -Check $enableCheck
+Assert-True ($v.ok -and $v.facts.savedSha -ceq $sha -and $v.facts.worldId -ceq $wid -and $v.facts.savedRevision -eq 0) ('Enable launch rejected: ' + ($v.failures -join ', '))
+$v = Test-SE2EnableFlowLaunch -Events @(EnableEvents -Stage Failed) -RunId $run -Check $enableCheck
+Assert-True (-not $v.ok -and $v.failures -contains 'enableFinished') 'A failed Enable accepted.'
+$v = Test-SE2EnableFlowLaunch -Events @(EnableEvents -InitStatus Valid) -RunId $run -Check $enableCheck
+Assert-True (-not $v.ok -and $v.failures -contains 'ledgerInit') 'An Enable on a world that already had a ledger accepted.'
+$v = Test-SE2EnableFlowLaunch -Events @(EnableEvents -NoCapture) -RunId $run -Check $enableCheck
+Assert-True (-not $v.ok -and $v.failures -contains 'noActiveCapture') 'An Enable without the final Active save accepted.'
+$v = Test-SE2EnableFlowLaunch -Events @(EnableEvents -EntryRead) -RunId $run -Check $enableCheck
+Assert-True (-not $v.ok -and $v.failures -contains 'unexpectedSavedEntryRead') 'A saved-entry read in the Enable launch accepted.'
+$oneLoad = [ordered]@{} + $enableCheck
+$oneLoad.worldLoads = 1
+$v = Test-SE2EnableFlowLaunch -Events @(EnableEvents) -RunId $run -Check $oneLoad
+Assert-True (-not $v.ok -and $v.failures -contains 'worldLoads:1') 'An Enable without the reload accepted.'
+foreach ($case in @('PlayerFresh', 'EnableFlow')) {
+    Assert-True ($launcher.Contains("Invoke-SE2LedgerCase '$case'")) "Launcher case $case missing."
+}
+Assert-True ($launcher.Contains("'declaredOnFreshWorld'") -and $launcher.Contains("'declaredOnVanillaSave'")) 'PlayerFresh must gate on nothing declared.'
 Write-Host 'Opt-in spike policy checks passed.'

@@ -18,6 +18,7 @@
   <ItemGroup>
     <Compile Include="$(IFPluginDir)AssemblyMetadata.cs" />
     <Compile Include="$(IFPluginDir)IndustrialFrontierLedgerObjectBuilder.cs" />
+    <Compile Include="$(IFPluginDir)LedgerEnable.cs" />
     <Compile Include="$(IFPluginDir)LedgerHostCommands.cs" />
     <Compile Include="$(IFPluginDir)LedgerPanel.cs" />
     <Compile Include="$(IFPluginDir)LedgerPanelScreen.cs" />
@@ -38,6 +39,13 @@
     <Compile Include="$(IFSharedDir)DiagnosticsLog.cs" Link="Shared/DiagnosticsLog.cs" />
     <Compile Include="$(IFSharedDir)BugReportComposer.cs" Link="Shared/BugReportComposer.cs" />
     <Compile Include="$(IFSharedDir)LedgerDiagnosticsView.cs" Link="Shared/LedgerDiagnosticsView.cs" />
+    <!-- R00.5 phase 4: settings.json (atomic writes), the panel hotkey and the per-world Enable flow. -->
+    <Compile Include="$(IFSharedDir)PlayerSettings.cs" Link="Shared/PlayerSettings.cs" />
+    <Compile Include="$(IFSharedDir)PanelHotkey.cs" Link="Shared/PanelHotkey.cs" />
+    <Compile Include="$(IFSharedDir)LedgerEnableFlow.cs" Link="Shared/LedgerEnableFlow.cs" />
+    <!-- R00.5 phase 4: the component is declared from the serializer whenever a save holds a ledger entry, so no
+         world's ledger is dropped on save. The release guard (Get-IFReleaseReadinessViolations) requires this. -->
+    <AssemblyMetadata Include="IF.PlayerLedgerDeclare" Value="on-saved-entry" />
     <AssemblyMetadata Include="IF.Flavor" Value="player" Condition="'$(Configuration)' != 'Dev'" />
   </ItemGroup>
   <!-- Dev only: test seams for the guarded LedgerDriver, the playtest plugin and the contract tests. -->

@@ -486,7 +486,11 @@ public sealed class DiagnosticsSettingsTests
         var stored = JsonNode.Parse(files.Text(paths.Settings))!;
         Assert.Equal("Ctrl+Shift+I", (string?)stored["hotkey"]!["chord"]);
         Assert.False((bool)stored["diagnostics"]!["verboseLogging"]!);
-        Assert.Equal(new[] { Path.GetFullPath(paths.Settings) }, files.Writes);
+        // Phase 4: written atomically, as one temp file in the mod folder moved over settings.json.
+        var temp = Assert.Single(files.Writes);
+        Assert.StartsWith(Path.GetFullPath(paths.Settings) + SettingsFile.TempMarker, temp);
+        Assert.Equal((temp, Path.GetFullPath(paths.Settings)), Assert.Single(files.Moves));
+        Assert.DoesNotContain(files.AllFiles, f => f.Contains(SettingsFile.TempMarker, StringComparison.Ordinal));
 
         var kept = new FakeDiagnosticsFileSystem();
         kept.Seed(paths.Settings, """{"diagnostics":{"verboseLogging":true,"keepVerboseOn":true}}""");

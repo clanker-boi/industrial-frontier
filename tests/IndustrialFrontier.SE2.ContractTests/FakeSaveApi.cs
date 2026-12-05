@@ -11,7 +11,7 @@ namespace Keen.Game2.Simulation.RuntimeSystems.Saves
     {
         public interface ISaveShortcut
         {
-            Keen.VRage.Library.Threading.Task<SaveResults> SaveGameImplementation(string name);
+            Keen.VRage.Library.Threading.Task<SaveResults> SaveGameImplementation(string? name);
             Keen.VRage.Library.Threading.Task<bool> DoesSaveExistImplementation(ContainerId id);
         }
     }

@@ -39,9 +39,13 @@ public static class LedgerMessages
 }
 
 /// <summary>
-/// DEFAULT OFF. Until an explicit TryEnable, the indexer adds no component and no ledger exists.
-/// The Player build has no enable path yet (R00.5 phase 3/4 adds the per-world opt-in); only the
-/// guarded, test-only ledger driver enables it, through the Dev-only LedgerRuntime.Dev.cs part.
+/// R00.5 phase 4, per-world opt-in (owner decision Q2). The component is declared on a server session only when:
+///   - the world's save holds a ledger entry: the serializer reads it between ConfigureSession and the snapshot
+///     Apply step and declares it late on the remembered builder (<see cref="DeclareOnSavedEntry"/>), or
+///   - the player chose "Enable Industrial Frontier for this world": a one-shot arm consumed by the next server
+///     configure, which the Enable flow follows with an immediate save and reload of the same world.
+/// A world with neither gets nothing, saves vanilla and loads without the mod. The Dev build adds the guarded
+/// driver's TryEnable (declare on every server session) and the spike's Withhold mode (LedgerSessionComponent.Dev.cs).
 /// </summary>
 public static partial class LedgerRuntime
 {
@@ -49,7 +53,12 @@ public static partial class LedgerRuntime
     private static bool enabled;
     private static GameCompatibility? compatibility;
     private static volatile bool allowUntestedBuild;
+    private static SessionBuilder? serverBuilder;
+    private static bool declared;
+    private static bool enableArmed;
+    private static Action<string>? reportSink;
 
+    /// <summary>Dev only: true once the guarded driver called TryEnable. Always false in Player.</summary>
     public static bool Enabled
     {
         get { lock (Gate) return enabled; }
@@ -69,8 +78,8 @@ public static partial class LedgerRuntime
     }
 
     /// <summary>
-    /// The player's "Allow on untested build" opt-in (owner decision Q3), off by default. Merge point: the
-    /// settings.json loader (PR #50 / phase 4 Settings tab) sets it from CompatibilitySettings.FromSection.
+    /// The player's "Allow on untested build" opt-in (owner decision Q3), off by default. Set at launch from
+    /// settings.json (CompatibilitySettings) and by the panel's Settings tab.
     /// </summary>
     public static bool AllowUntestedBuild
     {
@@ -89,17 +98,134 @@ public static partial class LedgerRuntime
         catch (Exception) { return null; } // never crash the game over a version read; Unknown pauses commands
     }
 
+    /// <summary>The plugin log. Declare outcomes and component failures are written here in both builds.</summary>
+    internal static void SetReport(Action<string>? sink) => Volatile.Write(ref reportSink, sink);
+
+    internal static void ClearReport(Action<string> sink) => Interlocked.CompareExchange(ref reportSink, null, sink);
+
+    internal static void Report(string text)
+    {
+        try { Volatile.Read(ref reportSink)?.Invoke(text); }
+        catch (Exception) { /* logging must never reach the engine */ }
+    }
+
+    /// <summary>True while an Enable arm waits for the next server configure.</summary>
+    public static bool EnableArmed
+    {
+        get { lock (Gate) return enableArmed; }
+    }
+
+    /// <summary>Arms the one-shot declare for the next server session. Only the Enable flow calls this, just
+    /// before it reloads the world it saved. Refused while already armed.</summary>
+    internal static bool ArmEnable()
+    {
+        lock (Gate)
+        {
+            if (enableArmed) return false;
+            enableArmed = true;
+            return true;
+        }
+    }
+
+    /// <summary>Clears an arm that was not consumed (the reload failed or was cancelled). True if one was set.</summary>
+    internal static bool DisarmEnable()
+    {
+        lock (Gate)
+        {
+            var was = enableArmed;
+            enableArmed = false;
+            return was;
+        }
+    }
+
+    /// <summary>
+    /// ConfigureSession for a server builder: remember it for a late declaration, and say whether to declare
+    /// now (the Dev driver enabled the ledger, or an Enable arm is consumed here).
+    /// </summary>
+    internal static bool ServerSessionConfiguring(SessionBuilder builder, out string? reason)
+    {
+        lock (Gate)
+        {
+            serverBuilder = builder;
+            declared = false;
+            reason = enabled ? "dev driver" : enableArmed ? "enable" : null;
+            enableArmed = false;
+            return reason is not null;
+        }
+    }
+
+    internal static void Declare(SessionBuilder builder)
+    {
+        ref var components = ref builder.SessionComponents;
+        // The snapshot Apply step matches saved state by object-builder TYPE and replaces this empty instance;
+        // without a saved entry the component initializes from it (Missing, then Initialize).
+        components.WithComponent<LedgerSessionComponent>(new IndustrialFrontierLedgerObjectBuilder());
+    }
+
+    internal static void MarkDeclared(SessionBuilder builder)
+    {
+        lock (Gate) if (ReferenceEquals(serverBuilder, builder)) declared = true;
+    }
+
+    /// <summary>
+    /// Called from the object-builder serializer each time a saved ledger entry is read. Declares the component on
+    /// the remembered server builder once. Outcome: Declared, AlreadyDeclared, NoBuilder (no load in progress),
+    /// Withheld (Dev spike only) or Failed:&lt;type&gt;. Cheap, and never throws into the engine's load.
+    /// </summary>
+    internal static string DeclareOnSavedEntry()
+    {
+        string outcome;
+        lock (Gate)
+        {
+            var withheld = false;
+            WithholdSavedEntry(ref withheld);
+            if (withheld) outcome = "Withheld";
+            else if (serverBuilder is null) outcome = "NoBuilder";
+            else if (declared) outcome = "AlreadyDeclared";
+            else
+            {
+                try
+                {
+                    Declare(serverBuilder);
+                    declared = true;
+                    outcome = "Declared";
+                }
+                catch (Exception ex) { outcome = "Failed:" + ex.GetType().Name; }
+            }
+        }
+        Report($"Saved ledger entry read: {outcome}.");
+        SavedEntryOutcome(outcome);
+        return outcome;
+    }
+
+    /// <summary>The server session exists now (its snapshot was applied): a later snapshot read in this process
+    /// must not declare onto this builder.</summary>
+    internal static void ServerSessionStarted()
+    {
+        lock (Gate)
+        {
+            serverBuilder = null;
+            declared = false;
+        }
+    }
+
     public static void Disable()
     {
         lock (Gate)
         {
             enabled = false;
+            serverBuilder = null;
+            declared = false;
+            enableArmed = false;
             ResetDevHooks();
         }
     }
 
-    // Dev only (LedgerSessionComponent.Dev.cs): clears the observer and the fixture grant. Called under Gate.
+    // Dev only (LedgerSessionComponent.Dev.cs): clears the observer, the fixture grant and the spike modes. Called
+    // under Gate. Without a body the compiler removes each call.
     static partial void ResetDevHooks();
+    static partial void WithholdSavedEntry(ref bool withheld);
+    static partial void SavedEntryOutcome(string outcome);
 }
 
 /// <summary>
@@ -111,28 +237,23 @@ public sealed partial class LedgerSessionIndexer : MetadataIndexerBase<LedgerSes
 {
     public void ConfigureSession(SessionBuilder sessionBuilder)
     {
-        WithheldServerSession(sessionBuilder);
-        if (!LedgerRuntime.Enabled || sessionBuilder is null || !sessionBuilder.IsServer) return;
+        if (sessionBuilder is null || !sessionBuilder.IsServer) return;
+        if (!LedgerRuntime.ServerSessionConfiguring(sessionBuilder, out var reason)) return;
         try
         {
-            // The snapshot Apply step matches saved state by object-builder TYPE and replaces
-            // this empty instance; without a save the component initializes from it (Missing).
-            ref var components = ref sessionBuilder.SessionComponents;
-            components.WithComponent<LedgerSessionComponent>(new IndustrialFrontierLedgerObjectBuilder());
+            LedgerRuntime.Declare(sessionBuilder);
+            LedgerRuntime.MarkDeclared(sessionBuilder);
+            LedgerRuntime.Report($"Ledger component declared at configure ({reason}).");
         }
         catch (Exception ex)
         {
+            LedgerRuntime.Report($"Ledger component declare failed at configure: {ex.GetType().Name}.");
             NotifyConfigureFailed(ex);
-            throw; // an enabled world must not silently run without its ledger component
+            throw; // a world being enabled must not silently run without its ledger component
         }
     }
 
     static partial void NotifyConfigureFailed(Exception error);
-
-    // Dev only (R00.5 phase 3 opt-in spike, LedgerSessionComponent.Dev.cs): while the ledger is disabled, the guarded
-    // driver may remember a server builder so a saved ledger entry can declare the component late. No body, so no
-    // call, in Player.
-    static partial void WithheldServerSession(SessionBuilder? sessionBuilder);
 }
 
 /// <summary>
@@ -164,11 +285,14 @@ public sealed partial class LedgerSessionComponent : SessionComponent
             if (string.IsNullOrEmpty(payload)) PlantForMissingLedger(ref payload);
             var status = created.Init(payload);
             state = created;
+            LedgerRuntime.ServerSessionStarted();
+            LedgerRuntime.Report($"Ledger loaded: {created.Mode} ({status}).");
             NotifyInitialized(created, status);
         }
         catch (Exception ex)
         {
             // Leave state null: the serializer then fails loudly instead of saving an empty ledger.
+            LedgerRuntime.Report($"Ledger ledgerInit failed: {ex.GetType().Name}.");
             NotifyFailed("ledgerInit", ex);
         }
     }

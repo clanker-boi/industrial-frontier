@@ -16,6 +16,49 @@ internal static class LedgerPanelView
     public const string InitializeName = "IfLedgerInitialize";
     public const string AdvanceName = "IfLedgerAdvance";
     public const string CloseName = "IfLedgerClose";
+    // Phase 4 controls use another prefix: the guarded driver checks the exact IfLedger* set on the Ledger tab.
+    public const string NotEnabledName = "IfPanelNotEnabled";
+    public const string EnableName = "IfPanelEnable";
+    public const string EnableConfirmName = "IfPanelEnableConfirm";
+    public const string EnableCancelName = "IfPanelEnableCancel";
+    public const string EnableStatusName = "IfPanelEnableStatus";
+    public const string DiagnosticsSummaryName = "IfPanelDiagnosticsSummary";
+    public const string DiagnosticsDetailName = "IfPanelDiagnosticsDetail";
+    public const string VerboseName = "IfPanelVerbose";
+    public const string KeepVerboseName = "IfPanelKeepVerbose";
+    public const string NoteName = "IfPanelNote";
+    public const string SaveReportName = "IfPanelSaveReport";
+    public const string ReportStatusName = "IfPanelReportStatus";
+    public const string HotkeyName = "IfPanelHotkey";
+    public const string AllowUntestedName = "IfPanelAllowUntested";
+    public const string SettingsStatusName = "IfPanelSettingsStatus";
+
+    public const string NotEnabledText = "Industrial Frontier is not enabled for this world. Nothing is added to it " +
+        "unless you enable it here.";
+
+    /// <summary>The Diagnostics tab's headline lines: mode, revision, stored schema, payload size, world id, reason.</summary>
+    public static string DiagnosticsSummary(LedgerDiagnosticsView view)
+    {
+        ArgumentNullException.ThrowIfNull(view);
+        var lines = new List<string>
+        {
+            $"Mode: {view.Mode}", $"Revision: {view.Revision}", $"Stored schema: {view.Schema}",
+            $"Payload: {view.PayloadSize}", $"World ledger id: {view.WorldLedgerId}"
+        };
+        if (view.Reason.Length > 0) lines.Add(view.Reason);
+        return string.Join(Environment.NewLine, lines);
+    }
+
+    /// <summary>The Diagnostics tab's read-only detail: balances, stations, newest receipts.</summary>
+    public static string DiagnosticsDetail(LedgerDiagnosticsView view)
+    {
+        ArgumentNullException.ThrowIfNull(view);
+        var lines = new List<string> { $"Balances: {view.Balances}", "Stations:" };
+        lines.AddRange(view.Stations.Count == 0 ? ["  —"] : view.Stations.Select(s => "  " + s));
+        lines.Add($"Receipts (newest first, up to {LedgerDiagnosticsView.MaxReceipts}):");
+        lines.AddRange(view.Receipts.Count == 0 ? ["  —"] : view.Receipts.Select(r => "  " + r));
+        return string.Join(Environment.NewLine, lines);
+    }
 
     /// <param name="compatibilityBanner">The untested-game-build banner (phase 6), shown first when present. When
     /// it is the reason commands are off, it replaces the generic "unavailable" text.</param>

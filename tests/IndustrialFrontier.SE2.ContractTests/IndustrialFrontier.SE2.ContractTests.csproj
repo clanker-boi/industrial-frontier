@@ -39,6 +39,7 @@
     <Compile Include="../../src/IndustrialFrontier.SE2.Plugin/LedgerSessionComponent.cs" Link="Ledger/LedgerSessionComponent.cs" />
     <Compile Include="../../src/IndustrialFrontier.SE2.Plugin/LedgerSessionComponent.Dev.cs" Link="Ledger/LedgerSessionComponent.Dev.cs" />
     <Compile Include="../../src/IndustrialFrontier.SE2.Plugin/LedgerHostCommands.cs" Link="Ledger/LedgerHostCommands.cs" />
+    <Compile Include="../../src/IndustrialFrontier.SE2.Plugin/LedgerEnable.cs" Link="Ledger/LedgerEnable.cs" />
     <Compile Include="../../src/IndustrialFrontier.SE2.Plugin/LedgerDebugMenu.Dev.cs" Link="Ledger/LedgerDebugMenu.Dev.cs" />
     <Compile Include="../../src/IndustrialFrontier.SE2.Plugin/LedgerDebugEntry.Dev.cs" Link="Ledger/LedgerDebugEntry.Dev.cs" />
     <Compile Include="../../src/IndustrialFrontier.SE2.Plugin/LedgerPanelView.cs" Link="Ledger/LedgerPanelView.cs" />

@@ -145,6 +145,7 @@ namespace Keen.Game2.Game.SessionComponents
     public sealed class WorldSessionComponent
     {
         public Session? OwnedSession { get; init; }
+        public Keen.VRage.Library.Filesystem.StorageManagers.ContainerId? SaveContainerId { get; set; }
     }
 }
 

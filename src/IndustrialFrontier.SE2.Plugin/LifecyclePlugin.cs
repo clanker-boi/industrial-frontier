@@ -38,7 +38,11 @@ public sealed partial class LifecyclePlugin : IPlugin, IDisposable
         timer = Start(startTimer);
     }
 
-    private LifecyclePlugin(Action<string> writeLog) => this.writeLog = writeLog;
+    private LifecyclePlugin(Action<string> writeLog)
+    {
+        this.writeLog = writeLog;
+        LedgerRuntime.SetReport(writeLog);
+    }
 
     private Timer? Start(bool startTimer)
     {
@@ -113,36 +117,43 @@ public sealed partial class LifecyclePlugin : IPlugin, IDisposable
         var serverChanged = !ReferenceEquals(lastServer, server);
         if (serverChanged)
         {
+            // The new server session exists, so its snapshot was applied: no late declaration onto its builder.
+            if (server is not null) LedgerRuntime.ServerSessionStarted();
             ServerChanged();
             Log(server is null ? "Server candidate detached." : "Server candidate attached (authority not verified).");
         }
         lastClient = client;
         Volatile.Write(ref lastServer, server);
+        LedgerEnable.Probe(engine?.Scene?.UserObject as GameCoreScene, Log);
         errorLogged = false;
         ProbeStorage(engine?.Scene?.UserObject as GameCoreScene, server, serverChanged);
     }
 
     private void Log(string text) => writeLog(text);
 
+    // R00.5 phase 4: settings.json is read once here, and the log is the rotated session log
+    // (<mod folder>\logs\session-<UTC start>-<pid>.log, newest 5 kept, 5 MB cap). Never throws.
     private static Action<string> CreateFileLogger()
     {
-        var gate = new object();
-        var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "SpaceEngineers2", "IndustrialFrontier");
-        OverrideLogFolder(ref folder);
-        var path = Path.Combine(folder, $"lifecycle-{Environment.ProcessId}.log");
-        return text =>
-        {
-            try
-            {
-                lock (gate)
-                {
-                    Directory.CreateDirectory(folder);
-                    File.AppendAllText(path, $"{DateTimeOffset.UtcNow:O} {text}{Environment.NewLine}");
-                }
-            }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
-        };
+        var files = PhysicalDiagnosticsFileSystem.Instance;
+        var paths = PlayerDiagnostics.DefaultPaths();
+        string? logs = null;
+        OverrideLogFolder(ref logs);
+        if (logs is not null) paths = paths with { LogsOverride = logs };
+        PlayerSettings settings;
+        try { settings = PlayerSettings.LoadForLaunch(files, paths); }
+        // Any failure reading settings.json falls back to the defaults: a bad file must never stop the plugin loading.
+        catch (Exception) { settings = PlayerSettings.Defaults; }
+        LedgerRuntime.AllowUntestedBuild = settings.Compatibility.AllowUntestedBuild;
+        var log = DiagnosticsLog.StartSession(files, paths, () => DateTimeOffset.UtcNow, Environment.ProcessId,
+            settings.Diagnostics.VerboseLogging);
+        PlayerDiagnostics.Paths = paths;
+        PlayerDiagnostics.Settings = settings;
+        PlayerDiagnostics.SessionLog = log;
+        log.Write($"Settings: {(settings.FileWasReadable ? "settings.json read" : "defaults")}; verbose {settings.Diagnostics.VerboseLogging}" +
+            $"{(settings.ResetVerbose ? " (reset at launch)" : string.Empty)}; allow on untested build {settings.Compatibility.AllowUntestedBuild}; " +
+            $"panel hotkey {settings.Hotkey}{(settings.HotkeyInvalid ? " (the configured hotkey was not valid; using the default)" : string.Empty)}.");
+        return text => log.Write(text);
     }
 
     public void Dispose()
@@ -152,6 +163,7 @@ public sealed partial class LifecyclePlugin : IPlugin, IDisposable
         timer?.Dispose();
         DisposeLedgerPanel();
         Log("Plugin disposed.");
+        LedgerRuntime.ClearReport(writeLog);
     }
 
     partial void ProbeLedgerPanel(GameCoreScene? scene);
@@ -163,5 +175,5 @@ public sealed partial class LifecyclePlugin : IPlugin, IDisposable
     partial void ServerChanged();
     partial void ProbeStorage(GameCoreScene? scene, Session? server, bool serverChanged);
     partial void DisposeDevHooks();
-    static partial void OverrideLogFolder(ref string folder);
+    static partial void OverrideLogFolder(ref string? folder);
 }

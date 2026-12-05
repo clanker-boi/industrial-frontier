@@ -82,14 +82,16 @@ public sealed partial class IndustrialFrontierLedgerObjectBuilderSerializer
             string payload => new IndustrialFrontierLedgerObjectBuilder { Payload = payload },
             _ => throw new InvalidDataException("Unexpected ledger generic value.")
         };
+        if (value is not null) SavedEntryRead();
     }
 
     public override SerializationSchema GetSchema(Version version) =>
         new(typeof(IndustrialFrontierLedgerObjectBuilder), typeof(string));
 
-    // Dev only (R00.5 phase 3 opt-in spike, LedgerSessionComponent.Dev.cs): a saved ledger entry was just read.
-    // No body, so no call, in Player.
-    static partial void SavedEntryRead();
+    // R00.5 phase 4 per-world opt-in (docs/integration/OPTIN-SPIKE-RESULT.md): a saved ledger entry was just read
+    // while the engine deserializes the "sessioncomponents" snapshot, after ConfigureSession and before Apply.
+    // Declares the component on the remembered server builder so Apply restores the entry. Never throws.
+    private static void SavedEntryRead() => LedgerRuntime.DeclareOnSavedEntry();
 }
 
 /// <summary>Value cloner, in case the engine deep-clones session snapshots (precedent: PathHandleCloner).</summary>
