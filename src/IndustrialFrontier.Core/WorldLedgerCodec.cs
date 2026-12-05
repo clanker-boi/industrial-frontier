@@ -17,15 +17,40 @@ public sealed record WorldLedgerMigration(int FromVersion, Func<JsonObject, Json
 /// <summary>
 /// Canonical compact UTF-8 ledger payload. Decode(Encode(x)) re-encodes to identical bytes, and a
 /// current-version payload that does not is Corrupt. Data errors return a status; never a silent reset.
+///
+/// Schema history (R00 review finding 7, R00.5 phase 6):
+/// - v1: the R00 envelope. ADR-008 later added the optional FixtureReceipts field WITHOUT a version bump, so
+///   a pre-ADR-008 v1 reader sees an unknown member in a v1 payload that carries receipts and reports Corrupt.
+/// - v2: the same shape, with FixtureReceipts part of the schema. Encode always writes v2. A v1 payload,
+///   with or without receipts, migrates to v2 in memory; the stored bytes are not rewritten by decoding.
+///   Every v1 reader already checks the version before the body, so it reports a v2 payload as
+///   FutureVersion ("update the mod"), never Corrupt.
+/// Future versions must keep Kind and Version as the first two members with these names and types, so any
+/// older reader can still classify them as FutureVersion before it looks at the body.
 /// </summary>
 public static class WorldLedgerCodec
 {
     public const string Kind = "industrial-frontier-world";
-    public const int Version = 1;
+    public const int Version = 2;
     public const int MaxPayloadBytes = 4_194_304;
 
+    // v1 and v2 share one body shape, so a v1 payload is held to the same canonical-bytes rule as v2:
+    // re-encoding it at its own version must reproduce it exactly. Raise this when a migration changes shape.
+    private const int SameShapeSinceVersion = 1;
+
     // Ordered and contiguous: Migrations[i].FromVersion == i + 1, ending at Version - 1.
-    public static IReadOnlyList<WorldLedgerMigration> Migrations { get; } = [];
+    public static IReadOnlyList<WorldLedgerMigration> Migrations { get; } =
+    [
+        new(1, UpgradeV1ToV2)
+    ];
+
+    // v1 -> v2: only the version changes. FixtureReceipts, when present, is kept exactly as stored.
+    private static JsonObject UpgradeV1ToV2(JsonObject v1)
+    {
+        var v2 = (JsonObject)v1.DeepClone();
+        v2["Version"] = 2;
+        return v2;
+    }
 
     private static readonly JsonSerializerOptions Options = new()
     {
@@ -87,8 +112,10 @@ public static class WorldLedgerCodec
             if (ledger is null) return Result(WorldLedgerDecodeStatus.Corrupt);
             var status = Inspect(ledger);
             if (status != WorldLedgerDecodeStatus.Valid) return Result(status);
-            // Only the current version must be canonical; a migrated payload re-encodes as the new version.
-            if (number == Version && !JsonSerializer.SerializeToUtf8Bytes(ledger, Options).AsSpan().SequenceEqual(payload))
+            // The current version must be canonical, and so must an older version of the same shape (re-encoded
+            // at its own version). A migrated payload re-encodes as the new version.
+            if (number >= SameShapeSinceVersion &&
+                !JsonSerializer.SerializeToUtf8Bytes(ledger with { Version = number }, Options).AsSpan().SequenceEqual(payload))
                 return Result(WorldLedgerDecodeStatus.Corrupt);
             return new(WorldLedgerDecodeStatus.Valid, ledger);
         }

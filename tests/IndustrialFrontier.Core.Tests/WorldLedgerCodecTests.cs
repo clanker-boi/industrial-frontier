@@ -53,7 +53,7 @@ public sealed class WorldLedgerCodecTests(ITestOutputHelper output)
         Assert.Equal(bytes, WorldLedgerCodec.Encode(decoded.Ledger!));
         Assert.Equal(bytes, WorldLedgerCodec.Encode(WorldLedger.Create(3, Traded())));
         var text = Encoding.UTF8.GetString(bytes);
-        Assert.StartsWith("""{"Kind":"industrial-frontier-world","Version":1,"WorldBindingId":""", text);
+        Assert.StartsWith("""{"Kind":"industrial-frontier-world","Version":2,"WorldBindingId":""", text);
         Assert.EndsWith("""],"Receipts":[{"WorldId":"eb9e495e-e96d-419f-a39f-eaf20350d62d","Intent":{"CommandId":"5d1f7c0e-3a52-4b8e-9c61-2f04d8a7b913","StationId":"quarry","Side":"Buy","Units":20},"Tick":0,"Total":75.86}]},"Pending":null,"Mode":"Active"}""", text);
         Assert.DoesNotContain('\n', text);
         Assert.DoesNotContain(": ", text);
@@ -175,14 +175,14 @@ public sealed class WorldLedgerCodecTests(ITestOutputHelper output)
                      "Pending":null,"Mode":"Active"}
                      """)]
     [InlineData("""
-                "Version":1.0,
+                "Version":2.0,
                 """, """
-                     "Version":1,
+                     "Version":2,
                      """)]
     [InlineData("""
                 "Version":0,
                 """, """
-                     "Version":1,
+                     "Version":2,
                      """)]
     [InlineData("""
                 "Revision":-1,
@@ -219,9 +219,9 @@ public sealed class WorldLedgerCodecTests(ITestOutputHelper output)
         var json = Text(WorldLedger.Create(3, Traded()));
         Assert.Equal(WorldLedgerDecodeStatus.WrongKind,
             Status(json.Replace("\"industrial-frontier-world\"", "\"industrial-frontier-market-preview\"")));
-        Assert.Equal(WorldLedgerDecodeStatus.FutureVersion, Status(json.Replace("\"Version\":1,", "\"Version\":2,")));
+        Assert.Equal(WorldLedgerDecodeStatus.FutureVersion, Status(json.Replace("\"Version\":2,", "\"Version\":3,")));
         Assert.Equal(WorldLedgerDecodeStatus.FutureVersion,
-            Status("""{"Kind":"industrial-frontier-world","Version":2,"Unknown":[]}"""));
+            Status("""{"Kind":"industrial-frontier-world","Version":3,"Unknown":[]}"""));
         Assert.Equal(WorldLedgerDecodeStatus.WorldMismatch, Status(json.Replace(
             $"\"WorldBindingId\":\"{FrontierState.FixtureWorld}\"", $"\"WorldBindingId\":\"{Guid.NewGuid()}\"")));
         Assert.Equal(WorldLedgerDecodeStatus.WrongKind, Status(FrontierSaveCodec.Encode(Traded())));
@@ -232,33 +232,115 @@ public sealed class WorldLedgerCodecTests(ITestOutputHelper output)
     {
         var other = PendingJournal(Traded(Guid.NewGuid()));
         Assert.Throws<InvalidDataException>(() => WorldLedger.Create(1, Traded(), other));
-        var ledger = new WorldLedger(WorldLedgerCodec.Kind, 2, FrontierState.FixtureWorld, 1, Traded(), null, WorldLedgerMode.Active);
-        Assert.Throws<InvalidDataException>(() => WorldLedgerCodec.Encode(ledger));
+        foreach (var version in new[] { 1, 3 })
+        {
+            // Encode writes the current version only: never an older or a future one.
+            var ledger = new WorldLedger(WorldLedgerCodec.Kind, version, FrontierState.FixtureWorld, 1, Traded(), null, WorldLedgerMode.Active);
+            Assert.Throws<InvalidDataException>(() => WorldLedgerCodec.Encode(ledger));
+        }
     }
 
+    // Frozen pairs: each v1 file was written by the v1 encoder (the -fixture-receipts one by the R00 build
+    // after ADR-008, before this bump); its v2 file is the canonical migration result. Never regenerate.
     [Theory]
-    [InlineData("world-ledger-v1-active.json", 3L, WorldLedgerMode.Active, false)]
-    [InlineData("world-ledger-v1-pending.json", 4L, WorldLedgerMode.Quarantined, true)]
-    public void FrozenVersionOneGoldenDecodesAndReencodesIdentically(string name, long revision,
-        WorldLedgerMode mode, bool pending)
+    [InlineData("active", 3L, WorldLedgerMode.Active, false, 0)]
+    [InlineData("pending", 4L, WorldLedgerMode.Quarantined, true, 0)]
+    [InlineData("fixture-receipts", 2L, WorldLedgerMode.Active, false, 2)]
+    public void FrozenVersionOneGoldenMigratesToTheFrozenVersionTwoGolden(string name, long revision,
+        WorldLedgerMode mode, bool pending, int fixtureReceipts)
     {
-        var golden = Golden(name);
-        var result = WorldLedgerCodec.Decode(golden);
+        var v1 = Golden($"world-ledger-v1-{name}.json");
+        var v2 = Golden($"world-ledger-v2-{name}.json");
+        var migrated = WorldLedgerCodec.Decode(v1);
+        var current = WorldLedgerCodec.Decode(v2);
 
-        Assert.Equal(WorldLedgerDecodeStatus.Valid, result.Status);
-        Assert.Equal(golden, WorldLedgerCodec.Encode(result.Ledger!));
-        Assert.Equal(revision, result.Ledger!.Revision);
-        Assert.Equal(mode, result.Ledger.Mode);
-        Assert.Equal(pending, result.Ledger.Pending is not null);
-        Assert.Equal(FrontierState.FixtureWorld, result.Ledger.WorldBindingId);
+        Assert.Equal(WorldLedgerDecodeStatus.Valid, migrated.Status);
+        Assert.Equal(WorldLedgerDecodeStatus.Valid, current.Status);
+        Assert.Equal(2, migrated.Ledger!.Version);
+        Assert.Equal(v2, WorldLedgerCodec.Encode(migrated.Ledger));
+        Assert.Equal(v2, WorldLedgerCodec.Encode(current.Ledger!));
+        // Nothing but the version differs: no field is dropped, added or reordered by the migration.
+        Assert.Equal(Encoding.UTF8.GetString(v1).Replace("\"Version\":1,", "\"Version\":2,"), Encoding.UTF8.GetString(v2));
+        foreach (var ledger in new[] { migrated.Ledger, current.Ledger! })
+        {
+            Assert.Equal(revision, ledger.Revision);
+            Assert.Equal(mode, ledger.Mode);
+            Assert.Equal(pending, ledger.Pending is not null);
+            Assert.Equal(fixtureReceipts, ledger.FixtureReceipts?.Length ?? 0);
+            Assert.Equal(FrontierState.FixtureWorld, ledger.WorldBindingId);
+        }
     }
 
     [Fact]
-    public void MigrationChainIsContiguousAndEmptyAtVersionOne()
+    public void DecodingVersionOneNeverWritesBackOrChangesTheInputBytes()
     {
+        var v1 = Golden("world-ledger-v1-fixture-receipts.json");
+        var copy = v1.ToArray();
+        Assert.True(WorldLedgerCodec.Decode(v1).IsValid);
+        Assert.Equal(copy, v1);
+    }
+
+    [Theory]
+    [InlineData("active")]
+    [InlineData("fixture-receipts")]
+    public void VersionOneIsHeldToTheSameStrictCanonicalRulesAsVersionTwo(string name)
+    {
+        var json = Encoding.UTF8.GetString(Golden($"world-ledger-v1-{name}.json"));
+        Assert.Equal(WorldLedgerDecodeStatus.Corrupt, Status(json + " "));
+        Assert.Equal(WorldLedgerDecodeStatus.Corrupt, Status(json.Replace("{\"Kind\"", "{\"Extra\":0,\"Kind\"")));
+        Assert.Equal(WorldLedgerDecodeStatus.Corrupt, Status(json.Replace("\"Mode\":\"Active\"", "\"Mode\":\"active\"")));
+        Assert.Equal(WorldLedgerDecodeStatus.Corrupt, Status(json.Replace("\"Version\":1,", "\"Version\":1.0,")));
+        // Non-canonical whitespace or member order was Corrupt for v1 before the bump and still is.
+        Assert.Equal(WorldLedgerDecodeStatus.Corrupt, Status(json.Replace("\"Version\":1,", "\"Version\": 1,")));
+        Assert.Equal(WorldLedgerDecodeStatus.Corrupt, Status(json.Replace(
+            "{\"Kind\":\"industrial-frontier-world\",\"Version\":1,", "{\"Version\":1,\"Kind\":\"industrial-frontier-world\",")));
+    }
+
+    [Fact]
+    public void VersionTwoPayloadIsAnUpdateCaseForTheVersionOneReaderNeverCorrupt()
+    {
+        // The v1 reader's rule, frozen from the shipped v1 codec: Kind, then Version as an Int32, then
+        // "Version > 1 => FutureVersion" BEFORE any body field is read. Every v2 golden must hit that branch,
+        // including the one with fixture receipts that a pre-ADR-008 v1 body parser would reject as Corrupt.
+        foreach (var name in new[] { "active", "pending", "fixture-receipts" })
+        {
+            using var document = System.Text.Json.JsonDocument.Parse(Golden($"world-ledger-v2-{name}.json"));
+            var root = document.RootElement;
+            using var members = root.EnumerateObject();
+            Assert.True(members.MoveNext());
+            Assert.Equal("Kind", members.Current.Name);
+            Assert.Equal(WorldLedgerCodec.Kind, members.Current.Value.GetString());
+            Assert.True(members.MoveNext());
+            Assert.Equal("Version", members.Current.Name);
+            Assert.True(members.Current.Value.TryGetInt32(out var version));
+            Assert.True(version > 1);
+        }
+        // And this build gives the same typed status for anything newer than itself.
+        var next = Encoding.UTF8.GetString(Golden("world-ledger-v2-fixture-receipts.json"))
+            .Replace("\"Version\":2,", $"\"Version\":{WorldLedgerCodec.Version + 1},");
+        Assert.Equal(WorldLedgerDecodeStatus.FutureVersion, Status(next));
+        Assert.Equal(WorldLedgerDecodeStatus.FutureVersion, Status(next.Replace("\"FixtureReceipts\"", "\"SomethingNew\"")));
+    }
+
+    [Fact]
+    public void MigrationChainIsContiguousAndEndsAtTheCurrentVersion()
+    {
+        Assert.Equal(2, WorldLedgerCodec.Version);
         Assert.Equal(WorldLedgerCodec.Version, WorldLedgerCodec.Migrations.Count + 1);
         for (var index = 0; index < WorldLedgerCodec.Migrations.Count; index++)
             Assert.Equal(index + 1, WorldLedgerCodec.Migrations[index].FromVersion);
+    }
+
+    [Fact]
+    public void VersionOneToTwoMigrationReturnsANewObjectAndLeavesItsInputUnchanged()
+    {
+        var input = System.Text.Json.Nodes.JsonNode.Parse(Golden("world-ledger-v1-pending.json"))!.AsObject();
+        var before = input.ToJsonString();
+        var output = WorldLedgerCodec.Migrations[0].Upgrade(input);
+        Assert.NotSame(input, output);
+        Assert.Equal(before, input.ToJsonString());
+        Assert.Equal(2, (int)output["Version"]!);
+        Assert.Equal(before.Replace("\"Version\":1,", "\"Version\":2,"), output.ToJsonString());
     }
 
     private static string ReplaceFirst(string text, string original, string replacement)

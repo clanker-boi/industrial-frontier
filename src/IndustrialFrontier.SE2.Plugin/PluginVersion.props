@@ -1,0 +1,44 @@
+<Project>
+  <!--
+    R00.5 phase 6: the plugin's embedded version and compatibility metadata. Imported by PluginSources.props, so the
+    retail plugin and the test-only doubles compile carry the same keys. Read at load by GameCompatibilityCheck
+    (src/IndustrialFrontier.SE2/GameCompatibility.cs) and by tests/scripts/Test-PlayerBuild.ps1.
+
+      AssemblyInformationalVersion  IFModVersion, plus "+<commit>" when the SDK knows the source revision.
+      IF.BuiltAgainstGame           The VRage.Core assembly version of the game in Game2Dir (for example 4.0.0.3169).
+                                    -p:IFBuiltAgainstGame=<version> overrides it. The deferred phase 6 retail run
+                                    uses that to set it LOWER and exercise the untested-build pause.
+      IF.TestedOnGame               Comma-separated game builds the release was tested on. Defaults to the
+                                    built-against build.
+      IF.SteamBuild                 The Steam build ID (appmanifest buildid), passed by the build scripts.
+      IF.LedgerSchema               WorldLedgerCodec.Version. Test-PlayerBuild.ps1 asserts the two agree.
+
+    No local path, machine name or game file hash is embedded. A build without a game (the doubles) records
+    "unknown", which the plugin treats as an untested build.
+  -->
+  <PropertyGroup>
+    <IFModVersion>0.1.0</IFModVersion>
+    <Version>$(IFModVersion)</Version>
+    <IFLedgerSchema>2</IFLedgerSchema>
+    <IFSteamBuild Condition="'$(IFSteamBuild)' == ''">unknown</IFSteamBuild>
+  </PropertyGroup>
+  <Target Name="IFVersionMetadata" BeforeTargets="GetAssemblyAttributes;GenerateAssemblyInfo">
+    <GetAssemblyIdentity AssemblyFiles="$(Game2Dir)/VRage.Core.dll"
+                         Condition="'$(IFBuiltAgainstGame)' == '' And '$(Game2Dir)' != '' And Exists('$(Game2Dir)/VRage.Core.dll')">
+      <Output TaskParameter="Assemblies" ItemName="IFGameCoreIdentity" />
+    </GetAssemblyIdentity>
+    <PropertyGroup>
+      <IFBuiltAgainstGame Condition="'$(IFBuiltAgainstGame)' == ''">@(IFGameCoreIdentity->'%(Version)')</IFBuiltAgainstGame>
+      <IFBuiltAgainstGame Condition="'$(IFBuiltAgainstGame)' == ''">unknown</IFBuiltAgainstGame>
+      <IFTestedOnGame Condition="'$(IFTestedOnGame)' == ''">$(IFBuiltAgainstGame)</IFTestedOnGame>
+    </PropertyGroup>
+    <Error Condition="'$(IFBuiltAgainstGame)' == 'unknown' And '$(Game2Dir)' != '' And Exists('$(Game2Dir)/VRage.Core.dll')"
+           Text="Cannot read the VRage.Core version from Game2Dir for IF.BuiltAgainstGame." />
+    <ItemGroup>
+      <AssemblyMetadata Include="IF.BuiltAgainstGame" Value="$(IFBuiltAgainstGame)" />
+      <AssemblyMetadata Include="IF.TestedOnGame" Value="$(IFTestedOnGame)" />
+      <AssemblyMetadata Include="IF.SteamBuild" Value="$(IFSteamBuild)" />
+      <AssemblyMetadata Include="IF.LedgerSchema" Value="$(IFLedgerSchema)" />
+    </ItemGroup>
+  </Target>
+</Project>

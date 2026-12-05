@@ -949,7 +949,8 @@ if ($Mode -eq 'Ledger') {
                 $case.runId = $runId
                 $save = 'IF-R00-' + $runId
                 $mode = $(if ($plant -eq 'Oversize') { 'Quarantined' } else { 'Rejected' })
-                $message = $(if ($plant -eq 'Oversize') { 'quarantine' } else { 'could not read' })
+                # R00.5 phase 6 (finding 7): a FutureVersion ledger now carries the "update the mod" message.
+                $message = $(if ($plant -eq 'Oversize') { 'quarantine' } else { 'Please update the mod' })
                 $first = Invoke-SE2LedgerStep 'plant' (New-SE2LedgerProbe -RunId $runId -SaveName $save -Plant $plant) '-startContent:EmptyWorld' @{
                     Status = $plant; Mode = $mode; Steps = 0; Save = $true; Planted = $true; Message = $message }
                 $case.launches += $first.check

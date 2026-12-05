@@ -111,8 +111,8 @@ Assert-True (-not (Test-SE2LedgerLaunch -Events (Planted 'Oversize' 'Quarantined
 Assert-True (-not (Test-SE2LedgerLaunch -Events (Planted 'Oversize' 'Rejected' $quarantine 0 -Save -Plant) -RunId $run -Check (CleanCheck -Save) -Expect $plantExpect).ok) 'Oversize as Rejected accepted.'
 $changed = @(Planted 'Oversize' 'Quarantined' $quarantine 0 -Save -Plant); $changed[-2] = Cap $shaB -1 'Quarantined'
 Assert-True (-not (Test-SE2LedgerLaunch -Events $changed -RunId $run -Check (CleanCheck -Save) -Expect $plantExpect).ok) 'Changed bytes on a quarantined save accepted.'
-$reExpect = @{ Status = 'FutureVersion'; Mode = 'Rejected'; Steps = 2; Save = $true; LoadedSha = $shaP; Message = 'could not read' }
-$rejectedText = 'Industrial Frontier could not read this world''s saved data, so it is read-only.'
+$reExpect = @{ Status = 'FutureVersion'; Mode = 'Rejected'; Steps = 2; Save = $true; LoadedSha = $shaP; Message = 'Please update the mod' }
+$rejectedText = 'This world was saved by a newer version of Industrial Frontier, so it is read-only here. Please update the mod.'
 Assert-True (Test-SE2LedgerLaunch -Events (Planted 'FutureVersion' 'Rejected' $rejectedText 2 -Save) -RunId $run -Check (CleanCheck -Save) -Expect $reExpect).ok 'Good rejected reload-save rejected.'
 Assert-True (-not (Test-SE2LedgerLaunch -Events (Planted 'FutureVersion' 'Rejected' $rejectedText 2 -Save -Plant) -RunId $run -Check (CleanCheck -Save) -Expect $reExpect).ok) 'Re-plant on reload accepted.'
 Assert-True (-not (Test-SE2LedgerLaunch -Events (Planted 'FutureVersion' 'Rejected' $rejectedText 1 -Save) -RunId $run -Check (CleanCheck -Save) -Expect $reExpect).ok) 'Missing command refusal accepted.'

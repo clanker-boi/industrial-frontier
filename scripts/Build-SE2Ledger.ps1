@@ -6,7 +6,10 @@
 param(
     [string]$Game2Dir = $env:SE2_GAME2_DIR,
     [string]$SteamDir,
-    [string]$DotNet = 'dotnet'
+    [string]$DotNet = 'dotnet',
+    # R00.5 phase 6 retail check only: embed this IF.BuiltAgainstGame instead of the installed VRage.Core version,
+    # so the hidden run sees an "untested game build" and must pause ledger commands. Recorded in the manifest.
+    [string]$BuiltAgainstGameOverride
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -24,6 +27,9 @@ function Assert-LedgerPhysicalPath {
     }
 }
 if ($env:OS -ne 'Windows_NT') { throw 'Retail plugin compilation requires Windows.' }
+if ($BuiltAgainstGameOverride -and $BuiltAgainstGameOverride -notmatch '^\d+\.\d+\.\d+\.\d+$') {
+    throw 'BuiltAgainstGameOverride must be a four-part game version such as 4.0.0.3000.'
+}
 $installation = Resolve-SE2Installation -Game2Dir $Game2Dir -SteamDir $SteamDir
 $revision = (& git -C $repo rev-parse HEAD)
 if ($LASTEXITCODE -ne 0 -or $revision -notmatch '^[0-9a-f]{40}$') { throw 'Source revision unavailable.' }
@@ -38,6 +44,7 @@ foreach ($dir in @('src/IndustrialFrontier.Core', 'src/IndustrialFrontier.SE2.Pl
 }
 foreach ($linked in @('src/IndustrialFrontier.SE2/LedgerSessionState.cs', 'src/IndustrialFrontier.SE2/LedgerCommandAuthority.cs',
         'src/IndustrialFrontier.SE2/LedgerSessionState.Fixture.Dev.cs', 'src/IndustrialFrontier.SE2/FixtureInventoryCommand.Dev.cs',
+        'src/IndustrialFrontier.SE2/GameCompatibility.cs',
         'src/IndustrialFrontier.SE2.Playtest/DisposableSave.cs',
         'src/IndustrialFrontier.SE2.SessionMarker/SessionMarkerSaveTrigger.cs')) {
     $sources += @(Get-Item -LiteralPath (Join-Path $repo $linked))
@@ -63,7 +70,10 @@ Push-Location $repo
 try {
     & $DotNet restore $project "-p:Game2Dir=$($installation.Game2Dir)" --packages $privatePackages
     if ($LASTEXITCODE -ne 0) { throw 'Isolated ledger restore failed.' }
-    & $DotNet build $project -c Dev "-p:Game2Dir=$($installation.Game2Dir)" -o $build --no-incremental --no-restore
+    # Version metadata (PluginVersion.props): the Steam build ID, and the phase 6 override when requested.
+    $versionArgs = @("-p:IFSteamBuild=$($installation.SteamBuildId)")
+    if ($BuiltAgainstGameOverride) { $versionArgs += "-p:IFBuiltAgainstGame=$BuiltAgainstGameOverride" }
+    & $DotNet build $project -c Dev "-p:Game2Dir=$($installation.Game2Dir)" @versionArgs -o $build --no-incremental --no-restore
     if ($LASTEXITCODE -ne 0) { throw 'Ledger retail compile failed. This does NOT authorize a game launch.' }
 } finally {
     Pop-Location
@@ -94,6 +104,7 @@ $manifest = [ordered]@{
     game = $gameIdentity
     package = $null
     noLaunch = $true
+    builtAgainstGameOverride = $(if ($BuiltAgainstGameOverride) { $BuiltAgainstGameOverride } else { $null })
     # Load order for "-plugins:": the production plugin first, then the test driver.
     plugins = @('IndustrialFrontier.SE2.Plugin.dll', 'IndustrialFrontier.SE2.LedgerDriver.dll')
     files = @($names | ForEach-Object {

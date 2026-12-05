@@ -121,7 +121,9 @@ internal sealed class LedgerPanel(Action<string> report, bool enablePhysicalBind
             LedgerCommandRefusal.DedicatedServerUnsupported => "Ledger commands are disabled on dedicated servers.",
             var reason => $"Ledger commands unavailable. {reason}."
         };
-        var view = LedgerPanelView.Format(snapshot, feedback, host is not null, refusal);
+        // Phase 6: on an untested game build, commands pause (unless the player opted in); reading stays on.
+        var paused = LedgerRuntime.CommandsPaused;
+        var view = LedgerPanelView.Format(snapshot, feedback, host is not null && !paused, refusal, LedgerRuntime.CompatibilityBanner);
         return new(view, host, snapshot?.Revision ?? -1);
     }
 

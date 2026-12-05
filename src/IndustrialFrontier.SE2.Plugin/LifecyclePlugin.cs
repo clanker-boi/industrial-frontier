@@ -83,6 +83,7 @@ public sealed partial class LifecyclePlugin : IPlugin, IDisposable
         {
             engineSeen = true;
             Log($"Engine callback reached; game assembly {typeof(GameCoreScene).Assembly.GetName().Version}.");
+            Log(LedgerRuntime.Compatibility.Describe(LedgerRuntime.AllowUntestedBuild));
             Log($"Shared simulation loaded; reference quote {Exchange.Quote(ExchangeState.Fixture())} CR.");
         }
         Session? client = null;

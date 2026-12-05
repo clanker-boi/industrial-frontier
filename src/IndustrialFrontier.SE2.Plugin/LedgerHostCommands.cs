@@ -115,7 +115,12 @@ internal static class LedgerHostCommands
         });
     }, report);
 
-    private static string Refused(LedgerCommandRefusal refusal) => $"Command refused. {refusal}.";
+    private static string Refused(LedgerCommandRefusal refusal) => refusal switch
+    {
+        LedgerCommandRefusal.UntestedGameBuild => "Command paused. This game build is untested; the world data is unchanged.",
+        LedgerCommandRefusal.UpdateRequired => "Command refused. This world was saved by a newer Industrial Frontier; please update the mod.",
+        _ => $"Command refused. {refusal}."
+    };
 
     // Called on the server scene. The client UI contributes no caller identity.
     private static LedgerCaller ResolveCaller(Session server, Session client)

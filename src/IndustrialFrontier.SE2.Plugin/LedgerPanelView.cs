@@ -17,8 +17,10 @@ internal static class LedgerPanelView
     public const string AdvanceName = "IfLedgerAdvance";
     public const string CloseName = "IfLedgerClose";
 
+    /// <param name="compatibilityBanner">The untested-game-build banner (phase 6), shown first when present. When
+    /// it is the reason commands are off, it replaces the generic "unavailable" text.</param>
     public static PanelView Format(LedgerSnapshot? snapshot, string? feedback, bool commandsAllowed,
-        string? refusalReason = null)
+        string? refusalReason = null, string? compatibilityBanner = null)
     {
         var mode = snapshot?.Mode ?? LedgerSessionMode.Unloaded;
         var ledger = snapshot?.Ledger;
@@ -26,15 +28,16 @@ internal static class LedgerPanelView
         var station = data?.Stations.FirstOrDefault(item => item.Id == data.Location);
         var warning = mode == LedgerSessionMode.Uninitialized
             ? "Initialize required. " + LedgerMessages.Uninitialized
-            : LedgerMessages.For(mode) ?? string.Empty;
+            : (snapshot is null ? null : LedgerMessages.For(snapshot)) ?? string.Empty;
 
         if (!commandsAllowed)
         {
-            var reason = string.IsNullOrWhiteSpace(refusalReason)
-                ? "Ledger commands are unavailable in this session."
-                : refusalReason;
-            warning = warning.Length > 0 ? warning + " " + reason : reason;
+            var reason = !string.IsNullOrWhiteSpace(refusalReason) ? refusalReason
+                : string.IsNullOrWhiteSpace(compatibilityBanner) ? "Ledger commands are unavailable in this session." : null;
+            if (reason is not null) warning = warning.Length > 0 ? warning + " " + reason : reason;
         }
+        if (!string.IsNullOrWhiteSpace(compatibilityBanner))
+            warning = warning.Length > 0 ? compatibilityBanner + " " + warning : compatibilityBanner;
 
         return new PanelView(mode.ToString(),
             ledger is null ? "—" : FormattableString.Invariant($"{ledger.Revision}"),

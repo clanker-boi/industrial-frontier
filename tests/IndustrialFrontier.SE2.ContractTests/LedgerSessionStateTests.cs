@@ -55,7 +55,7 @@ public sealed class LedgerSessionStateTests
             { valid + " ", WorldLedgerDecodeStatus.Corrupt, LedgerSessionMode.Rejected },
             { valid[..^5] + "\ud800" + valid[^5..], WorldLedgerDecodeStatus.Corrupt, LedgerSessionMode.Rejected },
             { new string(' ', WorldLedgerCodec.MaxPayloadBytes + 1), WorldLedgerDecodeStatus.Oversize, LedgerSessionMode.Quarantined },
-            { valid.Replace("\"Version\":1,", "\"Version\":2,"), WorldLedgerDecodeStatus.FutureVersion, LedgerSessionMode.Rejected },
+            { valid.Replace("\"Version\":2,", "\"Version\":3,"), WorldLedgerDecodeStatus.FutureVersion, LedgerSessionMode.Rejected },
             { FrontierSaveCodec.Encode(Traded()), WorldLedgerDecodeStatus.WrongKind, LedgerSessionMode.Rejected },
             { valid.Replace($"\"WorldBindingId\":\"{World}\"", $"\"WorldBindingId\":\"{Guid.NewGuid()}\""),
                 WorldLedgerDecodeStatus.WorldMismatch, LedgerSessionMode.Rejected }
@@ -81,9 +81,11 @@ public sealed class LedgerSessionStateTests
     {
         if (mode != LedgerSessionMode.Rejected) return;
         var session = Loaded(payload);
-        Assert.Equal(LedgerCommandRefusal.Rejected, session.Advance(CommandContext(session), 1).Refusal);
-        Assert.Equal(LedgerCommandRefusal.Rejected, session.Travel(CommandContext(session), "foundry").Refusal);
-        Assert.Equal(LedgerCommandRefusal.Rejected, session.InitializeForWorld(CommandContext(session), World).Refusal);
+        // Phase 6 / finding 7: a ledger from a newer mod is an "update" refusal; anything else unreadable is Rejected.
+        var expected = status == WorldLedgerDecodeStatus.FutureVersion ? LedgerCommandRefusal.UpdateRequired : LedgerCommandRefusal.Rejected;
+        Assert.Equal(expected, session.Advance(CommandContext(session), 1).Refusal);
+        Assert.Equal(expected, session.Travel(CommandContext(session), "foundry").Refusal);
+        Assert.Equal(expected, session.InitializeForWorld(CommandContext(session), World).Refusal);
         var captured = session.Capture();
         Assert.Equal(status, captured.InitStatus);
         Assert.Same(payload, captured.Text);

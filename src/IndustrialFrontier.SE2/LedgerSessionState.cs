@@ -42,7 +42,11 @@ public enum LedgerCommandRefusal
     InvalidWorld, DomainRejected, PayloadTooLarge, RevisionExhausted,
     UnknownCaller, UnauthenticatedCaller, RemoteCallerUnsupported, DedicatedRemoteUnsupported, DedicatedServerUnsupported,
     MultiplayerUnsupported, UnknownAuthorityEnvironment, StaleSessionGeneration, StaleRevision,
-    FixtureWritesDisabled, FixtureUnavailable, FixtureRejected, OperationConflict, FixtureUncertain
+    FixtureWritesDisabled, FixtureUnavailable, FixtureRejected, OperationConflict, FixtureUncertain,
+    // R00.5 phase 6. UpdateRequired: the save holds a ledger written by a NEWER mod (FutureVersion), kept
+    // read-only and captured unchanged. UntestedGameBuild: commands pause on an untested game build until the
+    // player turns on "Allow on untested build"; reading and capture are unaffected.
+    UpdateRequired, UntestedGameBuild
 }
 
 /// <summary>
@@ -120,6 +124,12 @@ public sealed partial class LedgerSessionState
         this.maxPayloadBytes = maxPayloadBytes;
         this.authorityEnvironment = authorityEnvironment;
     }
+
+    /// <summary>
+    /// Evaluated on every command: true pauses all ledger commands (UntestedGameBuild) without touching the
+    /// loaded snapshot, so a paused session still captures exactly what it loaded. Null never pauses.
+    /// </summary>
+    public Func<bool>? CommandsPaused { get; init; }
 
     public LedgerSessionMode Mode => current?.Mode ?? LedgerSessionMode.Unloaded;
     public bool IsReady => ready;
@@ -257,9 +267,12 @@ public sealed partial class LedgerSessionState
         if (!ready) return LedgerCommandRefusal.NotReady;
         var authority = LedgerCommandAuthority.Check(context, authorityEnvironment(), SessionGeneration, snapshot.Revision);
         if (authority != LedgerCommandRefusal.None) return authority;
+        if (CommandsPaused?.Invoke() == true) return LedgerCommandRefusal.UntestedGameBuild;
         if (snapshot.Mode == required) return LedgerCommandRefusal.None;
         return snapshot.Mode switch
         {
+            LedgerSessionMode.Rejected when snapshot.InitStatus == WorldLedgerDecodeStatus.FutureVersion =>
+                LedgerCommandRefusal.UpdateRequired,
             LedgerSessionMode.Rejected => LedgerCommandRefusal.Rejected,
             LedgerSessionMode.Uninitialized => LedgerCommandRefusal.Uninitialized,
             // An Oversize payload has no decoded ledger: it is quarantined, never re-initialized over.

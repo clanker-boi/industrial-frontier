@@ -182,11 +182,11 @@ public sealed class LedgerPluginSourceTests(Xunit.Abstractions.ITestOutputHelper
     {
         Enable(2);
         var future = Encoding.UTF8.GetString(WorldLedgerCodec.Encode(WorldLedger.Create(3, FrontierState.Fixture())))
-            .Replace("\"Version\":1,", "\"Version\":2,");
+            .Replace($"\"Version\":{WorldLedgerCodec.Version},", $"\"Version\":{WorldLedgerCodec.Version + 1},");
         var (_, saved) = LoadAndSave(future);
         Assert.Same(future, saved);
         Assert.Equal("FutureVersion", Events()[0].GetProperty("status").GetString());
-        Assert.Equal(LedgerMessages.Rejected, Events()[1].GetProperty("message").GetString());
+        Assert.Equal(LedgerMessages.UpdateRequired, Events()[1].GetProperty("message").GetString());
         Assert.Equal(2, Phases().Count(p => p == "commandRefused"));
     }
 
@@ -216,7 +216,7 @@ public sealed class LedgerPluginSourceTests(Xunit.Abstractions.ITestOutputHelper
         Assert.Equal("FutureVersion", events[1].GetProperty("status").GetString());
         Assert.Equal("Rejected", events[1].GetProperty("mode").GetString());
         Assert.Equal(Sha(expected), events[1].GetProperty("sha256").GetString());
-        Assert.Equal(LedgerMessages.Rejected, events[2].GetProperty("message").GetString());
+        Assert.Equal(LedgerMessages.UpdateRequired, events[2].GetProperty("message").GetString());
         Assert.Equal(Sha(expected), events[^1].GetProperty("sha256").GetString());
 
         // A later load of that save (no plant configured) sees the same bytes and saves them again.
