@@ -28,13 +28,21 @@ $repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 
 function Get-ReleaseViolations([string]$Path, [string]$ToolPath) {
     $item = Get-Item -LiteralPath $Path -Force
-    $plugin = $null; $temp = $null
+    $plugin = $null; $temp = $null; $infoText = $null
     try {
-        if ($item.PSIsContainer) { $plugin = Join-Path $item.FullName 'IndustrialFrontier.SE2.Plugin.dll' }
-        else {
+        if ($item.PSIsContainer) {
+            $plugin = Join-Path $item.FullName 'IndustrialFrontier.SE2.Plugin.dll'
+            $infoPath = Join-Path $item.FullName 'build-info.json'
+            if (Test-Path -LiteralPath $infoPath -PathType Leaf) { $infoText = Get-Content -LiteralPath $infoPath -Raw -Encoding UTF8 }
+        } else {
             Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
             $zip = [IO.Compression.ZipFile]::OpenRead($item.FullName)
             try {
+                $infoEntry = @($zip.Entries | Where-Object { $_.FullName -ceq 'build-info.json' }) | Select-Object -First 1
+                if ($null -ne $infoEntry) {
+                    $reader = New-Object IO.StreamReader($infoEntry.Open(), [Text.Encoding]::UTF8)
+                    try { $infoText = $reader.ReadToEnd() } finally { $reader.Dispose() }
+                }
                 $entry = @($zip.Entries | Where-Object { $_.FullName -ceq 'IndustrialFrontier.SE2.Plugin.dll' }) | Select-Object -First 1
                 if ($null -ne $entry) {
                     $temp = Join-Path ([IO.Path]::GetTempPath()) ('if-release-check-' + [Guid]::NewGuid().ToString('N') + '.dll')
@@ -43,10 +51,12 @@ function Get-ReleaseViolations([string]$Path, [string]$ToolPath) {
                 }
             } finally { $zip.Dispose() }
         }
-        if (-not $plugin -or -not (Test-Path -LiteralPath $plugin)) { return @('Release check: the package has no IndustrialFrontier.SE2.Plugin.dll.') }
+        $found = @()
+        if ($null -eq $infoText) { $found += 'Release check: the package has no build-info.json.' } else { $found += @(Get-IFReleaseBuildInfoViolations $infoText) }
+        if (-not $plugin -or -not (Test-Path -LiteralPath $plugin)) { return @($found + 'Release check: the package has no IndustrialFrontier.SE2.Plugin.dll.') }
         $dump = Get-IFAssemblyDump $DotNet $ToolPath $plugin
-        if ($null -eq $dump) { return @('Release check: IndustrialFrontier.SE2.Plugin.dll is not a managed assembly.') }
-        return @(Get-IFReleaseReadinessViolations $dump)
+        if ($null -eq $dump) { return @($found + 'Release check: IndustrialFrontier.SE2.Plugin.dll is not a managed assembly.') }
+        return @($found + @(Get-IFReleaseReadinessViolations $dump))
     } finally {
         if ($temp -and (Test-Path -LiteralPath $temp)) { Remove-Item -LiteralPath $temp -Force }
     }
@@ -304,6 +314,10 @@ try {
     AssertTrue (@(@(Get-IFReleaseReadinessViolations (New-Dump @('always'))) | Where-Object { $_ -match "carries 'always'" }).Count -eq 1) 'A wrong marker value must be refused.'
     AssertTrue (@(Get-IFReleaseReadinessViolations (New-Dump @('on-saved-entry', 'on-saved-entry'))).Count -eq 1) 'A duplicated marker must be refused.'
     $script:rejected += 3
+    # A Publish-IFRelease.ps1 -WhatIf package (build-info dryRun: true) passes the plain check but never -Release.
+    AssertTrue (@(Get-IFReleaseBuildInfoViolations '{"dryRun": true}').Count -eq 1) 'A dry-run build-info must fail the release check.'
+    AssertTrue (@(Get-IFReleaseBuildInfoViolations '{"modVersion": "0.1.0"}').Count -eq 0) 'A build-info without dryRun must pass the release check.'
+    $script:rejected += 1
     Write-Host 'PASS: -Release passes the clean phase 4 package (IF.PlayerLedgerDeclare=on-saved-entry); a missing, wrong or duplicated marker fails.'
     Write-Host "PASS: player package check (clean Player package passes; $($script:rejected) planted violations rejected)."
 } finally {

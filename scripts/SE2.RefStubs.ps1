@@ -214,6 +214,13 @@ function Get-IFReleaseWorkflowViolations([string]$Text) {
         if ((($assets | Sort-Object) -join ',') -cne '"$env:IF_CHECKSUM","$env:IF_ZIP"') { $found += "The release must attach only the zip and its checksum (IF_ZIP, IF_CHECKSUM); found $($assets -join ', ')." }
     }
     if ($Text -match 'gh release upload') { $found += "The workflow must not use 'gh release upload'." }
+    # Gate, before the stub checkout: the tag commit must be on main and have a green ci.yml run (PR #58 review, M3).
+    $stubAt = [regex]::Match($Text, '(?m)^\s+repository:')
+    $beforeStubs = if ($stubAt.Success) { $Text.Substring(0, $stubAt.Index) } else { $Text }
+    if ($beforeStubs -notmatch '(?m)^\s+\$sha = \(git rev-parse HEAD\)\.Trim\(\)\s*\r?\n\s+git merge-base --is-ancestor \$sha origin/main\s*\r?\n\s+if \(\$LASTEXITCODE -ne 0\) \{ throw ') { $found += 'Before the stub checkout, a gate must check that the tag commit is on main ($sha = git rev-parse HEAD; git merge-base --is-ancestor $sha origin/main, then throw).' }
+    if ($beforeStubs -notmatch '(?m)^\s+\$runs = gh run list [^\r\n]*--commit \$sha [^\r\n]*--workflow ci\.yml [^\r\n]*--json status,conclusion,databaseId,event,headBranch\s*$' -or
+        $beforeStubs -notmatch '(?m)^\s+\. \./scripts/SE2\.ReleaseBuild\.ps1\s*$' -or
+        $beforeStubs -notmatch '(?m)^\s+\$problems = @\(Get-IFCiGateProblems [^\r\n]*\$sha\)\s*\r?\n\s+if \(\$problems\.Count -gt 0\) \{ throw ') { $found += 'Before the stub checkout, a gate must pass the ci.yml runs for the tag commit (gh run list --commit $sha --workflow ci.yml with event and headBranch) through Get-IFCiGateProblems and throw on a problem.' }
     $listing = '\b(Compress-Archive|Copy-Item|Move-Item|Get-Content|Get-ChildItem|gci|cat|type|ls|dir|tree|tar|zip|7z)\b'
     if ($Text -cmatch "(?m)^[^\r\n]*$listing[^\r\n]*\.se2-ref|\.se2-ref[^\r\n]*$listing") { $found += 'The workflow must not copy, list or print the stub folder.' }
     return @($found | Select-Object -Unique)

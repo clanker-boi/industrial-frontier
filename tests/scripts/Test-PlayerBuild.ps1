@@ -193,7 +193,8 @@ try {
     $devViolations = @(Violations $scan['Dev'])
     foreach ($expected in @('member IndustrialFrontier.SE2.Plugin.LedgerRuntime::TryGrantFixtureWrites', 'type IndustrialFrontier.SE2.FixtureWriteGrant',
             'member IndustrialFrontier.SE2.LedgerSessionState::ApplyFixture', 'type IndustrialFrontier.SE2.Plugin.ILedgerFixturePlanter',
-            'string IF_R00_STORAGE_BLOCK', 'InternalsVisibleTo IndustrialFrontier.SE2.LedgerDriver', 'flavor dev')) {
+            'string IF_R00_STORAGE_BLOCK', 'InternalsVisibleTo IndustrialFrontier.SE2.LedgerDriver', 'flavor dev',
+            'type IndustrialFrontier.SE2.Plugin.ILedgerLateDeclareObserver', 'member IndustrialFrontier.SE2.Plugin.LedgerRuntime::TryWithholdDeclareOnSavedEntry')) {
         AssertTrue ($devViolations -contains $expected) "The scan failed to detect '$expected' in the Dev build."
     }
 
