@@ -19,7 +19,7 @@ try {
     # Offline game-compatibility checker, against synthetic assemblies only (docs/integration/GAME-COMPAT.md).
     Invoke-DotNet -Arguments @('test', 'tests/IndustrialFrontier.CompatCheck.Tests', '-c', 'Release', '--no-build', '--no-restore',
         '--logger', 'trx;LogFileName=compat-check.trx', '--results-directory', 'TestResults')
-    foreach ($mode in @('--demo','--frontier-demo','--claims-demo')) {
+    foreach ($mode in @('--demo','--frontier-demo','--claims-demo','--exchange-demo')) {
         Invoke-DotNet -Arguments @('run', '--project', 'src/IndustrialFrontier.Workbench', '-c', 'Release', '--no-build', '--no-restore', '--', $mode)
     }
     if ($Publish) {
@@ -28,7 +28,7 @@ try {
         try {
             Invoke-DotNet -Arguments @('publish', 'src/IndustrialFrontier.Workbench', '-c', 'Release', '--no-restore', '-o', $raw)
             Export-WorkbenchPackage -PublishDir $raw -OutputDir (Join-Path $repo 'artifacts/workbench') -RepositoryRoot $repo
-            foreach ($mode in @('--demo','--frontier-demo','--claims-demo')) {
+            foreach ($mode in @('--demo','--frontier-demo','--claims-demo','--exchange-demo')) {
                 Invoke-DotNet -Arguments @('artifacts/workbench/IndustrialFrontier.Workbench.dll', $mode)
             }
         } finally {

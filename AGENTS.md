@@ -92,7 +92,8 @@ Test-LifecycleEvidence, Test-CleanShutdownEvidence, Test-PlaytestPolicy,
 Test-DeviceBatch, Test-SaveGuard and Test-PreparedBuild.
 
 Hosted Windows/Linux PS7 and Windows PS5.1 checks need no retail game or self-hosted
-runner. Preserve FOUR fresh-runner verifiers: legacy, frontier, recovery, claim.
+runner. Preserve FIVE fresh-runner verifiers: legacy, frontier, recovery, claim,
+exchange (R01 E7).
 They execute downloaded bytes without checkout/rebuild. Preserve strict runtime
 allowlisting and source provenance; never ship PDBs, game DLLs or test assemblies.
 Compile actual plugin/playtest sources against original doubles, but do not equate
