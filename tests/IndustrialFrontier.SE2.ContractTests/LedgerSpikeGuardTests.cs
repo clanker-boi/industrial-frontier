@@ -73,7 +73,8 @@ public sealed class LedgerSpikeGuardTests
         // Survey-only writes: every adapter call in the probe sits behind the Survey mode.
         Assert.Contains("LedgerSpikeNative.Credit(", probe);
         Assert.Matches(new Regex(@"if \(Survey\)\s*\{\s*LedgerSpikeNative\.Credit\("), probe);
-        Assert.Matches(new Regex(@"if \(Survey\)\s*\{\s*RunS2\(crateInventory\);\s*RunS8Spawn\(character\);"), probe);
+        Assert.Matches(new Regex(@"if \(Survey\)\s*\{\s*Step\(""S2"", \(\) => RunS2\(crateInventory\)\);\s*Step\(""S8"", \(\) => RunS8Spawn\(character\)\);"), probe);
+        Assert.Matches(new Regex(@"if \(Survey && since == 2\) Step\(""S8"", RunS8Inspect\);"), probe);
         // The contract tests never compile the retail spike sources; they only see the factory seam.
         var tests = File.ReadAllText(Path.Combine(root, "tests", "IndustrialFrontier.SE2.ContractTests", "IndustrialFrontier.SE2.ContractTests.csproj"));
         Assert.DoesNotContain("LedgerSpike", tests);

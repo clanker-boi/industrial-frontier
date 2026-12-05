@@ -905,25 +905,26 @@ if ($Mode -eq 'Ledger') {
                     $read.Check['failures'] = @($gate)
                     $read.Check['spikePhases'] = @($phases | Where-Object { $_ -clike 'spike*' })
                     $case.launches += $read.Check
+                    # Callers wrap the call in @(): an empty or one-item result unrolls (StrictMode has no .Count on $null).
                     return @($gate)
                 }
                 Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
                 $case.runId = $runId
                 $save = 'IF-R00-' + $runId
-                $survey = Invoke-SE2SpikeLaunch 'survey' (New-SE2LedgerProbe -RunId $runId -SaveName $save -Spike Survey) `
-                    '-startContent:SurvivalNOFTUE' '"phase":"(save(Completed|Failed)|spikeFailed|ledgerFailed)"' 300
+                $survey = @(Invoke-SE2SpikeLaunch 'survey' (New-SE2LedgerProbe -RunId $runId -SaveName $save -Spike Survey) `
+                    '-startContent:SurvivalNOFTUE' '"phase":"(save(Completed|Failed)|spikeFailed|ledgerFailed)"' 300)
                 if ($survey.Count) { $case.failure = 'survey: ' + ($survey -join ', '); return }
                 $case['saveCopy'] = Copy-SE2LedgerSave -Source (Get-SE2LedgerSaveDir $save) -Destination (Join-Path $root 'saves/survey')
                 $surveyRoot = $root
-                $reload = Invoke-SE2SpikeLaunch 'reload' (New-SE2LedgerProbe -RunId $runId -Spike Verify) ('-start:' + $save) `
-                    '"phase":"(spikeDone|spikeFailed|ledgerFailed)"' 240
+                $reload = @(Invoke-SE2SpikeLaunch 'reload' (New-SE2LedgerProbe -RunId $runId -Spike Verify) ('-start:' + $save) `
+                    '"phase":"(spikeDone|spikeFailed|ledgerFailed)"' 240)
                 if ($reload.Count) { $case.failure = 'reload: ' + ($reload -join ', '); return }
                 Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
                 $case['copyRunId'] = $runId
                 $copied = 'IF-R00-' + $runId
                 $case['copy'] = @(Copy-SE2LedgerSave -Source (Join-Path $surveyRoot 'saves/survey') -Destination (Get-SE2LedgerSaveDir $copied))
-                $copy = Invoke-SE2SpikeLaunch 'copy' (New-SE2LedgerProbe -RunId $runId -Spike Verify) ('-start:' + $copied) `
-                    '"phase":"(spikeDone|spikeFailed|ledgerFailed)"' 240
+                $copy = @(Invoke-SE2SpikeLaunch 'copy' (New-SE2LedgerProbe -RunId $runId -Spike Verify) ('-start:' + $copied) `
+                    '"phase":"(spikeDone|spikeFailed|ledgerFailed)"' 240)
                 if ($copy.Count) { $case.failure = 'copy: ' + ($copy -join ', ') }
             }
         }

@@ -58,6 +58,7 @@ internal sealed class LedgerSpikeProbe(LedgerDriverConfig cfg, Session server, A
 
     private readonly Stopwatch wall = new();
     private readonly object gate = new();
+    private readonly object markerGate = new(); // client scene only; never taken together with gate
     private readonly List<Dictionary<string, object?>> timeSamples = [];
     private readonly List<Dictionary<string, object?>> signals = [];
     private Timer? timer;
@@ -145,22 +146,34 @@ internal sealed class LedgerSpikeProbe(LedgerDriverConfig cfg, Session server, A
                 ["characterFound"] = character is not null,
                 ["timedOut"] = timedOut
             });
-            RunS1AndS4(crateInventory);
-            RunS7();
+            // Each step is guarded on its own: one missing API must not discard the other spikes or the survey save.
+            Step("S1", () => RunS1AndS4(crateInventory));
+            Step("S7", RunS7);
             if (Survey)
             {
-                RunS2(crateInventory);
-                RunS8Spawn(character);
+                Step("S2", () => RunS2(crateInventory));
+                Step("S8", () => RunS8Spawn(character));
             }
-            else RunS8Verify();
+            else Step("S8", RunS8Verify);
             return;
         }
         var since = ticks - readyTick;
-        if (Survey && since == 2) RunS8Inspect();
-        if (Survey && since == 3) QueueMarker(add: true);
-        if (Survey && since == 8) QueueMarker(add: false);
+        if (Survey && since == 2) Step("S8", RunS8Inspect);
+        if (Survey && since == 3) Step("S5", () => QueueMarker(add: true));
+        if (Survey && since == 8) Step("S5", () => QueueMarker(add: false));
         if (since >= WindowTicks) Complete();
     }
+
+    private void Step(string spike, Action run)
+    {
+        try { run(); }
+        catch (Exception ex)
+        {
+            cfg.WriteEvent("spikeStepError", ex.GetType().Name, new Dictionary<string, object?> { ["spike"] = spike, ["message"] = Trim(ex.Message) });
+        }
+    }
+
+    private static string Trim(string? text) => text is null ? "" : text.Length <= 200 ? text : text[..200];
 
     // ---- S3: game simulation time and the periodic server-scene continuation -------------------------------------
     private void SampleTime(bool? paused, long queuedAtMs)
@@ -187,6 +200,7 @@ internal sealed class LedgerSpikeProbe(LedgerDriverConfig cfg, Session server, A
     {
         all = [];
         Entity? first = null;
+        Entity? owned = null;
         foreach (Entity entity in server.GetEntitiesOfType<CharacterComponent>())
         {
             var position = Position(entity);
@@ -196,10 +210,11 @@ internal sealed class LedgerSpikeProbe(LedgerDriverConfig cfg, Session server, A
                 ["owner"] = entity.TryGetOwner()?.ToString(),
                 ["debugName"] = entity.DebugName
             });
-            if (all.Count >= 8) break;
+            if (entity.TryGetOwner() is not null) owned ??= entity;
             first ??= entity;
+            if (all.Count >= 8) break;
         }
-        return first;
+        return owned ?? first;
     }
 
     private void RunS1AndS4(InventoryComponent? crateInventory)
@@ -559,14 +574,14 @@ internal sealed class LedgerSpikeProbe(LedgerDriverConfig cfg, Session server, A
         {
             client.Scene.MoveToDCS().OnCompleted(() =>
             {
-                try { lock (gate) Marker(client, add, sameSession, position); }
+                try { lock (markerGate) Marker(client, add, sameSession, position); }
                 catch (Exception ex) { cfg.WriteEvent("spikeS5", ex.GetType().Name, new Dictionary<string, object?> { ["add"] = add }); }
             });
         }
         catch (Exception ex) { cfg.WriteEvent("spikeS5", ex.GetType().Name, new Dictionary<string, object?> { ["add"] = add }); }
     }
 
-    /// <summary>Client scene thread, under gate.</summary>
+    /// <summary>Client scene thread, under markerGate.</summary>
     private void Marker(Session client, bool add, bool sameSession, Vector3D? position)
     {
         if (Volatile.Read(ref disposed) != 0) return;
@@ -581,20 +596,17 @@ internal sealed class LedgerSpikeProbe(LedgerDriverConfig cfg, Session server, A
         {
             markerProvider = client.SessionComponents.TryGet<BlockMarkersClientSessionComponent>();
             detail["provider"] = markerProvider?.GetType().Name;
-            GPSMarkerTypeDefinition? type = null;
-            foreach (var definition in Singleton<DefinitionManager>.Instance.GetDefinitionsOfType<GPSMarkerTypeDefinition>())
-            {
-                type = definition;
-                break;
-            }
-            detail["markerType"] = type?.Guid.ToString("D");
-            if (markerProvider is null || type is null || position is null)
+            // Built like a player-made marker: the configured type, icon and colour (never an unset icon).
+            var configured = Singleton<DefinitionManager>.Instance.TryGetConfiguration<GPSMarkersConfiguration>(out var markers);
+            detail["configuration"] = configured;
+            detail["markerType"] = configured ? markers!.PlayerMadeMarkerType?.Guid.ToString("D") : null;
+            if (markerProvider is null || !configured || markers!.PlayerMadeMarkerType is null || position is null)
             {
                 cfg.WriteEvent("spikeS5", "Prerequisite", detail);
                 return;
             }
-            var created = new GPSMarker { Name = MarkerName, Position = position.Value, AlwaysShow = true };
-            created.GPSMarkerType = type;
+            var created = new GPSMarker(markers.PlayerMadeMarkerType, MarkerName, "", position.Value, markers.PlayerCreatedMarkerIcon,
+                markers.DefaultColor, alwaysShow: true, hidden: false, identifier: "IF-W1");
             detail["countBefore"] = markerProvider.Markers.Count;
             markerProvider.Markers.Add(created);
             marker = created;
@@ -661,6 +673,7 @@ internal sealed class LedgerSpikeProbe(LedgerDriverConfig cfg, Session server, A
     {
         if (Interlocked.Exchange(ref finished, 1) != 0) return;
         timer?.Dispose();
+        if (server.Scene.IsCurrentThreadDCS()) UnsubscribeSignals();
         cfg.WriteEvent(phase, error, new Dictionary<string, object?> { ["ticks"] = ticks });
     }
 
