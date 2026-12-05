@@ -28,10 +28,27 @@ jobs:
     environment: release
     permissions:
       contents: write
+      # gh run list in the gate below reads this repo's ci.yml runs.
+      actions: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
+          # Full history, so the gate can see origin/main.
+          fetch-depth: 0
           persist-credentials: false
+      # Gate, before the stub secret is used: release only a commit that is on main and has a green ci.yml run.
+      - name: Require a commit on main with a green ci.yml run
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git merge-base --is-ancestor HEAD origin/main
+          if ($LASTEXITCODE -ne 0) { throw "The tag commit $env:GITHUB_SHA is not on main; release only a merged commit." }
+          $runs = gh run list --repo $env:GITHUB_REPOSITORY --commit $env:GITHUB_SHA --workflow ci.yml --limit 20 --json status,conclusion,databaseId
+          if ($LASTEXITCODE -ne 0) { throw 'Could not read the ci.yml runs for the tag commit.' }
+          $latest = @($runs | ConvertFrom-Json | Where-Object { $_.status -eq 'completed' }) | Select-Object -First 1
+          if ($null -eq $latest -or $latest.conclusion -ne 'success') { throw "ci.yml has no successful latest completed run for $env:GITHUB_SHA; wait for CI and rerun this workflow." }
+          "Gate: on main; ci.yml run $($latest.databaseId) succeeded at $env:GITHUB_SHA." >> $env:GITHUB_STEP_SUMMARY
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
         with:
           dotnet-version: '10.0.x'

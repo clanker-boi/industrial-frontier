@@ -11,21 +11,51 @@ function Invoke-IFNative([string]$What, [scriptblock]$Command) {
     return $output
 }
 
+# The commit a remote tag points to, from `git ls-remote <remote> refs/tags/<tag> refs/tags/<tag>^{}` output lines.
+# An annotated tag lists its peeled commit as "<tag>^{}", which wins; a lightweight tag lists the commit directly.
+# Returns $null when the remote has no such tag. Matches the exact ref names only (v1.0.0 is not v1.0.0-rc).
+function Resolve-IFRemoteTagCommit([string[]]$Lines, [string]$Tag) {
+    $direct = $null; $peeled = $null
+    foreach ($line in @($Lines)) {
+        if ($line -cnotmatch '^(?<sha>[0-9a-f]{40})\t(?<ref>\S+)\z') { continue }
+        if ($Matches['ref'] -ceq "refs/tags/$Tag^{}") { $peeled = $Matches['sha'] }
+        elseif ($Matches['ref'] -ceq "refs/tags/$Tag") { $direct = $Matches['sha'] }
+    }
+    if ($peeled) { return $peeled }
+    return $direct
+}
+
+# WorldLedgerCodec.Version from the source tree: the ledger schema the build and build-info.json record.
+function Get-IFLedgerSchemaVersion([string]$RepositoryRoot) {
+    $codec = Join-Path $RepositoryRoot 'src/IndustrialFrontier.Core/WorldLedgerCodec.cs'
+    if ((Get-Content -LiteralPath $codec -Raw) -match 'public\s+const\s+int\s+Version\s*=\s*(\d+)') { return [int]$Matches[1] }
+    throw 'Cannot read WorldLedgerCodec.Version from the source tree.'
+}
+
 # Builds the Player plugin, deterministic, into $OutputDir. -ReferenceStubs builds against metadata-only stubs
-# (IFReferenceStubs=true); otherwise $Game2Dir is the real local Game2 folder.
+# (IFReferenceStubs=true); otherwise $Game2Dir is the real local Game2 folder. Every IF* property that reaches the
+# plugin's metadata is passed on the command line (global properties beat environment variables and project
+# defaults), so the release metadata comes from the caller, never from the environment.
 function Invoke-IFPlayerReleaseBuild {
     param(
         [Parameter(Mandatory = $true)][string]$RepositoryRoot,
         [Parameter(Mandatory = $true)][string]$Game2Dir,
         [Parameter(Mandatory = $true)][string]$SteamBuildId,
+        [Parameter(Mandatory = $true)][string]$GameVersion,
+        [Parameter(Mandatory = $true)][string]$ModVersion,
         [Parameter(Mandatory = $true)][string]$OutputDir,
         [string]$DotNet = 'dotnet',
         [switch]$ReferenceStubs
     )
     $project = Join-Path $RepositoryRoot 'src/IndustrialFrontier.SE2.Plugin/IndustrialFrontier.SE2.Plugin.csproj'
+    # The tag names the version; the source must already say the same (the global property must not rename a build).
+    $versionProps = Get-Content -LiteralPath (Join-Path $RepositoryRoot 'src/IndustrialFrontier.SE2.Plugin/PluginVersion.props') -Raw
+    if ($versionProps -notmatch '<IFModVersion>([^<]*)</IFModVersion>' -or $Matches[1] -cne $ModVersion) { throw "PluginVersion.props IFModVersion is not $ModVersion; bump it in the source before tagging." }
     $arguments = @('build', $project, '-c', 'Player')
-    if ($ReferenceStubs) { $arguments += '-p:IFReferenceStubs=true' }
-    $arguments += @("-p:Game2Dir=$Game2Dir", "-p:IFSteamBuild=$SteamBuildId", '-p:ContinuousIntegrationBuild=true', '-o', $OutputDir, '--no-incremental', '-nologo', '-v', 'q')
+    if ($ReferenceStubs) { $arguments += '-p:IFReferenceStubs=true' } else { $arguments += '-p:IFReferenceStubs=false' }
+    $arguments += @("-p:Game2Dir=$Game2Dir", "-p:IFSteamBuild=$SteamBuildId", "-p:IFBuiltAgainstGame=$GameVersion", "-p:IFTestedOnGame=$GameVersion",
+        "-p:IFModVersion=$ModVersion", "-p:IFLedgerSchema=$(Get-IFLedgerSchemaVersion $RepositoryRoot)",
+        '-p:ContinuousIntegrationBuild=true', '-noAutoResponse', '-o', $OutputDir, '--no-incremental', '-nologo', '-v', 'q')
     $what = if ($ReferenceStubs) { 'Player build against the reference stubs' } else { 'Player build against the local install' }
     Push-Location $RepositoryRoot
     try { Invoke-IFNative $what { & $DotNet @arguments } | Out-Null } finally { Pop-Location }
@@ -67,7 +97,9 @@ function New-IFPlayerReleasePackage {
         [Parameter(Mandatory = $true)][string]$SourceCommit,
         [Parameter(Mandatory = $true)][string]$SteamBuildId,
         [Parameter(Mandatory = $true)][string]$GameVersion,
-        [Parameter(Mandatory = $true)]$Checks
+        [Parameter(Mandatory = $true)]$Checks,
+        # Publish-IFRelease.ps1 -WhatIf: records "dryRun": true, which Test-PlayerPackage.ps1 -Release refuses.
+        [switch]$DryRun
     )
     foreach ($required in $script:IFPlayerTemplateRequired) {
         if (-not (Test-Path -LiteralPath (Join-Path $TemplateDir $required) -PathType Leaf)) {
@@ -82,9 +114,7 @@ function New-IFPlayerReleasePackage {
         if (Test-Path -LiteralPath $path -PathType Leaf) { Copy-Item -LiteralPath $path -Destination $StageDir }
     }
     Copy-Item -LiteralPath (Join-Path $RepositoryRoot 'LICENSE') -Destination (Join-Path $StageDir 'LICENSE.txt')
-    $schema = 1
-    $codec = Join-Path $RepositoryRoot 'src/IndustrialFrontier.Core/WorldLedgerCodec.cs'
-    if ((Get-Content -LiteralPath $codec -Raw) -match 'public\s+const\s+int\s+Version\s*=\s*(\d+)') { $schema = [int]$Matches[1] }
+    $schema = Get-IFLedgerSchemaVersion $RepositoryRoot
     $packageFiles = @(Get-ChildItem -LiteralPath $StageDir -File | Sort-Object Name)
     $info = [ordered]@{
         schemaVersion = 2
@@ -99,6 +129,7 @@ function New-IFPlayerReleasePackage {
         files = @($packageFiles | ForEach-Object { [ordered]@{ name = $_.Name; sha256 = (Get-IFSha256 $_.FullName) } })
         checks = $Checks
     }
+    if ($DryRun) { $info['dryRun'] = $true }
     $utf8 = New-Object Text.UTF8Encoding($false)
     [IO.File]::WriteAllText((Join-Path $StageDir 'build-info.json'), ($info | ConvertTo-Json -Depth 6), $utf8)
     $sums = @(Get-ChildItem -LiteralPath $StageDir -File | Sort-Object Name | ForEach-Object { "$(Get-IFSha256 $_.FullName)  $($_.Name)" })

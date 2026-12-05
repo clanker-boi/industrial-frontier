@@ -25,6 +25,9 @@ $script:IFGameNames = "^(VRage|Game2|SpaceEngineers2|Avalonia|Keen|Havok|Steamwo
 $script:IFDevNames = '^IndustrialFrontier\.(SE2|SE2\.(LedgerDriver|Playtest|SessionMarker|SaveProbe|ContractTests|PluginDoubles)|Workbench|AssemblyPolicy|.*Tests?)$'
 $script:IFTextExtensions = @('.txt', '.cmd', '.ps1', '.json')
 $script:IFBuildInfoKeys = @('schemaVersion', 'kind', 'flavor', 'modVersion', 'sourceCommit', 'sourceTag', 'game', 'runtime', 'ledgerSchema', 'files', 'checks')
+# Optional: a Publish-IFRelease.ps1 -WhatIf package records "dryRun": true. Test-PlayerPackage.ps1 -Release (and so
+# release-verify.yml) refuses it, so a dry-run zip can never pass as a release.
+$script:IFBuildInfoOptionalKeys = @('dryRun')
 $script:IFBuildInfoGameKeys = @('appId', 'steamBuildId', 'builtAgainst', 'minimum', 'testedOn')
 $script:IFBuildInfoCheckKeys = @('packagePolicy', 'retailCompile', 'playerSmoke')
 # Optional: a release built against the private reference stubs records stubCompile, not retailCompile.
@@ -122,8 +125,10 @@ function Get-IFBuildInfoViolations([string]$Path, [string[]]$PackageFiles, [stri
     if ($null -eq $info -or $info -isnot [PSCustomObject]) { return @('build-info.json is not a JSON object.') }
     $keys = @($info.PSObject.Properties | ForEach-Object { $_.Name })
     foreach ($key in $script:IFBuildInfoKeys) { if ($keys -cnotcontains $key) { $found += "build-info.json is missing the field '$key'." } }
-    foreach ($key in $keys) { if ($script:IFBuildInfoKeys -cnotcontains $key) { $found += "build-info.json has an unexpected field '$key' (allowed: $($script:IFBuildInfoKeys -join ', '))." } }
+    foreach ($key in $keys) { if ($script:IFBuildInfoKeys -cnotcontains $key -and $script:IFBuildInfoOptionalKeys -cnotcontains $key) { $found += "build-info.json has an unexpected field '$key' (allowed: $(($script:IFBuildInfoKeys + $script:IFBuildInfoOptionalKeys) -join ', '))." } }
     function Field($object, [string]$name) { $p = $object.PSObject.Properties[$name]; if ($null -eq $p) { return $null }; return $p.Value }
+    if ($keys -ccontains 'dryRun' -and (Field $info 'dryRun') -isnot [bool]) { $found += 'build-info.json dryRun must be true when present.' }
+    elseif ($keys -ccontains 'dryRun' -and -not (Field $info 'dryRun')) { $found += 'build-info.json dryRun must be true when present.' }
 
     if ((Field $info 'schemaVersion') -ne 2 -or -not (Test-IFJsonInteger (Field $info 'schemaVersion'))) { $found += 'build-info.json schemaVersion must be 2.' }
     if ((Field $info 'kind') -cne 'se2-plugin') { $found += "build-info.json kind must be 'se2-plugin'." }
@@ -276,6 +281,15 @@ function Get-IFVersionMetadataViolations([string]$DotNet, [string]$Tool, [string
 
 # Release readiness of the plugin DLL (fail closed): the phase 4 marker must be present with exactly the expected
 # value. Returns violation messages; empty means the plugin may ship.
+# Release-only build-info rules (Test-PlayerPackage.ps1 -Release): a dry-run package is never a release.
+function Get-IFReleaseBuildInfoViolations([string]$Text) {
+    try { $info = $Text | ConvertFrom-Json } catch { return @('Release check: build-info.json is not valid JSON.') }
+    if ($null -ne $info -and $info -is [PSCustomObject] -and $null -ne $info.PSObject.Properties['dryRun']) {
+        return @('Release check: build-info.json marks a dry-run package (dryRun). Publish-IFRelease.ps1 -WhatIf built it for inspection only; it is never a release.')
+    }
+    return @()
+}
+
 function Get-IFReleaseReadinessViolations($Dump, [string]$File = 'IndustrialFrontier.SE2.Plugin.dll') {
     $values = @(Get-IFAssemblyMetadataValues $Dump $script:IFReleaseLedgerDeclareKey)
     if (($values -join ',') -ceq $script:IFReleaseLedgerDeclareValue) { return @() }

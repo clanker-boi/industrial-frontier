@@ -7,7 +7,8 @@
 #   - both checkouts persist-credentials: false; the private stub checkout uses ssh-key from SE2_REF_STUBS_DEPLOY_KEY
 #     (a read-only deploy key) and path .se2-ref; no checkout passes a token;
 #   - nothing copies, lists or prints .se2-ref, and an if: always() step removes it;
-#   - exactly one "gh release create", a --draft with --verify-tag, attaching only the zip and its checksum.
+#   - exactly one "gh release create", a --draft with --verify-tag, attaching only the zip and its checksum;
+#   - a gate before the stub checkout: the tag commit is on main and has a successful ci.yml run.
 # Each rule has a negative self-test: a mutated copy of the real workflow must fail with the expected message.
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -57,6 +58,18 @@ Assert-Rejected 'extra asset' (Replace-Once $workflow '"$env:IF_CHECKSUM" --repo
 Assert-Rejected 'release upload' ($workflow.TrimEnd() + "$nl          gh release upload v1 x$nl") 'gh release upload'
 Assert-Rejected 'stub listing' (Replace-Once $workflow '          Remove-Item -LiteralPath .se2-ref -Recurse' "          Get-ChildItem .se2-ref -Recurse$nl          Remove-Item -LiteralPath .se2-ref -Recurse") 'copy, list or print'
 
+# The gate (PR #58 review M3): on main and a green ci.yml run, checked before the stub checkout.
+Assert-Rejected 'no main check' (Replace-Once $workflow '          git merge-base --is-ancestor HEAD origin/main' '          Write-Host skip') 'is on main'
+Assert-Rejected 'no CI check' (Replace-Once $workflow '--workflow ci.yml' '--workflow other.yml') 'successful ci.yml run'
+Assert-Rejected 'CI failure ignored' (Replace-Once $workflow "conclusion -ne 'success') { throw " "conclusion -ne 'success') { Write-Warning ") 'successful ci.yml run'
+$gateStart = $workflow.IndexOf('      - name: Require a commit on main with a green ci.yml run')
+$gateEnd = $workflow.IndexOf('      - name: Read the pinned game build')
+AssertTrue ($gateStart -ge 0 -and $gateEnd -gt $gateStart) 'Self-test anchor missing in release.yml: the gate step.'
+$gate = $workflow.Substring($gateStart, $gateEnd - $gateStart)
+$withoutGate = $workflow.Remove($gateStart, $gate.Length)
+Assert-Rejected 'gate after the stub checkout' ($withoutGate.Replace('      - name: Remove the reference stubs and build outputs', $gate + '      - name: Remove the reference stubs and build outputs')) 'is on main'
+AssertTrue ($workflow -match '(?m)^      actions: read\s*$' -and $workflow -match '(?m)^          fetch-depth: 0\s*$') 'The release job reads ci.yml runs (actions: read) and checks out full history for origin/main.'
+
 # The release build script and the stub repo's checkout folder are kept out of git.
 AssertTrue ((Get-Content -LiteralPath (Join-Path $repo '.gitignore') -Raw) -match '(?m)^\.se2-ref/\s*$') '.gitignore must ignore .se2-ref/.'
 # ci.yml (pull requests) never touches the stubs or their secret.
@@ -65,4 +78,4 @@ AssertTrue ($ci -notmatch 'SE2_REF_STUBS|se2-ref|IFReferenceStubs') 'ci.yml must
 foreach ($other in @(Get-ChildItem -LiteralPath (Join-Path $repo '.github/workflows') -File | Where-Object { $_.Name -ne 'release.yml' })) {
     AssertTrue ((Get-Content -LiteralPath $other.FullName -Raw) -notmatch 'SE2_REF_STUBS|se2-ref') "$($other.Name) must not reference the stub repo or its secret."
 }
-Write-Host 'PASS: release workflow policy (tag/dispatch only, release environment, pinned actions, no caches or artifacts, stubs removed, draft with zip and checksum only, deploy key not token; 25 negative self-tests).'
+Write-Host 'PASS: release workflow policy (tag/dispatch only, release environment, pinned actions, no caches or artifacts, stubs removed, draft with zip and checksum only, deploy key not token, on-main and green-CI gate; 29 negative self-tests).'

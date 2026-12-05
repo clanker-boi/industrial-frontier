@@ -62,8 +62,8 @@ PER-WORLD OPT-IN (READ THIS)
 The mod does nothing to a world until you enable it there. A world where you
 never select Enable stays a normal world and loads without the mod.
 
-To use it in a world: open the panel, select "Enable Industrial Frontier for
-this world", read the warning, then select "Enable and reload". The plugin
+To use it in a world: open the panel, select "Enable for this world", read
+the warning, then select "Enable and reload". The plugin
 saves the world, reloads it and sets up the mod's data.
 
 WARNING: once a world is enabled and saved, that world NEEDS the mod to load.

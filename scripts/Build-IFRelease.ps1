@@ -32,7 +32,7 @@ $repo = Split-Path $PSScriptRoot -Parent
 . (Join-Path $PSScriptRoot 'SE2.ReleaseBuild.ps1')
 if (-not $PackageTemplateDir) { $PackageTemplateDir = Join-Path $repo 'packaging/player' }
 
-if ($Tag -cnotmatch '^v(?<mod>\d+\.\d+\.\d+)$') { throw "Release tag '$Tag' is not vMAJOR.MINOR.PATCH." }
+if ($Tag -cnotmatch '^v(?<mod>[0-9]+\.[0-9]+\.[0-9]+)\z') { throw "Release tag '$Tag' is not vMAJOR.MINOR.PATCH." }
 $modVersion = $Matches['mod']
 $pin = Get-IFReleaseGamePin $repo
 $steamBuildId = [string]$pin.steamBuildId
@@ -53,7 +53,7 @@ try {
 
     # ---- 2. Player build against the stubs -------------------------------------------------------------------------
     $build = Join-Path $work 'build'
-    $pluginDll = Invoke-IFPlayerReleaseBuild -RepositoryRoot $repo -Game2Dir $RefStubDir -SteamBuildId $steamBuildId -OutputDir $build -DotNet $DotNet -ReferenceStubs
+    $pluginDll = Invoke-IFPlayerReleaseBuild -RepositoryRoot $repo -Game2Dir $RefStubDir -SteamBuildId $steamBuildId -GameVersion $gameVersion -ModVersion $modVersion -OutputDir $build -DotNet $DotNet -ReferenceStubs
 
     # ---- 3. Plugin metadata ----------------------------------------------------------------------------------------
     $policyTool = Build-IFAssemblyPolicyTool $DotNet $repo (Join-Path $work 'policy')

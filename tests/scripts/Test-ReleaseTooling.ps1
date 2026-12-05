@@ -60,6 +60,13 @@ $readmeNeeds = [ordered]@{
     'no game files' = 'contains no game files'
 }
 foreach ($entry in $readmeNeeds.GetEnumerator()) { AssertTrue ($readme.Contains($entry.Value)) "README.txt lacks the $($entry.Key): '$($entry.Value)'." }
+# The README quotes the panel's own button labels, so a rename in the plugin (as in PR #62) must reach it.
+$panelView = Read-Text (Join-Path $repo 'src/IndustrialFrontier.SE2.Plugin/LedgerPanelView.cs')
+foreach ($label in @('EnableLabel', 'EnableConfirmLabel')) {
+    AssertTrue ($panelView -match "public const string $label = ""([^""]+)"";") "LedgerPanelView.cs must define $label."
+    $text = $Matches[1]
+    AssertTrue (($readme -replace '\r?\n', ' ').Contains('"' + $text + '"')) "README.txt must quote the panel's $label '$text'."
+}
 $notice = Read-Text (Join-Path $player 'NOTICE.txt')
 foreach ($text in @('MIT licence', 'LICENSE.txt', 'Space Engineers 2 is Keen''s', 'Keen Software House s.r.o.', 'contains NO game files',
         'https://github.com/KeenSoftwareHouse/Se2PrototypeHubandSkill', 'Copyright (c) 2026 Keen Software House s.r.o.', 'Permission is hereby granted')) {
@@ -195,6 +202,18 @@ try {
     if ($ready) { AssertTrue ($null -eq $failure) "-Release must pass a package whose plugin carries the readiness marker. Got: $failure" }
     else { AssertTrue ($null -ne $failure -and $failure -match 'not release-ready') "-Release must refuse a package without the phase 4 readiness marker. Got: $failure" }
 
+    # A -WhatIf package says dryRun in build-info.json: the plain check passes it, -Release never does.
+    $dryOut = Join-Path $work 'dry-out'
+    New-Item -ItemType Directory -Path $dryOut | Out-Null
+    $dry = New-IFPlayerReleasePackage -RepositoryRoot $repo -BuildDir $build -TemplateDir $player -StageDir (Join-Path $work 'dry-stage') -OutDir $dryOut `
+        -ModVersion '0.1.0' -Tag 'v0.1.0' -SourceCommit ('a' * 40) -SteamBuildId '26536832' -GameVersion '4.0.0.3169' -Checks $checks -DryRun
+    AssertTrue ((Read-Text (Join-Path $work 'dry-stage/build-info.json')) -match '"dryRun":\s*true') 'A dry-run package must record dryRun: true in build-info.json.'
+    AssertTrue ((Read-Text (Join-Path $work 'stage/build-info.json')) -notmatch 'dryRun') 'A release package must not mention dryRun.'
+    & $packageTest -Package $dry.Zip -DotNet $DotNet -Tool $tool
+    $failure = $null
+    try { & $packageTest -Package $dry.Zip -Release -DotNet $DotNet -Tool $tool } catch { $failure = $_.Exception.Message }
+    AssertTrue ($null -ne $failure -and $failure -match 'dry-run package') "-Release must refuse a dry-run package. Got: $failure"
+
     $partial = Join-Path $work 'partial-template'
     New-Item -ItemType Directory -Path $partial | Out-Null
     Copy-Item -LiteralPath (Join-Path $player 'launch.cmd') -Destination $partial
@@ -203,7 +222,7 @@ try {
     catch { $failure = $_.Exception.Message }
     AssertTrue ($null -ne $failure -and $failure.Contains('needs README.txt')) "Packaging without README.txt must fail. Got: $failure"
     $state = if ($ready) { 'passes (marker present)' } else { 'refused: no phase 4 readiness marker' }
-    Write-Host "PASS: zip layout (exactly the plan's 9 files, checksum, Test-PlayerPackage passes; -Release $state; a missing README fails)."
+    Write-Host "PASS: zip layout (exactly the plan's 9 files, checksum, Test-PlayerPackage passes; -Release $state; a dry-run zip never passes -Release; a missing README fails)."
 } finally {
     if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
 }
@@ -236,7 +255,36 @@ AssertTrue $guarded 'The gh release call must sit in the else branch of if ($Wha
 $failure = $null
 try { & $publishPath -Tag 'v1' -WhatIf 6>$null } catch { $failure = $_.Exception.Message }
 AssertTrue ($null -ne $failure -and $failure.Contains('is not vMAJOR.MINOR.PATCH')) "Publish-IFRelease.ps1 must refuse a malformed tag. Got: $failure"
-Write-Host 'PASS: release scripts (shared build, metadata, readiness guard and packaging; local route never uses stubs; one --draft --verify-tag create, never in -WhatIf, never a publish).'
+# Tag patterns are ASCII digits anchored with \z: a trailing newline or a non-ASCII digit is not a release tag.
+foreach ($badTag in @("v1.2.3`n", ('v1.2.' + [char]0x0663))) {
+    $failure = $null
+    try { & $publishPath -Tag $badTag -WhatIf 6>$null } catch { $failure = $_.Exception.Message }
+    AssertTrue ($null -ne $failure -and $failure.Contains('is not vMAJOR.MINOR.PATCH')) "Publish-IFRelease.ps1 must refuse the tag '$($badTag.Trim())' (newline or non-ASCII digit). Got: $failure"
+}
+$tagPattern = "'^v(?<mod>[0-9]+\.[0-9]+\.[0-9]+)\z'"
+AssertTrue ($publish.Contains($tagPattern) -and $buildScript.Contains($tagPattern)) 'Both release scripts must use the ASCII-digit, \z-anchored tag pattern.'
+
+# Review fixes (PR #58): GitHub's tag must name HEAD (M1); the commit must be on main (M3); the build comes from a
+# fresh detached worktree with every IF* property explicit (M2); a game that differs from the pin blocks (L2).
+AssertTrue ($publish.Contains('git -C $repo ls-remote $Remote "refs/tags/$Tag" "refs/tags/$Tag^{}"') -and $publish.Contains('Resolve-IFRemoteTagCommit ') -and $publish.Contains('$remoteCommit -cne $sourceCommit) { Add-Blocker ')) 'Publish-IFRelease.ps1 must compare HEAD with the tag on GitHub (ls-remote, peeled).'
+$sha1 = '1' * 40; $sha2 = '2' * 40; $sha3 = '3' * 40
+AssertTrue ((Resolve-IFRemoteTagCommit @("$sha1`trefs/tags/v1.0.0", "$sha2`trefs/tags/v1.0.0^{}") 'v1.0.0') -ceq $sha2) 'An annotated remote tag resolves to its peeled commit.'
+AssertTrue ((Resolve-IFRemoteTagCommit @("$sha1`trefs/tags/v1.0.0") 'v1.0.0') -ceq $sha1) 'A lightweight remote tag resolves to its commit.'
+AssertTrue ($null -eq (Resolve-IFRemoteTagCommit @("$sha3`trefs/tags/v1.0.0-rc", "$sha3`trefs/tags/v1.0.0-rc^{}") 'v1.0.0')) 'Another tag that starts with the same name is not the tag.'
+AssertTrue ($null -eq (Resolve-IFRemoteTagCommit @() 'v1.0.0')) 'A missing remote tag resolves to nothing.'
+AssertTrue ($publish.Contains('merge-base --is-ancestor $sourceCommit "refs/remotes/$Remote/main"') -and $publish.Contains('$onMain.Code -eq 1) { Add-Blocker ')) 'Publish-IFRelease.ps1 must refuse a commit that is not on main.'
+AssertTrue ($publish.Contains('worktree add --detach --quiet $src $sourceCommit') -and $publish.Contains('Invoke-IFPlayerReleaseBuild -RepositoryRoot $src ') -and $publish.Contains('New-IFPlayerReleasePackage -RepositoryRoot $src ') -and $publish.Contains("Join-Path `$src 'tests/scripts/Test-PlayerPackage.ps1'")) 'Publish-IFRelease.ps1 must build, package and check from a fresh detached worktree of the commit.'
+AssertTrue ($publish.Contains('status --porcelain --ignored --untracked-files=all') -and $publish.Contains('worktree remove --force $src')) 'The fresh worktree must be checked pristine (ignored files too) and removed afterwards.'
+AssertTrue ($publish -match '(?m)^\s*\[switch\]\$AllowGameMismatch' -and $publish.Contains('else { Add-Blocker "$mismatch; ')) 'Publish-IFRelease.ps1 must refuse a game that differs from the pin unless -AllowGameMismatch.'
+AssertTrue ($publish.Contains('-DryRun:$WhatIf')) 'Publish-IFRelease.ps1 must mark a -WhatIf package as dryRun.'
+$releaseBuild = Read-Text (Join-Path $repo 'scripts/SE2.ReleaseBuild.ps1')
+$propertyText = (@('src/IndustrialFrontier.SE2.Plugin/IndustrialFrontier.SE2.Plugin.csproj', 'src/IndustrialFrontier.SE2.Plugin/PluginSources.props', 'src/IndustrialFrontier.SE2.Plugin/PluginVersion.props', 'Directory.Build.props') |
+    ForEach-Object { Read-Text (Join-Path $repo $_) }) -join "`n"
+$ifProperties = @([regex]::Matches($propertyText, '\$\((IF[A-Za-z0-9_]+)\)') | ForEach-Object { $_.Groups[1].Value } | Where-Object { @('IFPluginDir', 'IFSharedDir') -cnotcontains $_ } | Sort-Object -Unique)
+AssertTrue ($ifProperties.Count -ge 6) "Expected the plugin's IF* build properties, found: $($ifProperties -join ', ')"
+foreach ($property in $ifProperties) { AssertTrue ($releaseBuild.Contains("-p:$property=")) "Invoke-IFPlayerReleaseBuild must pass -p:$property explicitly, so the environment cannot set it." }
+AssertTrue ($releaseBuild.Contains("'-noAutoResponse'")) 'The release build must ignore Directory.Build.rsp and MSBuild.rsp response files.'
+Write-Host "PASS: release scripts (shared build, metadata, readiness guard and packaging; local route never uses stubs; one --draft --verify-tag create, never in -WhatIf, never a publish; GitHub tag = HEAD, on main, fresh worktree, explicit $($ifProperties -join '/'), pin match, dry-run marked; strict tag pattern)."
 
 # ---- 5. release-verify.yml and ci.yml ----------------------------------------------------------------------------
 function Get-ReleaseVerifyViolations([string]$Text) {
