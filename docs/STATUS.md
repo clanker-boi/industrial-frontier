@@ -1,5 +1,35 @@
 # Industrial Frontier — DEV-003 native marker compile checkpoint
 
+## R00.5 phase 6 versioning and compatibility, December 5
+
+The plugin now carries its version metadata. On a game build it was not
+tested on, it pauses ledger commands, as the owner decided in Q3: reading
+still works, and the "Allow on untested build" setting unpauses commands. The
+ledger codec writes schema v2 and migrates v1 losslessly. A world from a newer
+mod build is refused read-only with "Please update the mod", never Corrupt. A
+launcher version gate (`scripts/SE2.LauncherVersion.ps1`) is ready for phase
+7. Details, merge points and the deferred retail steps are in
+docs/releases/R00.5-INSTALLABLE.md, "Phase status".
+
+- Headless: Core 213 and contract 355 tests passed. All tests/scripts passed
+  on PS 7 and 5.1, including the new Test-LauncherVersion.ps1.
+- Retail compile only at `7edf5ca`, Steam build 26536832 (4.0.0.3169),
+  SDK 10.0.404, 0 warnings. **No launch.**
+  - Player (`Build-SE2.ps1`): Plugin `6EFEA2365B94CE807DEF7196851BCBEEBF4A748D92C54F373791321FD353DB0E`,
+    Core `46D7A0CF819DF68E4233F17E514F9CE7D7F2510E289BBE992F3CCD29A98A440F`.
+    Metadata: informational `0.1.0+7edf5ca...`, `IF.BuiltAgainstGame` and
+    `IF.TestedOnGame` 4.0.0.3169, `IF.SteamBuild` 26536832, `IF.LedgerSchema` 2.
+  - Dev (`Build-SE2Ledger.ps1`): Plugin `2642DD52C14CEAA33C4A7AA05F2066B950FF7C47F2CE18835E6F71480BF0D86F`,
+    Core `2233230FD3C3D754916ADCA16581CDAA2DBE4CDFD2646A52C1E4ACB8539DBF9B`,
+    LedgerDriver `AF5728F03C025D95919A6FC404C7D8C5C4A7D4663EF18A21AD1B33261A7A349D`.
+  - Dev with `-BuiltAgainstGameOverride 4.0.0.3000` (for the banner run):
+    Plugin `86413D3BC470C558FA40762FB0E236A5D52A92009A70699043301D312B851765`.
+    Core and LedgerDriver are the same as Dev.
+- Deferred to the lead: the hidden retail banner run, a v1 world loaded in the
+  v2 build, and a rerun of the FutureVersion plant case. Also deferred: the HUD
+  notification (phase 4), the `settings.json` wiring of the opt-in (merges
+  with PR #50 or phase 4) and launcher packaging (phase 7).
+
 ## R00.5 phase 1 build split, December 4
 
 The plugin now builds as `Player` (the release source set) or `Dev` (test
