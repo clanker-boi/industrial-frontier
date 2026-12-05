@@ -1,5 +1,19 @@
 # Industrial Frontier — DEV-003 native marker compile checkpoint
 
+## R01 E5 Exchange tab presentation
+
+The SE2 assembly now formats Exchange board rows, exact marginal quotes,
+buy and sell confirmation limits, and the newest station receipts. A
+confirmation captures the session generation, observed ledger revision and
+port quantity from the preview. The host still validates and executes the
+order. Player messages cover the market, ledger and ADR-008 refusal paths.
+
+Local `Test-Headless.ps1 -Publish` passed with 257 core and 577 contract
+tests. The development, packaging, lifecycle and prepared-build policy
+scripts passed. Retail UI and inventory behavior were not exercised. Next,
+N2 can consume the read model once the E3 command and live port observations
+are available.
+
 ## Ledger panel UI fixes: mouse wheel and button text, December 5
 
 The owner's in-game check of phase 4 found that the mouse wheel did not scroll
