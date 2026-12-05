@@ -214,6 +214,16 @@ function Get-IFReleaseWorkflowViolations([string]$Text) {
         if ((($assets | Sort-Object) -join ',') -cne '"$env:IF_CHECKSUM","$env:IF_ZIP"') { $found += "The release must attach only the zip and its checksum (IF_ZIP, IF_CHECKSUM); found $($assets -join ', ')." }
     }
     if ($Text -match 'gh release upload') { $found += "The workflow must not use 'gh release upload'." }
+    # The offline compatibility check (scripts/Test-GameCompat.ps1) reads the packaged DLLs against the same stubs after
+    # the build and before the draft release, and a break fails the run.
+    $buildAt = $Text.IndexOf('./scripts/Build-IFRelease.ps1')
+    $compat = [regex]::Match($Text, '(?m)^[ ]+\./scripts/Test-GameCompat\.ps1 -GameDir "\.se2-ref/builds/\$env:IF_STEAM_BUILD" -Plugin [^\r\n]*\r?\n([^\r\n]*)')
+    $createAt = $Text.IndexOf('gh release create')
+    if (-not $compat.Success -or $buildAt -lt 0 -or $compat.Index -lt $buildAt -or $createAt -lt $compat.Index) {
+        $found += 'The offline compatibility check (scripts/Test-GameCompat.ps1 against the .se2-ref stubs) must run after Build-IFRelease.ps1 and before gh release create.'
+    } elseif ($compat.Groups[1].Value -notmatch '^[ ]+if \(\$LASTEXITCODE -ne 0\) \{ throw ') {
+        $found += 'A failed offline compatibility check must fail the release run (if ($LASTEXITCODE -ne 0) { throw ... }).'
+    }
     $listing = '\b(Compress-Archive|Copy-Item|Move-Item|Get-Content|Get-ChildItem|gci|cat|type|ls|dir|tree|tar|zip|7z)\b'
     if ($Text -cmatch "(?m)^[^\r\n]*$listing[^\r\n]*\.se2-ref|\.se2-ref[^\r\n]*$listing") { $found += 'The workflow must not copy, list or print the stub folder.' }
     return @($found | Select-Object -Unique)
