@@ -108,3 +108,5 @@ if ($null -eq $installed) {
 $doc = Get-Content -LiteralPath (Join-Path $repo 'docs/integration/GAME-COMPAT.md') -Raw
 AssertTrue ($doc.Contains('scripts/Test-GameCompat.ps1') -and $doc.Contains('-CompatPlugin')) 'docs/integration/GAME-COMPAT.md must document the script and the update-day flow.'
 Write-Host 'PASS: offline compatibility check (synthetic v1 pass, v2 missing member reported with exit 1 and JSON, skip without a game).'
+# The expected-failure runs above leave a non-zero $LASTEXITCODE; CI runs these scripts in one shell that exits with it.
+$global:LASTEXITCODE = 0
