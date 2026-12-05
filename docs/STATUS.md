@@ -54,6 +54,15 @@ docs/releases/R00.5-INSTALLABLE.md, "Phase status".
 
   The first PlayerFresh attempt failed on a `LocKey` HUD line, which the game
   reported as a missing localization key. A plain-text toast fixed it.
+- PlayerLateDeclare, Player DLL alone on Dev-seeded saves, suite `80021a9a`:
+  passed (10 launches, all exit 0, no forced stop, no focus violation).
+  - Active seed: each of the load, save and reload logged `Saved ledger entry
+    read: Declared.` and `Ledger loaded: Active (Valid).`
+  - FutureVersion plant: each of the load, save and reload logged `Saved ledger entry
+    read: Declared.` and `Ledger loaded: Rejected (FutureVersion).`
+  - A test-only save probe made the Player launch save. A Dev verify of the
+    Player-written save then read the same ledger payload SHA, revision and
+    world id as the seed (Active rev 8; the FutureVersion payload unchanged).
 - Retail compile at `ed0125e`, 0 warnings:
   - Player: Plugin `D1EE58702EFE72B0DFA49D31F93D42D5C5901F76A4D5992D038201FD55E18333`, Core `D2A4A532D3739A618E21C53ADDE6DACADD307D2116850E5BEAA069BEADEB1B8E`.
   - Dev: Plugin `C6ADFBE6C7788EEE84A71E7E3558D2D9920673DC2C8DA9349C9D0E6A46DA2C5E`, LedgerDriver `47DC8662A9FAF560BF86EFE6AF523930E769719E75744001D07618D95042684D`.
