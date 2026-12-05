@@ -36,6 +36,19 @@ internal static class LedgerPanelView
     public const string NotEnabledText = "Industrial Frontier is not enabled for this world. Nothing is added to it " +
         "unless you enable it here.";
 
+    // Button labels. Every panel button takes its label from here, so ButtonLabels (and the label-fit contract
+    // test) covers each one. Keep them short: one line at LedgerPanelLayout.ButtonFontSize.
+    public const string InitializeLabel = "Initialize";
+    public const string AdvanceLabel = "Advance one tick";
+    public const string CloseLabel = "Close";
+    public const string EnableLabel = "Enable for this world";
+    public const string EnableConfirmLabel = "Enable and reload";
+    public const string EnableCancelLabel = "Cancel";
+    public const string SaveReportLabel = "Save bug report";
+
+    public static IReadOnlyList<string> ButtonLabels { get; } =
+        [InitializeLabel, AdvanceLabel, CloseLabel, EnableLabel, EnableConfirmLabel, EnableCancelLabel, SaveReportLabel];
+
     /// <summary>The Diagnostics tab's headline lines: mode, revision, stored schema, payload size, world id, reason.</summary>
     public static string DiagnosticsSummary(LedgerDiagnosticsView view)
     {
@@ -88,5 +101,56 @@ internal static class LedgerPanelView
             data is null || station is null ? "—" : FormattableString.Invariant(
                 $"Player credits {data.Credits:0.00} · cargo {data.Cargo}/{data.CargoCapacity} · station credits {station.Credits:0.00} · tick {data.Tick}"),
             warning, feedback ?? string.Empty, commandsAllowed && mode is LedgerSessionMode.Active or LedgerSessionMode.Uninitialized);
+    }
+}
+
+/// <summary>
+/// Sizes and scroll arithmetic for the panel screen, kept engine-free so contract tests can check them.
+/// SE2's button theme gives a button no padding, puts its content in a downscale-only box at most
+/// <see cref="ThemeButtonContentMaxWidth"/> wide and limits the content height to <see cref="ThemeButtonContentMaxHeight"/>.
+/// The panel therefore pads buttons itself and keeps label text narrow enough that the theme never shrinks it.
+/// </summary>
+internal static class LedgerPanelLayout
+{
+    public const double PanelWidth = 620;
+    public const double PanelMaxHeight = 640;
+    public const double ThemeButtonContentMaxWidth = 256;
+    public const double ThemeButtonContentMaxHeight = 64;
+    public const double ButtonFontSize = 18;
+    public const double ButtonPaddingHorizontal = 16;
+    public const double ButtonPaddingVertical = 6;
+    public const double ButtonMinWidth = 120;
+    public const double ButtonTextMaxWidth = ThemeButtonContentMaxWidth - 2 * ButtonPaddingHorizontal;
+    public const int ButtonTextMaxLines = 2;
+    public const double TabHeaderFontSize = 22;
+    public const double NoteMinHeight = 70;
+    public const double NoteMaxHeight = 140;
+    // Line height as a multiple of the font size, for the label height budget.
+    public const double LineHeightFactor = 1.35;
+    // A deliberately generous average glyph width (em fraction) for the UI font, used only to budget labels.
+    public const double AverageGlyphWidth = 0.55;
+    // Pixels per wheel notch, the same step Avalonia's own scroll presenter uses for non-logical content.
+    public const double WheelStep = 50;
+
+    /// <summary>A conservative single-line width estimate for <paramref name="text"/> at <paramref name="fontSize"/>.</summary>
+    public static double EstimatedTextWidth(string text, double fontSize)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        return text.Length * fontSize * AverageGlyphWidth;
+    }
+
+    /// <summary>True when the label fits on one line inside the padded button, so the theme never shrinks it.</summary>
+    public static bool LabelFitsButton(string label) => EstimatedTextWidth(label, ButtonFontSize) <= ButtonTextMaxWidth;
+
+    /// <summary>
+    /// The vertical offset after one wheel event: <paramref name="deltaY"/> notches (positive is up, as Avalonia
+    /// reports it) times <see cref="WheelStep"/>, clamped to the scrollable range. Content that fits does not move.
+    /// </summary>
+    public static double WheelOffset(double offset, double deltaY, double extent, double viewport)
+    {
+        var max = Math.Max(0, extent - viewport);
+        if (double.IsNaN(offset)) offset = 0;
+        if (max <= 0 || double.IsNaN(deltaY) || double.IsInfinity(deltaY)) return Math.Clamp(offset, 0, max);
+        return Math.Clamp(offset - deltaY * WheelStep, 0, max);
     }
 }
