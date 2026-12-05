@@ -27,7 +27,7 @@ public sealed class IndustrialFrontierLedgerObjectBuilder : ISerializable
 /// </summary>
 [CustomSerializer(typeof(IndustrialFrontierLedgerObjectBuilder), SerializerFormatSet.All)]
 [SerializerBundle(LedgerBundle.Name, LedgerBundle.Version)]
-public sealed class IndustrialFrontierLedgerObjectBuilderSerializer
+public sealed partial class IndustrialFrontierLedgerObjectBuilderSerializer
     : SerializerBase<IndustrialFrontierLedgerObjectBuilderSerializer, ReferenceUnbox<IndustrialFrontierLedgerObjectBuilder>, IndustrialFrontierLedgerObjectBuilder>
 {
     public override void Serialize(ref JsonSerializationContext destination, in IndustrialFrontierLedgerObjectBuilder? value, SerializerFlags flags = SerializerFlags.None)
@@ -45,6 +45,7 @@ public sealed class IndustrialFrontierLedgerObjectBuilderSerializer
         }
         var payload = source.Reader.GetString();
         source.Reader.Read();
+        SavedEntryRead();
         return new IndustrialFrontierLedgerObjectBuilder { Payload = payload };
     }
 
@@ -62,7 +63,9 @@ public sealed class IndustrialFrontierLedgerObjectBuilderSerializer
     public override IndustrialFrontierLedgerObjectBuilder? Deserialize(ref BinaryDeserializationContext source, SerializerFlags flags = SerializerFlags.None)
     {
         if (source.IsNull()) return null;
-        return new IndustrialFrontierLedgerObjectBuilder { Payload = source.Reader.ReadString() };
+        var payload = source.Reader.ReadString();
+        SavedEntryRead();
+        return new IndustrialFrontierLedgerObjectBuilder { Payload = payload };
     }
 
     public override void DeserializeInto(ref BinaryDeserializationContext source, ref IndustrialFrontierLedgerObjectBuilder? value, SerializerFlags flags = SerializerFlags.None)
@@ -83,6 +86,10 @@ public sealed class IndustrialFrontierLedgerObjectBuilderSerializer
 
     public override SerializationSchema GetSchema(Version version) =>
         new(typeof(IndustrialFrontierLedgerObjectBuilder), typeof(string));
+
+    // Dev only (R00.5 phase 3 opt-in spike, LedgerSessionComponent.Dev.cs): a saved ledger entry was just read.
+    // No body, so no call, in Player.
+    static partial void SavedEntryRead();
 }
 
 /// <summary>Value cloner, in case the engine deep-clones session snapshots (precedent: PathHandleCloner).</summary>

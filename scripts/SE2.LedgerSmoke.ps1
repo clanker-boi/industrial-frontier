@@ -43,7 +43,7 @@ function Copy-SE2LedgerSmokeBuild {
 function New-SE2LedgerProbe {
     param([string]$RunId, [int]$Steps = 0, [switch]$Fill, [switch]$Initialize, [string]$SaveName, [string]$Plant,
         [ValidateSet('Absent', 'Exercise')][string]$Panel, [ValidateSet('Probe', 'Panel', 'PanelAbsent')][string]$Ui, [switch]$Perf,
-        [Collections.IDictionary]$Fixture)
+        [Collections.IDictionary]$Fixture, [ValidateSet('Withhold', 'OnSavedEntry')][string]$Declare)
     Assert-SE2SaveCondition ($Steps -ge 0 -and $Steps -le 256) 'ledger steps'
     $probe = [ordered]@{ RunId = [Guid]::ParseExact($RunId, 'N').ToString('D'); Steps = $Steps
         Fill = [bool]$Fill; Initialize = [bool]$Initialize }
@@ -74,6 +74,12 @@ function New-SE2LedgerProbe {
         Assert-SE2SaveCondition ($Steps -eq 0 -and -not ($Fill -or $Plant -or $Panel -or $Ui -or $Perf) -and
             @($Fixture.Operations).Count -ge 1 -and @($Fixture.Operations).Count -le 16) 'ledger fixture script'
         $probe['Fixture'] = $Fixture
+    }
+    if ($Declare) {
+        # R00.5 phase 3 opt-in spike: the ledger stays disabled. Withhold runs no steps; either mode may save its run.
+        Assert-SE2SaveCondition (-not ($Fill -or $Initialize -or $Plant -or $Panel -or $Ui -or $Perf -or $Fixture) -and
+            ($Declare -ceq 'OnSavedEntry' -or $Steps -eq 0)) 'ledger declare mode'
+        $probe['Declare'] = $Declare
     }
     return $probe
 }
@@ -132,7 +138,7 @@ function Test-SE2LedgerLaunch {
     param([object[]]$Events, [string]$RunId, $Check, [hashtable]$Expect)
     # Strict mode: give every optional key an explicit default so property reads never throw.
     $Expect = $Expect.Clone()
-    foreach ($key in @('Status', 'Mode', 'Initialize', 'Steps', 'Save', 'LoadedSha', 'LoadedRevision', 'WorldId', 'Planted', 'Message', 'ExtraRevisions', 'ForcedStop')) {
+    foreach ($key in @('Status', 'Mode', 'Initialize', 'Steps', 'Save', 'LoadedSha', 'LoadedRevision', 'WorldId', 'Planted', 'Message', 'ExtraRevisions', 'ForcedStop', 'Declare')) {
         if (-not $Expect.ContainsKey($key)) { $Expect[$key] = $null }
     }
     $failures = New-Object 'Collections.Generic.List[string]'
@@ -154,8 +160,18 @@ function Test-SE2LedgerLaunch {
         captures = 0; savedSha = $null; savedBytes = $null; savedRevision = $null; savedMode = $null; messages = @() }
 
     $loaded = @(At 'pluginLoaded')
-    if ($loaded.Count -ne 1 -or $loaded[0] -ne 0 -or (Get-SE2EventValue $Events[0] 'ledgerEnabled') -ne $true) { $failures.Add('pluginLoaded') }
     $inits = @(At 'ledgerInit')
+    $entryReads = @(At 'savedEntryRead')
+    if ($Expect.Declare -ceq 'OnSavedEntry') {
+        # Opt-in spike: the ledger stays disabled; exactly one saved-entry read declares the component before [Init].
+        if ($loaded.Count -ne 1 -or $loaded[0] -ne 0 -or (Get-SE2EventValue $Events[0] 'ledgerEnabled') -ne $false -or
+            (Get-SE2EventValue $Events[0] 'declare') -cne 'OnSavedEntry' -or (Get-SE2EventValue $Events[0] 'armed') -ne $true) { $failures.Add('pluginLoaded') }
+        $declared = @($entryReads | Where-Object { (Get-SE2EventValue $Events[$_] 'outcome') -ceq 'Declared' })
+        if ($entryReads.Count -ne 1 -or $declared.Count -ne 1 -or ($inits.Count -ge 1 -and $declared[0] -gt $inits[0])) { $failures.Add('lateDeclare') }
+    } else {
+        if ($loaded.Count -ne 1 -or $loaded[0] -ne 0 -or (Get-SE2EventValue $Events[0] 'ledgerEnabled') -ne $true) { $failures.Add('pluginLoaded') }
+        if ($entryReads.Count) { $failures.Add('unexpectedSavedEntryRead') }
+    }
     $readies = @(At 'ledgerReady')
     if ($inits.Count -ne 1) { $failures.Add('ledgerInitCount') }
     if ($readies.Count -ne 1) { $failures.Add('ledgerReadyCount') }
@@ -676,6 +692,74 @@ function Get-SE2UninstalledLoadVerdict {
         elseif ($Reload.facts.status -ceq 'Valid') { $outcome = 'LoadedAndSavedLedgerSurvived'; $failures.Add('ledgerSurvivedPluginFreeSave') }
         elseif (-not $Reload.ok) { $failures.Add('reloadNotMissingUninitialized') }
     }
+    $status = $(if ($failures.Count) { 'failed' } elseif ($blocked) { 'blocked' } else { 'passed' })
+    return [pscustomobject]@{ status = $status; outcome = $outcome; failures = @($failures) }
+}
+
+# ---- R00.5 phase 3 opt-in spike (docs/integration/OPTIN-SPIKE-RESULT.md) ----
+
+# A launch with the plugins loaded but the ledger never enabled (Declare Withhold or OnSavedEntry): exactly one
+# pluginLoaded event with ledgerEnabled false and the expected mode, then nothing at all from the ledger: no
+# component, no [Init], no capture and no saved-entry read. -Saved (Withhold with a SaveName) requires exactly the
+# driver's own saveRequested then saveCompleted after it. -Observe skips the clean-exit gate (the caller records it).
+function Test-SE2WithheldLaunch {
+    param([object[]]$Events, [string]$RunId, $Check, [ValidateSet('Withhold', 'OnSavedEntry')][string]$Declare, [switch]$Observe,
+        [switch]$Saved)
+    $failures = New-Object 'Collections.Generic.List[string]'
+    if (-not $Observe) { foreach ($f in @(Get-SE2LedgerLaunchFailures -Check $Check -Events $Events -RunId $RunId)) { $failures.Add($f) } }
+    elseif (@($Events | Where-Object { (Get-SE2EventValue $_ 'runId') -cne $RunId }).Count) { $failures.Add('foreignRunEvent') }
+    $Events = @($Events)
+    if ($Events.Count -lt 1 -or [string](Get-SE2EventValue $Events[0] 'phase') -cne 'pluginLoaded' -or
+        (Get-SE2EventValue $Events[0] 'ledgerEnabled') -ne $false -or (Get-SE2EventValue $Events[0] 'declare') -cne $Declare -or
+        (Get-SE2EventValue $Events[0] 'armed') -ne ($Declare -ceq 'OnSavedEntry')) { $failures.Add('pluginLoaded') }
+    $others = @($Events | Select-Object -Skip 1 | ForEach-Object { [string](Get-SE2EventValue $_ 'phase') })
+    if ($Saved) {
+        $saves = @($others | Where-Object { $_ -like 'save*' })
+        $others = @($others | Where-Object { $_ -notlike 'save*' })
+        if (($saves -join ',') -cne 'saveRequested,saveCompleted') { $failures.Add('save:' + ($saves -join '+')) }
+    }
+    if ($others.Count) { $failures.Add('ledgerActivity:' + (($others | Select-Object -Unique) -join '+')) }
+    return [pscustomobject]@{ ok = ($failures.Count -eq 0); failures = @($failures) }
+}
+
+# Case Untouched: a fresh world with the plugins loaded and the ledger off, then its save loaded with NO plugins.
+# Passed when the plugin-free load reached the world without a load error. Whether the save metadata names the
+# project bundle is recorded, not gated: retail lists it once the plugin is loaded, ledger or not, and the
+# plugin-free load still succeeds (docs/integration/OPTIN-SPIKE-RESULT.md).
+function Get-SE2UntouchedVerdict {
+    param($Fresh, $SaveInfo, $Plain)
+    $failures = New-Object 'Collections.Generic.List[string]'
+    if ($null -eq $Fresh -or -not $Fresh.ok) { $failures.Add('freshLaunch') }
+    if ($null -eq $SaveInfo) { $failures.Add('noSave') }
+    if ($null -eq $Plain) { $failures.Add('noPluginFreeLoad') }
+    else {
+        if ($Plain.timedOut) { $failures.Add('pluginFreeTimedOut') }
+        if (-not $Plain.worldLoadObserved) { $failures.Add('pluginFreeLoadRefused') }
+        if ($Plain.loadFailed) { $failures.Add('pluginFreeLoadFailed') }
+    }
+    return [pscustomobject]@{ status = $(if ($failures.Count) { 'failed' } else { 'passed' }); failures = @($failures) }
+}
+
+# Case Withheld (question b): a ledger-bearing save loaded with the plugins present but the component NOT declared.
+#   Refused       the load failed (an undeclared saved entry is a load error)
+#   LoadedNoSave  it loaded but no save resulted, so kept-or-dropped cannot be decided (blocked)
+#   Dropped       it loaded and saved, and the plugin reload found no ledger (Missing): the entry was discarded
+#   Kept          the plugin reload found the seed ledger unchanged (same SHA-256 and revision)
+#   Unexpected    anything else on reload (failed)
+# The untouched original must still reload Valid/Active with its saved SHA-256 in every outcome.
+function Get-SE2WithheldVerdict {
+    param($Withheld, $ResultSave, $Reload, $Seed, $Original)
+    $failures = New-Object 'Collections.Generic.List[string]'
+    if ($null -eq $Original -or -not $Original.ok) { $failures.Add('originalNotIntact') }
+    if (-not $Withheld.eventsOk) { $failures.Add('withheldEvents') }
+    $blocked = $false
+    if ($Withheld.timedOut) { $outcome = 'Blocked'; $blocked = $true }
+    elseif (-not $Withheld.worldLoadObserved) { $outcome = 'Refused' }
+    elseif (-not $ResultSave.path) { $outcome = 'LoadedNoSave'; $blocked = $true }
+    elseif ($null -eq $Reload) { $outcome = 'NoReload'; $failures.Add('noReload') }
+    elseif ($Reload.status -ceq 'Missing' -and $Reload.mode -ceq 'Uninitialized') { $outcome = 'Dropped' }
+    elseif ($Reload.status -ceq 'Valid' -and $Reload.loadedSha -ceq $Seed.sha -and $Reload.loadedRevision -eq $Seed.revision) { $outcome = 'Kept' }
+    else { $outcome = 'Unexpected'; $failures.Add('unexpectedReload') }
     $status = $(if ($failures.Count) { 'failed' } elseif ($blocked) { 'blocked' } else { 'passed' })
     return [pscustomobject]@{ status = $status; outcome = $outcome; failures = @($failures) }
 }

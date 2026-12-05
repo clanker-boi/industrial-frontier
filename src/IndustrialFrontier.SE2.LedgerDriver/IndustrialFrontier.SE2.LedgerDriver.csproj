@@ -13,6 +13,8 @@
   <ItemGroup>
     <ProjectReference Include="../IndustrialFrontier.SE2.Plugin/IndustrialFrontier.SE2.Plugin.csproj" SetConfiguration="Configuration=Dev" />
     <GameAssembly Include="VRage.Library;VRage.Core;VRage.DCS;VRage.Core.Game;VRage.Multiplayer;Game2.Simulation" />
+    <!-- R00.5 phase 3 opt-in spike only: WorldSessionComponent, to find the loaded server session for a withheld save. -->
+    <GameAssembly Include="Game2.Game" />
     <!-- EDGE-017 (i) UI probe only: the public Debug Menu screen, render screenshot and Avalonia automation API. -->
     <GameAssembly Include="VRage.UI;VRage.UI.Shared;VRage.Render;Avalonia.Base;Avalonia.Controls" />
     <Reference Include="@(GameAssembly)">

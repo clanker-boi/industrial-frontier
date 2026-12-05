@@ -184,9 +184,10 @@ Assert-True ($launcher.Contains("Invoke-SE2LedgerLaunch 'no-plugins' `$null '-st
 Assert-True ($launcher.Contains('ledger-smoke-summary.json') -and $launcher.Contains("Roundtrip did not pass in this invocation.")) 'Summary or Transfer dependency missing.'
 $enters = @([regex]::Matches($launcher, 'Enter-SE2LedgerRun (\S.*)') | ForEach-Object { $_.Groups[1].Value.Trim() })
 # Both mod panel probe variants use a fresh folder, as do the existing launcher sites.
-# The only re-entry is (f) reloading its own seed save in place.
-Assert-True (@($enters | Where-Object { $_ -ceq "([Guid]::NewGuid().ToString('N'))" }).Count -eq 15 -and
-    (@($enters | Where-Object { $_ -cne "([Guid]::NewGuid().ToString('N'))" }) -join ';') -ceq '$seedRun -Reenter') 'Every ledger case must use a fresh run folder (the suite folder already exists).'
+# The only re-entries are (f) and the opt-in spike's NeverInitialized and Withheld cases reloading their own
+# seed save in place. Eight of the fresh folders belong to the opt-in spike cases.
+Assert-True (@($enters | Where-Object { $_ -ceq "([Guid]::NewGuid().ToString('N'))" }).Count -eq 23 -and
+    (@($enters | Where-Object { $_ -cne "([Guid]::NewGuid().ToString('N'))" }) -join ';') -ceq '$seedRun -Reenter;$seed.run -Reenter;$seed.run -Reenter') 'Every ledger case must use a fresh run folder (the suite folder already exists).'
 foreach ($forbidden in @('-startLast', 'AllowExistingInstances = $true', 'Stop-Process -Name')) {
     Assert-True (-not $launcher.Contains($forbidden)) "Forbidden launcher construct: $forbidden"
 }

@@ -127,5 +127,6 @@ Assert-True ($launcher -match "if \(\`$relaunchLogged -or \`$foreign\.Count\) \{
 Assert-True ($launcher.Contains('WorldLoadObserved = ($null -ne $worldLoadedAt -and -not $loadFailed)') -and $launcher.Contains("-Pattern 'Loading of save .* ended with exception' -Quiet")) 'A failed load must not count as a loaded world.'
 Assert-True ($launcher.Contains('Enter-SE2LedgerRun $seedRun -Reenter') -and $launcher.Contains("'ledger run re-entry'")) 'Re-entry must be explicit and accept only this suite''s marked folder.'
 $observeUses = ([regex]::Matches($launcher, 'Observe = \$true')).Count
-Assert-True ($observeUses -eq 1) 'Only the uninstalled load may observe instead of asserting.'
+# (f), plus the opt-in spike's shared plugin-free/withheld load options and its Untouched plugin-free load.
+Assert-True ($observeUses -eq 3) 'Only the uninstalled and opt-in spike loads may observe instead of asserting.'
 Write-Host 'PASS: UninstalledLoad is wired: seed with plugins, plugin-free observe load, plugin reload and in-place original reload.'

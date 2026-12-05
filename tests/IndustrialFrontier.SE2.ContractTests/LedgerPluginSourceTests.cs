@@ -372,6 +372,104 @@ public sealed class LedgerPluginSourceTests(Xunit.Abstractions.ITestOutputHelper
         Assert.Equal(value!.Payload, clone.Payload);
     }
 
+    // R00.5 phase 3 opt-in spike (docs/integration/OPTIN-SPIKE-RESULT.md): Dev-only Declare modes of the driver.
+    private static IndustrialFrontierLedgerObjectBuilder? ReadSavedEntry(string payload)
+    {
+        var serializer = IndustrialFrontierLedgerObjectBuilderSerializer.Instance;
+        IndustrialFrontierLedgerObjectBuilder? value = new() { Payload = payload };
+        using var bin = new MemoryStream();
+        using (var writer = new BinaryWriter(bin, Encoding.UTF8, leaveOpen: true))
+        {
+            var ctx = new BinarySerializationContext(writer);
+            serializer.Serialize(ref ctx, in value);
+        }
+        bin.Position = 0;
+        var bctx = new BinaryDeserializationContext(new BinaryReader(bin));
+        return serializer.Deserialize(ref bctx);
+    }
+
+    [Fact]
+    public void WithholdLoadsWithoutEnablingTheLedgerOrDeclaringTheComponent()
+    {
+        LedgerDriverRuntime.Deactivate();
+        var cfg = LedgerDriverConfig.ForContract(report, 0, initialize: false, declare: LedgerDriverConfig.DeclareWithhold);
+        Assert.True(LedgerDriverRuntime.TryActivate(cfg));
+        try
+        {
+            Assert.False(LedgerRuntime.Enabled);
+            var server = new SessionBuilder { IsServer = true };
+            new LedgerSessionIndexer().ConfigureSession(server);
+            Assert.NotNull(ReadSavedEntry("saved"));
+            Assert.Empty(server.SessionComponents.Types);
+            var loaded = Assert.Single(Events());
+            Assert.Equal("pluginLoaded", loaded.GetProperty("phase").GetString());
+            Assert.False(loaded.GetProperty("ledgerEnabled").GetBoolean());
+            Assert.False(loaded.GetProperty("armed").GetBoolean());
+        }
+        finally { LedgerDriverRuntime.Deactivate(); }
+    }
+
+    [Fact]
+    public void OnSavedEntryDeclaresTheComponentOnlyWhenASavedEntryIsRead()
+    {
+        LedgerDriverRuntime.Deactivate();
+        var cfg = LedgerDriverConfig.ForContract(report, 0, initialize: false, declare: LedgerDriverConfig.DeclareOnSavedEntry);
+        Assert.True(LedgerDriverRuntime.TryActivate(cfg));
+        try
+        {
+            Assert.False(LedgerRuntime.Enabled);
+            // A read before any server session is configured has no builder to declare on.
+            Assert.NotNull(ReadSavedEntry("early"));
+            var client = new SessionBuilder { IsServer = false };
+            var fresh = new SessionBuilder { IsServer = true };
+            new LedgerSessionIndexer().ConfigureSession(client);
+            new LedgerSessionIndexer().ConfigureSession(fresh);
+            Assert.Empty(client.SessionComponents.Types);
+            Assert.Empty(fresh.SessionComponents.Types); // a world with no saved entry gets nothing
+
+            var saved = new SessionBuilder { IsServer = true };
+            new LedgerSessionIndexer().ConfigureSession(saved);
+            Assert.Equal("payload", ReadSavedEntry("payload")!.Payload);
+            Assert.NotNull(ReadSavedEntry("payload"));
+            Assert.Empty(fresh.SessionComponents.Types);
+            Assert.Equal(typeof(LedgerSessionComponent), Assert.Single(saved.SessionComponents.Types));
+            Assert.IsType<IndustrialFrontierLedgerObjectBuilder>(Assert.Single(saved.SessionComponents.ObjectBuilders));
+            var outcomes = Events().Where(e => e.GetProperty("phase").GetString() == "savedEntryRead")
+                .Select(e => e.GetProperty("outcome").GetString()).ToArray();
+            Assert.Equal(new string?[] { "NoBuilder", "Declared", "AlreadyDeclared" }, outcomes);
+        }
+        finally { LedgerDriverRuntime.Deactivate(); }
+
+        // Disabled again: reads are inert and configure adds nothing.
+        var after = new SessionBuilder { IsServer = true };
+        new LedgerSessionIndexer().ConfigureSession(after);
+        Assert.NotNull(ReadSavedEntry("payload"));
+        Assert.Empty(after.SessionComponents.Types);
+    }
+
+    [Fact]
+    public void DeclareGuardAdmitsOnlyTheSpikeShapes()
+    {
+        string[] args = ["-allowMultiple", "-hiddenWindow", "-forceDisableCrashReporting", "-start:IF-R00-x"];
+        Assert.True(LedgerDriverConfig.IsValidDeclare(args, null, 3, true, true, "s", "Oversize", "Absent", "Probe", true, true));
+        Assert.True(LedgerDriverConfig.IsValidDeclare(args, "Withhold", 0, false, false, null, null, null, null, false, false));
+        Assert.False(LedgerDriverConfig.IsValidDeclare(args, "Withhold", 1, false, false, null, null, null, null, false, false));
+        Assert.True(LedgerDriverConfig.IsValidDeclare(args, "Withhold", 0, false, false, "s", null, null, null, false, false));
+        Assert.True(LedgerDriverConfig.IsValidDeclare(args, "OnSavedEntry", 2, false, false, "s", null, null, null, false, false));
+        Assert.False(LedgerDriverConfig.IsValidDeclare(args, "OnSavedEntry", 0, false, true, null, null, null, null, false, false));
+        Assert.False(LedgerDriverConfig.IsValidDeclare(args, "OnSavedEntry", 0, true, false, null, null, null, null, false, false));
+        Assert.False(LedgerDriverConfig.IsValidDeclare(args, "OnSavedEntry", 0, false, false, null, "FutureVersion", null, null, false, false));
+        Assert.False(LedgerDriverConfig.IsValidDeclare(args, "OnSavedEntry", 0, false, false, null, null, "Absent", null, false, false));
+        Assert.False(LedgerDriverConfig.IsValidDeclare(args, "OnSavedEntry", 0, false, false, null, null, null, "Probe", false, false));
+        Assert.False(LedgerDriverConfig.IsValidDeclare(args, "OnSavedEntry", 0, false, false, null, null, null, null, true, false));
+        Assert.False(LedgerDriverConfig.IsValidDeclare(args, "OnSavedEntry", 0, false, false, null, null, null, null, false, true));
+        Assert.False(LedgerDriverConfig.IsValidDeclare([.. args, "-enableMultiplayer"], "OnSavedEntry", 0, false, false, null, null, null, null, false, false));
+        Assert.False(LedgerDriverConfig.IsValidDeclare(args, "Always", 0, false, false, null, null, null, null, false, false));
+        var parsed = LedgerDriverConfig.ParseForContract(
+            "{\"RunId\":\"" + Guid.NewGuid() + "\",\"Steps\":0,\"Fill\":false,\"Initialize\":false,\"Declare\":\"Withhold\"}", report)!;
+        Assert.Equal(LedgerDriverConfig.DeclareWithhold, parsed.Declare);
+    }
+
     [Fact]
     public void DriverGuardRejectsUnapprovedPathsLaunchesAndSaveNames()
     {
