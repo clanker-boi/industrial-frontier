@@ -1,5 +1,27 @@
 # Industrial Frontier — DEV-003 native marker compile checkpoint
 
+## Ledger panel UI fixes: mouse wheel and button text, December 5
+
+The owner's in-game check of phase 4 found that the mouse wheel did not scroll
+the panel and that some text was too large for its buttons. Both are fixed
+from the layout code only. The game was not launched for this change.
+
+- Wheel: each tab is a vertical ScrollViewer inside the panel's bounded
+  height, with the scroll bar always shown. The screen also handles wheel
+  events itself, including ones already marked handled. When nothing below
+  scrolled, it scrolls the open tab by 50 px a notch, clamped. So the wheel
+  works over the title, tab strip, Close row and gaps.
+- Buttons: SE2's button theme adds no padding. It also shrinks content wider
+  than 256 px. Every panel button now comes from one helper: padded 16/6, no
+  fixed size, MinWidth 120, and an 18 px label at most 224 px wide that wraps
+  to two lines, then trims. "Enable Industrial Frontier for this world" is
+  now "Enable for this world". Check box and heading text wraps. Tab headers
+  are 22 px. The note box grows from 70 to 140 px.
+- Tests: `LedgerPanelLayoutTests` (label fit, no fixed sizes, every tab a
+  ScrollViewer, the wheel handler, and the scroll arithmetic) and a layout
+  block in Test-LedgerPanelPolicy.ps1.
+- Next: the owner re-checks the panel in game. The per-control list is in the PR.
+
 ## R00.5 phase 4 per-world opt-in, panel hotkey, settings, Diagnostics tab, December 5
 
 The Player build now declares the ledger only for a world whose save already
