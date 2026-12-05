@@ -8,6 +8,9 @@
 #   3. The saved object-builder type identity is identical in both. The Player DLL has no dev-only type, member,
 #      user string, assembly reference or friend assembly; the Dev DLL does (so the scan is not vacuous); the
 #      Player DLL keeps the player-safety gates.
+#   4. R00.5 phase 6: both DLLs carry the version metadata (AssemblyInformationalVersion, IF.BuiltAgainstGame,
+#      IF.TestedOnGame, IF.SteamBuild, IF.LedgerSchema). IF.LedgerSchema equals WorldLedgerCodec.Version. The Player
+#      doubles build passes explicit game properties (the override path); Dev records "unknown" (no game).
 # The doubles DLLs are throwaway test outputs in a temp folder: never staged, packaged or uploaded.
 param([string]$DotNet = 'dotnet')
 $ErrorActionPreference = 'Stop'
@@ -149,7 +152,9 @@ try {
     $scan = @{}
     foreach ($configuration in @('Player', 'Dev')) {
         $out = Join-Path $work $configuration
-        Invoke-DotNetText @('build', $doublesProject, '-c', $configuration, '-nologo', '-v', 'q', '-o', $out) | Out-Null
+        # Player exercises the explicit -p: path the build scripts use; Dev exercises the no-game default.
+        $versionArgs = $(if ($configuration -eq 'Player') { @('-p:IFBuiltAgainstGame=4.0.0.3169', '-p:IFSteamBuild=26536832') } else { @() })
+        Invoke-DotNetText (@('build', $doublesProject, '-c', $configuration, '-nologo', '-v', 'q', '-o', $out) + $versionArgs) | Out-Null
         $dll = Join-Path $out 'IndustrialFrontier.SE2.Plugin.dll'
         AssertTrue (Test-Path -LiteralPath $dll -PathType Leaf) "$configuration doubles DLL missing."
         AssertTrue (-not (Test-Path -LiteralPath (Join-Path $out 'IndustrialFrontier.SE2.Plugin.pdb'))) "$configuration emits no PDB."
@@ -212,6 +217,32 @@ try {
         AssertTrue (Has $p $required[0] $required[1]) "Player lost a player-safety gate: $($required -join '::')"
     }
     AssertTrue (@($p.assemblyReferences) -contains 'IndustrialFrontier.Core') 'Player references Core (the 4 MiB codec cap lives there).'
+
+    # ---- 4. Version and compatibility metadata (phase 6) ---------------------------------------------------
+    $codec = Get-Content -LiteralPath (Full 'src/IndustrialFrontier.Core/WorldLedgerCodec.cs') -Raw
+    AssertTrue ($codec -match 'public const int Version = (\d+);') 'WorldLedgerCodec.Version not found.'
+    $schema = $Matches[1]
+    $modVersion = ([xml](Get-Content -LiteralPath (Join-Path $pluginDir 'PluginVersion.props') -Raw)).Project.PropertyGroup.IFModVersion
+    AssertTrue ($modVersion -match '^0\.\d+\.\d+$') "IFModVersion must be SemVer v0.<minor>.<patch>: $modVersion"
+    function MetadataValue($dump, [string]$key) {
+        @($dump.assemblyAttributes | Where-Object { $_.type -ceq 'System.Reflection.AssemblyMetadataAttribute' -and $_.arguments[0] -ceq $key } |
+            ForEach-Object { $_.arguments[1] })
+    }
+    $expectedMetadata = @{
+        Player = @{ 'IF.BuiltAgainstGame' = '4.0.0.3169'; 'IF.TestedOnGame' = '4.0.0.3169'; 'IF.SteamBuild' = '26536832'; 'IF.LedgerSchema' = $schema }
+        Dev = @{ 'IF.BuiltAgainstGame' = 'unknown'; 'IF.TestedOnGame' = 'unknown'; 'IF.SteamBuild' = 'unknown'; 'IF.LedgerSchema' = $schema }
+    }
+    foreach ($configuration in @('Player', 'Dev')) {
+        foreach ($entry in $expectedMetadata[$configuration].GetEnumerator()) {
+            AssertTrue (Same (MetadataValue $scan[$configuration] $entry.Key) @($entry.Value)) "$configuration $($entry.Key) must be exactly '$($entry.Value)'; got '$(@(MetadataValue $scan[$configuration] $entry.Key) -join ',')'."
+        }
+        $informational = @($scan[$configuration].assemblyAttributes | Where-Object { $_.type -ceq 'System.Reflection.AssemblyInformationalVersionAttribute' } |
+            ForEach-Object { $_.arguments[0] })
+        AssertTrue ($informational.Count -eq 1 -and ($informational[0] -ceq $modVersion -or $informational[0] -cmatch ('^' + [regex]::Escape($modVersion) + '\+[0-9a-f]{7,40}$'))) "$configuration informational version must be $modVersion or $modVersion+<commit>; got '$($informational -join ',')'."
+        AssertTrue ($scan[$configuration].assembly.version -ceq "$modVersion.0") "$configuration assembly version must be $modVersion.0."
+        $allMetadata = @($scan[$configuration].assemblyAttributes | Where-Object { $_.type -ceq 'System.Reflection.AssemblyMetadataAttribute' } | ForEach-Object { [string]$_.arguments[1] })
+        AssertTrue (@($allMetadata | Where-Object { $_ -match '[A-Za-z]:[\\/]|[\\/]Users[\\/]|steamapps' }).Count -eq 0) "$configuration metadata must not embed a local path."
+    }
 } finally {
     if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
 }

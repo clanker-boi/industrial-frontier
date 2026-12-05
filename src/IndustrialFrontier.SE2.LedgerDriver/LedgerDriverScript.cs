@@ -6,8 +6,8 @@ namespace IndustrialFrontier.SE2.LedgerDriver;
 
 /// <summary>
 /// Deterministic fixture payloads for EDGE-013 cases (c) and (d). Pure strings: no game state.
-/// FutureVersion is a canonical v1 ledger for the run's world with "Version":2, so it decodes as
-/// FutureVersion. Oversize is a ledger-shaped string 64 KiB over the 4 MiB cap; it is never parsed.
+/// FutureVersion is a canonical current-version ledger for the run's world with the version raised by one, so
+/// it decodes as FutureVersion. Oversize is a ledger-shaped string 64 KiB over the 4 MiB cap; it is never parsed.
 /// </summary>
 internal static class LedgerDriverPlants
 {
@@ -22,9 +22,10 @@ internal static class LedgerDriverPlants
         switch (plant)
         {
             case FutureVersion:
-                var v1 = Encoding.UTF8.GetString(WorldLedgerCodec.Encode(WorldLedger.Create(0, FrontierState.Fixture(runId))));
-                var future = v1.Replace("\"Version\":1,", "\"Version\":2,", StringComparison.Ordinal);
-                if (future == v1) throw new InvalidDataException("Version field not found.");
+                var current = Encoding.UTF8.GetString(WorldLedgerCodec.Encode(WorldLedger.Create(0, FrontierState.Fixture(runId))));
+                var future = current.Replace($"\"Version\":{WorldLedgerCodec.Version},",
+                    $"\"Version\":{WorldLedgerCodec.Version + 1},", StringComparison.Ordinal);
+                if (future == current) throw new InvalidDataException("Version field not found.");
                 return future;
             case Oversize:
                 const string head = "{\"Kind\":\"industrial-frontier-world\",\"Version\":1,\"Pad\":\"";

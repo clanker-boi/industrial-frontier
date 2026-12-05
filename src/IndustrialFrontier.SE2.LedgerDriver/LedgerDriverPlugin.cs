@@ -156,7 +156,7 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
             ["sha256"] = sha,
             ["worldId"] = snapshot.Ledger?.WorldBindingId.ToString("N")
         });
-        if (LedgerMessages.For(snapshot.Mode) is { } message)
+        if (LedgerMessages.For(snapshot) is { } message)
             cfg.WriteEvent("userMessage", null, new Dictionary<string, object?>
             {
                 ["mode"] = snapshot.Mode.ToString(),

@@ -36,7 +36,7 @@ internal sealed class LedgerDebugEntry(Action<LedgerHostAction, long> command) :
                 $"Player credits {data.Credits:0.00} · cargo {data.Cargo}/{data.CargoCapacity} · station credits {station.Credits:0.00} · tick {data.Tick}"),
             snapshot.Mode == LedgerSessionMode.Uninitialized
                 ? "This save has no Industrial Frontier ledger. Select Initialize to start a new ledger."
-                : LedgerMessages.For(snapshot.Mode) ?? "",
+                : LedgerMessages.For(snapshot) ?? "",
             feedback ?? view.Status, snapshot.Revision);
         if (next == view) return false;
         view = next;

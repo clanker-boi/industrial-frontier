@@ -1,6 +1,7 @@
 using IndustrialFrontier.Core;
 using Keen.Game2.Game.RuntimeSystems.GameSessions;
 using Keen.Game2.Simulation;
+using Keen.VRage.Core;
 using Keen.VRage.Core.Game.Components;
 using Keen.VRage.Core.Game.Systems;
 using Keen.VRage.Core.Services.GameSessions;
@@ -20,6 +21,10 @@ public static class LedgerMessages
     public const string Quarantined =
         "Industrial Frontier is holding this world's data in quarantine for review, so it is read-only. Nothing is deleted; saving keeps it.";
 
+    /// <summary>R00 review finding 7: a ledger from a newer mod build is an "update" case, not "could not read".</summary>
+    public const string UpdateRequired =
+        "This world was saved by a newer version of Industrial Frontier, so it is read-only here. Please update the mod. Saving keeps that data unchanged.";
+
     public static string? For(LedgerSessionMode mode) => mode switch
     {
         LedgerSessionMode.Uninitialized => Uninitialized,
@@ -27,6 +32,10 @@ public static class LedgerMessages
         LedgerSessionMode.Quarantined => Quarantined,
         _ => null
     };
+
+    public static string? For(LedgerSnapshot snapshot) =>
+        snapshot.Mode == LedgerSessionMode.Rejected && snapshot.InitStatus == WorldLedgerDecodeStatus.FutureVersion
+            ? UpdateRequired : For(snapshot.Mode);
 }
 
 /// <summary>
@@ -38,10 +47,46 @@ public static partial class LedgerRuntime
 {
     private static readonly object Gate = new();
     private static bool enabled;
+    private static GameCompatibility? compatibility;
+    private static volatile bool allowUntestedBuild;
 
     public static bool Enabled
     {
         get { lock (Gate) return enabled; }
+    }
+
+    /// <summary>
+    /// R00.5 phase 6: this plugin's embedded IF.BuiltAgainstGame / IF.TestedOnGame metadata against the running
+    /// VRage.Core version. Computed once per process and never throws; an unreadable version gives Unknown.
+    /// </summary>
+    public static GameCompatibility Compatibility
+    {
+        get
+        {
+            lock (Gate)
+                return compatibility ??= GameCompatibilityCheck.FromAssembly(typeof(LedgerRuntime).Assembly, RunningGameVersion());
+        }
+    }
+
+    /// <summary>
+    /// The player's "Allow on untested build" opt-in (owner decision Q3), off by default. Merge point: the
+    /// settings.json loader (PR #50 / phase 4 Settings tab) sets it from CompatibilitySettings.FromSection.
+    /// </summary>
+    public static bool AllowUntestedBuild
+    {
+        get => allowUntestedBuild;
+        set => allowUntestedBuild = value;
+    }
+
+    /// <summary>Ledger commands pause on an untested build unless the player opted in. Reading never pauses.</summary>
+    public static bool CommandsPaused => Compatibility.CommandsPaused(AllowUntestedBuild);
+
+    public static string? CompatibilityBanner => Compatibility.Banner(AllowUntestedBuild);
+
+    private static Version? RunningGameVersion()
+    {
+        try { return typeof(VRageCore).Assembly.GetName().Version; }
+        catch (Exception) { return null; } // never crash the game over a version read; Unknown pauses commands
     }
 
     public static void Disable()
@@ -110,7 +155,11 @@ public sealed partial class LedgerSessionComponent : SessionComponent
             // The indexer adds this component only to the server session builder.
             var multiplayerAtLoad = GameFeatureConfig.MultiplayerEnabled;
             var created = new LedgerSessionState(true, WorldLedgerCodec.MaxPayloadBytes,
-                () => ClassifyAuthority(Session, multiplayerAtLoad));
+                () => ClassifyAuthority(Session, multiplayerAtLoad))
+            {
+                // Untested game build: commands pause, reading and capture stay as loaded (phase 6, Q3).
+                CommandsPaused = () => LedgerRuntime.CommandsPaused
+            };
             var payload = ob?.Payload;
             if (string.IsNullOrEmpty(payload)) PlantForMissingLedger(ref payload);
             var status = created.Init(payload);

@@ -55,7 +55,7 @@ $manifest | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $infoPath -Encod
 $project = Join-Path $repo 'src/IndustrialFrontier.SE2.Plugin/IndustrialFrontier.SE2.Plugin.csproj'
 Push-Location $repo
 try {
-    & $DotNet build $project -c Player "-p:Game2Dir=$Game2Dir" -o $build --no-incremental
+    & $DotNet build $project -c Player "-p:Game2Dir=$Game2Dir" "-p:IFSteamBuild=$($installation.SteamBuildId)" -o $build --no-incremental
     if ($LASTEXITCODE -ne 0) { throw 'Retail compilation failed. Inspect installed signatures and record compiler errors in issue #1.' }
     $manifest['retailCompile'] = 'passed'
     $manifest['configuration'] = 'Player'

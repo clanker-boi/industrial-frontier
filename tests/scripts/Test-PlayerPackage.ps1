@@ -62,10 +62,13 @@ try {
     New-Item -ItemType Directory -Path $work | Out-Null
     $Tool = Build-IFAssemblyPolicyTool $DotNet $repo (Join-Path $work 'tool')
     $doubles = Join-Path $repo 'tests/IndustrialFrontier.SE2.PluginDoubles/IndustrialFrontier.SE2.PluginDoubles.csproj'
-    foreach ($configuration in @('Player', 'Dev')) {
-        Invoke-DotNetBuild @('build', $doubles, '-c', $configuration, '-nologo', '-v', 'q', '-o', (Join-Path $work $configuration))
-    }
+    # The clean Player DLL claims the synthetic game build its build-info.json names (the phase 6 override path);
+    # "PlayerNoGame" is the same Player source built without a game, so its IF.* metadata is "unknown".
+    Invoke-DotNetBuild @('build', $doubles, '-c', 'Player', '-p:IFBuiltAgainstGame=4.0.0.3169', '-p:IFSteamBuild=26536832', '-nologo', '-v', 'q', '-o', (Join-Path $work 'Player'))
+    Invoke-DotNetBuild @('build', $doubles, '-c', 'Player', '-nologo', '-v', 'q', '-o', (Join-Path $work 'PlayerNoGame'))
+    Invoke-DotNetBuild @('build', $doubles, '-c', 'Dev', '-nologo', '-v', 'q', '-o', (Join-Path $work 'Dev'))
     $playerDll = Join-Path $work 'Player/IndustrialFrontier.SE2.Plugin.dll'
+    $noGameDll = Join-Path $work 'PlayerNoGame/IndustrialFrontier.SE2.Plugin.dll'
     $coreDll = Join-Path $work 'Player/IndustrialFrontier.Core.dll'
     $devDll = Join-Path $work 'Dev/IndustrialFrontier.SE2.Plugin.dll'
 
@@ -197,6 +200,18 @@ try {
     Invoke-Case 'A driver assembly under the plugin file name' @('wrong assembly identity', 'dev-only content: type IndustrialFrontier\.SE2\.LedgerDriver\.ILedgerFixturePlanter',
         'dev-only content: string -hiddenWindow', 'dev-only content: InternalsVisibleTo', "IF\.Flavor ''") -Before {
         param($d) Copy-Item -LiteralPath $driverDll -Destination (Join-Path $d 'IndustrialFrontier.SE2.Plugin.dll') -Force }
+
+    # ---- Phase 6 metadata in the plugin DLL agrees with build-info.json ------------------------------------------
+    Invoke-Case 'A plugin built without a game (IF.* metadata unknown)' @("IF\.BuiltAgainstGame 'unknown': it was built without a game", "IF\.SteamBuild 'unknown'") -Before {
+        param($d) Copy-Item -LiteralPath $noGameDll -Destination (Join-Path $d 'IndustrialFrontier.SE2.Plugin.dll') -Force }
+    Invoke-Case 'A builtAgainst that disagrees with IF.BuiltAgainstGame' @("IF\.BuiltAgainstGame '4\.0\.0\.3169', which does not match build-info\.json game\.builtAgainst '4\.0\.0\.3170'") -EditInfo {
+        param($i) $i.game.builtAgainst = '4.0.0.3170'; $i.game.testedOn = @('4.0.0.3170') }
+    Invoke-Case 'A steamBuildId that disagrees with IF.SteamBuild' @("IF\.SteamBuild '26536832', which does not match build-info\.json game\.steamBuildId '26536833'") -EditInfo {
+        param($i) $i.game.steamBuildId = '26536833' }
+    Invoke-Case 'A ledgerSchema that disagrees with IF.LedgerSchema' @("IF\.LedgerSchema '2', which does not match build-info\.json ledgerSchema '1'") -EditInfo {
+        param($i) $i.ledgerSchema = 1 }
+    Invoke-Case 'A modVersion that disagrees with the DLL version' @("mod version '0\.1\.0[^']*' does not match build-info\.json modVersion '0\.2\.0'") -EditInfo {
+        param($i) $i.modVersion = '0.2.0'; $i.sourceTag = 'v0.2.0' }
 
     # ---- Further rules ---------------------------------------------------------------------------------------
     Invoke-Case 'A missing build-info.json field' @("missing the field 'sourceCommit'") -EditInfo { param($i) $i.Remove('sourceCommit') }

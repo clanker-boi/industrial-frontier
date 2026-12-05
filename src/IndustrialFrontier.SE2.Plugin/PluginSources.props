@@ -10,6 +10,8 @@
     <IFPluginDir>$(MSBuildThisFileDirectory)</IFPluginDir>
     <IFSharedDir>$(MSBuildThisFileDirectory)../IndustrialFrontier.SE2/</IFSharedDir>
   </PropertyGroup>
+  <!-- R00.5 phase 6: mod version and IF.* compatibility metadata (both configurations). -->
+  <Import Project="PluginVersion.props" />
   <!-- Player and Dev: product behaviour, including the player-safety gates (multiplayer, listen-server and
        dedicated refusal, session generation and revision checks, Rejected/Quarantined passthrough, the
        4 MiB cap and server-scene-only commands). -->
@@ -27,6 +29,7 @@
          and the object builder, serializer and component resolve from this one assembly. -->
     <Compile Include="$(IFSharedDir)LedgerSessionState.cs" Link="Shared/LedgerSessionState.cs" />
     <Compile Include="$(IFSharedDir)LedgerCommandAuthority.cs" Link="Shared/LedgerCommandAuthority.cs" />
+    <Compile Include="$(IFSharedDir)GameCompatibility.cs" Link="Shared/GameCompatibility.cs" />
     <AssemblyMetadata Include="IF.Flavor" Value="player" Condition="'$(Configuration)' != 'Dev'" />
   </ItemGroup>
   <!-- Dev only: test seams for the guarded LedgerDriver, the playtest plugin and the contract tests. -->
