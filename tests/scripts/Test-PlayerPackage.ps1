@@ -111,8 +111,11 @@ try {
     New-Item -ItemType Directory -Path $plant | Out-Null
     Write-Text (Join-Path $plant 'Directory.Build.props') '<Project />'
     Write-Text (Join-Path $plant 'Directory.Build.targets') '<Project />'
-    $driverDir = Join-Path $plant 'driver'; $gameDir = Join-Path $plant 'game'
-    New-Item -ItemType Directory -Path $driverDir, $gameDir | Out-Null
+    $driverDir = Join-Path $plant 'driver'; $gameDir = Join-Path $plant 'game'; $probeDir = Join-Path $plant 'probe'
+    New-Item -ItemType Directory -Path $driverDir, $gameDir, $probeDir | Out-Null
+    # A stand-in for the test-only save probe (PlayerLateDeclare): its own assembly name and config variable.
+    Write-Text (Join-Path $probeDir 'Probe.csproj') '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net9.0</TargetFramework><AssemblyName>IndustrialFrontier.SE2.SaveProbe</AssemblyName><DebugType>none</DebugType></PropertyGroup></Project>'
+    Write-Text (Join-Path $probeDir 'Probe.cs') 'namespace IndustrialFrontier.SE2.SaveProbe { public static class Planted { public static string Variable() => "IF_R00_SAVE_PROBE_CONFIG"; } }'
     Write-Text (Join-Path $driverDir 'Driver.csproj') '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net9.0</TargetFramework><AssemblyName>IndustrialFrontier.SE2.LedgerDriver</AssemblyName><DebugType>none</DebugType></PropertyGroup></Project>'
     Write-Text (Join-Path $driverDir 'Driver.cs') ('[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("IndustrialFrontier.SE2.LedgerDriver.Tests")]' + "`n" +
         'namespace IndustrialFrontier.SE2.LedgerDriver { public interface ILedgerFixturePlanter { } public static class Planted { public static string Flag() => "-hiddenWindow"; } }')
@@ -121,7 +124,9 @@ try {
     Write-Text (Join-Path $gameDir 'Game.cs') 'namespace Planted.Game { public static class Marker { public static int Value() => 1; } }'
     Invoke-DotNetBuild @('build', (Join-Path $driverDir 'Driver.csproj'), '-c', 'Player', '-nologo', '-v', 'q', '-o', (Join-Path $plant 'out-driver'))
     Invoke-DotNetBuild @('build', (Join-Path $gameDir 'Game.csproj'), '-nologo', '-v', 'q', '-o', (Join-Path $plant 'out-game'))
+    Invoke-DotNetBuild @('build', (Join-Path $probeDir 'Probe.csproj'), '-c', 'Player', '-nologo', '-v', 'q', '-o', (Join-Path $plant 'out-probe'))
     $driverDll = Join-Path $plant 'out-driver/IndustrialFrontier.SE2.LedgerDriver.dll'
+    $probeDll = Join-Path $plant 'out-probe/IndustrialFrontier.SE2.SaveProbe.dll'
     $gameDll = Join-Path $plant 'out-game/VRage.Core.dll'
 
     $zipName = 'IndustrialFrontier-0.1.0-se2-4.0.0.3169.zip'
@@ -229,6 +234,10 @@ try {
     Invoke-Case 'A local path in build-info.json (extra field)' @('absolute local path', "unexpected field 'sourceRoot'") -EditInfo { param($i) $i['sourceRoot'] = '/home/example-user/src/industrial-frontier' }
     Invoke-Case 'A driver DLL' @("'IndustrialFrontier\.SE2\.LedgerDriver\.dll' is not in the player package allowlist", 'is a dev/test assembly') -Before {
         param($d) Copy-Item -LiteralPath $driverDll -Destination (Join-Path $d 'IndustrialFrontier.SE2.LedgerDriver.dll') }
+    Invoke-Case 'A save probe DLL' @("'IndustrialFrontier\.SE2\.SaveProbe\.dll' is not in the player package allowlist", 'is a dev/test assembly') -Before {
+        param($d) Copy-Item -LiteralPath $probeDll -Destination (Join-Path $d 'IndustrialFrontier.SE2.SaveProbe.dll') }
+    Invoke-Case 'A save probe assembly under the plugin file name' @('wrong assembly identity', 'is a dev/test assembly', 'IF_R00_SAVE_PROBE_CONFIG') -Before {
+        param($d) Copy-Item -LiteralPath $probeDll -Destination (Join-Path $d 'IndustrialFrontier.SE2.Plugin.dll') -Force }
     Invoke-Case 'A driver assembly under the plugin file name' @('wrong assembly identity', 'dev-only content: type IndustrialFrontier\.SE2\.LedgerDriver\.ILedgerFixturePlanter',
         'dev-only content: string -hiddenWindow', 'dev-only content: InternalsVisibleTo', "IF\.Flavor ''") -Before {
         param($d) Copy-Item -LiteralPath $driverDll -Destination (Join-Path $d 'IndustrialFrontier.SE2.Plugin.dll') -Force }
