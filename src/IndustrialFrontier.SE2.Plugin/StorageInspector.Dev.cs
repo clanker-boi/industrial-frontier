@@ -8,6 +8,9 @@ using Keen.VRage.DCS.Components;
 
 namespace IndustrialFrontier.SE2.Plugin;
 
+// DEV BUILD ONLY (Configuration=Dev): the opt-in positional storage inspection (IF_R00_STORAGE_BLOCK) used by the playtest and ledger drivers.
+// Listed only in the Dev item group of PluginSources.props; never part of the Player plugin.
+
 /// <summary>
 /// Read-only DEV-002a probe. Uses the retail-inspected server Scene.MoveToDCS continuation
 /// path, and rechecks synchronization/unloading at execution. This is not write authority.

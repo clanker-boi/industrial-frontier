@@ -3,6 +3,9 @@ using IndustrialFrontier.Core;
 
 namespace IndustrialFrontier.SE2;
 
+// DEV BUILD ONLY in the plugin: linked from PluginSources.props only for Configuration=Dev (ADR-008 fixture
+// mutation). The shared IndustrialFrontier.SE2 contract assembly compiles it for the contract tests.
+
 /// <summary>One stack as the native adapter read it. Amount is the exact FixedPoint value as a decimal.</summary>
 public sealed record FixtureStack(string DefinitionId, decimal Amount, bool HasMetadata);
 

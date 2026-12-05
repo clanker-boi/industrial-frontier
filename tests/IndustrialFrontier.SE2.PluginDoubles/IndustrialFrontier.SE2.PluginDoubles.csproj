@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    TEST-ONLY, THROWAWAY. Compiles the plugin's own explicit source lists (PluginSources.props) for Player or
+    Dev against the original contract-test doubles, with no game assemblies, so hosted CI can prove what the
+    Player source set excludes (tests/scripts/Test-PlayerBuild.ps1). The output borrows the plugin's assembly
+    name only so the saved object-builder type identity can be compared across configurations. It is not a
+    plugin, has no engine behaviour and is NEVER staged, packaged or uploaded. Not in the solution.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <Configurations>Player;Dev</Configurations>
+    <AssemblyName>IndustrialFrontier.SE2.Plugin</AssemblyName>
+    <RootNamespace>IndustrialFrontier.SE2.Plugin</RootNamespace>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <IsPackable>false</IsPackable>
+    <IsPublishable>false</IsPublishable>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+  </PropertyGroup>
+  <Import Project="../../src/IndustrialFrontier.SE2.Plugin/PluginSources.props" />
+  <ItemGroup>
+    <ProjectReference Include="../../src/IndustrialFrontier.Core/IndustrialFrontier.Core.csproj" />
+    <!-- The doubles have no Avalonia/VRage.UI screen surface, so the panel UI files are the documented
+         exceptions. Test-PlayerBuild.ps1 asserts this exclusion list is exact. -->
+    <Compile Remove="$(IFPluginDir)LedgerPanel.cs" />
+    <Compile Remove="$(IFPluginDir)LedgerPanelScreen.cs" />
+    <Compile Remove="$(IFPluginDir)LifecyclePlugin.LedgerPanel.cs" />
+    <Compile Remove="$(IFPluginDir)LifecyclePlugin.LedgerPanel.Dev.cs" />
+    <!-- Original doubles, shared verbatim with the contract tests. -->
+    <Compile Include="../IndustrialFrontier.SE2.ContractTests/FakeGame.cs" Link="Doubles/FakeGame.cs" />
+    <Compile Include="../IndustrialFrontier.SE2.ContractTests/FakeLedgerDebugApi.cs" Link="Doubles/FakeLedgerDebugApi.cs" />
+    <Compile Include="../IndustrialFrontier.SE2.ContractTests/FakeMarkerNative.cs" Link="Doubles/FakeMarkerNative.cs" />
+    <Compile Include="../IndustrialFrontier.SE2.ContractTests/FakePlaytestApi.cs" Link="Doubles/FakePlaytestApi.cs" />
+    <Compile Include="../IndustrialFrontier.SE2.ContractTests/FakeSaveApi.cs" Link="Doubles/FakeSaveApi.cs" />
+    <Compile Include="../IndustrialFrontier.SE2.ContractTests/FakeSessionMarkerNative.cs" Link="Doubles/FakeSessionMarkerNative.cs" />
+  </ItemGroup>
+  <Target Name="CheckPluginConfiguration" BeforeTargets="ResolveAssemblyReferences;CoreCompile">
+    <Error Condition="'$(Configuration)' != 'Player' And '$(Configuration)' != 'Dev'" Text="Build the plugin doubles with -c Player or -c Dev." />
+  </Target>
+</Project>

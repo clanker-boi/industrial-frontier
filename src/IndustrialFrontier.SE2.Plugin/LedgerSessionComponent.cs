@@ -30,88 +30,18 @@ public static class LedgerMessages
 }
 
 /// <summary>
-/// TEST-ONLY fixture seam, used by the guarded ledger driver (EDGE-013) to plant a deterministic
-/// payload without editing a binary save. Consulted only when an opt-in observer implements it AND
-/// the world's saved payload is Missing (null or empty), so it can never replace saved ledger data.
-/// The planted string then follows the normal Init classification and serializer path.
-/// </summary>
-public interface ILedgerFixturePlanter
-{
-    string? PlantForMissingLedger();
-}
-
-/// <summary>
-/// The managed thread a [Serializer] capture ran on, recorded inside Serialize itself. OnServerSceneThread is
-/// the engine's own Scene.IsCurrentThreadDCS() answer for the component's session at that instant.
-/// </summary>
-public readonly record struct LedgerCaptureThread(int ManagedThreadId, string? Name, bool OnServerSceneThread);
-
-/// <summary>Test-driver hooks. Callbacks never alter the ledger contract; their failures are contained.</summary>
-public interface ILedgerSessionObserver
-{
-    void LedgerInitialized(LedgerSessionState state, WorldLedgerDecodeStatus status);
-    void LedgerReady(LedgerSessionState state, Session? server);
-    void LedgerCaptured(LedgerSnapshot snapshot, LedgerCaptureThread thread);
-    void LedgerFailed(string phase, Exception error);
-}
-
-/// <summary>
 /// DEFAULT OFF. Until an explicit TryEnable, the indexer adds no component and no ledger exists.
-/// Only the guarded, test-only ledger driver calls TryEnable today; this is not a player toggle.
+/// The Player build has no enable path yet (R00.5 phase 3/4 adds the per-world opt-in); only the
+/// guarded, test-only ledger driver enables it, through the Dev-only LedgerRuntime.Dev.cs part.
 /// </summary>
-public static class LedgerRuntime
+public static partial class LedgerRuntime
 {
     private static readonly object Gate = new();
     private static bool enabled;
-    private static ILedgerSessionObserver? observer;
-    private static string? fixtureKey;
-    private static FixtureWriteGrant? fixtureGrant;
 
     public static bool Enabled
     {
         get { lock (Gate) return enabled; }
-    }
-
-    internal static ILedgerSessionObserver? Observer
-    {
-        get { lock (Gate) return observer; }
-    }
-
-    /// <summary>
-    /// ADR-008 physical fixture writes: null (off) unless the enabled test driver explicitly requested writes
-    /// for one exact fixture key. The grant is minted for the FIRST ledger session that asks and is bound to
-    /// that session generation: any other session (a reload, another world) gets null for the rest of the
-    /// process. Nothing in the production plugin requests or uses one.
-    /// </summary>
-    internal static FixtureWriteGrant? FixtureGrantFor(LedgerSessionState? state)
-    {
-        lock (Gate)
-        {
-            if (!enabled || fixtureKey is null || state is null) return null;
-            fixtureGrant ??= FixtureWriteGrant.TryCreate(fixtureKey, state.SessionGeneration);
-            return fixtureGrant is not null && fixtureGrant.SessionGeneration == state.SessionGeneration ? fixtureGrant : null;
-        }
-    }
-
-    internal static bool TryGrantFixtureWrites(string? key)
-    {
-        lock (Gate)
-        {
-            if (!enabled || fixtureKey is not null || !FixtureWriteGrant.IsExactKey(key)) return false;
-            fixtureKey = key;
-            return true;
-        }
-    }
-
-    internal static bool TryEnable(ILedgerSessionObserver? sessionObserver)
-    {
-        lock (Gate)
-        {
-            if (enabled) return false;
-            enabled = true;
-            observer = sessionObserver;
-            return true;
-        }
     }
 
     public static void Disable()
@@ -119,22 +49,12 @@ public static class LedgerRuntime
         lock (Gate)
         {
             enabled = false;
-            observer = null;
-            fixtureKey = null;
-            fixtureGrant = null;
+            ResetDevHooks();
         }
     }
 
-    internal static void Notify(string phase, Action<ILedgerSessionObserver> callback)
-    {
-        var target = Observer;
-        if (target is null) return;
-        try { callback(target); }
-        catch (Exception ex)
-        {
-            try { target.LedgerFailed(phase, ex); } catch (Exception) { /* never escape into the engine */ }
-        }
-    }
+    // Dev only (LedgerSessionComponent.Dev.cs): clears the observer and the fixture grant. Called under Gate.
+    static partial void ResetDevHooks();
 }
 
 /// <summary>
@@ -142,7 +62,7 @@ public static class LedgerRuntime
 /// session components are declared and before the saved snapshot is applied. Server only.
 /// </summary>
 [MetadataIndexer]
-public sealed class LedgerSessionIndexer : MetadataIndexerBase<LedgerSessionIndexer>, ISessionConfigurator
+public sealed partial class LedgerSessionIndexer : MetadataIndexerBase<LedgerSessionIndexer>, ISessionConfigurator
 {
     public void ConfigureSession(SessionBuilder sessionBuilder)
     {
@@ -156,10 +76,12 @@ public sealed class LedgerSessionIndexer : MetadataIndexerBase<LedgerSessionInde
         }
         catch (Exception ex)
         {
-            LedgerRuntime.Notify("sessionConfigure", o => o.LedgerFailed("sessionConfigure", ex));
+            NotifyConfigureFailed(ex);
             throw; // an enabled world must not silently run without its ledger component
         }
     }
+
+    static partial void NotifyConfigureFailed(Exception error);
 }
 
 /// <summary>
@@ -167,7 +89,7 @@ public sealed class LedgerSessionIndexer : MetadataIndexerBase<LedgerSessionInde
 /// the saved payload, OnSessionLoaded marks commands ready, [Serializer] writes the pre-encoded
 /// snapshot. Touches no inventory, funds, permissions or other game state.
 /// </summary>
-public sealed class LedgerSessionComponent : SessionComponent
+public sealed partial class LedgerSessionComponent : SessionComponent
 {
     // Written once in [Init]; read by OnSessionLoaded and the serializer.
     private volatile LedgerSessionState? state;
@@ -184,16 +106,15 @@ public sealed class LedgerSessionComponent : SessionComponent
             var created = new LedgerSessionState(true, WorldLedgerCodec.MaxPayloadBytes,
                 () => ClassifyAuthority(Session, multiplayerAtLoad));
             var payload = ob?.Payload;
-            if (string.IsNullOrEmpty(payload) && LedgerRuntime.Observer is ILedgerFixturePlanter planter)
-                payload = planter.PlantForMissingLedger();
+            if (string.IsNullOrEmpty(payload)) PlantForMissingLedger(ref payload);
             var status = created.Init(payload);
             state = created;
-            LedgerRuntime.Notify("ledgerInit", o => o.LedgerInitialized(created, status));
+            NotifyInitialized(created, status);
         }
         catch (Exception ex)
         {
             // Leave state null: the serializer then fails loudly instead of saving an empty ledger.
-            LedgerRuntime.Notify("ledgerInit", o => o.LedgerFailed("ledgerInit", ex));
+            NotifyFailed("ledgerInit", ex);
         }
     }
 
@@ -203,7 +124,7 @@ public sealed class LedgerSessionComponent : SessionComponent
         var current = state;
         if (current is null) return;
         current.MarkReady();
-        LedgerRuntime.Notify("ledgerReady", o => o.LedgerReady(current, Session));
+        NotifyReady(current);
     }
 
     protected override void OnBeforeSessionUnloaded()
@@ -230,19 +151,18 @@ public sealed class LedgerSessionComponent : SessionComponent
     {
         ArgumentNullException.ThrowIfNull(ob);
         var current = state ?? throw new InvalidOperationException("Ledger session state was never initialized.");
-        // Record which managed thread the engine captures on. ADR-008's goods/payment/receipt coupling holds
-        // only if this is the server scene thread; DEV-002's harness fails a run where it is not.
-        var thread = new LedgerCaptureThread(Environment.CurrentManagedThreadId, Thread.CurrentThread.Name, IsServerSceneThread(Session));
         // One volatile read of an immutable pre-encoded snapshot: no encoding, locks or awaits. No writer lock
         // by design: see LedgerSessionState.Capture for why the scene-thread fact, not a lock, is what matters.
         var snapshot = current.Capture();
         ob.Payload = snapshot.Text ?? throw new InvalidDataException("Ledger snapshot has no string payload.");
-        LedgerRuntime.Notify("captureCalled", o => o.LedgerCaptured(snapshot, thread));
+        NotifyCaptured(snapshot);
     }
 
-    private static bool IsServerSceneThread(Session? session)
-    {
-        try { return session?.Scene?.IsCurrentThreadDCS() == true; }
-        catch (Exception) { return false; } // a failed probe is "not proven", never a save failure
-    }
+    // Test-driver hooks, implemented only in the Dev build (LedgerSessionComponent.Dev.cs). In the Player
+    // build these partial methods have no body, so the compiler removes every call and its arguments.
+    partial void PlantForMissingLedger(ref string? payload);
+    partial void NotifyInitialized(LedgerSessionState created, WorldLedgerDecodeStatus status);
+    partial void NotifyReady(LedgerSessionState current);
+    partial void NotifyCaptured(LedgerSnapshot snapshot);
+    partial void NotifyFailed(string phase, Exception error);
 }

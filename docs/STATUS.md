@@ -1,5 +1,26 @@
 # Industrial Frontier — DEV-003 native marker compile checkpoint
 
+## R00.5 phase 1 build split, December 4
+
+The plugin now builds as `Player` (the release source set) or `Dev` (test
+seams in `*.Dev.cs`, `IF_DEV_HOOKS`, LedgerDriver IVT). The LedgerDriver and
+playtest builds are pinned to Dev. Details are in
+docs/releases/R00.5-INSTALLABLE.md, "Phase status".
+
+- Headless: Core 207 and contract 342 tests passed. All tests/scripts passed
+  on PS 7 and 5.1, including the new Test-PlayerBuild.ps1.
+- Retail compile only at `0baaf26`, Steam build 26536832 (4.0.0.3169),
+  SDK 10.0.404, 0 warnings. **No launch.**
+  - Player (`Build-SE2.ps1`): Plugin `F7C757B96E899B13FADEE9016955A21A5CE21EE94B41B87A1B77BF9786044477`,
+    Core `72968E312F3ECF480562D8038522036C7959E0E8AA45F3EED223618A6C5CC115`.
+  - Dev (`Build-SE2Ledger.ps1`): Plugin `5C79BA8E8C13CEF12833B29D08DB52486C04AEAAD2781657375F108E129AA2ED`,
+    Core `12227A94760BBB1FBBCCF350F668E9C8CA5DA8A9839B1A0E273BA0745763AE14`,
+    LedgerDriver `AD72DE6B20050CE69073BA5BFD781196E130EDE0FC1B2BA5344AAA2616CC5D19`.
+  - The retail Player DLL has none of the dev-only symbols, no IVT and flavor
+    `player`. The Dev DLL has all of them.
+  - Core's hash differs between the two because the symbol set is part of
+    the deterministic build inputs.
+
 ## R00 physical fixture mutation and round trip, December 4
 
 Suite run `9a0cc59100c649e399d0cf53656311dd` passed cases Mutation and

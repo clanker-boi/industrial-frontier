@@ -8,4 +8,18 @@
     <PathMap>$(MSBuildThisFileDirectory)=/_/IndustrialFrontier/</PathMap>
     <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
   </PropertyGroup>
+  <!--
+    R00.5 build split. Player is the release source set; Dev adds the test seams (*.Dev.cs) for the
+    LedgerDriver, the playtest plugin and the contract tests. Both are optimized release builds
+    without PDBs, like Release, so Core and the plugin carry the same codegen in either flavor.
+    IF_DEV_HOOKS is defined ONLY for Dev. See docs/releases/R00.5-INSTALLABLE.md.
+  -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Player' Or '$(Configuration)' == 'Dev'">
+    <Optimize>true</Optimize>
+    <DebugSymbols>false</DebugSymbols>
+    <DebugType>none</DebugType>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'Dev'">
+    <DefineConstants>$(DefineConstants);IF_DEV_HOOKS</DefineConstants>
+  </PropertyGroup>
 </Project>

@@ -6,11 +6,12 @@
   -->
   <PropertyGroup>
     <TargetFramework>net9.0</TargetFramework>
-    <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
+    <!-- R00.5: test-only, so Dev only. It needs the plugin's Dev seams (*.Dev.cs, InternalsVisibleTo). -->
+    <Configurations>Dev</Configurations>
     <PathMap>$(MSBuildProjectDirectory)=/_/IndustrialFrontier.SE2.LedgerDriver</PathMap>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../IndustrialFrontier.SE2.Plugin/IndustrialFrontier.SE2.Plugin.csproj" />
+    <ProjectReference Include="../IndustrialFrontier.SE2.Plugin/IndustrialFrontier.SE2.Plugin.csproj" SetConfiguration="Configuration=Dev" />
     <GameAssembly Include="VRage.Library;VRage.Core;VRage.DCS;VRage.Core.Game;VRage.Multiplayer;Game2.Simulation" />
     <!-- EDGE-017 (i) UI probe only: the public Debug Menu screen, render screenshot and Avalonia automation API. -->
     <GameAssembly Include="VRage.UI;VRage.UI.Shared;VRage.Render;Avalonia.Base;Avalonia.Controls" />
@@ -24,6 +25,9 @@
     <Compile Include="../IndustrialFrontier.SE2.Playtest/DisposableSave.cs" Link="Shared/DisposableSave.cs" />
     <Compile Include="../IndustrialFrontier.SE2.SessionMarker/SessionMarkerSaveTrigger.cs" Link="Shared/SessionMarkerSaveTrigger.cs" />
   </ItemGroup>
+  <Target Name="CheckDevConfiguration" BeforeTargets="ResolveAssemblyReferences;CoreCompile">
+    <Error Condition="'$(Configuration)' != 'Dev'" Text="The ledger driver is test-only and builds only with -c Dev. It must never be built against the Player plugin." />
+  </Target>
   <Target Name="CheckRetailGame" BeforeTargets="ResolveAssemblyReferences">
     <Error Condition="'$(Game2Dir)' == '' Or !Exists('$(Game2Dir)/SpaceEngineers2.exe') Or !Exists('$(Game2Dir)/Game2.Simulation.dll')" Text="Retail-only ledger driver requires an explicit installed Steam Game2Dir. Not a production plugin." />
     <Error Condition="!Exists('$(Game2Dir)/%(GameAssembly.Identity).dll')" Text="Retail-only ledger driver missing %(GameAssembly.Identity).dll." />

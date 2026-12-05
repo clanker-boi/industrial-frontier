@@ -1,17 +1,19 @@
 <Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    The retail plugin. Two configurations (R00.5 build split):
+      Player - the release source set: no test seams, no physical-write path, no InternalsVisibleTo.
+      Dev    - Player plus the *.Dev.cs seams and IF_DEV_HOOKS, for the LedgerDriver, playtest and tests.
+    Same assembly name in both, so saved IndustrialFrontierLedgerObjectBuilder data stays compatible.
+  -->
   <PropertyGroup>
     <TargetFramework>net9.0</TargetFramework>
+    <Configurations>Player;Dev</Configurations>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <PathMap>$(MSBuildProjectDirectory)=/_/IndustrialFrontier.SE2.Plugin</PathMap>
-    <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
   </PropertyGroup>
+  <Import Project="PluginSources.props" />
   <ItemGroup>
     <ProjectReference Include="../IndustrialFrontier.Core/IndustrialFrontier.Core.csproj" />
-    <InternalsVisibleTo Include="IndustrialFrontier.SE2.LedgerDriver" />
-    <!-- The pure ledger state machine is compiled in, so the package stays plugin + Core DLLs
-         and the object builder, serializer and component resolve from this one assembly. -->
-    <Compile Include="../IndustrialFrontier.SE2/LedgerSessionState.cs" Link="Shared/LedgerSessionState.cs" />
-    <Compile Include="../IndustrialFrontier.SE2/LedgerCommandAuthority.cs" Link="Shared/LedgerCommandAuthority.cs" />
-    <Compile Include="../IndustrialFrontier.SE2/FixtureInventoryCommand.cs" Link="Shared/FixtureInventoryCommand.cs" />
     <GameAssembly Include="VRage.Library;VRage.Core;VRage.DCS;VRage.Core.Game;VRage.Game;VRage.Multiplayer;Game2.Simulation;Game2.Game;Game2.Client" />
     <GameAssembly Include="VRage.UI;VRage.UI.Shared;VRage.Input;Avalonia.Base;Avalonia.Controls" />
     <Reference Include="@(GameAssembly)">
@@ -19,6 +21,9 @@
       <Private>false</Private>
     </Reference>
   </ItemGroup>
+  <Target Name="CheckPluginConfiguration" BeforeTargets="ResolveAssemblyReferences;CoreCompile">
+    <Error Condition="'$(Configuration)' != 'Player' And '$(Configuration)' != 'Dev'" Text="Build the plugin with -c Player (release) or -c Dev (driver, playtest and tests). '$(Configuration)' is not a plugin configuration." />
+  </Target>
   <Target Name="CheckRetailGame" BeforeTargets="ResolveAssemblyReferences">
     <Error Condition="'$(Game2Dir)' == '' Or !Exists('$(Game2Dir)/SpaceEngineers2.exe') Or !Exists('$(Game2Dir)/Game2.Simulation.dll')" Text="Set Game2Dir to the retail Steam Game2 folder. See docs/integration/SE2.md." />
     <Error Condition="!Exists('$(Game2Dir)/%(GameAssembly.Identity).dll')" Text="Required game assembly %(GameAssembly.Identity) is missing." />

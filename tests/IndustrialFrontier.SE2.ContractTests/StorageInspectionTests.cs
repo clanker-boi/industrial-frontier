@@ -171,9 +171,10 @@ public sealed class StorageInspectionTests
 
     // Source-level guard in addition to the read-only doubles above.
     [Theory]
-    [InlineData("StorageInspector.cs")]
-    [InlineData("StorageSnapshot.cs")]
+    [InlineData("StorageInspector.Dev.cs")]
+    [InlineData("StorageSnapshot.Dev.cs")]
     [InlineData("LifecyclePlugin.cs")]
+    [InlineData("LifecyclePlugin.Dev.cs")]
     public void ProductionSourceNamesNoInventoryMutationApi(string file)
     {
         var directory = AppContext.BaseDirectory;

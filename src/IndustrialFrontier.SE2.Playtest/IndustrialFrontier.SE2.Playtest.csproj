@@ -1,16 +1,20 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net9.0</TargetFramework>
-    <DebugType Condition="'$(Configuration)' == 'Release'">none</DebugType>
+    <!-- R00.5: test-only, so Dev only. It needs the plugin's Dev seams (*.Dev.cs, InternalsVisibleTo). -->
+    <Configurations>Dev</Configurations>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../IndustrialFrontier.SE2.Plugin/IndustrialFrontier.SE2.Plugin.csproj" />
+    <ProjectReference Include="../IndustrialFrontier.SE2.Plugin/IndustrialFrontier.SE2.Plugin.csproj" SetConfiguration="Configuration=Dev" />
     <GameAssembly Include="VRage.Library;VRage.Core;VRage.DCS;VRage.Core.Game;VRage.Game;VRage.Multiplayer;Game2.Simulation;Game2.Game;Game2.Client" />
     <Reference Include="@(GameAssembly)">
       <HintPath>$(Game2Dir)/%(Identity).dll</HintPath>
       <Private>false</Private>
     </Reference>
   </ItemGroup>
+  <Target Name="CheckDevConfiguration" BeforeTargets="ResolveAssemblyReferences;CoreCompile">
+    <Error Condition="'$(Configuration)' != 'Dev'" Text="The playtest plugin is test-only and builds only with -c Dev. It must never be built against the Player plugin." />
+  </Target>
   <Target Name="CheckRetailGame" BeforeTargets="ResolveAssemblyReferences">
     <Error Condition="'$(Game2Dir)' == '' Or !Exists('$(Game2Dir)/SpaceEngineers2.exe') Or !Exists('$(Game2Dir)/Game2.Simulation.dll')" Text="Set Game2Dir to the retail Steam Game2 folder. This playtest project is excluded from hosted CI." />
     <Error Condition="!Exists('$(Game2Dir)/%(GameAssembly.Identity).dll')" Text="Required game assembly %(GameAssembly.Identity) is missing." />

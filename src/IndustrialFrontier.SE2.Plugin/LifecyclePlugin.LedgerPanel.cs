@@ -6,7 +6,6 @@ public sealed partial class LifecyclePlugin
 {
     private readonly bool panelEnabled = Environment.GetEnvironmentVariable("IF_R00_LEDGER_PANEL") == "1";
     private readonly bool panelKeyEnabled = Environment.GetEnvironmentVariable("IF_R00_LEDGER_PANEL_F3") == "1";
-    private static LedgerPanel? activePanel;
     private LedgerPanel? ledgerPanel;
 
     partial void ProbeLedgerPanel(GameCoreScene? scene)
@@ -21,10 +20,9 @@ public sealed partial class LifecyclePlugin
         {
             panel = new LedgerPanel(Log, panelKeyEnabled);
             Volatile.Write(ref ledgerPanel, panel);
-            Volatile.Write(ref activePanel, panel);
+            PanelCreated(panel);
             if (Volatile.Read(ref disposed) != 0)
             {
-                Interlocked.CompareExchange(ref activePanel, null, panel);
                 DisposeLedgerPanel();
                 return;
             }
@@ -32,13 +30,14 @@ public sealed partial class LifecyclePlugin
         panel.Update(scene);
     }
 
-    // The separate guarded fixture invokes the same toggle as the local input action.
-    internal static bool TryToggleLedgerPanel() => Volatile.Read(ref activePanel)?.Toggle() == true;
-
     partial void DisposeLedgerPanel()
     {
         if (Interlocked.Exchange(ref ledgerPanel, null) is not { } panel) return;
-        Interlocked.CompareExchange(ref activePanel, null, panel);
+        PanelDisposed(panel);
         panel.Dispose();
     }
+
+    // Dev only (LifecyclePlugin.LedgerPanel.Dev.cs): tracks the panel for the guarded driver's toggle.
+    partial void PanelCreated(LedgerPanel panel);
+    partial void PanelDisposed(LedgerPanel panel);
 }

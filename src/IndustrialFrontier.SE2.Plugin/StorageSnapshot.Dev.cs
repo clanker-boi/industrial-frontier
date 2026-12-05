@@ -3,6 +3,9 @@ using System.Text.RegularExpressions;
 
 namespace IndustrialFrontier.SE2.Plugin;
 
+// DEV BUILD ONLY (Configuration=Dev): the opt-in positional storage inspection (IF_R00_STORAGE_BLOCK) used by the playtest and ledger drivers.
+// Listed only in the Dev item group of PluginSources.props; never part of the Player plugin.
+
 // Diagnostic coordinates and definitions, NOT durable world/entity identifiers.
 // Local evidence establishes correspondence for the tested stationary fixture only.
 public sealed record StorageItem(string DefinitionId, string DefinitionName, decimal Amount);

@@ -121,7 +121,8 @@ if ($Mode -eq 'SessionMarker') {
 } else {
     Push-Location $repo
     try {
-        & $DotNet build $project -c Release "-p:Game2Dir=$($installation.Game2Dir)" -o $build --no-incremental
+        # The playtest plugin is test-only: Dev configuration (R00.5 build split), with the plugin's Dev seams.
+        & $DotNet build $project -c Dev "-p:Game2Dir=$($installation.Game2Dir)" -o $build --no-incremental
         if ($LASTEXITCODE -ne 0) { throw 'Retail playtest driver compilation failed.' }
     } finally { Pop-Location }
     foreach ($name in $names) { Copy-Item -LiteralPath (Join-Path $build $name) -Destination $deploy }

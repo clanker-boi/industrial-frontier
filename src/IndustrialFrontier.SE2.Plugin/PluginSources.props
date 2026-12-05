@@ -1,0 +1,47 @@
+<Project>
+  <!--
+    R00.5 build split: the plugin's EXPLICIT source and friend-assembly lists. No globs, so a new file is
+    compiled only once it is listed here, and a *.Dev.cs file can only ever be listed in the Dev group.
+    Imported by IndustrialFrontier.SE2.Plugin.csproj (retail) and by the test-only
+    tests/IndustrialFrontier.SE2.PluginDoubles project, which compiles the same lists against the original
+    doubles. tests/scripts/Test-PlayerBuild.ps1 enforces both.
+  -->
+  <PropertyGroup>
+    <IFPluginDir>$(MSBuildThisFileDirectory)</IFPluginDir>
+    <IFSharedDir>$(MSBuildThisFileDirectory)../IndustrialFrontier.SE2/</IFSharedDir>
+  </PropertyGroup>
+  <!-- Player and Dev: product behaviour, including the player-safety gates (multiplayer, listen-server and
+       dedicated refusal, session generation and revision checks, Rejected/Quarantined passthrough, the
+       4 MiB cap and server-scene-only commands). -->
+  <ItemGroup>
+    <Compile Include="$(IFPluginDir)AssemblyMetadata.cs" />
+    <Compile Include="$(IFPluginDir)IndustrialFrontierLedgerObjectBuilder.cs" />
+    <Compile Include="$(IFPluginDir)LedgerHostCommands.cs" />
+    <Compile Include="$(IFPluginDir)LedgerPanel.cs" />
+    <Compile Include="$(IFPluginDir)LedgerPanelScreen.cs" />
+    <Compile Include="$(IFPluginDir)LedgerPanelView.cs" />
+    <Compile Include="$(IFPluginDir)LedgerSessionComponent.cs" />
+    <Compile Include="$(IFPluginDir)LifecyclePlugin.cs" />
+    <Compile Include="$(IFPluginDir)LifecyclePlugin.LedgerPanel.cs" />
+    <!-- The pure ledger state machine is compiled in, so the package stays plugin + Core DLLs
+         and the object builder, serializer and component resolve from this one assembly. -->
+    <Compile Include="$(IFSharedDir)LedgerSessionState.cs" Link="Shared/LedgerSessionState.cs" />
+    <Compile Include="$(IFSharedDir)LedgerCommandAuthority.cs" Link="Shared/LedgerCommandAuthority.cs" />
+    <AssemblyMetadata Include="IF.Flavor" Value="player" Condition="'$(Configuration)' != 'Dev'" />
+  </ItemGroup>
+  <!-- Dev only: test seams for the guarded LedgerDriver, the playtest plugin and the contract tests. -->
+  <ItemGroup Condition="'$(Configuration)' == 'Dev'">
+    <Compile Include="$(IFPluginDir)LedgerDebugEntry.Dev.cs" />
+    <Compile Include="$(IFPluginDir)LedgerDebugMenu.Dev.cs" />
+    <Compile Include="$(IFPluginDir)LedgerSessionComponent.Dev.cs" />
+    <Compile Include="$(IFPluginDir)LifecyclePlugin.Dev.cs" />
+    <Compile Include="$(IFPluginDir)LifecyclePlugin.LedgerPanel.Dev.cs" />
+    <Compile Include="$(IFPluginDir)StorageInspector.Dev.cs" />
+    <Compile Include="$(IFPluginDir)StorageSnapshot.Dev.cs" />
+    <!-- ADR-008 fixture mutation: the only physical-write path. Never in Player. -->
+    <Compile Include="$(IFSharedDir)LedgerSessionState.Fixture.Dev.cs" Link="Shared/LedgerSessionState.Fixture.Dev.cs" />
+    <Compile Include="$(IFSharedDir)FixtureInventoryCommand.Dev.cs" Link="Shared/FixtureInventoryCommand.Dev.cs" />
+    <InternalsVisibleTo Include="IndustrialFrontier.SE2.LedgerDriver" />
+    <AssemblyMetadata Include="IF.Flavor" Value="dev" />
+  </ItemGroup>
+</Project>

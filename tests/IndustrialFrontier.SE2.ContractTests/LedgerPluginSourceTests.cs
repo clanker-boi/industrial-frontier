@@ -99,6 +99,8 @@ public sealed class LedgerPluginSourceTests(Xunit.Abstractions.ITestOutputHelper
         var project = Path.Combine(Repo(), "src", "IndustrialFrontier.SE2.Plugin", "IndustrialFrontier.SE2.Plugin.csproj");
         var text = File.ReadAllText(project);
         Assert.DoesNotContain("<AssemblyName", text);
+        // R00.5: neither configuration may rename it; the explicit source list sets no name either.
+        Assert.DoesNotContain("AssemblyName", File.ReadAllText(Path.Combine(Repo(), "src", "IndustrialFrontier.SE2.Plugin", "PluginSources.props")));
         Assert.DoesNotContain("AssemblyName", File.ReadAllText(Path.Combine(Repo(), "Directory.Build.props")));
         var source = File.ReadAllText(Path.Combine(Repo(), "src", "IndustrialFrontier.SE2.Plugin", "IndustrialFrontierLedgerObjectBuilder.cs"));
         Assert.Matches(new Regex(@"^namespace IndustrialFrontier\.SE2\.Plugin;\r?$", RegexOptions.Multiline), source);
