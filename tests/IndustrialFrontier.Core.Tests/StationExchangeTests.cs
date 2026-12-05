@@ -9,7 +9,14 @@ public sealed class StationExchangeTests
     private const string Port = "station-port-1";
 
     private static StationOrder Order(TradeSide side, long units, long expectedBefore, decimal limit, string station = "foundry",
-        Guid? id = null, long revision = 0) => new(id ?? Guid.NewGuid(), station, side, units, limit, Port, Item, expectedBefore, revision);
+        Guid? id = null, long revision = 0) => new(id ?? Id(revision), station, side, units, limit, Port, Item, expectedBefore, revision);
+
+    private static readonly Random Nonces = new(20261205);
+
+    // A bound ID for a valid revision; an unbound random one for the out-of-range revisions CheckOrder must refuse.
+    private static Guid Id(long revision) => revision is >= 0 and < long.MaxValue
+        ? StationExchange.NewOrderId(revision, (ulong)Nonces.NextInt64(1, long.MaxValue))
+        : Guid.NewGuid();
 
     private static decimal Money(FrontierState state) => state.Credits + state.Stations.Sum(s => s.Credits);
     private static long Stock(FrontierState state) => state.Stations.Sum(s => s.Stock);
@@ -161,7 +168,7 @@ public sealed class StationExchangeTests
         Refused(after, StationExchange.Settle(after, [receipt], order, 0, 2), "already has a receipt");
 
         // An ID already used by a simulated FrontierMarket trade cannot be reused for a station order.
-        var traded = FrontierMarket.Trade(state, state.WorldId, new(Guid.NewGuid(), "quarry", TradeSide.Buy, 1)).State;
+        var traded = FrontierMarket.Trade(state, state.WorldId, new(Id(0), "quarry", TradeSide.Buy, 1)).State;
         var reused = Order(TradeSide.Sell, 1, 1, 1m, id: traded.Receipts[0].Intent.CommandId);
         Refused(traded, StationExchange.Settle(traded, null, reused, 1, 1), "simulated trade");
     }
@@ -201,6 +208,89 @@ public sealed class StationExchangeTests
             orders.Add(order);
         }
         return (state, journal!, port, orders);
+    }
+
+    [Fact]
+    public void OrderIdsAreBoundToTheirRevision()
+    {
+        var id = StationExchange.NewOrderId(10, 0xabcdefUL);
+        Assert.Equal("00000000-0000-000a-0000-000000abcdef", id.ToString());
+        Assert.Equal(10, StationExchange.BoundRevision(id));
+        Assert.Equal(long.MaxValue - 1, StationExchange.BoundRevision(StationExchange.NewOrderId(long.MaxValue - 1, ulong.MaxValue)));
+        Assert.Null(StationExchange.BoundRevision(new Guid("00000000-0000-000a-0000-000000000000"))); // zero nonce
+        Assert.Null(StationExchange.BoundRevision(new Guid("80000000-0000-0000-0000-000000000001"))); // negative revision
+        Assert.Throws<ArgumentOutOfRangeException>(() => StationExchange.NewOrderId(-1, 1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => StationExchange.NewOrderId(long.MaxValue, 1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => StationExchange.NewOrderId(0, 0));
+
+        var order = Order(TradeSide.Sell, 1, 1, 1m, revision: 10);
+        Assert.Null(StationExchange.CheckOrder(order));
+        // The same ID with any other revision is malformed, so it can never be re-sent against a fresher ledger.
+        Assert.Contains("not bound", StationExchange.CheckOrder(order with { ExpectedRevision = 11 }));
+        Assert.Contains("not bound", StationExchange.CheckOrder(order with { OrderId = Guid.NewGuid() }));
+    }
+
+    [Fact]
+    public void ALostResponseRetryGetsItsOriginalReceiptAtAnyLaterRevision()
+    {
+        // Applied at r10 -> r11, the response is lost, and 50 more trades publish before the identical retry.
+        var (state, journal, _, orders) = Trade(61);
+        var lost = orders[10];
+        var original = journal.Single(r => r.Order.OrderId == lost.OrderId);
+        Assert.Equal(11, original.Revision);
+        var retry = StationExchange.Admit(journal, lost, 61);
+        Assert.Equal(StationAdmissionKind.Replay, retry.Kind);
+        Assert.Same(original, retry.Receipt);
+        Assert.Null(retry.Error);
+        // Admission never needs the port and never looks at the current revision for a retained order.
+        Assert.Equal(StationAdmissionKind.Replay, StationExchange.Admit(journal, lost, 11).Kind);
+        Assert.Equal(StationAdmissionKind.Replay, StationExchange.Admit(journal, lost, 1_000_000).Kind);
+        // Settle itself never re-applies it.
+        Refused(state, StationExchange.Settle(state, journal, lost, lost.ExpectedBeforeUnits, 62), "already has a receipt");
+    }
+
+    [Fact]
+    public void AdmitClassifiesConflictsStaleAndNewOrdersWithoutPortIo()
+    {
+        var (_, journal, port, orders) = Trade(5);
+        var changed = orders[2] with { Units = 2 };
+        var conflict = StationExchange.Admit(journal, changed, 5);
+        Assert.Equal(StationAdmissionKind.Conflict, conflict.Kind);
+        Assert.Equal(orders[2].OrderId, conflict.Receipt!.Order.OrderId);
+
+        var fresh = Order(TradeSide.Sell, 1, port, 0.01m, "quarry", revision: 5);
+        Assert.Equal(StationAdmissionKind.New, StationExchange.Admit(journal, fresh, 5).Kind);
+        var old = Order(TradeSide.Sell, 1, port, 0.01m, "quarry", revision: 4);
+        var stale = StationExchange.Admit(journal, old, 5);
+        Assert.Equal(StationAdmissionKind.Stale, stale.Kind);
+        Assert.Contains("ledger changed", stale.Error);
+        Assert.Equal(StationAdmissionKind.New, StationExchange.Admit(null, Order(TradeSide.Sell, 1, 1, 1m), 0).Kind);
+        Assert.Equal(StationAdmissionKind.Invalid, StationExchange.Admit(journal, null, 5).Kind);
+        Assert.Equal(StationAdmissionKind.Invalid, StationExchange.Admit(journal, fresh with { OrderId = Guid.NewGuid() }, 5).Kind);
+    }
+
+    [Fact]
+    public void AfterEvictionARetryIsNeverAppliedAndTheIdCannotComeBackWithAFreshRevision()
+    {
+        var count = StationExchange.MaxReceipts + 40;
+        var (state, journal, port, orders) = Trade(count);
+        var evicted = orders[3];
+        Assert.DoesNotContain(journal, r => r.Order.OrderId == evicted.OrderId);
+
+        // The identical retry: older than every retained receipt of a full ring, so it may have applied. Refused.
+        var retry = StationExchange.Admit(journal, evicted, count);
+        Assert.Equal(StationAdmissionKind.BeyondJournal, retry.Kind);
+        Assert.Contains("may already have applied", retry.Error);
+        Refused(state, StationExchange.Settle(state, journal, evicted, evicted.ExpectedBeforeUnits, count + 1), "ledger changed");
+
+        // The evicted ID re-sent against the current revision is malformed: the ID is bound to revision 3.
+        var rebound = evicted with { ExpectedRevision = count, ExpectedBeforeUnits = port };
+        Assert.Equal(StationAdmissionKind.Invalid, StationExchange.Admit(journal, rebound, count).Kind);
+        Refused(state, StationExchange.Settle(state, journal, rebound, port, count + 1), "not bound");
+
+        // A stale order newer than the oldest retained receipt was never evicted, so it is plain Stale.
+        var recent = Order(TradeSide.Sell, 1, port, 0.01m, "quarry", revision: count - 3);
+        Assert.Equal(StationAdmissionKind.Stale, StationExchange.Admit(journal, recent, count).Kind);
     }
 
     [Fact]
@@ -253,7 +343,7 @@ public sealed class StationExchangeTests
         var (_, full, _, _) = Trade(StationExchange.MaxReceipts);
         var withUncertain = full.ToArray();
         withUncertain[0] = StationExchange.Uncertain(withUncertain[0]);
-        var nextOrder = full[^1].Order with { OrderId = Guid.NewGuid(), ExpectedRevision = full[^1].Revision };
+        var nextOrder = full[^1].Order with { OrderId = Id(full[^1].Revision), ExpectedRevision = full[^1].Revision };
         var next = full[^1] with { Order = nextOrder, Revision = full[^1].Revision + 1 };
 
         var refused = StationExchange.Append(withUncertain, next, WorldLedgerMode.Quarantined);
@@ -307,6 +397,7 @@ public sealed class StationExchangeTests
             [r1 with { Order = r1.Order with { StationId = "nowhere" } }],
             [r1 with { Revision = 3 }],
             [r1 with { Order = r1.Order with { ExpectedRevision = 1 } }],
+            [r1 with { Order = r1.Order with { OrderId = Guid.NewGuid() } }],
             [r1 with { AccountId = "" }],
             [r1 with { AccountId = "two words" }],
             Enumerable.Range(0, StationExchange.MaxReceipts + 1).Select(i => r1).ToArray(),

@@ -11,7 +11,9 @@ namespace IndustrialFrontier.Core;
 /// ItemDefinitionId record which binding and item the host used; ExpectedBeforeUnits is the port quantity
 /// the host observed when the player confirmed. ExpectedRevision is the ledger revision the player saw: the
 /// order applies only as the very next revision, so a stale or replayed order whose receipt has left the
-/// journal ring is refused instead of applied twice (ADR-010). One OrderId names exactly one order forever.
+/// journal ring is refused instead of applied twice (ADR-010). One OrderId names exactly one order forever,
+/// and it is BOUND to its revision: its first 16 hex digits are ExpectedRevision (StationExchange.NewOrderId),
+/// so an ID cannot be resubmitted with a fresher revision, even after its receipt has left the ring.
 /// The order carries no identity; the host stamps the account on the receipt.
 /// </summary>
 public sealed record StationOrder(Guid OrderId, string StationId, TradeSide Side, long Units, decimal LimitTotal,
@@ -27,6 +29,15 @@ public sealed record StationOrder(Guid OrderId, string StationId, TradeSide Side
 /// </summary>
 public sealed record StationReceipt(StationOrder Order, FixtureOutcome Outcome, long BeforeUnits, long? AfterUnits,
     decimal Total, long Tick, long Revision, string AccountId);
+
+/// <summary>
+/// How the host must treat an incoming order BEFORE any port I/O (StationExchange.Admit). Replay and Conflict
+/// are decided by the journal alone, whatever the current revision, so a retry after a lost response gets its
+/// original receipt back. Only a New order may go on to the native read and Settle.
+/// </summary>
+public enum StationAdmissionKind { New, Replay, Conflict, Stale, BeyondJournal, Invalid }
+
+public sealed record StationAdmission(StationAdmissionKind Kind, StationReceipt? Receipt, string? Error);
 
 public sealed record StationSettlement(FrontierState State, StationReceipt? Receipt, string? Error)
 {
@@ -44,7 +55,13 @@ public sealed record StationSettlement(FrontierState State, StationReceipt? Rece
 /// Journal rule (R01 Q8, ADR-010). Append keeps the newest MaxReceipts receipts and drops the oldest. This is
 /// safe because Settle applies an order only at ExpectedRevision + 1: the ledger revision rises with every
 /// publish, so by the time a receipt has been pushed out of the ring its order is stale and is refused,
-/// never applied a second time. While the ledger is quarantined an Uncertain receipt is never dropped.
+/// never applied a second time. Because an order ID is bound to its revision, an evicted ID cannot come back
+/// with a fresher revision either. While the ledger is quarantined an Uncertain receipt is never dropped.
+///
+/// Admission order (ADR-010, R01 "Retries and replay"): the host authenticates the caller and binds the session
+/// generation, then calls Admit with NO revision check and NO port I/O. Replay returns the stored receipt and
+/// Conflict refuses; the current-revision check applies only to a New order. The generic ledger gate's
+/// StaleRevision check must therefore not run before Admit for station orders.
 /// </summary>
 public static class StationExchange
 {
@@ -55,6 +72,30 @@ public static class StationExchange
 
     /// <summary>Signed change of the port container: Sell takes goods out, Buy puts goods in.</summary>
     public static long PortDelta(StationOrder order) => order.Side == TradeSide.Buy ? order.Units : -order.Units;
+
+    /// <summary>
+    /// The order ID for an order made against expectedRevision: 16 hex digits of the revision, then 16 of a
+    /// host-supplied non-zero nonce. A client retry must resend the identical order; a client that re-reads
+    /// the ledger mints a new ID, because the old one is bound to the old revision.
+    /// </summary>
+    public static Guid NewOrderId(long expectedRevision, ulong nonce)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(expectedRevision);
+        if (expectedRevision == long.MaxValue) throw new ArgumentOutOfRangeException(nameof(expectedRevision));
+        if (nonce == 0) throw new ArgumentOutOfRangeException(nameof(nonce), "The nonce must be non-zero.");
+        return Guid.ParseExact(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{expectedRevision:x16}{nonce:x16}"), "N");
+    }
+
+    /// <summary>The revision an order ID is bound to, or null when the ID is not in the bound format.</summary>
+    public static long? BoundRevision(Guid orderId)
+    {
+        var hex = orderId.ToString("N");
+        var revision = long.Parse(hex.AsSpan(0, 16), System.Globalization.NumberStyles.AllowHexSpecifier,
+            System.Globalization.CultureInfo.InvariantCulture);
+        var nonce = ulong.Parse(hex.AsSpan(16, 16), System.Globalization.NumberStyles.AllowHexSpecifier,
+            System.Globalization.CultureInfo.InvariantCulture);
+        return revision < 0 || revision == long.MaxValue || nonce == 0 ? null : revision;
+    }
 
     public static string? CheckOrder(StationOrder? order)
     {
@@ -72,7 +113,30 @@ public static class StationExchange
             return "An item definition ID is required.";
         if (order.ExpectedBeforeUnits is < 0 or > FrontierMarket.MaxQuantity) return "Expected quantity is out of range.";
         if (order.ExpectedRevision is < 0 or long.MaxValue) return "Expected revision is out of range.";
+        if (BoundRevision(order.OrderId) != order.ExpectedRevision) return "The order ID is not bound to its revision.";
         return null;
+    }
+
+    /// <summary>
+    /// Classifies an order before any port I/O, after the host has authenticated the caller and bound the
+    /// session generation. Replay or Conflict comes from the retained journal alone, so an identical retry
+    /// after a lost response gets its original receipt at any later revision. A new order must be made
+    /// against currentRevision: otherwise it is Stale, or BeyondJournal when it is older than every retained
+    /// receipt of a full ring, so its receipt may have been dropped and it may already have applied. Neither
+    /// is ever applied. Only New may continue to the native read and Settle.
+    /// </summary>
+    public static StationAdmission Admit(IReadOnlyList<StationReceipt>? receipts, StationOrder? order, long currentRevision)
+    {
+        if (CheckOrder(order) is { } invalid) return new(StationAdmissionKind.Invalid, null, invalid);
+        var (kind, previous) = Lookup(receipts, order!);
+        if (kind == FixtureReplay.Replay) return new(StationAdmissionKind.Replay, previous, null);
+        if (kind == FixtureReplay.Conflict)
+            return new(StationAdmissionKind.Conflict, previous, "Order ID already names a different order.");
+        if (order!.ExpectedRevision == currentRevision) return new(StationAdmissionKind.New, null, null);
+        if (receipts is { Count: >= MaxReceipts } && order.ExpectedRevision + 1 < receipts[0].Revision)
+            return new(StationAdmissionKind.BeyondJournal, null,
+                "This order is older than the receipt history, so it may already have applied. Check the account and receipts.");
+        return new(StationAdmissionKind.Stale, null, "The ledger changed since this order was made.");
     }
 
     /// <summary>Replay classification by order ID, whatever the recorded outcome was.</summary>

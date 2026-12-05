@@ -13,8 +13,9 @@ public sealed class WorldLedgerExchangeTests(ITestOutputHelper output)
 {
     private const string Item = "248b2687-a9c6-4806-8c55-d0fe4ba65784";
     private static readonly Guid Simulated = new("5d1f7c0e-3a52-4b8e-9c61-2f04d8a7b913");
-    private static readonly Guid SellId = new("7a3e1c55-0b9d-4e62-8f17-c2d4a6b80e31");
-    private static readonly Guid BuyId = new("e2b84f07-6c1a-4d93-a5e8-1f70c9d3b624");
+    // Station order IDs are bound to their revision (StationExchange.NewOrderId).
+    private static readonly Guid SellId = StationExchange.NewOrderId(5, 0x8f17c2d4a6b80e31UL);
+    private static readonly Guid BuyId = StationExchange.NewOrderId(6, 0xa5e81f70c9d3b624UL);
 
     private static byte[] Golden(string name) => File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "Golden", name));
     private static string Text(WorldLedger ledger) => Encoding.UTF8.GetString(WorldLedgerCodec.Encode(ledger));
@@ -171,7 +172,8 @@ public sealed class WorldLedgerExchangeTests(ITestOutputHelper output)
         { "receipt without an account", "\"AccountId\":\"host\"}]|\"AccountId\":\"\"}]" },
         { "receipts out of order", "\"Revision\":6,|\"Revision\":8," },
         { "receipt at another revision", "\"ExpectedRevision\":6}|\"ExpectedRevision\":5}" },
-        { "receipt reusing a simulated ID", SellId + "|" + Simulated },
+        { "order ID not bound to its revision", BuyId + "|e2b84f07-6c1a-4d93-a5e8-1f70c9d3b624" },
+        { "simulated trade reusing a station order ID", Simulated + "|" + SellId },
     };
 
     [Theory]
@@ -240,9 +242,10 @@ public sealed class WorldLedgerExchangeTests(ITestOutputHelper output)
         var station = largest.State.Stations[0].Id;
         var receipts = Enumerable.Range(0, StationExchange.MaxReceipts).Select(i =>
         {
-            var order = new StationOrder(new($"{i + 1:x8}-0000-4000-8000-0000000000e1"), station, TradeSide.Buy,
+            var revision = long.MaxValue - 1 - StationExchange.MaxReceipts + i;
+            var order = new StationOrder(StationExchange.NewOrderId(revision, ulong.MaxValue - (ulong)i), station, TradeSide.Buy,
                 FrontierMarket.MaxUnitsPerTrade, money, key, Item, FrontierMarket.MaxQuantity - FrontierMarket.MaxUnitsPerTrade,
-                long.MaxValue - 1 - StationExchange.MaxReceipts + i);
+                revision);
             return new StationReceipt(order, FixtureOutcome.Applied, order.ExpectedBeforeUnits, FrontierMarket.MaxQuantity,
                 money, long.MaxValue, order.ExpectedRevision + 1, key);
         }).ToArray();

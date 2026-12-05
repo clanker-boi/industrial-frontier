@@ -67,6 +67,33 @@ effect, a second read, an exact-delta check, then publish, in one
 server-scene continuation. An unverifiable effect is Uncertain and
 quarantines the ledger. The ADR-008 fixture grant stays Dev only.
 
+**Port eligibility (independent review of #56, P1).** A matching net delta
+does not prove conservation. For example, a buy of 10 that creates only 6,
+while a conveyor moves 4 in, still shows +10. So a port may trade only if:
+
+- **(a)** no other writer of the item is active during the trade: conveyor
+  access to the port is disconnected or locked and verified, checked at bind
+  time and again in the trade's continuation; or
+- **(b)** the native call yields an independently attributable exact count of
+  what it added or removed, proven trustworthy.
+
+Otherwise the port is refused. Accepting concurrent access and relying on the
+net delta alone is rejected. Spike S2 includes a masked partial or no-op
+transfer case and decides between (a) and (b). The net-delta check remains as
+a second guard.
+
+**Admission order (independent review of #56, P1).**
+
+1. Authenticate the caller and bind the session generation.
+2. `StationExchange.Admit` resolves retained replays and conflicts from the
+   journal, with no port I/O and no revision check.
+3. The current-revision check applies only to new orders.
+
+The generic ledger gate's StaleRevision check must not run before replay
+resolution for station orders. Otherwise an identical retry after a lost
+response is refused instead of getting its receipt back. E3 implements this
+in the session.
+
 ### 5. Leaving quarantine
 
 An explicit **"Acknowledge and resume"** action. It records a resolution
@@ -96,13 +123,24 @@ The station receipt journal keeps the **newest 1,024** receipts and drops
 the oldest, instead of the hard cap that stops trading when full (the
 simulated and fixture journals keep their caps).
 
-Why dropping is safe: a `StationOrder` carries `ExpectedRevision`, the
-ledger revision the player saw, and `StationExchange.Settle` applies it only
-as revision `ExpectedRevision + 1`. Every publish raises the revision, so by
-the time an order's receipt has left the ring the order is stale. A retry or
-replay of it is then refused as "the ledger changed", never applied a second
-time. A receipt still in the ring is a replay as before. Each receipt stores
-`Revision == Order.ExpectedRevision + 1`, and the codec checks it.
+Why dropping is safe:
+
+- A `StationOrder` carries `ExpectedRevision`, the ledger revision the player
+  saw. `StationExchange.Settle` applies the order only as revision
+  `ExpectedRevision + 1`.
+- Every publish raises the revision, so by the time an order's receipt has
+  left the ring, the order is stale. An identical retry is then refused:
+  `Admit` reports BeyondJournal, "may already have applied, check the
+  receipts". It is never applied a second time.
+- A receipt still in the ring is a replay, whatever the current revision.
+- **Evicted IDs are bound to their revision.** `StationExchange.NewOrderId`
+  puts `ExpectedRevision` in the ID's first 16 hex digits, followed by a
+  non-zero nonce. `CheckOrder` refuses an ID that is not bound to the order's
+  `ExpectedRevision`. So an evicted ID cannot be re-sent with a fresher
+  revision, and no retained list of old IDs is needed. We chose this over a
+  retained dedup key because it is bounded and needs no extra schema.
+- Each receipt stores `Revision == Order.ExpectedRevision + 1`, and the codec
+  checks it and the binding.
 
 Exception: while the ledger is quarantined, `StationExchange.Append` refuses
 to drop an Uncertain receipt. It is the quarantine's witness.
@@ -132,6 +170,7 @@ WorldLedger v3 = the v2 members, then
 StationReceipt = { Order, Outcome, BeforeUnits, AfterUnits, Total, Tick, Revision, AccountId }
 StationOrder   = { OrderId, StationId, Side, Units, LimitTotal, PortKey,
                    ItemDefinitionId, ExpectedBeforeUnits, ExpectedRevision }
+                 // OrderId = 16 hex of ExpectedRevision + 16 hex of a non-zero nonce
 ```
 
 - **Migration.** v2 to v3 changes only the version number, like v1 to v2.

@@ -11,12 +11,16 @@ docs/architecture/ADR-010-PHYSICAL-STATION-EXCHANGE.md and docs/releases/R01.md.
 
 Ledger schema v3 (Core only, no plugin wiring): the optional `Exchange`
 section (commodity, port bindings, clock, paused flag, a 1,024-receipt ring),
-`ExpectedRevision` on station orders and `AccountId` on station receipts.
+`ExpectedRevision` on station orders, with order IDs bound to it, and `AccountId`
+on station receipts. `StationExchange.Admit` resolves replays and conflicts
+before the revision check (review P1). Port eligibility requires an isolated
+port or an attributable native count, and S2 gains a masked-transfer case
+(review P1).
 v2 migrates by changing only the version. Frozen v3 goldens; v1 and v2 map
 byte for byte to them. A v2 build reads any v3 world as FutureVersion
 ("Please update the mod"). `IF.LedgerSchema` is now 3.
 
-- Headless: Core 294 and contract 493 tests passed. Test-Headless -Publish and
+- Headless: Core 301 and contract 493 tests passed. Test-Headless -Publish and
   every tests/scripts check passed locally. No retail run, no game launch.
 - Merge after `v0.1.0` is cut, or cut `v0.1.0` from a commit before this:
   `main` writes v3 once this merges.
