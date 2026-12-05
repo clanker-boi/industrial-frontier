@@ -2,6 +2,9 @@ name: Build and test
 on:
   push:
     branches: [main, chatgpt/r01-recovery-model]
+    # Release tags (R00.5 phase 7): the same game-independent checks at the tagged commit, plus the player
+    # package skeleton for traceability. The release itself is built by release.yml or Publish-IFRelease.ps1.
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 permissions:
@@ -57,6 +60,7 @@ jobs:
           ./tests/scripts/Test-RefStubs.ps1
           ./tests/scripts/Test-ReleaseWorkflow.ps1
           ./tests/scripts/Test-GameCompatCheck.ps1
+          ./tests/scripts/Test-ReleaseTooling.ps1
       - name: Windows PowerShell 5.1 script checks
         if: runner.os == 'Windows'
         shell: powershell
@@ -87,6 +91,7 @@ jobs:
           ./tests/scripts/Test-RefStubs.ps1
           ./tests/scripts/Test-ReleaseWorkflow.ps1
           ./tests/scripts/Test-GameCompatCheck.ps1
+          ./tests/scripts/Test-ReleaseTooling.ps1
       - name: Package instructions, verifiers and source provenance
         shell: pwsh
         env:
@@ -114,6 +119,20 @@ jobs:
           path: artifacts/workbench/
           if-no-files-found: error
           retention-days: 14
+      - name: Upload the player package skeleton (release tags only)
+        if: startsWith(github.ref, 'refs/tags/v') && runner.os == 'Windows'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: player-package-skeleton
+          # The player package minus the two DLLs and the generated build-info.json / SHA256SUMS.txt, plus the
+          # package check. For traceability only: the release scripts build their own copy from the same source.
+          path: |
+            packaging/player/
+            LICENSE
+            scripts/SE2.PlayerPackage.ps1
+            tests/scripts/Test-PlayerPackage.ps1
+          if-no-files-found: error
+          retention-days: 90
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

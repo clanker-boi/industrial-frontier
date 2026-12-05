@@ -15,9 +15,57 @@ docs/integration/GAME-COMPAT.md.
   install and against the 26536832 reference stubs. No breaks, no warnings.
 - 13 synthetic unit tests (v1/v2 assemblies emitted during the test) and
   tests/scripts/Test-GameCompatCheck.ps1. Test-ReleaseWorkflow has 3 new negative
-  self-tests (28 in total).
+  self-tests (34 in total after the merge with the phase 7 release tooling).
 - Not run: `Publish-RefStubs.ps1 -Verify` with the new step. SE2 was running
   (another agent's slot), and the script refuses while SE2 runs.
+
+## R00.5 phase 7 release tooling, December 5
+
+Branch `local/r01-phase7` (draft PR #58, rebased onto main `ff57172`). It adds:
+- the owner-run local release fallback `scripts/Publish-IFRelease.ps1`, which
+  makes a draft release only and supports `-WhatIf`;
+- the player launcher (`packaging/player/launch.cmd` and
+  `Launch-IndustrialFrontier.ps1`), which uses `steam.exe -applaunch` and the
+  phase 6 version gate;
+- the player `README.txt` and `NOTICE.txt`;
+- `release-verify.yml`, and a `v*` tag trigger in `ci.yml`.
+
+Both release routes now share `scripts/SE2.ReleaseBuild.ps1`. Details are in
+docs/releases/R00.5-INSTALLABLE.md, "Phase status".
+
+- Tests: the new `Test-ReleaseTooling.ps1`, plus Test-ReleaseWorkflow,
+  Test-RefStubs, Test-PlayerPackage, Test-PlayerBuild and
+  Test-LauncherVersion, all passed locally on PS 7 and 5.1.
+- Dry run against the local install (Steam build 26536832), before phase 4:
+  the zip passed `Test-PlayerPackage.ps1`, and the release-readiness guard
+  fired (no `IF.PlayerLedgerDeclare`), so a real run stopped before upload.
+  After the rebase onto phase 4, the same dry run reports Readiness: passed,
+  and `-Release` passes. The guard itself is unchanged.
+- The package forbidden lists now name the phase 3 spike's Dev-only type and
+  members. `Test-PlayerBuild.ps1` checks that the Dev DLL trips them.
+- Review fixes, from an independent review of #58:
+  - M1: GitHub's tag must name HEAD.
+  - M2: the release builds from a fresh detached worktree, and every IF*
+    property is passed explicitly. An ignored `.csproj.user` can no longer
+    inject metadata; this was checked.
+  - M3: `release.yml` and the local script release only a commit on main,
+    and `release.yml` also requires a green `ci.yml` run.
+  - L1: dry-run zips are marked `dryRun` and refused by `-Release`.
+  - L2: a game that differs from the pin blocks a real run.
+  - L3: the tag patterns are strict.
+- Review fixes, round 2:
+  - the CI gate (shared by both routes) counts only `ci.yml` push runs on
+    main or the tag, and every one must have finished green;
+  - the release build turns off the parent-folder `Directory.Build.targets`
+    and `Directory.Packages.props` imports, and refuses risky MSBuild
+    environment variables;
+  - `release-verify.yml` writes only in its manual (draft) job;
+  - the "Release flow" docs match the scripts.
+- Tooling smoke: suite `fd2aea95eb554ee8afa4793ff86f0404` at branch head
+  `551bd97` passed on a dry-run zip's DLLs. It is not release evidence,
+  because the commit is embedded in the version. The release smoke runs on
+  the zip built at the commit to be tagged; see the v0.1.0 checklist in the
+  plan.
 
 ## Ledger panel UI fixes: mouse wheel and button text, December 5
 

@@ -10,6 +10,7 @@
 #   - exactly one "gh release create", a --draft with --verify-tag, attaching only the zip and its checksum;
 #   - the offline compatibility check (scripts/Test-GameCompat.ps1) of the packaged DLLs against the .se2-ref stubs
 #     runs after Build-IFRelease.ps1 and before the draft release, and a break fails the run.
+#   - a gate before the stub checkout: the tag commit is on main and has a successful ci.yml run.
 # Each rule has a negative self-test: a mutated copy of the real workflow must fail with the expected message.
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -62,6 +63,40 @@ Assert-Rejected 'compat check after release' ((Replace-Once $workflow '         
 Assert-Rejected 'compat break ignored' (Replace-Once $workflow "          if (`$LASTEXITCODE -ne 0) { throw 'Offline compatibility check failed" "          if (`$false) { throw 'Offline compatibility check failed") 'must fail the release run'
 Assert-Rejected 'stub listing' (Replace-Once $workflow '          Remove-Item -LiteralPath .se2-ref -Recurse' "          Get-ChildItem .se2-ref -Recurse$nl          Remove-Item -LiteralPath .se2-ref -Recurse") 'copy, list or print'
 
+# The gate (PR #58 review M3): on main and a green ci.yml run, checked before the stub checkout.
+Assert-Rejected 'no main check' (Replace-Once $workflow '          git merge-base --is-ancestor $sha origin/main' '          Write-Host skip') 'is on main'
+Assert-Rejected 'GITHUB_SHA instead of HEAD' (Replace-Once $workflow '$sha = (git rev-parse HEAD).Trim()' '$sha = $env:GITHUB_SHA') 'is on main'
+Assert-Rejected 'no CI check' (Replace-Once $workflow '--workflow ci.yml' '--workflow other.yml') 'Get-IFCiGateProblems'
+Assert-Rejected 'runs without event' (Replace-Once $workflow '--json status,conclusion,databaseId,event,headBranch' '--json status,conclusion,databaseId') 'Get-IFCiGateProblems'
+Assert-Rejected 'CI problems ignored' (Replace-Once $workflow 'if ($problems.Count -gt 0) { throw ' 'if ($problems.Count -gt 0) { Write-Warning ') 'Get-IFCiGateProblems'
+$gateStart = $workflow.IndexOf('      - name: Require a commit on main with a green ci.yml run')
+$gateEnd = $workflow.IndexOf('      - name: Read the pinned game build')
+AssertTrue ($gateStart -ge 0 -and $gateEnd -gt $gateStart) 'Self-test anchor missing in release.yml: the gate step.'
+$gate = $workflow.Substring($gateStart, $gateEnd - $gateStart)
+$withoutGate = $workflow.Remove($gateStart, $gate.Length)
+Assert-Rejected 'gate after the stub checkout' ($withoutGate.Replace('      - name: Remove the reference stubs and build outputs', $gate + '      - name: Remove the reference stubs and build outputs')) 'is on main'
+AssertTrue ($workflow -match '(?m)^      actions: read\s*$' -and $workflow -match '(?m)^          fetch-depth: 0\s*$') 'The release job reads ci.yml runs (actions: read) and checks out full history for origin/main.'
+
+# The gate's run filter (Get-IFCiGateProblems, shared with Publish-IFRelease.ps1), on synthetic gh run list data.
+. (Join-Path $repo 'scripts/SE2.ReleaseBuild.ps1')
+$sha = 'a' * 40
+function New-Run([string]$event, [string]$branch, [string]$status, [string]$conclusion, [int]$id) { [pscustomobject]@{ event = $event; headBranch = $branch; status = $status; conclusion = $conclusion; databaseId = $id } }
+function Get-Gate($runs) { @(Get-IFCiGateProblems $runs 'v1.2.3' $sha) }
+AssertTrue (@(Get-Gate @((New-Run 'push' 'main' 'completed' 'success' 1))).Count -eq 0) 'A green push run on main passes the gate.'
+AssertTrue (@(Get-Gate @((New-Run 'push' 'main' 'completed' 'success' 1), (New-Run 'push' 'v1.2.3' 'completed' 'success' 2))).Count -eq 0) 'Green push runs on main and on the tag pass the gate.'
+$rejectedRuns = [ordered]@{
+    'a pull_request run only' = @((New-Run 'pull_request' 'local/feature' 'completed' 'success' 3))
+    'a workflow_dispatch run only' = @((New-Run 'workflow_dispatch' 'main' 'completed' 'success' 4))
+    'a push run on another branch only' = @((New-Run 'push' 'local/feature' 'completed' 'success' 5))
+    'no runs' = @()
+    'a newer main run still in progress' = @((New-Run 'push' 'main' 'in_progress' '' 7), (New-Run 'push' 'main' 'completed' 'success' 6))
+    'a queued tag run' = @((New-Run 'push' 'v1.2.3' 'queued' '' 9), (New-Run 'push' 'main' 'completed' 'success' 8))
+    'an older failed main run beside a green one' = @((New-Run 'push' 'main' 'completed' 'success' 11), (New-Run 'push' 'main' 'completed' 'failure' 10))
+    'a cancelled tag run' = @((New-Run 'push' 'v1.2.3' 'completed' 'cancelled' 13), (New-Run 'push' 'main' 'completed' 'success' 12))
+}
+foreach ($case in $rejectedRuns.GetEnumerator()) { AssertTrue (@(Get-Gate $case.Value).Count -gt 0) "The CI gate must refuse $($case.Key)." }
+AssertTrue (@(Get-Gate @((New-Run 'pull_request' 'x' 'completed' 'failure' 14), (New-Run 'push' 'main' 'completed' 'success' 15))).Count -eq 0) 'A failed pull_request run does not count either way.'
+
 # The release build script and the stub repo's checkout folder are kept out of git.
 AssertTrue ((Get-Content -LiteralPath (Join-Path $repo '.gitignore') -Raw) -match '(?m)^\.se2-ref/\s*$') '.gitignore must ignore .se2-ref/.'
 # ci.yml (pull requests) never touches the stubs or their secret.
@@ -70,4 +105,4 @@ AssertTrue ($ci -notmatch 'SE2_REF_STUBS|se2-ref|IFReferenceStubs') 'ci.yml must
 foreach ($other in @(Get-ChildItem -LiteralPath (Join-Path $repo '.github/workflows') -File | Where-Object { $_.Name -ne 'release.yml' })) {
     AssertTrue ((Get-Content -LiteralPath $other.FullName -Raw) -notmatch 'SE2_REF_STUBS|se2-ref') "$($other.Name) must not reference the stub repo or its secret."
 }
-Write-Host 'PASS: release workflow policy (tag/dispatch only, release environment, pinned actions, no caches or artifacts, stubs removed, draft with zip and checksum only, deploy key not token, offline compatibility check before the draft; 28 negative self-tests).'
+Write-Host 'PASS: release workflow policy (tag/dispatch only, release environment, pinned actions, no caches or artifacts, stubs removed, draft with zip and checksum only, deploy key not token, on-main gate and push-only, all-finished green-CI gate, offline compatibility check before the draft; 34 negative self-tests and 8 refused run sets).'

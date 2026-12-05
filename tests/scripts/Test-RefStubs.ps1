@@ -183,8 +183,11 @@ AssertTrue ($copies.Count -eq 1 -and $copies[0] -match '-LiteralPath \(Join-Path
 AssertTrue ($publish -match '(?s)Copy-Item.*Get-IFRefStubFolderViolations -Directory \$dest.*git -C \$RepoDir add') 'Publish-RefStubs.ps1 re-checks the stub repo folder before committing.'
 AssertTrue ($publish -match "\.local/ref-stubs/") 'Publish-RefStubs.ps1 stages into the git-ignored .local folder.'
 $release = Get-Content -LiteralPath (Join-Path $repo 'scripts/Build-IFRelease.ps1') -Raw
-AssertTrue ($release -match "'-p:IFReferenceStubs=true'") 'Build-IFRelease.ps1 builds against the stubs.'
-AssertTrue ($release -match 'Get-IFRefStubFolderViolations' -and $release.IndexOf('Get-IFRefStubFolderViolations') -lt $release.IndexOf("'-p:IFReferenceStubs=true'")) 'Build-IFRelease.ps1 checks the stub folder before building.'
+# The build step is shared with Publish-IFRelease.ps1 (scripts/SE2.ReleaseBuild.ps1); -ReferenceStubs selects the stubs.
+$releaseBuild = Get-Content -LiteralPath (Join-Path $repo 'scripts/SE2.ReleaseBuild.ps1') -Raw
+$stubBuild = 'Invoke-IFPlayerReleaseBuild -RepositoryRoot $repo -Game2Dir $RefStubDir '
+AssertTrue ($release.Contains($stubBuild) -and $release -match '(?m)^\s*\$pluginDll = Invoke-IFPlayerReleaseBuild [^\r\n]*-ReferenceStubs\s*$' -and $releaseBuild -match "if \(\`$ReferenceStubs\) \{ \`$arguments \+= '-p:IFReferenceStubs=true' \}") 'Build-IFRelease.ps1 builds against the stubs.'
+AssertTrue ($release -match 'Get-IFRefStubFolderViolations' -and $release.IndexOf('Get-IFRefStubFolderViolations') -lt $release.IndexOf($stubBuild)) 'Build-IFRelease.ps1 checks the stub folder before building.'
 AssertTrue ($release -match 'Test-PlayerBuild\.ps1' -and $release -match 'Test-PlayerPackage\.ps1') 'Build-IFRelease.ps1 runs the existing player checks.'
 AssertTrue (@([regex]::Matches($release, 'Copy-Item[^\r\n]*\$RefStubDir')).Count -eq 0) 'Build-IFRelease.ps1 never copies from the stub folder.'
 Write-Host "PASS: reference stubs ($($names.Count) game references = the project's evaluated references; stub and folder rules with negative self-tests; owner and release script order)."
