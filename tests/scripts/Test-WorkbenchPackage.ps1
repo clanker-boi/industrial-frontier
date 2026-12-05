@@ -25,8 +25,8 @@ try {
     Assert-Check (@(Get-ChildItem -LiteralPath $out).Count -eq 4) 'Symbols or unexpected files entered runtime package.'
     Write-Host 'PASS: runtime allowlist excludes project symbols containing private paths.'
 
-    # A repeat publish removes all four verifier scripts and stale package metadata.
-    foreach ($name in @('README.md','Verify-Workbench.ps1','Verify-FrontierWorkbench.ps1','Verify-RecoveryWorkbench.ps1','Verify-ClaimWorkbench.ps1','build-info.json')) {
+    # A repeat publish removes all five verifier scripts and stale package metadata.
+    foreach ($name in @('README.md','Verify-Workbench.ps1','Verify-FrontierWorkbench.ps1','Verify-RecoveryWorkbench.ps1','Verify-ClaimWorkbench.ps1','Verify-ExchangeWorkbench.ps1','build-info.json')) {
         [IO.File]::WriteAllText((Join-Path $out $name), 'old metadata')
     }
     [IO.File]::WriteAllText((Join-Path $out 'IndustrialFrontier.Workbench.exe'), 'old platform launcher')

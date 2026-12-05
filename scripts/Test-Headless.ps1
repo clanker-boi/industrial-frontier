@@ -16,7 +16,7 @@ try {
         '--logger', 'trx;LogFileName=core.trx', '--results-directory', 'TestResults')
     Invoke-DotNet -Arguments @('test', 'tests/IndustrialFrontier.SE2.ContractTests', '-c', 'Release', '--no-build', '--no-restore',
         '--logger', 'trx;LogFileName=se2-contract.trx', '--results-directory', 'TestResults')
-    foreach ($mode in @('--demo','--frontier-demo','--claims-demo')) {
+    foreach ($mode in @('--demo','--frontier-demo','--claims-demo','--exchange-demo')) {
         Invoke-DotNet -Arguments @('run', '--project', 'src/IndustrialFrontier.Workbench', '-c', 'Release', '--no-build', '--no-restore', '--', $mode)
     }
     if ($Publish) {
@@ -25,7 +25,7 @@ try {
         try {
             Invoke-DotNet -Arguments @('publish', 'src/IndustrialFrontier.Workbench', '-c', 'Release', '--no-restore', '-o', $raw)
             Export-WorkbenchPackage -PublishDir $raw -OutputDir (Join-Path $repo 'artifacts/workbench') -RepositoryRoot $repo
-            foreach ($mode in @('--demo','--frontier-demo','--claims-demo')) {
+            foreach ($mode in @('--demo','--frontier-demo','--claims-demo','--exchange-demo')) {
                 Invoke-DotNet -Arguments @('artifacts/workbench/IndustrialFrontier.Workbench.dll', $mode)
             }
         } finally {

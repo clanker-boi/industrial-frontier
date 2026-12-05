@@ -47,6 +47,43 @@ All gameplay commands accept an optional GUID; `replay <guid>` reuses a receipt
 without spending or advancing time. Save/load retains the rival and access state.
 Full mechanic: docs/mechanics/TERR-001-PREVIEW.md in the source repository.
 
+## Station exchange (R01 groundwork)
+
+```sh
+dotnet IndustrialFrontier.Workbench.dll --exchange-demo
+dotnet IndustrialFrontier.Workbench.dll --exchange
+```
+
+Runs R01's engine-free station exchange end to end against FAKE port
+containers: `StationExchange` orders, the `MarketBoard` read model, `ReceiptText`
+lines and the `EconomyClock`. Credits are simulated. Each order follows the
+ADR-008 shape on fakes: replay lookup, port read, settle, trial encode of the
+Applied and Uncertain outcomes, one port effect, a second read, an exact-delta
+check, then publish. `deposit` and `withdraw` stand in for vanilla moves
+between your ship hold and a port. `wait <seconds>` advances simulation time;
+one economy tick is due per 60 s, at most 10 per call.
+
+```text
+board
+buy quarry 20
+withdraw quarry 20
+wait 240
+deposit foundry 20
+quote sell foundry 20
+sell foundry 20
+receipts
+save my exchange.json
+quit
+```
+
+Orders take `limit=<cr>` (defaults to the current quote), `id=<guid>` and
+`expect=<port units>` (defaults to the port's current count). `replay <guid>` (or a
+unique prefix, such as the 8 digits a receipt shows)
+resubmits a recorded order and changes nothing. `fault conveyor <units>` or
+`fault drop` races the next port effect: the order becomes Uncertain and the
+exchange quarantines, as ADR-008 requires. The save kind is separate; this is
+not schema v3 and not an SE2 save. See docs/releases/R01.md, task E7.
+
 ## Existing modes
 
 ```sh
@@ -90,11 +127,14 @@ pwsh -NoProfile -File ./Verify-Workbench.ps1 -ArtifactDir .
 pwsh -NoProfile -File ./Verify-FrontierWorkbench.ps1 -ArtifactDir .
 pwsh -NoProfile -File ./Verify-RecoveryWorkbench.ps1 -ArtifactDir .
 pwsh -NoProfile -File ./Verify-ClaimWorkbench.ps1 -ArtifactDir .
+pwsh -NoProfile -File ./Verify-ExchangeWorkbench.ps1 -ArtifactDir .
 ```
 
-These four verifiers cover legacy regressions, two-market routes, sixteen abrupt
-buy/sell exits with fresh-process recovery, and all three claim routes with rival
-progress, finite extraction, disk/process replay and rejected loads. Private temp
+These five verifiers cover legacy regressions, two-market routes, sixteen abrupt
+buy/sell exits with fresh-process recovery, all three claim routes with rival
+progress, finite extraction, disk/process replay and rejected loads, and the
+station exchange: port buy, haul and sell with exact deltas and conservation,
+replay, refusals, an Uncertain quarantine, clock catch-up and rollback. Private temp
 files and bounded subprocess waits are used; no existing saves or game are touched.
 
 build-info.json records the run/platform/checkout SHA (possibly the PR merge SHA).
@@ -103,6 +143,6 @@ Download only from a trusted run. Hosted consumers use fresh SDK-equipped Window
 Linux runners without source checkout/rebuild, not bare runtime-only machines.
 These checks do not certify retail ABI, physical transfers, authority or native R02.
 
-For source testing, scripts/Test-Headless.ps1 -Publish runs the legacy, market and
-claim demos. Tests/scripts suites remain listed in AGENTS.md. Start resumption at
+For source testing, scripts/Test-Headless.ps1 -Publish runs the legacy, market,
+claim and exchange demos. Tests/scripts suites remain listed in AGENTS.md. Start resumption at
 AGENTS.md -> docs/STATUS.md; native tests and metadata reports are separate.
