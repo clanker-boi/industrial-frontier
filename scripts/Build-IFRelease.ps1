@@ -7,10 +7,12 @@ approval; also runnable locally against a stub folder from scripts/Publish-RefSt
      recorded, and a recorded passed real-vs-stub verification.
   2. Builds the Player plugin against only those stubs (IFReferenceStubs=true), deterministic.
   3. Reads the plugin metadata (tests/IndustrialFrontier.AssemblyPolicy): IF.Flavor=player, configuration Player, no
-     InternalsVisibleTo, and IF.BuiltAgainstGame / IF.SteamBuild equal to the pin once R00.5 phase 6 embeds them.
+     InternalsVisibleTo, IF.BuiltAgainstGame / IF.SteamBuild equal to the pin (R00.5 phase 6), and the release
+     blocker: IF.PlayerLedgerDeclare=on-saved-entry, which R00.5 phase 4 sets. Until phase 4 lands this step fails
+     closed, so no Player release can be built while a world's existing ledger could be dropped on save.
   4. Stages the player package (our two DLLs, the phase 7 launcher and README, LICENSE.txt, build-info.json,
      SHA256SUMS.txt), zips it as IndustrialFrontier-<mod>-se2-<game>.zip and writes <zip>.sha256.
-  5. Runs tests/scripts/Test-PlayerBuild.ps1 and tests/scripts/Test-PlayerPackage.ps1 -Package <zip> (R00.5 phase 2).
+  5. Runs tests/scripts/Test-PlayerBuild.ps1 and tests/scripts/Test-PlayerPackage.ps1 -Package <zip> -Release.
 
 Outputs only our files to -OutDir. Never copies, lists or prints the stub folder's contents.
 #>
@@ -26,6 +28,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $repo = Split-Path $PSScriptRoot -Parent
 . (Join-Path $PSScriptRoot 'SE2.RefStubs.ps1')
+. (Join-Path $PSScriptRoot 'SE2.PlayerPackage.ps1')
 if (-not $PackageTemplateDir) { $PackageTemplateDir = Join-Path $repo 'packaging/player' }
 function Invoke-Native([string]$What, [scriptblock]$Command) {
     $output = @(& $Command | ForEach-Object { "$_" })
@@ -72,12 +75,13 @@ try {
     $configuration = @($dump.assemblyAttributes | Where-Object { $_.type -ceq 'System.Reflection.AssemblyConfigurationAttribute' } | ForEach-Object { [string]$_.arguments[0] })
     if (($configuration -join ',') -cne 'Player') { $problems += "Configuration is '$($configuration -join ',')', not Player." }
     if (@($dump.assemblyAttributes | Where-Object { $_.type -ceq 'System.Runtime.CompilerServices.InternalsVisibleToAttribute' }).Count -gt 0) { $problems += 'The plugin carries InternalsVisibleTo.' }
-    # R00.5 phase 6 (local/r01-versioning) embeds these from VRage.Core in Game2Dir and IFSteamBuild. Before it
-    # merges they are absent; once present they must match the pin.
+    # R00.5 phase 6 embeds these from VRage.Core in Game2Dir (the stubs) and IFSteamBuild; both must equal the pin.
     $builtAgainst = @(Metadata 'IF.BuiltAgainstGame')
-    if ($builtAgainst.Count -gt 0 -and ($builtAgainst -join ',') -cne $gameVersion) { $problems += "IF.BuiltAgainstGame is '$($builtAgainst -join ',')', the pin is '$gameVersion'." }
+    if (($builtAgainst -join ',') -cne $gameVersion) { $problems += "IF.BuiltAgainstGame is '$($builtAgainst -join ',')', the pin is '$gameVersion'." }
     $steamMeta = @(Metadata 'IF.SteamBuild')
-    if ($steamMeta.Count -gt 0 -and ($steamMeta -join ',') -cne $steamBuildId) { $problems += "IF.SteamBuild is '$($steamMeta -join ',')', the pin is '$steamBuildId'." }
+    if (($steamMeta -join ',') -cne $steamBuildId) { $problems += "IF.SteamBuild is '$($steamMeta -join ',')', the pin is '$steamBuildId'." }
+    # Release blocker until R00.5 phase 4 (fail closed): see Get-IFReleaseReadinessViolations in SE2.PlayerPackage.ps1.
+    $problems += @(Get-IFReleaseReadinessViolations $dump)
     if ($problems.Count -gt 0) { throw ("The Player plugin failed its metadata check:" + [Environment]::NewLine + (($problems | ForEach-Object { "  - $_" }) -join [Environment]::NewLine)) }
 
     # ---- 4. Package ------------------------------------------------------------------------------------------------
@@ -109,8 +113,9 @@ try {
         runtime = [ordered]@{ tfm = 'net9.0' }
         ledgerSchema = $schema
         files = @($packageFiles | ForEach-Object { [ordered]@{ name = $_.Name; sha256 = (Get-IFSha256Lower $_.FullName) } })
+        # Built against the reference stubs, not a retail install: stubCompile passed, retailCompile not run.
         # playerSmoke stays not-run: a hosted runner cannot start the game.
-        checks = [ordered]@{ packagePolicy = 'passed'; retailCompile = 'passed'; playerSmoke = 'not-run' }
+        checks = [ordered]@{ packagePolicy = 'passed'; retailCompile = 'not-run'; stubCompile = 'passed'; playerSmoke = 'not-run' }
     }
     $utf8 = New-Object Text.UTF8Encoding($false)
     [IO.File]::WriteAllText((Join-Path $stage 'build-info.json'), ($info | ConvertTo-Json -Depth 6), $utf8)
@@ -127,7 +132,7 @@ try {
     & (Join-Path $repo 'tests/scripts/Test-PlayerBuild.ps1') -DotNet $DotNet
     $packageTest = Join-Path $repo 'tests/scripts/Test-PlayerPackage.ps1'
     if (-not (Test-Path -LiteralPath $packageTest -PathType Leaf)) { throw 'tests/scripts/Test-PlayerPackage.ps1 (R00.5 phase 2) is required before a release can be built.' }
-    & $packageTest -Package $zip -DotNet $DotNet
+    & $packageTest -Package $zip -Release -DotNet $DotNet
 
     Write-Host "Release package: $zipName"
     Write-Host "SHA-256: $(Get-IFSha256Lower $zip)"

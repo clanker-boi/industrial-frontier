@@ -27,6 +27,14 @@ $script:IFTextExtensions = @('.txt', '.cmd', '.ps1', '.json')
 $script:IFBuildInfoKeys = @('schemaVersion', 'kind', 'flavor', 'modVersion', 'sourceCommit', 'sourceTag', 'game', 'runtime', 'ledgerSchema', 'files', 'checks')
 $script:IFBuildInfoGameKeys = @('appId', 'steamBuildId', 'builtAgainst', 'minimum', 'testedOn')
 $script:IFBuildInfoCheckKeys = @('packagePolicy', 'retailCompile', 'playerSmoke')
+# Optional: a release built against the private reference stubs records stubCompile, not retailCompile.
+$script:IFBuildInfoOptionalCheckKeys = @('stubCompile')
+# Release blocker until R00.5 phase 4: the Player build has no path that declares the ledger component for a world
+# whose save already holds a ledger entry, so such a world would silently lose its ledger on the next save
+# (docs/integration/OPTIN-SPIKE-RESULT.md, case b). Phase 4 adds declare-on-saved-entry and sets this assembly
+# metadata; until then no Player release package may be built. Dev and CI checks of the doubles build do not need it.
+$script:IFReleaseLedgerDeclareKey = 'IF.PlayerLedgerDeclare'
+$script:IFReleaseLedgerDeclareValue = 'on-saved-entry'
 $script:IFZipName = '^IndustrialFrontier-(?<mod>\d+\.\d+\.\d+)-se2-(?<game>\d+\.\d+\.\d+\.\d+)\.zip$'
 
 function Build-IFAssemblyPolicyTool([string]$DotNet, [string]$RepositoryRoot, [string]$OutputDir) {
@@ -154,7 +162,7 @@ function Get-IFBuildInfoViolations([string]$Path, [string[]]$PackageFiles, [stri
         $checkKeys = @($checks.PSObject.Properties | ForEach-Object { $_.Name })
         foreach ($key in $script:IFBuildInfoCheckKeys) { if ($checkKeys -cnotcontains $key) { $found += "build-info.json is missing the field 'checks.$key'." } }
         foreach ($property in $checks.PSObject.Properties) {
-            if ($script:IFBuildInfoCheckKeys -cnotcontains $property.Name) { $found += "build-info.json has an unexpected field 'checks.$($property.Name)'." }
+            if ($script:IFBuildInfoCheckKeys -cnotcontains $property.Name -and $script:IFBuildInfoOptionalCheckKeys -cnotcontains $property.Name) { $found += "build-info.json has an unexpected field 'checks.$($property.Name)'." }
             elseif (@('passed', 'not-run') -cnotcontains $property.Value) { $found += "build-info.json checks.$($property.Name) is '$($property.Value)', not 'passed' or 'not-run'." }
         }
     }
@@ -264,6 +272,16 @@ function Get-IFVersionMetadataViolations([string]$DotNet, [string]$Tool, [string
     if ($informational.Count -ne 1) { $found += "$file carries no single AssemblyInformationalVersion, so its mod version cannot be compared with build-info.json." }
     elseif ($null -ne $mod -and ($informational[0] -split '\+', 2)[0] -cne [string]$mod) { $found += "$file mod version '$($informational[0])' does not match build-info.json modVersion '$mod'." }
     return $found
+}
+
+# Release readiness of the plugin DLL (fail closed): the phase 4 marker must be present with exactly the expected
+# value. Returns violation messages; empty means the plugin may ship.
+function Get-IFReleaseReadinessViolations($Dump, [string]$File = 'IndustrialFrontier.SE2.Plugin.dll') {
+    $values = @(Get-IFAssemblyMetadataValues $Dump $script:IFReleaseLedgerDeclareKey)
+    if (($values -join ',') -ceq $script:IFReleaseLedgerDeclareValue) { return @() }
+    $shown = if ($values.Count -eq 0) { 'no marker' } else { "'$($values -join ',')'" }
+    return @("$File is not release-ready: it carries $shown for $($script:IFReleaseLedgerDeclareKey), not '$($script:IFReleaseLedgerDeclareValue)'. " +
+        'Release blocker until R00.5 phase 4: without declare-on-saved-entry, a world that already has a ledger would lose it on its next save (OPTIN-SPIKE-RESULT case b).')
 }
 
 # Checks an unpacked package folder. Returns violation messages; an empty result means the package passed.

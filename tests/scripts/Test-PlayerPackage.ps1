@@ -2,6 +2,9 @@
 #
 #   Test-PlayerPackage.ps1 -Package <zip or folder>   Checks one player package and throws on any violation.
 #                                                     The release script (phase 7) and release-verify run this.
+#   ... -Package <zip or folder> -Release              Also requires the plugin's release-readiness marker
+#                                                     (IF.PlayerLedgerDeclare=on-saved-entry, set by phase 4).
+#                                                     Until phase 4 lands, every release package fails here.
 #   Test-PlayerPackage.ps1                            Self-test (CI): builds a clean package from the
 #                                                     doubles-compiled Player DLL, asserts it passes, then plants
 #                                                     each violation in turn and asserts each one fails.
@@ -12,6 +15,8 @@
 # The doubles DLLs and the planted assemblies are throwaway test outputs in a temp folder: never shipped.
 param(
     [string]$Package,
+    # Release mode: also fail closed unless the plugin carries the phase 4 release-readiness marker.
+    [switch]$Release,
     [string]$DotNet = 'dotnet',
     # A prebuilt tests/IndustrialFrontier.AssemblyPolicy DLL; built on demand when omitted.
     [string]$Tool
@@ -21,8 +26,35 @@ Set-StrictMode -Version Latest
 $repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 . (Join-Path $repo 'scripts/SE2.PlayerPackage.ps1')
 
+function Get-ReleaseViolations([string]$Path, [string]$ToolPath) {
+    $item = Get-Item -LiteralPath $Path -Force
+    $plugin = $null; $temp = $null
+    try {
+        if ($item.PSIsContainer) { $plugin = Join-Path $item.FullName 'IndustrialFrontier.SE2.Plugin.dll' }
+        else {
+            Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+            $zip = [IO.Compression.ZipFile]::OpenRead($item.FullName)
+            try {
+                $entry = @($zip.Entries | Where-Object { $_.FullName -ceq 'IndustrialFrontier.SE2.Plugin.dll' }) | Select-Object -First 1
+                if ($null -ne $entry) {
+                    $temp = Join-Path ([IO.Path]::GetTempPath()) ('if-release-check-' + [Guid]::NewGuid().ToString('N') + '.dll')
+                    [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $temp)
+                    $plugin = $temp
+                }
+            } finally { $zip.Dispose() }
+        }
+        if (-not $plugin -or -not (Test-Path -LiteralPath $plugin)) { return @('Release check: the package has no IndustrialFrontier.SE2.Plugin.dll.') }
+        $dump = Get-IFAssemblyDump $DotNet $ToolPath $plugin
+        if ($null -eq $dump) { return @('Release check: IndustrialFrontier.SE2.Plugin.dll is not a managed assembly.') }
+        return @(Get-IFReleaseReadinessViolations $dump)
+    } finally {
+        if ($temp -and (Test-Path -LiteralPath $temp)) { Remove-Item -LiteralPath $temp -Force }
+    }
+}
+
 function Invoke-Check([string]$Path, [string]$ToolPath) {
     $violations = @(Get-IFPlayerPackageViolations $Path $DotNet $ToolPath)
+    if ($Release) { $violations += @(Get-ReleaseViolations $Path $ToolPath) }
     $name = Split-Path $Path -Leaf
     if ($violations.Count -gt 0) {
         throw ("FAIL: player package '$name' has $($violations.Count) violation(s):" + [Environment]::NewLine +
@@ -226,6 +258,8 @@ try {
     Invoke-Case 'A folder in the package' @("contains a folder 'docs'") -Before { param($d) New-Item -ItemType Directory -Path (Join-Path $d 'docs') | Out-Null }
     Invoke-Case 'A wrong zip name' @('is not IndustrialFrontier-<mod version>-se2-<game build>\.zip') -Zip 'plugin.zip'
     Invoke-Case 'A zip name that disagrees with build-info.json' @('does not match build-info\.json') -Zip 'IndustrialFrontier-0.2.0-se2-4.0.0.3169.zip'
+    Invoke-Case 'A clean Player package built against the reference stubs (stubCompile)' -EditInfo {
+        param($i) $i.checks['stubCompile'] = 'passed' } | Out-Null
     Invoke-Case 'An unknown check result' @("checks\.playerSmoke is 'failed'") -EditInfo { param($i) $i.checks.playerSmoke = 'failed' }
     $names = @(Get-IFMachineNames)
     if ($names.Count -gt 0) {
@@ -249,6 +283,19 @@ try {
     try { & $PSCommandPath -Package (Join-Path $work 'case04') -DotNet $DotNet -Tool $Tool } catch { $failure = $_.Exception.Message }
     AssertTrue ($null -ne $failure -and $failure -match "^FAIL: player package 'case04' has \d+ violation" -and $failure -match 'notes\.txt') "-Package must throw a clear failure. Got: $failure"
     Write-Host 'PASS: -Package mode passes the clean zip and throws a readable failure list on a planted violation.'
+
+    # ---- Release mode fails closed until phase 4 sets IF.PlayerLedgerDeclare=on-saved-entry --------------------
+    $failure = $null
+    try { & $PSCommandPath -Package $cleanZip -Release -DotNet $DotNet -Tool $Tool } catch { $failure = $_.Exception.Message }
+    AssertTrue ($null -ne $failure -and $failure -match 'not release-ready: it carries no marker for IF\.PlayerLedgerDeclare' -and $failure -match 'phase 4') "-Release must refuse a package without the phase 4 marker. Got: $failure"
+    function New-Dump([string[]]$Values) {
+        [pscustomobject]@{ assemblyAttributes = @($Values | ForEach-Object { [pscustomobject]@{ type = 'System.Reflection.AssemblyMetadataAttribute'; arguments = @('IF.PlayerLedgerDeclare', $_) } }) }
+    }
+    AssertTrue (@(Get-IFReleaseReadinessViolations (New-Dump @('on-saved-entry'))).Count -eq 0) 'The phase 4 marker must make the plugin release-ready.'
+    AssertTrue (@(@(Get-IFReleaseReadinessViolations (New-Dump @('always'))) | Where-Object { $_ -match "carries 'always'" }).Count -eq 1) 'A wrong marker value must be refused.'
+    AssertTrue (@(Get-IFReleaseReadinessViolations (New-Dump @('on-saved-entry', 'on-saved-entry'))).Count -eq 1) 'A duplicated marker must be refused.'
+    $script:rejected += 3
+    Write-Host 'PASS: -Release refuses a package without the phase 4 IF.PlayerLedgerDeclare marker (release blocker until phase 4); the exact marker passes, a wrong or duplicated one fails.'
     Write-Host "PASS: player package check (clean Player package passes; $($script:rejected) planted violations rejected)."
 } finally {
     if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
