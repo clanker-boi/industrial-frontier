@@ -24,8 +24,11 @@ docs/releases/R00.5-INSTALLABLE.md, "Phase status".
   and `-Release` passes. The guard itself is unchanged.
 - The package forbidden lists now name the phase 3 spike's Dev-only type and
   members. `Test-PlayerBuild.ps1` checks that the Dev DLL trips them.
-- Next: the hidden player-package smoke from this branch when the game slot
-  is free (steps in the plan).
+- The hidden player-package smoke passed: suite
+  `fd2aea95eb554ee8afa4793ff86f0404` at `551bd97`, on the zip's own DLLs
+  (PlayerFresh: fresh world, no-plugins reload and plugin reload, all with a
+  clean exit). The panel toggle by key and the toast stay with the owner
+  checks.
 
 ## Ledger panel UI fixes: mouse wheel and button text, December 5
 
