@@ -31,8 +31,10 @@ proven save-capture writer exclusion.
 
 **Retired: cloud draft PR #29** (`chatgpt/dev003-retail-marker-listener`).
 Its separate `IndustrialFrontier.SE2.MarkerPlaytest` plugin used a runtime
-patching library. It was removed in R00: SE2 blacklists that library, and
-the project uses the patch-free session-component route (EDGE-012). Nothing
+patching library. It was removed in R00. The library loads and patches, but
+SE2's module blacklist flags it and the game then exits through the
+crash-report path (EDGE-008, docs/integration/HARMONY-PROBE.md), so by policy,
+pending Keen's answer, the project uses the patch-free session-component route (EDGE-012). Nothing
 may build, reference or stage a patching library again; the negative guard
 is `tests/scripts/Test-MarkerBuildPolicy.ps1`. See
 docs/development/MARKER-RETAIL-PLAYTEST.md (history) and docs/STATUS.md.

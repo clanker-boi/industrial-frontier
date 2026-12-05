@@ -8,6 +8,10 @@ Source: `probes/harmony/` (a probe plugin and a runner). It sits outside `src/` 
 `IndustrialFrontier.slnx`, and is not part of the product plugin, the Player package or CI. The patching-library
 policy (`tests/scripts/Test-MarkerBuildPolicy.ps1`) is unchanged and still passes.
 
+Decision (December 5, 2026, the lead acting under the owner's standing away rule on LAN-mail
+20261205-2212-harmony-works-but-every-game-exit-then-l/0001): the project stays no-Harmony by policy
+pending Keen's answer; the question is in [KEEN-MESSAGE-DRAFT](../releases/KEEN-MESSAGE-DRAFT.md).
+
 ## Environment
 
 - Steam build 26536832, game assemblies 4.0.0.3169, .NET SDK 10.0.404, base `48ab4c9`.
