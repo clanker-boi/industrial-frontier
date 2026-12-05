@@ -92,6 +92,37 @@ public sealed class MarketBoardTests
     }
 
     [Fact]
+    public void HaulEstimateRefusesADestinationThatCannotPay()
+    {
+        var fixture = FrontierState.Fixture();
+        var broke = fixture with { Stations = [fixture.Stations[0], fixture.Stations[1] with { Credits = 0m }] };
+        Assert.Null(MarketBoard.View(broke).Stations[1].Bid);
+        var estimate = MarketBoard.Haul(broke, "quarry", "foundry", 20, FrontierMarket.TravelTicks);
+        Assert.False(estimate.Success);
+        Assert.Equal(0m, estimate.Profit);
+        Assert.Contains("Destination station has insufficient credits", estimate.Error);
+
+        // A budget that covers part of the load but not all of it is refused too, the same as the real sale.
+        var full = MarketBoard.Haul(fixture, "quarry", "foundry", 20, FrontierMarket.TravelTicks);
+        var partial = fixture with { Stations = [fixture.Stations[0], fixture.Stations[1] with { Credits = full.SellTotal - 0.01m }] };
+        Assert.False(MarketBoard.Haul(partial, "quarry", "foundry", 20, FrontierMarket.TravelTicks).Success);
+        var exact = fixture with { Stations = [fixture.Stations[0], fixture.Stations[1] with { Credits = full.SellTotal }] };
+        Assert.True(MarketBoard.Haul(exact, "quarry", "foundry", 20, FrontierMarket.TravelTicks).Success);
+    }
+
+    [Fact]
+    public void HaulEstimateRefusesASourceWithoutCreditHeadroom()
+    {
+        var fixture = FrontierState.Fixture();
+        var capped = fixture with { Stations = [fixture.Stations[0] with { Credits = FrontierMarket.MaxCredits }, fixture.Stations[1]] };
+        var estimate = MarketBoard.Haul(capped, "quarry", "foundry", 20, FrontierMarket.TravelTicks);
+        Assert.False(estimate.Success);
+        Assert.Contains("Source station credit capacity exceeded", estimate.Error);
+        // The real buy refuses for the same reason, so the estimate never promises a route the trade rejects.
+        Assert.False(FrontierMarket.Trade(capped, capped.WorldId, new(Guid.NewGuid(), "quarry", TradeSide.Buy, 20)).Success);
+    }
+
+    [Fact]
     public void StationReceiptLineIsStableAndCultureInvariant()
     {
         var order = new StationOrder(Id, "foundry", TradeSide.Sell, 20, 300m, "port", "248b2687-a9c6-4806-8c55-d0fe4ba65784", 30);

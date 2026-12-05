@@ -83,7 +83,8 @@ public static class MarketBoard
 
     /// <summary>
     /// Buy Units at From now, let TravelTicks of consumption pass, then sell them at To. Uses the real quotes on
-    /// a hypothetical state; ignores the project account and cargo capacity, which are host or player facts.
+    /// a hypothetical state, with both stations' budget checks (the source's credit headroom, the destination's
+    /// credits for the full sale). Ignores the project account and cargo capacity, which are host or player facts.
     /// </summary>
     public static HaulEstimate Haul(FrontierState state, string from, string to, long units, long travelTicks)
     {
@@ -93,11 +94,16 @@ public static class MarketBoard
         if (travelTicks < 0) return Fail("Travel ticks must be nonnegative.");
         var buy = FrontierMarket.Quote(state, from, TradeSide.Buy, units);
         if (!buy.Success) return Fail(buy.Error!);
+        var source = state.Stations.Single(s => s.Id == from);
+        if (buy.Total > FrontierMarket.MaxCredits - source.Credits) return Fail("Source station credit capacity exceeded.");
         if (!state.Stations.Any(s => s.Id == to)) return Fail("Unknown station.");
         var arrived = FrontierMarket.Advance(state, travelTicks);
         if (!arrived.Success) return Fail(arrived.Error!);
         var sell = FrontierMarket.Quote(arrived.State, to, TradeSide.Sell, units);
         if (!sell.Success) return Fail(sell.Error!);
+        // The same budget check the sale itself applies: a route the destination cannot pay for is no route.
+        var destination = arrived.State.Stations.Single(s => s.Id == to);
+        if (sell.Total > destination.Credits) return Fail("Destination station has insufficient credits.");
         return new(from, to, units, travelTicks, buy.Total, sell.Total, null);
     }
 }
