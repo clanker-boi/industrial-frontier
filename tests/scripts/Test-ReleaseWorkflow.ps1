@@ -2,9 +2,10 @@
 # reads text only. PowerShell 5.1 and 7. The rules are Get-IFReleaseWorkflowViolations in scripts/SE2.RefStubs.ps1:
 #   - triggers: push of v* tags and workflow_dispatch only; never pull_request, pull_request_target, workflow_run,
 #     schedule or comments; the job is limited to v* tag refs and runs in the protected "release" environment;
-#   - one job, so the stub token cannot reach a job outside that environment; top-level contents: read;
+#   - one job, so the stub deploy key cannot reach a job outside that environment; top-level contents: read;
 #   - every action pinned by a full commit SHA; no actions/cache, upload-artifact or download-artifact; no cache input;
-#   - both checkouts persist-credentials: false; the private stub checkout uses SE2_REF_STUBS_TOKEN and path .se2-ref;
+#   - both checkouts persist-credentials: false; the private stub checkout uses ssh-key from SE2_REF_STUBS_DEPLOY_KEY
+#     (a read-only deploy key) and path .se2-ref; no checkout passes a token;
 #   - nothing copies, lists or prints .se2-ref, and an if: always() step removes it;
 #   - exactly one "gh release create", a --draft with --verify-tag, attaching only the zip and its checksum.
 # Each rule has a negative self-test: a mutated copy of the real workflow must fail with the expected message.
@@ -44,7 +45,11 @@ Assert-Rejected 'setup-dotnet cache' (Replace-Once $workflow "          dotnet-v
 Assert-Rejected 'unpinned action' (Replace-Once $workflow 'actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9' 'actions/setup-dotnet@v4') 'not pinned'
 Assert-Rejected 'persisted credentials' (Replace-Once $workflow "          fetch-depth: 1$nl          persist-credentials: false" "          fetch-depth: 1") 'persist-credentials'
 Assert-Rejected 'second job' ($workflow.TrimEnd() + "$nl  leak:$nl    runs-on: ubuntu-latest$nl    steps:$nl      - run: echo hi$nl") 'exactly one job'
-Assert-Rejected 'extra secret' (Replace-Once $workflow '          GH_TOKEN: ${{ github.token }}' '          GH_TOKEN: ${{ secrets.OTHER_TOKEN }}') "only SE2_REF_STUBS_TOKEN"
+Assert-Rejected 'extra secret' (Replace-Once $workflow '          GH_TOKEN: ${{ github.token }}' '          GH_TOKEN: ${{ secrets.OTHER_TOKEN }}') "only SE2_REF_STUBS_DEPLOY_KEY"
+Assert-Rejected 'token instead of deploy key' (Replace-Once $workflow '          ssh-key: ${{ secrets.SE2_REF_STUBS_DEPLOY_KEY }}' '          token: ${{ secrets.SE2_REF_STUBS_TOKEN }}') 'never a token'
+Assert-Rejected 'token beside deploy key' (Replace-Once $workflow '          ssh-key: ${{ secrets.SE2_REF_STUBS_DEPLOY_KEY }}' "          ssh-key: `${{ secrets.SE2_REF_STUBS_DEPLOY_KEY }}$nl          token: `${{ github.token }}") 'never a token'
+Assert-Rejected 'deploy key from another secret' (Replace-Once $workflow 'secrets.SE2_REF_STUBS_DEPLOY_KEY' 'secrets.OTHER_KEY') 'ssh-key from SE2_REF_STUBS_DEPLOY_KEY'
+Assert-Rejected 'no credential on the stub checkout' (Replace-Once $workflow "          ssh-key: `${{ secrets.SE2_REF_STUBS_DEPLOY_KEY }}$nl" '') 'ssh-key from SE2_REF_STUBS_DEPLOY_KEY'
 Assert-Rejected 'no cleanup' (Replace-Once $workflow "          Remove-Item -LiteralPath .se2-ref -Recurse" "          Write-Host skip -Recurse") 'remove the .se2-ref'
 Assert-Rejected 'cleanup not always' (Replace-Once $workflow "      - name: Remove the reference stubs and build outputs$nl        if: always()$nl" "      - name: Remove the reference stubs and build outputs$nl") 'remove the .se2-ref'
 Assert-Rejected 'not a draft' (Replace-Once $workflow ' --draft' '') 'draft'
@@ -60,4 +65,4 @@ AssertTrue ($ci -notmatch 'SE2_REF_STUBS|se2-ref|IFReferenceStubs') 'ci.yml must
 foreach ($other in @(Get-ChildItem -LiteralPath (Join-Path $repo '.github/workflows') -File | Where-Object { $_.Name -ne 'release.yml' })) {
     AssertTrue ((Get-Content -LiteralPath $other.FullName -Raw) -notmatch 'SE2_REF_STUBS|se2-ref') "$($other.Name) must not reference the stub repo or its secret."
 }
-Write-Host 'PASS: release workflow policy (tag/dispatch only, release environment, pinned actions, no caches or artifacts, stubs removed, draft with zip and checksum only; 21 negative self-tests).'
+Write-Host 'PASS: release workflow policy (tag/dispatch only, release environment, pinned actions, no caches or artifacts, stubs removed, draft with zip and checksum only, deploy key not token; 25 negative self-tests).'

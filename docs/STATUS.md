@@ -81,8 +81,11 @@ docs/releases/OWNER-SETUP-RELEASE-CI.md.
     Rebuilt with phase 6 merged, the two were still identical.
   - Stub generation is deterministic: two runs gave the same hashes.
 - A package built with phase 2 merged passed `Test-PlayerPackage.ps1`.
-- **Blocked on the owner:** create the stub repo, the token, the `release`
-  environment and the secret, then push the stubs.
+- **Setup:** the lead, as `clanker-boi`, creates the stub repo, its read-only
+  SSH deploy key (private half only in the `release` environment secret
+  `SE2_REF_STUBS_DEPLOY_KEY`), the `release` environment (owner as required
+  reviewer) and the `v*` tag ruleset (admins only). Then the owner pushes the
+  stubs with `Publish-RefStubs.ps1`.
 - **Blocked on phases:** phase 2 (`Test-PlayerPackage.ps1`), and phase 7
   (`packaging/player/launch.cmd` and `README.txt`).
 

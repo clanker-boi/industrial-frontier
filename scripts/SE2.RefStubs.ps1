@@ -188,17 +188,19 @@ function Get-IFReleaseWorkflowViolations([string]$Text) {
     }
     if ($Text -match '(?m)^\s+cache(-dependency-path)?:\s*(true|\S)') { $found += 'A step enables a cache.' }
     $secretUses = [regex]::Matches($Text, 'secrets\.([A-Za-z0-9_]+)')
-    foreach ($m in $secretUses) { if ($m.Groups[1].Value -cne 'SE2_REF_STUBS_TOKEN') { $found += "The workflow reads secret '$($m.Groups[1].Value)'; only SE2_REF_STUBS_TOKEN is expected." } }
-    if ($secretUses.Count -ne 1) { $found += "SE2_REF_STUBS_TOKEN must be read exactly once, as the stub checkout's token (found $($secretUses.Count))." }
+    foreach ($m in $secretUses) { if ($m.Groups[1].Value -cne 'SE2_REF_STUBS_DEPLOY_KEY') { $found += "The workflow reads secret '$($m.Groups[1].Value)'; only SE2_REF_STUBS_DEPLOY_KEY is expected." } }
+    if ($secretUses.Count -ne 1) { $found += "SE2_REF_STUBS_DEPLOY_KEY must be read exactly once, as the stub checkout's ssh-key (found $($secretUses.Count))." }
     $checkouts = [regex]::Matches($Text, '(?m)uses:[ ]*actions/checkout@[0-9a-f]{40}[ ]*\r?\n[ ]+with:[ ]*\r?\n((?:[ ]{10,}\S[^\r\n]*(?:\r?\n|$))+)')
     if ($checkouts.Count -ne 2) { $found += "Expected exactly two checkouts (public source and the private stub repo), found $($checkouts.Count)." }
     foreach ($c in $checkouts) { if ($c.Groups[1].Value -notmatch 'persist-credentials:\s*false') { $found += 'Every checkout must set persist-credentials: false.' } }
     $stubCheckout = @($checkouts | Where-Object { $_.Groups[1].Value -match 'repository:' })
     if ($stubCheckout.Count -ne 1 -or
-        $stubCheckout[0].Groups[1].Value -notmatch 'token:\s*\$\{\{\s*secrets\.SE2_REF_STUBS_TOKEN\s*\}\}' -or
+        $stubCheckout[0].Groups[1].Value -notmatch '(?m)^\s*ssh-key:\s*\$\{\{\s*secrets\.SE2_REF_STUBS_DEPLOY_KEY\s*\}\}\s*$' -or
         $stubCheckout[0].Groups[1].Value -notmatch '(?m)path:\s*\.se2-ref\s*$') {
-        $found += 'The private stub checkout must use SE2_REF_STUBS_TOKEN and path .se2-ref.'
+        $found += 'The private stub checkout must use ssh-key from SE2_REF_STUBS_DEPLOY_KEY (a read-only deploy key) and path .se2-ref.'
     }
+    # The deploy key is the only credential for the stub repo: never a token (PAT or otherwise) on any checkout.
+    foreach ($c in $checkouts) { if ($c.Groups[1].Value -match '(?m)^\s*token:') { $found += 'A checkout passes a token; the stub repo is read only with the SSH deploy key (ssh-key), never a token.' } }
     # The stub folder may be read only by the release build script and must be removed at the end, always.
     if ($Text -notmatch '(?m)^[ ]+-[ ]*name:[^\r\n]*\r?\n[ ]+if:[ ]*always\(\)[ ]*\r?\n(?:[ ]+[^\r\n]*\r?\n)*?[ ]+Remove-Item -LiteralPath \.se2-ref ') { $found += 'A final if: always() step must remove the .se2-ref stub folder.' }
     # Release assets: a draft, and only the zip and its checksum.

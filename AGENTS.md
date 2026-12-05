@@ -147,7 +147,10 @@ the game assemblies the plugin compiles against may exist ONLY in the owner's
 PRIVATE stub repo. Only the owner's scripts/Publish-RefStubs.ps1 pushes them;
 agents never push there and may run it only with -WhatIf or -Verify, with output
 in the git-ignored .local/. Only .github/workflows/release.yml fetches them, after
-"release" environment approval. Raw game DLLs stay forbidden everywhere off the
+"release" environment approval (owner as required reviewer), with a read-only SSH
+deploy key whose private half exists only as the "release" environment secret
+SE2_REF_STUBS_DEPLOY_KEY (set up by the lead as clanker-boi; v* tags are limited to
+repo admins by a tag ruleset; collaborators stay at write). Raw game DLLs stay forbidden everywhere off the
 owner's PC. Stubs stay forbidden in this repo, artifacts, caches, logs, releases,
 mail and chat. See docs/integration/HOSTED-CI.md and
 docs/releases/OWNER-SETUP-RELEASE-CI.md.

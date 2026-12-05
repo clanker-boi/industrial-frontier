@@ -1,8 +1,8 @@
 # Release-only build of the REAL player plugin against metadata-only reference stubs of the game assemblies.
 #
 # The stubs live in the owner's PRIVATE repo (pushed only by scripts/Publish-RefStubs.ps1 on the owner's PC). This
-# workflow reads them with a fine-grained, read-only token that exists only as a secret of the protected "release"
-# environment, after the owner approves the run. It never runs for pull requests. The stubs never go into an
+# workflow reads them with a read-only SSH deploy key of that one repo, whose private half exists only as the
+# secret SE2_REF_STUBS_DEPLOY_KEY of the protected "release" environment, after the owner approves the run. It never runs for pull requests. The stubs never go into an
 # artifact, a cache, a log or the release: no actions/cache, no upload-artifact, and the folder is deleted at the
 # end. The draft release carries only our zip and its checksum. See docs/integration/HOSTED-CI.md and
 # docs/releases/OWNER-SETUP-RELEASE-CI.md. tests/scripts/Test-ReleaseWorkflow.ps1 enforces these rules.
@@ -48,7 +48,7 @@ jobs:
         with:
           repository: ${{ env.SE2_REF_STUBS_REPO }}
           ref: steam-${{ steps.pin.outputs.steam_build }}
-          token: ${{ secrets.SE2_REF_STUBS_TOKEN }}
+          ssh-key: ${{ secrets.SE2_REF_STUBS_DEPLOY_KEY }}
           path: .se2-ref
           sparse-checkout: builds/${{ steps.pin.outputs.steam_build }}
           fetch-depth: 1

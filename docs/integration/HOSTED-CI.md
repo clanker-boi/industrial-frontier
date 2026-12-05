@@ -39,9 +39,14 @@ The game DLLs themselves never leave the owner's PC.
 2. A `v*` tag, or a manual run from a `v*` tag, starts `release.yml`. The job
    waits in the protected `release` environment until the owner approves it.
 3. After approval, the job checks out the private repo at the tag for the Steam
-   build pinned in `release/se2-reference.json`. It uses `SE2_REF_STUBS_TOKEN`,
-   a fine-grained read-only token that exists only as a secret of that
-   environment.
+   build pinned in `release/se2-reference.json`. It uses a read-only SSH deploy
+   key of that one repo (`ssh-key`, never a token). The private half exists only
+   as the `release` environment secret `SE2_REF_STUBS_DEPLOY_KEY`. The lead set
+   this up as `clanker-boi`: the deploy key on `clanker-boi/se2-ref-stubs`, the
+   environment with the owner as required reviewer, and a `v*` tag ruleset that
+   restricts tag create, update and delete to repo admins. A personal-account
+   repo cannot grant collaborators admin, so collaborators stay at write and
+   cannot create release tags.
 4. `scripts/Build-IFRelease.ps1` re-checks the stub folder and builds Player
    with `IFReferenceStubs=true`. In that mode the project passes only the stubs
    to the compiler and needs no `SpaceEngineers2.exe`. The script checks the
@@ -56,7 +61,7 @@ The game DLLs themselves never leave the owner's PC.
 - No `actions/cache` and no `upload-artifact`. Artifacts on this public repo can
   be downloaded by anyone signed in to GitHub.
 - The stubs never go into a log, the release or this repo.
-- Agents never push to the private repo and never see the token.
+- Agents never push to the private repo, and nothing prints the deploy key.
 
 `tests/scripts/Test-ReleaseWorkflow.ps1` and `tests/scripts/Test-RefStubs.ps1`
 enforce this on every PR.
@@ -87,7 +92,8 @@ REF 20261204-2331-industrial-frontier-the-install-plan-is, messages 0012 and
 Keen will be told through the owner's message
 ([KEEN-MESSAGE-DRAFT](../releases/KEEN-MESSAGE-DRAFT.md)). If Keen objects:
 
-1. delete the private stub repo and the `SE2_REF_STUBS_TOKEN` secret;
+1. delete the private stub repo, its deploy key and the
+   `SE2_REF_STUBS_DEPLOY_KEY` secret;
 2. delete or disable `release.yml`;
 3. go back to the owner-run local release script, `Publish-IFRelease.ps1`
    (phase 7 of R00.5-INSTALLABLE). That route stays documented and working, and
