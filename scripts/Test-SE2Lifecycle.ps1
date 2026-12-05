@@ -21,7 +21,9 @@ param(
     # UiProbe drives the Debug Menu. LedgerPanel exercises the mod screen and checks default-off.
     # Mutation and PhysicalRoundtrip (DEV-002, ADR-008) mutate the fixture crate of a fresh disposable
     # EmptyWorld; they are never in the default set. PhysicalRoundtrip reuses Mutation's final save.
-    [ValidateSet('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad', 'Rollback', 'DebugPanel', 'UiProbe', 'LedgerPanel', 'Performance', 'Mutation', 'PhysicalRoundtrip')][string[]]$LedgerCase = @('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'),
+    # Untouched, NeverInitialized, Withheld and LateDeclare are the R00.5 phase 3 opt-in spike
+    # (docs/integration/OPTIN-SPIKE-RESULT.md); never in the default set.
+    [ValidateSet('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad', 'Rollback', 'DebugPanel', 'UiProbe', 'LedgerPanel', 'Performance', 'Mutation', 'PhysicalRoundtrip', 'Untouched', 'NeverInitialized', 'Withheld', 'LateDeclare')][string[]]$LedgerCase = @('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'),
     [switch]$LedgerDebug,
     [switch]$Run,
     [switch]$AllowExistingInstances
@@ -1047,6 +1049,171 @@ if ($Mode -eq 'Ledger') {
                     $case.status = $verdict.status
                     $case.failure = $verdict.outcome + ': ' + ($verdict.failures -join ', ')
                 }
+            }
+        }
+        # ---- R00.5 phase 3 opt-in spike (docs/integration/OPTIN-SPIKE-RESULT.md). Never in the default set. ----
+        $observeOptions = @{ Observe = $true
+            CloseAfterEngineLog = '\[Saving\] Finished (autosave|save) .*: Success|Loading of save .* ended with exception'; CloseCapSeconds = 420
+            LaunchTimeoutSeconds = 560; NoLoadCloseSeconds = 150 }
+        # A seed save that holds an initialized ledger (Initialize + 8 steps, saved as revision 8), as in case (f).
+        function New-SE2SpikeSeed($case, [switch]$NoInitialize) {
+            Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+            $seedRun = $runId
+            $seedSave = 'IF-R00-' + $seedRun
+            if ($NoInitialize) {
+                $probe = New-SE2LedgerProbe -RunId $seedRun -SaveName $seedSave
+                $expect = @{ Status = 'Missing'; Mode = 'Uninitialized'; Steps = 0; Save = $true; Message = 'saved without the mod' }
+            } else {
+                $probe = New-SE2LedgerProbe -RunId $seedRun -Steps 8 -Initialize -SaveName $seedSave
+                $expect = @{ Status = 'Missing'; Mode = 'Uninitialized'; Initialize = $true; Steps = 8; Save = $true; Message = 'saved without the mod' }
+            }
+            $seed = Invoke-SE2LedgerStep 'seed' $probe '-startContent:EmptyWorld' $expect
+            $case.launches += $seed.check
+            if (-not $seed.ok) { $case.failure = 'seed acceptance: ' + ($seed.check.failures -join ', '); return $null }
+            $copy = Join-Path $root 'saves/seed'
+            $info = Get-SE2LedgerSaveInfo $copy
+            $case['seed'] = [ordered]@{ runId = $seedRun; sha = $seed.facts.savedSha; bytes = $seed.facts.savedBytes
+                revision = $seed.facts.savedRevision; worldId = $seed.facts.worldId; save = $info }
+            if (-not $info.projectBundle) { $case.failure = 'the seed save metadata does not list the project bundle'; return $null }
+            return [pscustomobject]@{ run = $seedRun; save = $seedSave; copy = $copy; facts = $seed.facts }
+        }
+        if ($LedgerCase -contains 'Untouched') {
+            Invoke-SE2LedgerCase 'Untouched' {
+                param($case)
+                # A fresh EmptyWorld with the plugins loaded, the ledger disabled and the late declaration armed (no
+                # saved entry exists, so nothing may declare). Its start autosave is then loaded with NO plugins.
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case.runId = $runId
+                $read = Invoke-SE2LedgerLaunch 'fresh-withheld' (New-SE2LedgerProbe -RunId $runId -Declare OnSavedEntry) '-startContent:EmptyWorld' '' @{
+                    CloseAfterEngineLog = '\[Saving\] Finished (autosave|save) .*: Success'; CloseCapSeconds = 120 }
+                $fresh = Test-SE2WithheldLaunch -Events $read.Events -RunId $runId -Check $read.Check -Declare OnSavedEntry
+                $read.Check['failures'] = $fresh.failures
+                $case.launches += $read.Check
+                $saves = @(Get-ChildItem -LiteralPath (Join-Path $appData 'AppData/SaveGames') -Directory -Force -ErrorAction SilentlyContinue)
+                $saveInfo = $null
+                $plain = $null
+                if ($saves.Count -eq 1) {
+                    $saveInfo = Get-SE2LedgerSaveInfo $saves[0].FullName
+                    $case['freshSave'] = $saveInfo
+                    $snapshot = Join-Path $root 'saves/fresh'
+                    $null = Copy-SE2LedgerSave -Source $saves[0].FullName -Destination $snapshot
+                    Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                    $case['plainRunId'] = $runId
+                    $plainSave = 'IF-R00-' + $runId
+                    $null = Copy-SE2LedgerSave -Source $snapshot -Destination (Get-SE2LedgerSaveDir $plainSave)
+                    $plainRead = Invoke-SE2LedgerLaunch 'no-plugins' $null ('-start:' + $plainSave) '' @{ Observe = $true
+                        CloseAfterEngineLog = 'Loading of save .* ended with exception'; CloseCapSeconds = 30; NoLoadCloseSeconds = 150 }
+                    $plainRead.Check['gateFailures'] = @(Get-SE2LedgerLaunchFailures -Check $plainRead.Check -Events $plainRead.Events -RunId $runId -NoPlugins)
+                    $case.launches += $plainRead.Check
+                    $plain = $plainRead.Check
+                } else { $case['saveCount'] = $saves.Count }
+                $verdict = Get-SE2UntouchedVerdict -Fresh $fresh -SaveInfo $saveInfo -Plain $plain
+                if ($verdict.status -ne 'passed') { $case.status = $verdict.status; $case.failure = $verdict.failures -join ', ' }
+            }
+        }
+        if ($LedgerCase -contains 'NeverInitialized') {
+            Invoke-SE2LedgerCase 'NeverInitialized' {
+                param($case)
+                # (c) A save written with the ledger enabled but never initialized (empty payload), loaded with NO plugins.
+                $seed = New-SE2SpikeSeed $case -NoInitialize
+                if (-not $seed) { return }
+                $case.runId = $seed.run
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case['uninstalledRunId'] = $runId
+                $save = 'IF-R00-' + $runId
+                $before = Copy-SE2LedgerSave -Source $seed.copy -Destination (Get-SE2LedgerSaveDir $save)
+                $plain = Invoke-SE2LedgerLaunch 'uninstalled' $null ('-start:' + $save) '' $observeOptions
+                $result = Select-SE2UninstalledResultSave -SaveGames (Join-Path $appData 'AppData/SaveGames') -LoadedName $save -Before $before
+                $case['resultSave'] = [ordered]@{ kind = $result.kind; loadedPresent = $result.loadedPresent; loadedDiff = $result.loadedDiff; otherSaves = $result.otherSaves }
+                $case.launches += $plain.Check
+                $reload = $null
+                if ($result.path) {
+                    $snapshot = Join-Path $root 'saves/uninstalled'
+                    $null = Copy-SE2LedgerSave -Source $result.path -Destination $snapshot
+                    Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                    $reloadSave = 'IF-R00-' + $runId
+                    $null = Copy-SE2LedgerSave -Source $snapshot -Destination (Get-SE2LedgerSaveDir $reloadSave)
+                    $reload = Invoke-SE2LedgerStep 'reload-with-plugin' (New-SE2LedgerProbe -RunId $runId) ('-start:' + $reloadSave) @{
+                        Status = 'Missing'; Mode = 'Uninitialized'; Steps = 0; Save = $false; Message = 'saved without the mod' }
+                    $case.launches += $reload.check
+                }
+                Enter-SE2LedgerRun $seed.run -Reenter
+                $original = Invoke-SE2LedgerStep 'original-reload' (New-SE2LedgerProbe -RunId $seed.run) ('-start:' + $seed.save) @{
+                    Status = 'Missing'; Mode = 'Uninitialized'; Steps = 0; Save = $false; LoadedSha = $seed.facts.savedSha; Message = 'saved without the mod' }
+                $case.launches += $original.check
+                $verdict = Get-SE2UninstalledLoadVerdict -Uninstalled $plain.Check -ResultSave $result -Reload $reload -Original $original
+                $case['outcome'] = $verdict.outcome
+                if ($verdict.status -ne 'passed') { $case.status = $verdict.status; $case.failure = $verdict.outcome + ': ' + ($verdict.failures -join ', ') }
+            }
+        }
+        if ($LedgerCase -contains 'Withheld') {
+            Invoke-SE2LedgerCase 'Withheld' {
+                param($case)
+                # (b) A ledger-bearing save loaded WITH the plugins but the component withheld; wait for the engine's
+                # own autosave (nothing else can save without the component), then reload that with the ledger enabled.
+                $seed = New-SE2SpikeSeed $case
+                if (-not $seed) { return }
+                $case.runId = $seed.run
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case['withheldRunId'] = $runId
+                $save = 'IF-R00-' + $runId
+                $before = Copy-SE2LedgerSave -Source $seed.copy -Destination (Get-SE2LedgerSaveDir $save)
+                $read = Invoke-SE2LedgerLaunch 'withheld' (New-SE2LedgerProbe -RunId $runId -Declare Withhold) ('-start:' + $save) '' $observeOptions
+                $events = Test-SE2WithheldLaunch -Events $read.Events -RunId $runId -Check $read.Check -Declare Withhold -Observe
+                $read.Check['failures'] = $events.failures
+                $read.Check['gateFailures'] = @(Get-SE2LedgerLaunchFailures -Check $read.Check -Events $read.Events -RunId $runId)
+                $read.Check['eventsOk'] = $events.ok
+                $case.launches += $read.Check
+                $result = Select-SE2UninstalledResultSave -SaveGames (Join-Path $appData 'AppData/SaveGames') -LoadedName $save -Before $before
+                $case['resultSave'] = [ordered]@{ kind = $result.kind; save = $null; loadedPresent = $result.loadedPresent
+                    loadedDiff = $result.loadedDiff; otherSaves = $result.otherSaves }
+                $reloadFacts = $null
+                if ($result.path) {
+                    $snapshot = Join-Path $root 'saves/withheld'
+                    $null = Copy-SE2LedgerSave -Source $result.path -Destination $snapshot
+                    $case.resultSave.save = Get-SE2LedgerSaveInfo $snapshot
+                    Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                    $reloadSave = 'IF-R00-' + $runId
+                    $null = Copy-SE2LedgerSave -Source $snapshot -Destination (Get-SE2LedgerSaveDir $reloadSave)
+                    # Expect the predicted loss; the verdict reads the recorded facts either way.
+                    $reload = Invoke-SE2LedgerStep 'reload-with-plugin' (New-SE2LedgerProbe -RunId $runId) ('-start:' + $reloadSave) @{
+                        Status = 'Missing'; Mode = 'Uninitialized'; Steps = 0; Save = $false; Message = 'saved without the mod' }
+                    $case.launches += $reload.check
+                    $reloadFacts = $reload.facts
+                }
+                Enter-SE2LedgerRun $seed.run -Reenter
+                $original = Invoke-SE2LedgerStep 'original-reload' (New-SE2LedgerProbe -RunId $seed.run) ('-start:' + $seed.save) @{
+                    Status = 'Valid'; Mode = 'Active'; Steps = 0; Save = $false; LoadedSha = $seed.facts.savedSha
+                    LoadedRevision = $seed.facts.savedRevision; WorldId = $seed.facts.worldId }
+                $case.launches += $original.check
+                $verdict = Get-SE2WithheldVerdict -Withheld $read.Check -ResultSave $result -Reload $reloadFacts `
+                    -Seed ([pscustomobject]@{ sha = $seed.facts.savedSha; revision = $seed.facts.savedRevision }) -Original $original
+                $case['outcome'] = $verdict.outcome
+                if ($verdict.status -ne 'passed') { $case.status = $verdict.status; $case.failure = $verdict.outcome + ': ' + ($verdict.failures -join ', ') }
+            }
+        }
+        if ($LedgerCase -contains 'LateDeclare') {
+            Invoke-SE2LedgerCase 'LateDeclare' {
+                param($case)
+                # (d) Feasibility of "declare only when the save holds an entry": the ledger stays disabled, the indexer
+                # only remembers the server builder, and the serializer's read of the saved entry declares the component.
+                $seed = New-SE2SpikeSeed $case
+                if (-not $seed) { return }
+                $case.runId = $seed.run
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case['lateRunId'] = $runId
+                $save = 'IF-R00-' + $runId
+                $null = Copy-SE2LedgerSave -Source $seed.copy -Destination (Get-SE2LedgerSaveDir $save)
+                $late = Invoke-SE2LedgerStep 'late-declare' (New-SE2LedgerProbe -RunId $runId -Steps 2 -SaveName $save -Declare OnSavedEntry) ('-start:' + $save) @{
+                    Declare = 'OnSavedEntry'; Status = 'Valid'; Mode = 'Active'; Steps = 2; Save = $true; LoadedSha = $seed.facts.savedSha
+                    LoadedRevision = $seed.facts.savedRevision; WorldId = $seed.facts.worldId }
+                $case.launches += $late.check
+                if (-not $late.ok) { $case.failure = 'late-declare acceptance: ' + ($late.check.failures -join ', '); return }
+                $again = Invoke-SE2LedgerStep 'late-reload' (New-SE2LedgerProbe -RunId $runId -Declare OnSavedEntry) ('-start:' + $save) @{
+                    Declare = 'OnSavedEntry'; Status = 'Valid'; Mode = 'Active'; Steps = 0; Save = $false; LoadedSha = $late.facts.savedSha
+                    LoadedRevision = $late.facts.savedRevision; WorldId = $seed.facts.worldId }
+                $case.launches += $again.check
+                if (-not $again.ok) { $case.failure = 'late-reload acceptance: ' + ($again.check.failures -join ', ') }
             }
         }
         $failed = @($ledgerSummary.cases.Keys | Where-Object { $ledgerSummary.cases[$_].status -ne 'passed' })

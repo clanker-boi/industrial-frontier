@@ -34,8 +34,14 @@ internal sealed class LedgerDriverConfig
     // EmptyWorld has no grids) or this run's own save. AllowWrites is the explicit
     // opt-in that requests the default-off write grant for the ONE exact Key; without it every operation
     // is refused FixtureWritesDisabled. Operations may repeat an OperationId on purpose (replay, conflict).
+    // Declare (R00.5 phase 3 opt-in spike, docs/integration/OPTIN-SPIKE-RESULT.md): optional. Withhold loads the
+    // plugins but never enables the ledger, so the component is not declared for the session (Steps 0, no save).
+    // OnSavedEntry also leaves it disabled but arms the Dev-only late declaration: the component is added to the
+    // server session builder only when the engine reads a saved ledger entry. Neither allows Fill, Initialize, a
+    // plant, panel, UI, performance or fixture probe.
     private sealed record Input(Guid RunId, int Steps, bool Fill, bool Initialize, string? SaveName = null,
-        string? Plant = null, string? Panel = null, string? Ui = null, bool Perf = false, FixtureScriptInput? Fixture = null);
+        string? Plant = null, string? Panel = null, string? Ui = null, bool Perf = false, FixtureScriptInput? Fixture = null,
+        string? Declare = null);
     private static readonly JsonSerializerOptions Strict = new()
     {
         RespectRequiredConstructorParameters = true,
@@ -53,6 +59,9 @@ internal sealed class LedgerDriverConfig
     public string? Ui { get; }
     public bool Perf { get; }
     public FixtureScriptInput? Fixture { get; }
+    public string? Declare { get; }
+    public const string DeclareWithhold = "Withhold";
+    public const string DeclareOnSavedEntry = "OnSavedEntry";
     public const string PerfSignalName = "ledger-perf-start.marker";
     /// <summary>The validated isolated appData folder (the run folder's appdata child).</summary>
     public string AppData { get; }
@@ -71,6 +80,7 @@ internal sealed class LedgerDriverConfig
         Ui = input.Ui;
         Perf = input.Perf;
         Fixture = input.Fixture;
+        Declare = input.Declare;
         AppData = appData;
         this.reportFile = reportFile;
     }
@@ -118,6 +128,8 @@ internal sealed class LedgerDriverConfig
         if (input.Perf && !IsValidPerf(args, ledgerPanel, ledgerDebug, input.Steps, input.Fill, input.Initialize,
                 input.SaveName, input.Plant, input.Panel, input.Ui)) return null;
         if (!IsValidFixture(args, input.Fixture, input.Steps, input.Fill, input.Plant, input.Panel, input.Ui, input.Perf)) return null;
+        if (!IsValidDeclare(args, input.Declare, input.Steps, input.Fill, input.Initialize, input.SaveName, input.Plant,
+                input.Panel, input.Ui, input.Perf, input.Fixture is not null)) return null;
         return new LedgerDriverConfig(input, reportFile, appData);
     }
 
@@ -246,6 +258,20 @@ internal sealed class LedgerDriverConfig
         args.Contains("-startContent:EmptyWorld", StringComparer.Ordinal) &&
         !args.Contains("-enableMultiplayer", StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// Opt-in spike: Withhold is observation only (Steps 0, no save); OnSavedEntry may run steps and save its own run
+    /// save. Neither combines with Fill, Initialize, a plant, panel, UI, performance or fixture probe, or multiplayer.
+    /// </summary>
+    internal static bool IsValidDeclare(IReadOnlyList<string> args, string? declare, int steps, bool fill, bool initialize,
+        string? saveName, string? plant, string? panel, string? ui, bool perf, bool fixture)
+    {
+        if (declare is null) return true;
+        if (declare is not (DeclareWithhold or DeclareOnSavedEntry)) return false;
+        if (fill || initialize || plant is not null || panel is not null || ui is not null || perf || fixture) return false;
+        if (declare == DeclareWithhold && (steps != 0 || saveName is not null)) return false;
+        return !args.Contains("-enableMultiplayer", StringComparer.OrdinalIgnoreCase);
+    }
+
     public const int MaxFixtureOperations = 16;
 
     /// <summary>
@@ -277,8 +303,8 @@ internal sealed class LedgerDriverConfig
 #if IF_CONTRACT_TESTS
     internal static LedgerDriverConfig ForContract(string reportFile, int steps, bool fill = false,
         bool initialize = true, string? saveName = null, string? plant = null, Guid? runId = null, string? panel = null,
-        string? ui = null, string? appData = null, FixtureScriptInput? fixture = null) =>
-        new(new Input(runId ?? Guid.NewGuid(), steps, fill, initialize, saveName, plant, panel, ui, false, fixture), reportFile,
+        string? ui = null, string? appData = null, FixtureScriptInput? fixture = null, string? declare = null) =>
+        new(new Input(runId ?? Guid.NewGuid(), steps, fill, initialize, saveName, plant, panel, ui, false, fixture, declare), reportFile,
             appData ?? Path.Combine(Path.GetDirectoryName(reportFile)!, "appdata"));
 
     internal static LedgerDriverConfig? ParseForContract(string json, string reportFile)

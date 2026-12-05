@@ -39,6 +39,7 @@ internal static class LedgerDriverRuntime
         {
             if (active is not null) return false;
             var driver = new LedgerScriptDriver(cfg);
+            if (cfg.Declare is not null) return TryActivateWithheld(cfg, driver);
             var enabled = LedgerRuntime.TryEnable(driver);
             cfg.WriteEvent("pluginLoaded", enabled ? null : "LedgerAlreadyEnabled", new Dictionary<string, object?>
             {
@@ -66,6 +67,25 @@ internal static class LedgerDriverRuntime
         }
     }
 
+    // Opt-in spike (Declare): the ledger is never enabled. Withhold only records the load; OnSavedEntry arms the
+    // Dev-only late declaration and observes the late-declared component like an enabled one. Called under Gate.
+    private static bool TryActivateWithheld(LedgerDriverConfig cfg, LedgerScriptDriver driver)
+    {
+        var armed = cfg.Declare == LedgerDriverConfig.DeclareOnSavedEntry && LedgerRuntime.TryArmDeclareOnSavedEntry(driver);
+        var ok = cfg.Declare == LedgerDriverConfig.DeclareWithhold ? !LedgerRuntime.Enabled : armed;
+        cfg.WriteEvent("pluginLoaded", ok ? null : "DeclareNotArmed", new Dictionary<string, object?>
+        {
+            ["ledgerEnabled"] = LedgerRuntime.Enabled,
+            ["declare"] = cfg.Declare,
+            ["armed"] = armed,
+            ["steps"] = cfg.Steps,
+            ["saveName"] = cfg.SaveName
+        });
+        if (!ok) return false;
+        active = driver;
+        return true;
+    }
+
     public static void Deactivate()
     {
         LedgerScriptDriver? driver;
@@ -87,7 +107,8 @@ internal static class LedgerDriverRuntime
 /// captureCalled carry the SHA-256 and byte length of the exact payload. Messages go to this file
 /// only, never the engine log. A Panel config (EDGE-016) also starts one LedgerPanelProbe at ledgerReady.
 /// </summary>
-internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessionObserver, ILedgerFixturePlanter, IDisposable
+internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessionObserver, ILedgerFixturePlanter,
+    ILedgerLateDeclareObserver, IDisposable
 {
     private readonly object gate = new();
     private SessionMarkerSaveTrigger? saveTrigger;
@@ -246,6 +267,10 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
                 ["threadName"] = thread.Name
             });
     }
+
+    public void LedgerSavedEntryRead(string outcome) =>
+        cfg.WriteEvent("savedEntryRead", outcome.StartsWith("Failed", StringComparison.Ordinal) ? outcome : null,
+            new Dictionary<string, object?> { ["outcome"] = outcome });
 
     public void LedgerFailed(string phase, Exception error) =>
         cfg.WriteEvent("ledgerFailed", error.GetType().Name, new Dictionary<string, object?> { ["failedPhase"] = phase });

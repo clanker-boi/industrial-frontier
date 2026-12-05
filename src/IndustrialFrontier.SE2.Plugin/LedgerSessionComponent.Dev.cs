@@ -23,6 +23,15 @@ public interface ILedgerFixturePlanter
 /// </summary>
 public readonly record struct LedgerCaptureThread(int ManagedThreadId, string? Name, bool OnServerSceneThread);
 
+/// <summary>
+/// R00.5 phase 3 opt-in SPIKE only (docs/integration/OPTIN-SPIKE-RESULT.md): told each time a saved ledger entry
+/// is read while the driver armed "declare on saved entry". Outcome is Declared, AlreadyDeclared or NoBuilder.
+/// </summary>
+public interface ILedgerLateDeclareObserver
+{
+    void LedgerSavedEntryRead(string outcome);
+}
+
 /// <summary>Test-driver hooks. Callbacks never alter the ledger contract; their failures are contained.</summary>
 public interface ILedgerSessionObserver
 {
@@ -80,11 +89,68 @@ public static partial class LedgerRuntime
         }
     }
 
+    // Opt-in spike: with the ledger NOT enabled, remember the server session builder and declare the component on it
+    // only if the engine reads a saved ledger entry for that load (between ConfigureSession and snapshot Apply).
+    private static bool declareOnSavedEntry;
+    private static SessionBuilder? withheldServerBuilder;
+    private static bool lateDeclared;
+
+    internal static bool TryArmDeclareOnSavedEntry(ILedgerSessionObserver sessionObserver)
+    {
+        lock (Gate)
+        {
+            if (enabled || declareOnSavedEntry) return false;
+            declareOnSavedEntry = true;
+            observer = sessionObserver;
+            return true;
+        }
+    }
+
+    internal static void RememberWithheldServerBuilder(SessionBuilder? sessionBuilder)
+    {
+        if (sessionBuilder is null || !sessionBuilder.IsServer) return;
+        lock (Gate)
+        {
+            if (!declareOnSavedEntry || enabled) return;
+            withheldServerBuilder = sessionBuilder;
+            lateDeclared = false;
+        }
+    }
+
+    internal static void DeclareOnSavedEntry()
+    {
+        string outcome;
+        lock (Gate)
+        {
+            if (!declareOnSavedEntry) return;
+            if (withheldServerBuilder is null) outcome = "NoBuilder";
+            else if (lateDeclared) outcome = "AlreadyDeclared";
+            else
+            {
+                try
+                {
+                    ref var components = ref withheldServerBuilder.SessionComponents;
+                    components.WithComponent<LedgerSessionComponent>(new IndustrialFrontierLedgerObjectBuilder());
+                    lateDeclared = true;
+                    outcome = "Declared";
+                }
+                catch (Exception ex)
+                {
+                    outcome = "Failed:" + ex.GetType().Name;
+                }
+            }
+        }
+        Notify("savedEntryRead", o => (o as ILedgerLateDeclareObserver)?.LedgerSavedEntryRead(outcome));
+    }
+
     static partial void ResetDevHooks()
     {
         observer = null;
         fixtureKey = null;
         fixtureGrant = null;
+        declareOnSavedEntry = false;
+        withheldServerBuilder = null;
+        lateDeclared = false;
     }
 
     internal static void Notify(string phase, Action<ILedgerSessionObserver> callback)
@@ -103,6 +169,14 @@ public sealed partial class LedgerSessionIndexer
 {
     static partial void NotifyConfigureFailed(Exception error) =>
         LedgerRuntime.Notify("sessionConfigure", o => o.LedgerFailed("sessionConfigure", error));
+
+    static partial void WithheldServerSession(SessionBuilder? sessionBuilder) =>
+        LedgerRuntime.RememberWithheldServerBuilder(sessionBuilder);
+}
+
+public sealed partial class IndustrialFrontierLedgerObjectBuilderSerializer
+{
+    static partial void SavedEntryRead() => LedgerRuntime.DeclareOnSavedEntry();
 }
 
 public sealed partial class LedgerSessionComponent

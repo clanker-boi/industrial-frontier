@@ -66,6 +66,7 @@ public sealed partial class LedgerSessionIndexer : MetadataIndexerBase<LedgerSes
 {
     public void ConfigureSession(SessionBuilder sessionBuilder)
     {
+        WithheldServerSession(sessionBuilder);
         if (!LedgerRuntime.Enabled || sessionBuilder is null || !sessionBuilder.IsServer) return;
         try
         {
@@ -82,6 +83,11 @@ public sealed partial class LedgerSessionIndexer : MetadataIndexerBase<LedgerSes
     }
 
     static partial void NotifyConfigureFailed(Exception error);
+
+    // Dev only (R00.5 phase 3 opt-in spike, LedgerSessionComponent.Dev.cs): while the ledger is disabled, the guarded
+    // driver may remember a server builder so a saved ledger entry can declare the component late. No body, so no
+    // call, in Player.
+    static partial void WithheldServerSession(SessionBuilder? sessionBuilder);
 }
 
 /// <summary>
