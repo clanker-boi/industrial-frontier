@@ -75,9 +75,11 @@ function Assert-State {
         [long]$Stock, [decimal]$Budget, [int]$ReceiptCount)
     Assert-True ($State.Tick -eq $Tick) 'Unexpected simulation tick.'
     Assert-True ($State.PlayerCargo -eq $Cargo) 'Unexpected player cargo.'
-    Assert-True ([decimal]$State.PlayerCredits -eq $Credits) 'Unexpected player credits.'
+    # Credits are whole cents. ConvertFrom-Json can yield doubles, and pwsh 7.7 casts them to decimal exactly
+    # (9899.9 -> 9899.8999...), so compare money at cents.
+    Assert-True ([decimal]::Round([decimal]$State.PlayerCredits, 2) -eq [decimal]::Round($Credits, 2)) 'Unexpected player credits.'
     Assert-True ($State.StationStock -eq $Stock) 'Unexpected station stock.'
-    Assert-True ([decimal]$State.StationCredits -eq $Budget) 'Unexpected station budget.'
+    Assert-True ([decimal]::Round([decimal]$State.StationCredits, 2) -eq [decimal]::Round($Budget, 2)) 'Unexpected station budget.'
     Assert-True ($State.ConsumptionPerTick -eq 5) 'Consumption rate changed unexpectedly.'
     Assert-True (@($State.Receipts).Count -eq $ReceiptCount) 'Unexpected receipt count.'
 }
@@ -104,7 +106,7 @@ try {
 
     $budget = [ordered]@{ Version = 1; State = [ordered]@{
         Tick = 0; PlayerCargo = 100; PlayerCredits = 0; StationStock = 100;
-        StationCredits = [decimal]99.99; ConsumptionPerTick = 5; Receipts = @()
+        StationCredits = 99.99d; ConsumptionPerTick = 5; Receipts = @()
     } }
     $budget | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $temp 'budget.json') -Encoding utf8
     $limited = Invoke-Workbench -Commands @('load budget.json', 'sell 10', 'save unpaid.json',

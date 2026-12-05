@@ -50,7 +50,9 @@ try {
         $route.Consumed -eq 24 -and $route.Credits -gt 1000 -and @($route.Receipts).Count -eq 2) 'Route did not earn money through finite demand.'
     $totalMoney = [decimal]$route.Credits
     foreach ($station in $route.Stations) { $totalMoney += [decimal]$station.Credits }
-    Assert-Frontier ($totalMoney -eq 21000) 'Route created or destroyed credits.'
+    # Credits are whole cents. ConvertFrom-Json can yield doubles, and pwsh 7.7 casts them to decimal exactly
+    # (9899.9 -> 9899.8999...), so compare money at cents.
+    Assert-Frontier ([decimal]::Round($totalMoney, 2) -eq 21000) 'Route created or destroyed credits.'
     $null = Invoke-Frontier @('load route save.json', "sell 20 $sell", 'save replay.json', 'quit')
     $replayed = Read-Frontier 'replay.json'
     Assert-Frontier (($route | ConvertTo-Json -Depth 20 -Compress) -ceq ($replayed | ConvertTo-Json -Depth 20 -Compress)) 'Replay after process restart changed state.'
