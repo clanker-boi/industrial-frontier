@@ -8,7 +8,8 @@ using Xunit;
 namespace IndustrialFrontier.SE2.ContractTests;
 
 // R00.5 phase 6: version metadata, the load-time compatibility check, the paused-commands state and the
-// ledger schema v2 session behaviour. Engine-free; the retail banner run is deferred (see the plan).
+// ledger schema session behaviour (v2 from R00.5 phase 6, v3 from R01 phase E2). Engine-free; the retail
+// banner run is deferred (see the plan).
 public sealed class VersioningTests
 {
     private static readonly Guid World = FrontierState.FixtureWorld;
@@ -18,14 +19,19 @@ public sealed class VersioningTests
         new(LedgerCaller.AuthenticatedServer, session.SessionGeneration,
             session.Mode == LedgerSessionMode.Unloaded ? -1 : session.Capture().Revision);
 
-    private static string V2(long revision = 5) =>
+    private const string Item = "248b2687-a9c6-4806-8c55-d0fe4ba65784";
+
+    private static string V3(long revision = 5) =>
         Encoding.UTF8.GetString(WorldLedgerCodec.Encode(WorldLedger.Create(revision, FrontierState.Fixture())));
 
-    // v1 and v2 share one shape, so a canonical v1 payload is the v2 payload with the old version number.
-    private static string V1(long revision = 5) => V2(revision).Replace("\"Version\":2,", "\"Version\":1,");
+    // v1, v2 and v3 share one shape while no Exchange is set up, so a canonical older payload is the current
+    // payload with the old version number.
+    private static string Older(int version, long revision = 5) => V3(revision).Replace("\"Version\":3,", $"\"Version\":{version},");
+    private static string V1(long revision = 5) => Older(1, revision);
+    private static string V2(long revision = 5) => Older(2, revision);
 
     private static string Future(long revision = 5) =>
-        V2(revision).Replace("\"Version\":2,", $"\"Version\":{WorldLedgerCodec.Version + 1},");
+        V3(revision).Replace("\"Version\":3,", $"\"Version\":{WorldLedgerCodec.Version + 1},");
 
     private static LedgerSessionState Loaded(string payload, Func<bool>? paused = null)
     {
@@ -183,22 +189,47 @@ public sealed class VersioningTests
         Assert.Equal(LedgerCommandRefusal.MultiplayerUnsupported, session.Advance(Context(session), 1).Refusal);
     }
 
-    // ---- ledger schema v2 in the session ------------------------------------------------------------------
+    // ---- ledger schema versions in the session -------------------------------------------------------------
 
-    [Fact]
-    public void AVersionOneWorldLoadsActiveAndIsRewrittenAsVersionTwoOnlyByAnAcceptedCommand()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void AnOlderWorldLoadsActiveAndIsRewrittenAsTheCurrentVersionOnlyByAnAcceptedCommand(int version)
     {
-        var v1 = V1(5);
-        var session = Loaded(v1);
+        var old = Older(version, 5);
+        var session = Loaded(old);
         Assert.Equal(WorldLedgerDecodeStatus.Valid, session.Capture().InitStatus);
         Assert.Equal(LedgerSessionMode.Active, session.Mode);
-        Assert.Equal(2, session.Capture().Ledger!.Version);
-        Assert.Same(v1, session.Capture().Text); // loading and saving alone keep the v1 bytes
+        Assert.Equal(3, session.Capture().Ledger!.Version);
+        Assert.Same(old, session.Capture().Text); // loading and saving alone keep the stored bytes
+
+        var refused = session.Travel(Context(session), "nowhere");
+        Assert.False(refused.Accepted);
+        Assert.Same(old, session.Capture().Text); // a refusal publishes nothing
 
         var applied = session.Advance(Context(session), 1);
         Assert.True(applied.Accepted, applied.Error);
-        Assert.StartsWith("{\"Kind\":\"industrial-frontier-world\",\"Version\":2,", session.Capture().Text);
+        Assert.StartsWith("{\"Kind\":\"industrial-frontier-world\",\"Version\":3,", session.Capture().Text);
+        Assert.DoesNotContain("\"Exchange\"", session.Capture().Text); // the migration adds no section
         Assert.Equal(6, session.Capture().Revision);
+    }
+
+    [Fact]
+    public void AnExchangeSectionSurvivesLoadAndEveryAcceptedCommand()
+    {
+        // This build has no Exchange commands yet (R01 E3); it must still carry the section through a publish.
+        var exchange = WorldExchange.Create(Item) with { Ports = [new("quarry", "quarry-port", 3)], Paused = true };
+        var payload = Encoding.UTF8.GetString(WorldLedgerCodec.Encode(WorldLedger.Create(5, FrontierState.Fixture(), exchange: exchange)));
+        var session = Loaded(payload);
+        Assert.Equal(LedgerSessionMode.Active, session.Mode);
+        Assert.Same(payload, session.Capture().Text);
+        Assert.True(session.Advance(Context(session), 1).Accepted);
+        Assert.True(session.Travel(Context(session), "foundry").Accepted);
+        var after = session.Capture();
+        Assert.Equal(7, after.Revision);
+        Assert.Equal(exchange.Ports, after.Ledger!.Exchange!.Ports);
+        Assert.True(after.Ledger.Exchange.Paused);
+        Assert.Contains("\"Exchange\":{\"ItemDefinitionId\":\"" + Item + "\"", after.Text);
     }
 
     [Fact]

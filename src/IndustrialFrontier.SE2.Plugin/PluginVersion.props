@@ -19,7 +19,7 @@
   <PropertyGroup>
     <IFModVersion>0.1.0</IFModVersion>
     <Version>$(IFModVersion)</Version>
-    <IFLedgerSchema>2</IFLedgerSchema>
+    <IFLedgerSchema>3</IFLedgerSchema>
     <IFSteamBuild Condition="'$(IFSteamBuild)' == ''">unknown</IFSteamBuild>
   </PropertyGroup>
   <Target Name="IFVersionMetadata" BeforeTargets="GetAssemblyAttributes;GenerateAssemblyInfo">
