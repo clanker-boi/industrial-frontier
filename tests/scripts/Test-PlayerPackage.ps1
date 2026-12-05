@@ -1,0 +1,239 @@
+# R00.5 phase 2: the player-package check. PowerShell 5.1 and 7; needs the .NET SDK, never a game DLL.
+#
+#   Test-PlayerPackage.ps1 -Package <zip or folder>   Checks one player package and throws on any violation.
+#                                                     The release script (phase 7) and release-verify run this.
+#   Test-PlayerPackage.ps1                            Self-test (CI): builds a clean package from the
+#                                                     doubles-compiled Player DLL, asserts it passes, then plants
+#                                                     each violation in turn and asserts each one fails.
+#
+# The rules live in scripts/SE2.PlayerPackage.ps1: the file allowlist, assembly identity and public keys, PDBs,
+# Dev-flavor markers, dev-only types, members and strings, friend assemblies, driver and playtest assemblies,
+# build-info.json fields and hashes, SHA256SUMS.txt, and local paths, user names, SteamIDs and secrets in text.
+# The doubles DLLs and the planted assemblies are throwaway test outputs in a temp folder: never shipped.
+param(
+    [string]$Package,
+    [string]$DotNet = 'dotnet',
+    # A prebuilt tests/IndustrialFrontier.AssemblyPolicy DLL; built on demand when omitted.
+    [string]$Tool
+)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+$repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
+. (Join-Path $repo 'scripts/SE2.PlayerPackage.ps1')
+
+function Invoke-Check([string]$Path, [string]$ToolPath) {
+    $violations = @(Get-IFPlayerPackageViolations $Path $DotNet $ToolPath)
+    $name = Split-Path $Path -Leaf
+    if ($violations.Count -gt 0) {
+        throw ("FAIL: player package '$name' has $($violations.Count) violation(s):" + [Environment]::NewLine +
+            (($violations | ForEach-Object { "  - $_" }) -join [Environment]::NewLine))
+    }
+    Write-Host "PASS: player package '$name' (allowlist, assembly identity, no dev content, build-info and checksums, clean text)."
+}
+
+if ($Package) {
+    $toolDir = $null
+    try {
+        if (-not $Tool) {
+            $toolDir = Join-Path ([IO.Path]::GetTempPath()) ('if-package-tool-' + [Guid]::NewGuid().ToString('N'))
+            $Tool = Build-IFAssemblyPolicyTool $DotNet $repo $toolDir
+        }
+        Invoke-Check ([IO.Path]::GetFullPath($Package)) $Tool
+    } finally {
+        if ($toolDir -and (Test-Path -LiteralPath $toolDir)) { Remove-Item -LiteralPath $toolDir -Recurse -Force }
+    }
+    return
+}
+
+# ---------------------------------------------------------------------------------------------------------------
+# Self-test
+# ---------------------------------------------------------------------------------------------------------------
+function AssertTrue([bool]$ok, [string]$why) { if (-not $ok) { throw "FAIL: $why" } }
+$utf8 = New-Object Text.UTF8Encoding($false)
+function Write-Text([string]$Path, [string]$Text) { [IO.File]::WriteAllText($Path, $Text, $utf8) }
+function Invoke-DotNetBuild([string[]]$Arguments) {
+    $output = @(& $DotNet @Arguments | ForEach-Object { "$_" })
+    if ($LASTEXITCODE -ne 0) { throw "dotnet $($Arguments[0]) failed (exit $LASTEXITCODE): $($output -join [Environment]::NewLine)" }
+}
+Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+
+$work = Join-Path ([IO.Path]::GetTempPath()) ('if-player-package-test-' + [Guid]::NewGuid().ToString('N'))
+try {
+    New-Item -ItemType Directory -Path $work | Out-Null
+    $Tool = Build-IFAssemblyPolicyTool $DotNet $repo (Join-Path $work 'tool')
+    $doubles = Join-Path $repo 'tests/IndustrialFrontier.SE2.PluginDoubles/IndustrialFrontier.SE2.PluginDoubles.csproj'
+    foreach ($configuration in @('Player', 'Dev')) {
+        Invoke-DotNetBuild @('build', $doubles, '-c', $configuration, '-nologo', '-v', 'q', '-o', (Join-Path $work $configuration))
+    }
+    $playerDll = Join-Path $work 'Player/IndustrialFrontier.SE2.Plugin.dll'
+    $coreDll = Join-Path $work 'Player/IndustrialFrontier.Core.dll'
+    $devDll = Join-Path $work 'Dev/IndustrialFrontier.SE2.Plugin.dll'
+
+    # Two tiny ORIGINAL assemblies to plant: a stand-in "LedgerDriver" (a forbidden type, a dev user string and
+    # a friend-assembly attribute), and an impostor that borrows a game assembly's simple name and is
+    # public-signed with the published ECMA neutral key (no private key exists or is needed).
+    $plant = Join-Path $work 'plant'
+    New-Item -ItemType Directory -Path $plant | Out-Null
+    Write-Text (Join-Path $plant 'Directory.Build.props') '<Project />'
+    Write-Text (Join-Path $plant 'Directory.Build.targets') '<Project />'
+    $driverDir = Join-Path $plant 'driver'; $gameDir = Join-Path $plant 'game'
+    New-Item -ItemType Directory -Path $driverDir, $gameDir | Out-Null
+    Write-Text (Join-Path $driverDir 'Driver.csproj') '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net9.0</TargetFramework><AssemblyName>IndustrialFrontier.SE2.LedgerDriver</AssemblyName><DebugType>none</DebugType></PropertyGroup></Project>'
+    Write-Text (Join-Path $driverDir 'Driver.cs') ('[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("IndustrialFrontier.SE2.LedgerDriver.Tests")]' + "`n" +
+        'namespace IndustrialFrontier.SE2.LedgerDriver { public interface ILedgerFixturePlanter { } public static class Planted { public static string Flag() => "-hiddenWindow"; } }')
+    [IO.File]::WriteAllBytes((Join-Path $gameDir 'ecma.snk'), [byte[]](0, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0))
+    Write-Text (Join-Path $gameDir 'Game.csproj') '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net9.0</TargetFramework><AssemblyName>VRage.Core</AssemblyName><SignAssembly>true</SignAssembly><PublicSign>true</PublicSign><AssemblyOriginatorKeyFile>ecma.snk</AssemblyOriginatorKeyFile></PropertyGroup></Project>'
+    Write-Text (Join-Path $gameDir 'Game.cs') 'namespace Planted.Game { public static class Marker { public static int Value() => 1; } }'
+    Invoke-DotNetBuild @('build', (Join-Path $driverDir 'Driver.csproj'), '-c', 'Player', '-nologo', '-v', 'q', '-o', (Join-Path $plant 'out-driver'))
+    Invoke-DotNetBuild @('build', (Join-Path $gameDir 'Game.csproj'), '-nologo', '-v', 'q', '-o', (Join-Path $plant 'out-game'))
+    $driverDll = Join-Path $plant 'out-driver/IndustrialFrontier.SE2.LedgerDriver.dll'
+    $gameDll = Join-Path $plant 'out-game/VRage.Core.dll'
+
+    $zipName = 'IndustrialFrontier-0.1.0-se2-4.0.0.3169.zip'
+    $userPath = 'C:\Users\' + 'example-user\Documents\IndustrialFrontier'    # synthetic, not this machine
+    $steamId = '7656119' + '8000000001'                                       # synthetic SteamID64 shape
+    $token = 'ghp_' + ('x' * 36)                                               # synthetic token shape
+
+    function New-CleanFiles([string]$Dir) {
+        New-Item -ItemType Directory -Path $Dir | Out-Null
+        Copy-Item -LiteralPath $playerDll -Destination (Join-Path $Dir 'IndustrialFrontier.SE2.Plugin.dll')
+        Copy-Item -LiteralPath $coreDll -Destination (Join-Path $Dir 'IndustrialFrontier.Core.dll')
+        Write-Text (Join-Path $Dir 'launch.cmd') ("@echo off`r`npowershell -NoProfile -ExecutionPolicy Bypass -File `"%~dp0Launch-IndustrialFrontier.ps1`" %*`r`n")
+        Write-Text (Join-Path $Dir 'README.txt') ("Industrial Frontier (self-test fixture)`r`n" +
+            "Steam Launch Options: `"-plugins:C:\Users\<you>\Documents\IndustrialFrontier\0.1.0\IndustrialFrontier.SE2.Plugin.dll`"`r`n" +
+            "Logs: %APPDATA%\SpaceEngineers2\Temp\Logs\  Settings: %APPDATA%\SpaceEngineers2\IndustrialFrontier\`r`n" +
+            "This package contains no game files.`r`n")
+    }
+    function New-BuildInfo([string]$Dir) {
+        $files = @(Get-ChildItem -LiteralPath $Dir -File -Force | Where-Object { $_.Name -cne 'build-info.json' -and $_.Name -cne 'SHA256SUMS.txt' } |
+            Sort-Object Name | ForEach-Object { [ordered]@{ name = $_.Name; sha256 = (Get-IFSha256 $_.FullName) } })
+        [ordered]@{
+            schemaVersion = 2; kind = 'se2-plugin'; flavor = 'player'; modVersion = '0.1.0'
+            sourceCommit = ('0123456789abcdef' * 3).Substring(0, 40); sourceTag = 'v0.1.0'
+            game = [ordered]@{ appId = 1133870; steamBuildId = '26536832'; builtAgainst = '4.0.0.3169'; minimum = '4.0.0.3169'; testedOn = @('4.0.0.3169') }
+            runtime = [ordered]@{ tfm = 'net9.0' }; ledgerSchema = 2; files = $files
+            checks = [ordered]@{ packagePolicy = 'passed'; retailCompile = 'not-run'; playerSmoke = 'not-run' }
+        }
+    }
+    function Write-Manifests([string]$Dir, [scriptblock]$EditInfo) {
+        $info = New-BuildInfo $Dir
+        if ($EditInfo) { & $EditInfo $info }
+        Write-Text (Join-Path $Dir 'build-info.json') ($info | ConvertTo-Json -Depth 6)
+        $sums = @(Get-ChildItem -LiteralPath $Dir -File -Force | Where-Object { $_.Name -cne 'SHA256SUMS.txt' } | Sort-Object Name |
+            ForEach-Object { "$(Get-IFSha256 $_.FullName)  $($_.Name)" })
+        Write-Text (Join-Path $Dir 'SHA256SUMS.txt') (($sums -join "`n") + "`n")
+    }
+    $script:caseIndex = 0
+    $script:rejected = 0
+    # Builds a package (planting with $Before before the manifests, $EditInfo inside build-info, $After once
+    # the manifests are written), checks it and asserts the result. $Expect lists patterns that must each match
+    # a violation; no patterns means the package must pass.
+    function Invoke-Case([string]$Label, [string[]]$Expect = @(), [scriptblock]$Before, [scriptblock]$EditInfo, [scriptblock]$After, [string]$Zip) {
+        $script:caseIndex++
+        $dir = Join-Path $work ("case{0:D2}" -f $script:caseIndex)
+        New-CleanFiles $dir
+        if ($Before) { & $Before $dir }
+        Write-Manifests $dir $EditInfo
+        if ($After) { & $After $dir }
+        $target = $dir
+        if ($Zip) {
+            $target = Join-Path (Join-Path $work ("zip{0:D2}" -f $script:caseIndex)) $Zip
+            New-Item -ItemType Directory -Path (Split-Path $target -Parent) | Out-Null
+            [IO.Compression.ZipFile]::CreateFromDirectory($dir, $target)
+        }
+        $violations = @(Get-IFPlayerPackageViolations $target $DotNet $Tool)
+        if ($Expect.Count -eq 0) {
+            AssertTrue ($violations.Count -eq 0) "$Label must pass, but failed with: $($violations -join ' | ')"
+            Write-Host "PASS: $Label passes."
+            return $target
+        }
+        AssertTrue ($violations.Count -gt 0) "$Label must fail, but passed."
+        foreach ($pattern in $Expect) {
+            $hit = @($violations | Where-Object { $_ -match $pattern })
+            AssertTrue ($hit.Count -gt 0) "$Label failed, but without a message matching '$pattern'. Got: $($violations -join ' | ')"
+        }
+        $script:rejected++
+        Write-Host "PASS: $Label is rejected: $(@($violations | Where-Object { $_ -match $Expect[0] })[0])"
+    }
+    function Set-ListedHash($info, [string]$name, [string]$hash) { foreach ($f in $info.files) { if ($f.name -ceq $name) { $f.sha256 = $hash } } }
+
+    # ---- Clean packages pass --------------------------------------------------------------------------------
+    Invoke-Case 'The clean Player package (folder)' | Out-Null
+    $cleanZip = Invoke-Case 'The clean Player package (zip)' -Zip $zipName
+    Invoke-Case 'The clean Player package with the optional launcher, LICENSE and NOTICE' -Before {
+        param($d)
+        Write-Text (Join-Path $d 'Launch-IndustrialFrontier.ps1') "param()`nWrite-Host 'self-test launcher placeholder'`n"
+        Write-Text (Join-Path $d 'LICENSE.txt') "Self-test placeholder; the licence is an open owner decision.`n"
+        Write-Text (Join-Path $d 'NOTICE.txt') "No game files are included.`n"
+    } | Out-Null
+
+    # ---- The planted violations the phase requires ------------------------------------------------------------
+    Invoke-Case 'An extra file' @("'notes\.txt' is not in the player package allowlist: an unexpected file") -Before { param($d) Write-Text (Join-Path $d 'notes.txt') "extra`n" }
+    Invoke-Case 'A game DLL name' @("'VRage\.Core\.dll' is not in the player package allowlist: a game or third-party file name", 'VRage\.Core\.dll is a game or third-party assembly') -Before {
+        param($d) Copy-Item -LiteralPath $gameDll -Destination (Join-Path $d 'VRage.Core.dll') }
+    Invoke-Case 'A game assembly under our file name' @("IndustrialFrontier\.Core\.dll is a game or third-party assembly \('VRage\.Core'\)", 'wrong assembly identity', "public key token 'b77a5c561934e089'", 'references or embeds a PDB') -Before {
+        param($d) Copy-Item -LiteralPath $gameDll -Destination (Join-Path $d 'IndustrialFrontier.Core.dll') -Force }
+    Invoke-Case 'A patching library' @("'0$($script:IFHarmonyName)\.dll' is not in the player package allowlist: a game or third-party file name") -Before {
+        param($d) Write-Text (Join-Path $d "0$($script:IFHarmonyName).dll") 'synthetic, not a real library' }
+    Invoke-Case 'A PDB' @("'IndustrialFrontier\.SE2\.Plugin\.pdb' is not in the player package allowlist: a PDB") -Before {
+        param($d) Write-Text (Join-Path $d 'IndustrialFrontier.SE2.Plugin.pdb') 'synthetic symbols' }
+    Invoke-Case 'The Dev DLL' @("IF\.Flavor 'dev'", 'dev-only content: InternalsVisibleTo IndustrialFrontier\.SE2\.LedgerDriver',
+        'dev-only content: member IndustrialFrontier\.SE2\.Plugin\.LedgerRuntime::TryGrantFixtureWrites', "configuration 'Dev'") -Before {
+        param($d) Copy-Item -LiteralPath $devDll -Destination (Join-Path $d 'IndustrialFrontier.SE2.Plugin.dll') -Force }
+    Invoke-Case 'A whole Dev package (Dev DLL, dev flavor, -dev zip)' @('marks a Dev package', "flavor is 'dev'", "IF\.Flavor 'dev'") -Before {
+        param($d) Copy-Item -LiteralPath $devDll -Destination (Join-Path $d 'IndustrialFrontier.SE2.Plugin.dll') -Force } -EditInfo { param($i) $i.flavor = 'dev' } -Zip 'IndustrialFrontier-0.1.0-se2-4.0.0.3169-dev.zip'
+    Invoke-Case 'A bad hash in build-info.json' @("build-info\.json hash mismatch for 'IndustrialFrontier\.Core\.dll'") -EditInfo { param($i) Set-ListedHash $i 'IndustrialFrontier.Core.dll' ('0' * 64) }
+    Invoke-Case 'A bad hash in SHA256SUMS.txt' @("SHA256SUMS\.txt hash mismatch for 'IndustrialFrontier\.SE2\.Plugin\.dll'") -After {
+        param($d)
+        $path = Join-Path $d 'SHA256SUMS.txt'
+        Write-Text $path ((Get-Content -LiteralPath $path -Raw) -replace '(?m)^[0-9a-f]{64}(?=  IndustrialFrontier\.SE2\.Plugin\.dll)', ('f' * 64))
+    }
+    Invoke-Case 'A file changed after hashing' @("build-info\.json hash mismatch for 'README\.txt'", "SHA256SUMS\.txt hash mismatch for 'README\.txt'") -After {
+        param($d) Add-Content -LiteralPath (Join-Path $d 'README.txt') -Value 'tampered' }
+    Invoke-Case 'A local path in build-info.json (file entry)' @('absolute local path') -EditInfo { param($i) $i.files[0].name = "$userPath\IndustrialFrontier.Core.dll" }
+    Invoke-Case 'A local path in build-info.json (extra field)' @('absolute local path', "unexpected field 'sourceRoot'") -EditInfo { param($i) $i['sourceRoot'] = '/home/example-user/src/industrial-frontier' }
+    Invoke-Case 'A driver DLL' @("'IndustrialFrontier\.SE2\.LedgerDriver\.dll' is not in the player package allowlist", 'is a dev/test assembly') -Before {
+        param($d) Copy-Item -LiteralPath $driverDll -Destination (Join-Path $d 'IndustrialFrontier.SE2.LedgerDriver.dll') }
+    Invoke-Case 'A driver assembly under the plugin file name' @('wrong assembly identity', 'dev-only content: type IndustrialFrontier\.SE2\.LedgerDriver\.ILedgerFixturePlanter',
+        'dev-only content: string -hiddenWindow', 'dev-only content: InternalsVisibleTo', "IF\.Flavor ''") -Before {
+        param($d) Copy-Item -LiteralPath $driverDll -Destination (Join-Path $d 'IndustrialFrontier.SE2.Plugin.dll') -Force }
+
+    # ---- Further rules ---------------------------------------------------------------------------------------
+    Invoke-Case 'A missing build-info.json field' @("missing the field 'sourceCommit'") -EditInfo { param($i) $i.Remove('sourceCommit') }
+    Invoke-Case 'A missing nested build-info.json field' @("missing the field 'game\.minimum'") -EditInfo { param($i) $i.game.Remove('minimum') }
+    Invoke-Case 'A missing required file' @("missing the required file 'README\.txt'") -Before { param($d) Remove-Item -LiteralPath (Join-Path $d 'README.txt') }
+    Invoke-Case 'A build manifest (.deps.json)' @('a build manifest') -Before { param($d) Copy-Item -LiteralPath (Join-Path $work 'Player/IndustrialFrontier.SE2.Plugin.deps.json') -Destination $d }
+    Invoke-Case 'A non-assembly under a DLL name' @('IndustrialFrontier\.Core\.dll is not a managed \.NET assembly') -Before { param($d) Write-Text (Join-Path $d 'IndustrialFrontier.Core.dll') 'not a PE image' }
+    Invoke-Case 'A local path in README.txt' @("README\.txt contains an absolute local path: 'C:\\Users\\example-user") -Before { param($d) Add-Content -LiteralPath (Join-Path $d 'README.txt') -Value "Installed to $userPath" }
+    Invoke-Case 'A SteamID in README.txt' @('README\.txt contains a SteamID') -Before { param($d) Add-Content -LiteralPath (Join-Path $d 'README.txt') -Value "Tested by $steamId" }
+    Invoke-Case 'A secret in launch.cmd' @('launch\.cmd contains a secret') -Before { param($d) Add-Content -LiteralPath (Join-Path $d 'launch.cmd') -Value "set GH_TOKEN=$token" }
+    Invoke-Case 'A folder in the package' @("contains a folder 'docs'") -Before { param($d) New-Item -ItemType Directory -Path (Join-Path $d 'docs') | Out-Null }
+    Invoke-Case 'A wrong zip name' @('is not IndustrialFrontier-<mod version>-se2-<game build>\.zip') -Zip 'plugin.zip'
+    Invoke-Case 'A zip name that disagrees with build-info.json' @('does not match build-info\.json') -Zip 'IndustrialFrontier-0.2.0-se2-4.0.0.3169.zip'
+    Invoke-Case 'An unknown check result' @("checks\.playerSmoke is 'failed'") -EditInfo { param($i) $i.checks.playerSmoke = 'failed' }
+    $names = @(Get-IFMachineNames)
+    if ($names.Count -gt 0) {
+        Invoke-Case "This machine's user name in build-info.json" @("build-info\.json contains this machine's user or computer name") -EditInfo { param($i) $i.sourceTag = $names[0] }
+    } else { Write-Host 'SKIP: no distinctive user or computer name on this machine to plant.' }
+
+    # A nested zip entry, written by hand (CreateFromDirectory would refuse to nest it at the root).
+    $nestedZip = Join-Path (Join-Path $work 'nested') $zipName
+    New-Item -ItemType Directory -Path (Split-Path $nestedZip -Parent) | Out-Null
+    Copy-Item -LiteralPath $cleanZip -Destination $nestedZip
+    $archive = [IO.Compression.ZipFile]::Open($nestedZip, [IO.Compression.ZipArchiveMode]::Update)
+    try { [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, $coreDll, 'lib/IndustrialFrontier.Core.dll') | Out-Null } finally { $archive.Dispose() }
+    $nested = @(Get-IFPlayerPackageViolations $nestedZip $DotNet $Tool)
+    AssertTrue (@($nested | Where-Object { $_ -match "zip entry 'lib/IndustrialFrontier\.Core\.dll' is a folder or nested path" }).Count -eq 1) "A nested zip entry must fail. Got: $($nested -join ' | ')"
+    $script:rejected++
+    Write-Host 'PASS: A nested zip entry is rejected.'
+
+    # ---- The command-line mode the release script uses: passes clean, throws on a violation -------------------
+    & $PSCommandPath -Package $cleanZip -DotNet $DotNet -Tool $Tool
+    $failure = $null
+    try { & $PSCommandPath -Package (Join-Path $work 'case04') -DotNet $DotNet -Tool $Tool } catch { $failure = $_.Exception.Message }
+    AssertTrue ($null -ne $failure -and $failure -match "^FAIL: player package 'case04' has \d+ violation" -and $failure -match 'notes\.txt') "-Package must throw a clear failure. Got: $failure"
+    Write-Host 'PASS: -Package mode passes the clean zip and throws a readable failure list on a planted violation.'
+    Write-Host "PASS: player package check (clean Player package passes; $($script:rejected) planted violations rejected)."
+} finally {
+    if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
+}
