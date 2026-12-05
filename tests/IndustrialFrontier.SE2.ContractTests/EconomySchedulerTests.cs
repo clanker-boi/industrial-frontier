@@ -1,0 +1,716 @@
+using System.Text;
+using IndustrialFrontier.Core;
+using IndustrialFrontier.SE2;
+using Xunit;
+
+namespace IndustrialFrontier.SE2.ContractTests;
+
+// R01 E4. Engine-free: the host clock, server-scene check, dispatcher and periodic callback are fakes. Passing
+// these proves nothing about a retail simulation-time source or a periodic server-scene callback (spike S3).
+public sealed class EconomySchedulerTests
+{
+    private const string Item = "248b2687-a9c6-4806-8c55-d0fe4ba65784";
+    private const long Period = 60_000;
+
+    private sealed class FakeHost : IEconomyTickHost
+    {
+        public bool IsServerScene { get; set; } = true;
+        public long? Elapsed { get; set; }
+        public bool AcceptPosts { get; set; } = true;
+        public Action? OnRead { get; set; }
+        public Exception? ThrowOnRead { get; set; }
+        public int Reads { get; private set; }
+        public List<Action> Posted { get; } = [];
+
+        public bool TryReadElapsedSimulationMilliseconds(out long elapsedMilliseconds)
+        {
+            Reads++;
+            if (ThrowOnRead is not null) throw ThrowOnRead;
+            OnRead?.Invoke();
+            elapsedMilliseconds = Elapsed ?? 0;
+            return Elapsed is not null;
+        }
+
+        public bool TryPostToServerScene(Action work)
+        {
+            if (!AcceptPosts) return false;
+            Posted.Add(work);
+            return true;
+        }
+
+        // Runs posted work as the server scene would.
+        public void Drain()
+        {
+            var previous = IsServerScene;
+            IsServerScene = true;
+            var work = Posted.ToArray();
+            Posted.Clear();
+            foreach (var item in work) item();
+            IsServerScene = previous;
+        }
+    }
+
+    private sealed class FakePeriodic : IEconomyPeriodicSource
+    {
+        public Action? Callback { get; private set; }
+        public int Disposed { get; private set; }
+
+        public IDisposable Subscribe(Action callback)
+        {
+            Callback = callback;
+            return new Subscription(this);
+        }
+
+        private sealed class Subscription(FakePeriodic owner) : IDisposable
+        {
+            public void Dispose()
+            {
+                owner.Disposed++;
+                owner.Callback = null;
+            }
+        }
+    }
+
+    private static WorldExchange Exchange(bool paused = false) =>
+        WorldExchange.Create(Item) with { Ports = [new("quarry", "quarry-port", 1)], Paused = paused };
+
+    private static string Payload(WorldLedger ledger) => Encoding.UTF8.GetString(WorldLedgerCodec.Encode(ledger));
+
+    private static string V3(long revision = 5, FrontierState? state = null, WorldExchange? exchange = null,
+        bool withExchange = true, WorldLedgerMode mode = WorldLedgerMode.Active) =>
+        Payload(WorldLedger.Create(revision, state ?? FrontierState.Fixture(), mode: mode,
+            exchange: withExchange ? exchange ?? Exchange() : null));
+
+    private static LedgerSessionState Loaded(string? payload, bool server = true,
+        LedgerAuthorityEnvironment environment = LedgerAuthorityEnvironment.SinglePlayer, Func<bool>? paused = null,
+        int max = WorldLedgerCodec.MaxPayloadBytes, bool ready = true)
+    {
+        var session = new LedgerSessionState(server, max, environment) { CommandsPaused = paused };
+        session.Init(payload);
+        if (ready) session.MarkReady();
+        return session;
+    }
+
+    private static (LedgerSessionState Session, FakeHost Host, EconomyScheduler Scheduler) Setup(
+        string? payload = null, long? elapsed = 0)
+    {
+        var session = Loaded(payload ?? V3());
+        var host = new FakeHost { Elapsed = elapsed };
+        return (session, host, new EconomyScheduler(session, host));
+    }
+
+    private static LedgerCommandContext Context(LedgerSessionState session) =>
+        new(LedgerCaller.AuthenticatedServer, session.SessionGeneration, session.Capture().Revision);
+
+    private static void AssertUnchanged(LedgerSnapshot before, LedgerSessionState session)
+    {
+        Assert.Same(before, session.Capture());
+    }
+
+    [Fact]
+    public void NothingIsDueBeforeTheFirstPeriodAndNothingPublishes()
+    {
+        var (session, host, scheduler) = Setup(elapsed: Period - 1);
+        var before = session.Capture();
+        var result = scheduler.TryTick();
+        Assert.Equal(EconomyTickOutcome.NotDue, result.Outcome);
+        Assert.Equal(Period, result.NextDueAt);
+        Assert.False(result.ClockBehindLedger);
+        Assert.Equal(Period, result.PeriodMilliseconds);
+        AssertUnchanged(before, session);
+    }
+
+    [Fact]
+    public void OneTickPerPeriodPublishesOneRevisionThroughTheLedger()
+    {
+        var (session, host, scheduler) = Setup(elapsed: Period);
+        var before = session.Capture();
+        var result = scheduler.TryTick();
+        Assert.Equal(EconomyTickOutcome.Advanced, result.Outcome);
+        Assert.True(result.Published);
+        Assert.Equal((1L, 0L, 1L, 0L), (result.TicksApplied, result.TickBefore, result.TickAfter, result.Backlog));
+        Assert.Equal(2 * Period, result.NextDueAt);
+        var after = session.Capture();
+        Assert.Same(after, result.Snapshot);
+        Assert.Equal(before.Revision + 1, after.Revision);
+        var expected = FrontierMarket.Advance(before.Ledger!.State, 1).State;
+        Assert.Equal(expected.Tick, after.Ledger!.State.Tick);
+        Assert.Equal(expected.Consumed, after.Ledger.State.Consumed);
+        Assert.Equal(expected.Stations.Select(s => s.Stock), after.Ledger.State.Stations.Select(s => s.Stock));
+        Assert.Equal(before.Ledger.Exchange, after.Ledger.Exchange);
+
+        // The same instant again: idempotent, nothing due.
+        Assert.Equal(EconomyTickOutcome.NotDue, scheduler.TryTick().Outcome);
+        Assert.Same(after, session.Capture());
+    }
+
+    [Fact]
+    public void CatchUpIsBoundedToTenTicksPerCallAndReportsTheBacklog()
+    {
+        var (session, host, scheduler) = Setup(elapsed: 25 * Period + 5);
+        var first = scheduler.TryTick();
+        Assert.Equal((10L, 10L, 15L), (first.TicksApplied, first.TickAfter, first.Backlog));
+        Assert.Equal(6, session.Capture().Revision);
+        var second = scheduler.TryTick();
+        Assert.Equal((10L, 20L, 5L), (second.TicksApplied, second.TickAfter, second.Backlog));
+        var third = scheduler.TryTick();
+        Assert.Equal((5L, 25L, 0L), (third.TicksApplied, third.TickAfter, third.Backlog));
+        Assert.Equal(EconomyTickOutcome.NotDue, scheduler.TryTick().Outcome);
+        Assert.Equal(8, session.Capture().Revision);
+        Assert.Equal(25, session.Capture().Ledger!.State.Tick);
+    }
+
+    [Fact]
+    public void TheExchangeClockSettingsAreHonoured()
+    {
+        var exchange = WorldExchange.Create(Item, new EconomyClock(1_000, 3));
+        var (session, host, scheduler) = Setup(V3(exchange: exchange), elapsed: 7_500);
+        var result = scheduler.TryTick();
+        Assert.Equal((3L, 4L), (result.TicksApplied, result.Backlog));
+        Assert.Equal(1_000, result.PeriodMilliseconds);
+    }
+
+    [Fact]
+    public void AReloadAtTheSavedTimeAppliesNothingTwice()
+    {
+        var (session, host, scheduler) = Setup(elapsed: 3 * Period + 10);
+        Assert.Equal(3, scheduler.TryTick().TicksApplied);
+        var saved = session.Capture();
+        session.EndSession();
+
+        // The save carries the ledger Tick and the elapsed simulation time together (S3 pass condition).
+        var reloaded = Loaded(saved.Text);
+        var reloadedHost = new FakeHost { Elapsed = 3 * Period + 10 };
+        var again = new EconomyScheduler(reloaded, reloadedHost).TryTick();
+        Assert.Equal(EconomyTickOutcome.NotDue, again.Outcome);
+        Assert.Equal(saved.Text, reloaded.Capture().Text);
+        Assert.Equal(saved.Revision, reloaded.Capture().Revision);
+    }
+
+    [Fact]
+    public void ACrashRollsBackTickAndTimeTogetherAndCatchUpStaysBounded()
+    {
+        var (session, host, scheduler) = Setup(elapsed: 2 * Period + 1);
+        Assert.Equal(2, scheduler.TryTick().TicksApplied);
+        var saved = session.Capture().Text; // the last save
+        host.Elapsed = 6 * Period;
+        Assert.Equal(4, scheduler.TryTick().TicksApplied); // lost in the crash
+
+        var restarted = Loaded(saved);
+        var restartedHost = new FakeHost { Elapsed = 2 * Period + 1 }; // the saved time, not the lost one
+        var restartedScheduler = new EconomyScheduler(restarted, restartedHost);
+        Assert.Equal(EconomyTickOutcome.NotDue, restartedScheduler.TryTick().Outcome);
+        Assert.Equal(2, restarted.Capture().Ledger!.State.Tick);
+
+        restartedHost.Elapsed = 100 * Period; // a long jump is still bounded per call
+        var catchUp = restartedScheduler.TryTick();
+        Assert.Equal((10L, 12L, 88L), (catchUp.TicksApplied, catchUp.TickAfter, catchUp.Backlog));
+    }
+
+    [Fact]
+    public void AClockBehindTheLedgerAppliesNothingUntilItCatchesUp()
+    {
+        // A host time that restarts at zero on load (an S3 failure) or simulated Travel ahead of the clock.
+        var state = FrontierState.Fixture() with { Tick = 5 };
+        var (session, host, scheduler) = Setup(V3(state: state), elapsed: 2 * Period);
+        var before = session.Capture();
+        var result = scheduler.TryTick();
+        Assert.Equal(EconomyTickOutcome.NotDue, result.Outcome);
+        Assert.True(result.ClockBehindLedger);
+        Assert.Equal(6 * Period, result.NextDueAt);
+        AssertUnchanged(before, session);
+        host.Elapsed = 6 * Period;
+        Assert.Equal(1, scheduler.TryTick().TicksApplied);
+    }
+
+    public static TheoryData<string, EconomyTickRefusal, LedgerCommandRefusal> RefusalCases() => new()
+    {
+        { "quarantined", EconomyTickRefusal.Ledger, LedgerCommandRefusal.Quarantined },
+        { "paused-exchange", EconomyTickRefusal.ExchangePaused, LedgerCommandRefusal.None },
+        { "no-exchange", EconomyTickRefusal.NoExchange, LedgerCommandRefusal.None },
+        { "untested-build", EconomyTickRefusal.Ledger, LedgerCommandRefusal.UntestedGameBuild },
+        { "not-ready", EconomyTickRefusal.Ledger, LedgerCommandRefusal.NotReady },
+        { "ended", EconomyTickRefusal.Ledger, LedgerCommandRefusal.NotReady },
+        { "client", EconomyTickRefusal.Ledger, LedgerCommandRefusal.NotServer },
+        { "uninitialized", EconomyTickRefusal.Ledger, LedgerCommandRefusal.Uninitialized },
+        { "corrupt", EconomyTickRefusal.Ledger, LedgerCommandRefusal.Rejected },
+        { "future", EconomyTickRefusal.Ledger, LedgerCommandRefusal.UpdateRequired },
+        { "listen-server", EconomyTickRefusal.Ledger, LedgerCommandRefusal.MultiplayerUnsupported },
+        { "dedicated", EconomyTickRefusal.Ledger, LedgerCommandRefusal.DedicatedServerUnsupported },
+        { "unknown-environment", EconomyTickRefusal.Ledger, LedgerCommandRefusal.UnknownAuthorityEnvironment },
+        { "not-server-scene", EconomyTickRefusal.NotServerScene, LedgerCommandRefusal.None },
+        { "no-clock", EconomyTickRefusal.ClockUnavailable, LedgerCommandRefusal.None },
+        { "negative-clock", EconomyTickRefusal.ClockUnavailable, LedgerCommandRefusal.None }
+    };
+
+    [Theory]
+    [MemberData(nameof(RefusalCases))]
+    public void EveryRefusalLeavesTheSnapshotUnchanged(string scenario, EconomyTickRefusal refusal, LedgerCommandRefusal ledger)
+    {
+        var host = new FakeHost { Elapsed = 30 * Period }; // plenty due
+        LedgerSessionState session = scenario switch
+        {
+            "quarantined" => Loaded(V3(mode: WorldLedgerMode.Quarantined)),
+            "paused-exchange" => Loaded(V3(exchange: Exchange(paused: true))),
+            "no-exchange" => Loaded(V3(withExchange: false)),
+            "untested-build" => Loaded(V3(), paused: () => true),
+            "not-ready" => Loaded(V3(), ready: false),
+            "client" => Loaded(V3(), server: false),
+            "uninitialized" => Loaded(null),
+            "corrupt" => Loaded("{not json"),
+            "future" => Loaded(V3().Replace("\"Version\":3,", "\"Version\":4,")),
+            "listen-server" => Loaded(V3(), environment: LedgerAuthorityEnvironment.ListenServer),
+            "dedicated" => Loaded(V3(), environment: LedgerAuthorityEnvironment.DedicatedServer),
+            "unknown-environment" => Loaded(V3(), environment: LedgerAuthorityEnvironment.Unknown),
+            _ => Loaded(V3())
+        };
+        if (scenario == "ended") session.EndSession();
+        if (scenario == "not-server-scene") host.IsServerScene = false;
+        if (scenario == "no-clock") host.Elapsed = null;
+        if (scenario == "negative-clock") host.Elapsed = -1;
+        var before = session.Capture();
+
+        var result = new EconomyScheduler(session, host).TryTick();
+
+        Assert.Equal(EconomyTickOutcome.Refused, result.Outcome);
+        Assert.Equal(refusal, result.Refusal);
+        Assert.Equal(ledger, result.LedgerRefusal);
+        Assert.False(result.Published);
+        Assert.Equal(0, result.TicksApplied);
+        AssertUnchanged(before, session);
+    }
+
+    [Fact]
+    public void AnUnloadedSessionRefusesWithoutThrowing()
+    {
+        var session = new LedgerSessionState(true, environment: LedgerAuthorityEnvironment.SinglePlayer);
+        var result = new EconomyScheduler(session, new FakeHost { Elapsed = Period }).TryTick();
+        Assert.Equal((EconomyTickRefusal.Ledger, LedgerCommandRefusal.NotLoaded), (result.Refusal, result.LedgerRefusal));
+    }
+
+    [Fact]
+    public void QuarantineAndPausesDoNotEvenReadTheClock()
+    {
+        foreach (var session in new[]
+                 {
+                     Loaded(V3(mode: WorldLedgerMode.Quarantined)), Loaded(V3(exchange: Exchange(paused: true))),
+                     Loaded(V3(), paused: () => true), Loaded(V3(withExchange: false))
+                 })
+        {
+            var host = new FakeHost { Elapsed = 30 * Period };
+            new EconomyScheduler(session, host).TryTick();
+            Assert.Equal(0, host.Reads);
+        }
+    }
+
+    [Fact]
+    public void AnOversizePublishIsRefusedAndKeepsTheRevision()
+    {
+        var state = FrontierState.Fixture() with { Tick = 9 };
+        var payload = V3(state: state);
+        var session = Loaded(payload, max: Encoding.UTF8.GetByteCount(payload)); // Tick 10 needs one more byte
+        var before = session.Capture();
+        var result = new EconomyScheduler(session, new FakeHost { Elapsed = 10 * Period }).TryTick();
+        Assert.Equal((EconomyTickRefusal.Ledger, LedgerCommandRefusal.PayloadTooLarge), (result.Refusal, result.LedgerRefusal));
+        Assert.Equal(1, result.Backlog);
+        AssertUnchanged(before, session);
+    }
+
+    [Fact]
+    public void AWriteBetweenTheSnapshotAndTheLockIsRecomputedNeverStacked()
+    {
+        var (session, host, scheduler) = Setup(elapsed: 3 * Period);
+        var raced = false;
+        host.OnRead = () =>
+        {
+            if (raced) return;
+            raced = true;
+            // Simulated travel moves the ledger Tick to 4 and publishes a new revision before our Advance runs.
+            Assert.True(session.Travel(Context(session), "foundry").Accepted);
+        };
+        var result = scheduler.TryTick();
+        // The first attempt computed 3 ticks from Tick 0 and was refused StaleRevision under the lock. The retry
+        // re-derived from Tick 4: nothing is due, so no consumption was stacked on top of the travel.
+        Assert.Equal(EconomyTickOutcome.NotDue, result.Outcome);
+        Assert.True(result.ClockBehindLedger);
+        Assert.Equal(4, session.Capture().Ledger!.State.Tick);
+        Assert.Equal(6, session.Capture().Revision);
+    }
+
+    [Fact]
+    public void ARepeatedRaceReturnsTheStaleRevisionRefusal()
+    {
+        var (session, host, scheduler) = Setup(elapsed: 3 * Period);
+        var trade = 0;
+        host.OnRead = () =>
+            Assert.True(session.Trade(Context(session), new(Guid.NewGuid(), "quarry", TradeSide.Buy, 1 + trade++)).Accepted);
+        var result = scheduler.TryTick();
+        Assert.Equal((EconomyTickRefusal.Ledger, LedgerCommandRefusal.StaleRevision), (result.Refusal, result.LedgerRefusal));
+        Assert.Equal(0, session.Capture().Ledger!.State.Tick);
+        Assert.Equal(2, host.Reads);
+    }
+
+    [Fact]
+    public void HostFaultsAreContainedAsFailed()
+    {
+        var (session, host, scheduler) = Setup(elapsed: Period);
+        host.ThrowOnRead = new InvalidOperationException("boom");
+        var before = session.Capture();
+        var result = scheduler.TryTick();
+        Assert.Equal(EconomyTickOutcome.Failed, result.Outcome);
+        Assert.Equal(nameof(InvalidOperationException), result.Error);
+        AssertUnchanged(before, session);
+    }
+
+    [Fact]
+    public void TheTickIsServerOwnedAndTakesNoCallerOrContext()
+    {
+        // Surface check only: no public entry point accepts a caller, command context or tick count. What actually
+        // makes the tick server-owned is that LedgerCaller.AuthenticatedServer is internal, the scheduler checks
+        // IsServerScene, and the ledger gate checks caller, environment and revision.
+        var forbidden = new[] { typeof(LedgerCaller), typeof(LedgerCommandContext), typeof(long) };
+        foreach (var type in new[] { typeof(EconomyScheduler), typeof(PeriodicEconomyTickDriver), typeof(LazyEconomyTickDriver) })
+        foreach (var method in type.GetMethods().Where(m => m.DeclaringType == type))
+            Assert.DoesNotContain(method.GetParameters(), p => forbidden.Contains(p.ParameterType));
+    }
+
+    // ----- Periodic driver (S3 pass case) -----
+
+    [Fact]
+    public void ThePeriodicDriverPublishesOncePerPeriodAndGatesCallbacksInBetween()
+    {
+        var (session, host, scheduler) = Setup(elapsed: 0);
+        var source = new FakePeriodic();
+        var driver = new PeriodicEconomyTickDriver(scheduler, host);
+        driver.Start(source);
+        Assert.NotNull(source.Callback);
+
+        Assert.Equal(EconomyTickOutcome.NotDue, driver.OnCallback()!.Outcome); // first call learns NextDueAt
+        var reads = host.Reads;
+        for (var t = 1_000L; t < Period; t += 1_000)
+        {
+            host.Elapsed = t;
+            source.Callback!();
+            Assert.Null(driver.OnCallback()); // gated: no scheduler call
+        }
+        Assert.Equal(5, session.Capture().Revision);
+        Assert.Equal(reads + 2 * 59, host.Reads); // only the driver's own clock reads
+
+        for (var minute = 1; minute <= 3; minute++)
+        {
+            host.Elapsed = minute * Period;
+            Assert.Equal(EconomyTickOutcome.Advanced, driver.OnCallback()!.Outcome);
+            host.Elapsed = minute * Period + 500;
+            Assert.Null(driver.OnCallback());
+        }
+        Assert.Equal(8, session.Capture().Revision);
+        Assert.Equal(3, session.Capture().Ledger!.State.Tick);
+    }
+
+    [Fact]
+    public void ThePeriodicDriverDrainsABacklogOneBoundedPublishPerPeriod()
+    {
+        var (session, host, scheduler) = Setup(elapsed: 35 * Period);
+        var driver = new PeriodicEconomyTickDriver(scheduler, host);
+        var first = driver.OnCallback()!;
+        Assert.Equal((10L, 25L), (first.TicksApplied, first.Backlog));
+        for (var i = 0; i < 100; i++) Assert.Null(driver.OnCallback()); // same instant, many frames: one encode
+        Assert.Equal(6, session.Capture().Revision);
+
+        host.Elapsed = 36 * Period;
+        var second = driver.OnCallback()!;
+        Assert.Equal((10L, 20L, 16L), (second.TicksApplied, second.TickAfter, second.Backlog));
+        host.Elapsed = 36 * Period + Period / 2;
+        Assert.Null(driver.OnCallback());
+        Assert.Equal(7, session.Capture().Revision);
+    }
+
+    [Fact]
+    public void ThePeriodicDriverRechecksARefusalOncePerPeriod()
+    {
+        var session = Loaded(V3(exchange: Exchange(paused: true)));
+        var host = new FakeHost { Elapsed = 10 * Period };
+        var driver = new PeriodicEconomyTickDriver(new EconomyScheduler(session, host), host);
+        Assert.Equal(EconomyTickRefusal.ExchangePaused, driver.OnCallback()!.Refusal);
+        host.Elapsed = 11 * Period - 1;
+        Assert.Null(driver.OnCallback());
+        host.Elapsed = 11 * Period;
+        Assert.Equal(EconomyTickRefusal.ExchangePaused, driver.OnCallback()!.Refusal);
+        Assert.Equal(EconomyTickRefusal.ExchangePaused, driver.Last!.Refusal);
+    }
+
+    [Fact]
+    public void ThePeriodicDriverUsesItsRetryIntervalWhenTheLedgerHasNoClock()
+    {
+        var session = Loaded(V3(mode: WorldLedgerMode.Quarantined));
+        var host = new FakeHost { Elapsed = 0 };
+        var driver = new PeriodicEconomyTickDriver(new EconomyScheduler(session, host), host, retryMilliseconds: 5_000);
+        Assert.Equal(LedgerCommandRefusal.Quarantined, driver.OnCallback()!.LedgerRefusal);
+        host.Elapsed = 4_999;
+        Assert.Null(driver.OnCallback());
+        host.Elapsed = 5_000;
+        Assert.NotNull(driver.OnCallback());
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new PeriodicEconomyTickDriver(new EconomyScheduler(session, host), host, retryMilliseconds: 10));
+    }
+
+    [Fact]
+    public void ThePeriodicDriverRefusesOffTheServerSceneAndReopensOnAClockReset()
+    {
+        var (session, host, scheduler) = Setup(elapsed: 2 * Period);
+        var driver = new PeriodicEconomyTickDriver(scheduler, host);
+        host.IsServerScene = false;
+        Assert.Equal(EconomyTickRefusal.NotServerScene, driver.OnCallback()!.Refusal);
+        Assert.Equal(5, session.Capture().Revision);
+        host.IsServerScene = true;
+        Assert.Equal(2, driver.OnCallback()!.TicksApplied);
+        host.Elapsed = Period; // backwards: the gate reopens, the ledger still decides (nothing due)
+        var reopened = driver.OnCallback()!;
+        Assert.Equal(EconomyTickOutcome.NotDue, reopened.Outcome);
+        Assert.True(reopened.ClockBehindLedger);
+    }
+
+    [Fact]
+    public void StoppingThePeriodicDriverUnsubscribesAndSilencesLateCallbacks()
+    {
+        var (session, host, scheduler) = Setup(elapsed: Period);
+        var source = new FakePeriodic();
+        var driver = new PeriodicEconomyTickDriver(scheduler, host);
+        driver.Start(source);
+        Assert.Throws<InvalidOperationException>(() => driver.Start(source));
+        driver.Stop();
+        driver.Stop();
+        Assert.Equal(1, source.Disposed);
+        Assert.Null(source.Callback);
+        Assert.Null(driver.OnCallback());
+        Assert.Equal(5, session.Capture().Revision);
+        Assert.Throws<InvalidOperationException>(() => driver.Start(source));
+    }
+
+    // ----- Lazy driver (S3 fallback) -----
+
+    [Fact]
+    public void ThePanelRequestIsPostedToTheServerSceneAndCoalesced()
+    {
+        var (session, host, scheduler) = Setup(elapsed: 60 * Period); // an hour away
+        host.IsServerScene = false; // the panel runs on the UI thread
+        var driver = new LazyEconomyTickDriver(scheduler, host);
+        var results = new List<EconomyTickResult>();
+        Assert.True(driver.Request(EconomyTickTrigger.PanelOpened, results.Add));
+        Assert.True(driver.Request(EconomyTickTrigger.PanelOpened, results.Add));
+        Assert.True(driver.Request(EconomyTickTrigger.PanelOpened));
+        Assert.True(driver.IsPending);
+        Assert.Single(host.Posted);
+        Assert.Empty(results);
+        Assert.Equal(5, session.Capture().Revision); // nothing ran off the server scene
+
+        host.Drain();
+        Assert.False(driver.IsPending);
+        Assert.Equal(2, results.Count);
+        Assert.Same(results[0], results[1]);
+        Assert.Equal((10L, 50L), (results[0].TicksApplied, results[0].Backlog)); // still bounded
+        Assert.Equal(6, session.Capture().Revision);
+
+        // The next open is a new request.
+        Assert.True(driver.Request(EconomyTickTrigger.PanelOpened, results.Add));
+        host.Drain();
+        Assert.Equal(20, session.Capture().Ledger!.State.Tick);
+    }
+
+    [Fact]
+    public void ATradeTriggerOnTheServerSceneRunsInline()
+    {
+        var (session, host, scheduler) = Setup(elapsed: 2 * Period);
+        var driver = new LazyEconomyTickDriver(scheduler, host);
+        EconomyTickResult? seen = null;
+        Assert.True(driver.Request(EconomyTickTrigger.StationTrade, r => seen = r));
+        Assert.Empty(host.Posted);
+        Assert.Equal(2, seen!.TicksApplied);
+        Assert.True(driver.Request(EconomyTickTrigger.StationTrade, r => seen = r));
+        Assert.Equal(EconomyTickOutcome.NotDue, seen.Outcome);
+    }
+
+    [Fact]
+    public void ARefusedPostCompletesAtOnceAndClearsThePendingRequest()
+    {
+        var (session, host, scheduler) = Setup(elapsed: 2 * Period);
+        host.IsServerScene = false;
+        host.AcceptPosts = false;
+        var driver = new LazyEconomyTickDriver(scheduler, host);
+        EconomyTickResult? seen = null;
+        Assert.False(driver.Request(EconomyTickTrigger.PanelOpened, r => seen = r));
+        Assert.Equal(EconomyTickRefusal.NotServerScene, seen!.Refusal);
+        Assert.False(driver.IsPending);
+        host.AcceptPosts = true;
+        Assert.True(driver.Request(EconomyTickTrigger.PanelOpened));
+        Assert.Single(host.Posted);
+    }
+
+    [Fact]
+    public void AStoppedLazyDriverRunsNothingEvenFromAnEarlierPost()
+    {
+        var (session, host, scheduler) = Setup(elapsed: 2 * Period);
+        host.IsServerScene = false;
+        var driver = new LazyEconomyTickDriver(scheduler, host);
+        EconomyTickResult? seen = null;
+        driver.Request(EconomyTickTrigger.PanelOpened, r => seen = r);
+        driver.Stop();
+        host.Drain();
+        Assert.Equal(EconomyTickRefusal.Stopped, seen!.Refusal);
+        Assert.Equal(5, session.Capture().Revision);
+        driver.Request(EconomyTickTrigger.StationTrade, r => seen = r);
+        Assert.Equal(EconomyTickRefusal.Stopped, seen.Refusal);
+        Assert.Empty(host.Posted);
+    }
+
+    [Fact]
+    public void BothDriversReachTheSameLedgerForTheSameTimeline()
+    {
+        string Run(bool periodic)
+        {
+            var (session, host, scheduler) = Setup(elapsed: 0);
+            var p = new PeriodicEconomyTickDriver(scheduler, host);
+            var l = new LazyEconomyTickDriver(scheduler, host);
+            foreach (var t in new[] { 30_000L, 60_000, 90_000, 180_000, 185_000, 600_000 })
+            {
+                host.Elapsed = t;
+                if (periodic) p.OnCallback(); else l.Request(EconomyTickTrigger.PanelOpened);
+            }
+            return session.Capture().Ledger!.State.Tick + "/" + session.Capture().Ledger!.State.Consumed;
+        }
+        Assert.Equal(Run(true), Run(false));
+    }
+
+    // ----- Review follow-ups -----
+
+    [Fact]
+    public void TimeDuringAPauseIsDeferredNotForfeitedPerAdr010()
+    {
+        // ADR-010 decision 7 bounds catch-up per CALL. Forfeiting the excess is an open owner decision (E4 PR).
+        var paused = true;
+        var session = Loaded(V3(), paused: () => paused);
+        var host = new FakeHost { Elapsed = 30 * Period };
+        var scheduler = new EconomyScheduler(session, host);
+        Assert.Equal(LedgerCommandRefusal.UntestedGameBuild, scheduler.TryTick().LedgerRefusal);
+        paused = false; // "Allow on untested build"
+        var resumed = scheduler.TryTick();
+        Assert.Equal((10L, 20L), (resumed.TicksApplied, resumed.Backlog));
+    }
+
+    [Fact]
+    public void SettingUpTheExchangeInAnOldWorldStartsWithABoundedBacklog()
+    {
+        // Tick 0 but five hours of simulation time: catch-up is bounded per call, the backlog is visible.
+        var (session, host, scheduler) = Setup(elapsed: 300 * Period);
+        var first = scheduler.TryTick();
+        Assert.Equal((10L, 290L), (first.TicksApplied, first.Backlog));
+    }
+
+    [Fact]
+    public void ANonSinglePlayerSessionReportsNotDueWhenNothingIsDueAndRefusesAnyWrite()
+    {
+        var session = Loaded(V3(), environment: LedgerAuthorityEnvironment.ListenServer);
+        var host = new FakeHost { Elapsed = 0 };
+        var scheduler = new EconomyScheduler(session, host);
+        Assert.Equal(EconomyTickOutcome.NotDue, scheduler.TryTick().Outcome);
+        host.Elapsed = Period;
+        Assert.Equal(LedgerCommandRefusal.MultiplayerUnsupported, scheduler.TryTick().LedgerRefusal);
+        Assert.Equal(5, session.Capture().Revision);
+    }
+
+    [Fact]
+    public void APeriodicDriverContainsHostFaultsAndBacksOff()
+    {
+        var (session, host, scheduler) = Setup(elapsed: Period);
+        var driver = new PeriodicEconomyTickDriver(scheduler, host);
+        host.ThrowOnRead = new InvalidOperationException("scene gone");
+        var failed = driver.OnCallback();
+        Assert.Equal(EconomyTickOutcome.Failed, failed!.Outcome);
+        Assert.Equal(nameof(InvalidOperationException), failed.Error);
+        host.ThrowOnRead = null;
+        Assert.Equal(1, driver.OnCallback()!.TicksApplied);
+    }
+
+    [Fact]
+    public void WakeReopensThePeriodicGate()
+    {
+        var session = Loaded(V3(exchange: Exchange(paused: true)));
+        var host = new FakeHost { Elapsed = 5 * Period };
+        var driver = new PeriodicEconomyTickDriver(new EconomyScheduler(session, host), host);
+        Assert.Equal(EconomyTickRefusal.ExchangePaused, driver.OnCallback()!.Refusal);
+        Assert.Null(driver.OnCallback());
+        driver.Wake();
+        Assert.NotNull(driver.OnCallback());
+    }
+
+    [Fact]
+    public void AThrowingCompletionIsContainedAndPeersStillComplete()
+    {
+        var (session, host, scheduler) = Setup(elapsed: Period);
+        host.IsServerScene = false;
+        var driver = new LazyEconomyTickDriver(scheduler, host);
+        EconomyTickResult? seen = null;
+        driver.Request(EconomyTickTrigger.PanelOpened, _ => throw new InvalidOperationException("ui"));
+        driver.Request(EconomyTickTrigger.PanelOpened, r => seen = r);
+        host.Drain(); // must not throw into the server-scene continuation
+        Assert.Equal(1, seen!.TicksApplied);
+        Assert.Equal(1, driver.CallbackFaults);
+        host.IsServerScene = true;
+        driver.Request(EconomyTickTrigger.StationTrade, _ => throw new InvalidOperationException("inline"));
+        Assert.Equal(2, driver.CallbackFaults);
+    }
+
+    [Fact]
+    public void ALostPostIsRepostedAndStopCompletesStrandedRequests()
+    {
+        var (session, host, scheduler) = Setup(elapsed: 2 * Period);
+        host.IsServerScene = false;
+        var driver = new LazyEconomyTickDriver(scheduler, host);
+        var results = new List<EconomyTickResult>();
+        driver.Request(EconomyTickTrigger.PanelOpened, results.Add);
+        host.Posted.Clear(); // the host dropped the accepted work (teardown)
+        for (var i = 0; i < LazyEconomyTickDriver.RepostAfterCoalesced - 1; i++)
+            driver.Request(EconomyTickTrigger.PanelOpened, results.Add);
+        Assert.Empty(host.Posted);
+        driver.Request(EconomyTickTrigger.PanelOpened, results.Add);
+        Assert.Single(host.Posted); // re-posted
+        host.Drain();
+        Assert.Equal(LazyEconomyTickDriver.RepostAfterCoalesced + 1, results.Count);
+        Assert.All(results, r => Assert.Same(results[0], r));
+        Assert.Equal(2, session.Capture().Ledger!.State.Tick);
+
+        // A request stranded at unload completes Stopped on Stop, and a late run does nothing.
+        results.Clear();
+        driver.Request(EconomyTickTrigger.PanelOpened, results.Add);
+        driver.Stop();
+        Assert.Equal(EconomyTickRefusal.Stopped, Assert.Single(results).Refusal);
+        Assert.False(driver.IsPending);
+        host.Drain();
+        Assert.Single(results);
+        Assert.Equal(2, session.Capture().Ledger!.State.Tick);
+    }
+
+    [Fact]
+    public void ARequestDuringARunningAttemptGetsAFreshAttempt()
+    {
+        var (session, host, scheduler) = Setup(elapsed: Period);
+        host.IsServerScene = false;
+        var driver = new LazyEconomyTickDriver(scheduler, host);
+        EconomyTickResult? late = null;
+        var once = false;
+        host.OnRead = () =>
+        {
+            if (once) return;
+            once = true;
+            host.IsServerScene = false; // a UI request arrives while the posted attempt runs
+            driver.Request(EconomyTickTrigger.PanelOpened, r => late = r);
+            host.IsServerScene = true;
+        };
+        driver.Request(EconomyTickTrigger.PanelOpened);
+        host.Drain();
+        Assert.Null(late); // not handed the in-flight result
+        Assert.Single(host.Posted);
+        host.Drain();
+        Assert.NotNull(late);
+    }
+}
