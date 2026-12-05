@@ -1,0 +1,85 @@
+# Release-only build of the REAL player plugin against metadata-only reference stubs of the game assemblies.
+#
+# The stubs live in the owner's PRIVATE repo (pushed only by scripts/Publish-RefStubs.ps1 on the owner's PC). This
+# workflow reads them with a read-only SSH deploy key of that one repo, whose private half exists only as the
+# secret SE2_REF_STUBS_DEPLOY_KEY of the protected "release" environment, after the owner approves the run. It never runs for pull requests. The stubs never go into an
+# artifact, a cache, a log or the release: no actions/cache, no upload-artifact, and the folder is deleted at the
+# end. The draft release carries only our zip and its checksum. See docs/integration/HOSTED-CI.md and
+# docs/releases/OWNER-SETUP-RELEASE-CI.md. tests/scripts/Test-ReleaseWorkflow.ps1 enforces these rules.
+name: Release build (reference stubs)
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  SE2_REF_STUBS_REPO: clanker-boi/se2-ref-stubs
+jobs:
+  release:
+    name: Build player release against reference stubs
+    # Tag refs only, also for a manual run ("Use workflow from" must be a v* tag).
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '10.0.x'
+      - name: Read the pinned game build
+        id: pin
+        shell: pwsh
+        run: |
+          . ./scripts/SE2.RefStubs.ps1
+          $pin = Get-IFReleaseGamePin (Get-Location).Path
+          "steam_build=$($pin.steamBuildId)" >> $env:GITHUB_OUTPUT
+          "Game build: Steam $($pin.steamBuildId), $($pin.gameVersion)" >> $env:GITHUB_STEP_SUMMARY
+      - name: Check out the reference stubs (private repo)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ${{ env.SE2_REF_STUBS_REPO }}
+          ref: steam-${{ steps.pin.outputs.steam_build }}
+          ssh-key: ${{ secrets.SE2_REF_STUBS_DEPLOY_KEY }}
+          path: .se2-ref
+          sparse-checkout: builds/${{ steps.pin.outputs.steam_build }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Build, package and check the player release
+        id: build
+        shell: pwsh
+        env:
+          IF_TAG: ${{ github.ref_name }}
+          IF_STEAM_BUILD: ${{ steps.pin.outputs.steam_build }}
+        run: |
+          ./scripts/Build-IFRelease.ps1 -RefStubDir ".se2-ref/builds/$env:IF_STEAM_BUILD" -Tag $env:IF_TAG -OutDir "$env:RUNNER_TEMP/if-release"
+      - name: Create the draft release (zip and checksum only)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IF_TAG: ${{ github.ref_name }}
+          IF_ZIP: ${{ steps.build.outputs.zip }}
+          IF_CHECKSUM: ${{ steps.build.outputs.checksum }}
+          IF_MOD_VERSION: ${{ steps.build.outputs.mod_version }}
+        run: |
+          $hash = (Get-Content -LiteralPath $env:IF_CHECKSUM -Raw).Trim()
+          $notes = "Draft built by the release workflow against reference stubs of the pinned SE2 build. Review before publishing.`n`nSHA-256: $hash"
+          gh release create $env:IF_TAG "$env:IF_ZIP" "$env:IF_CHECKSUM" --repo $env:GITHUB_REPOSITORY --draft --verify-tag --title "Industrial Frontier $env:IF_MOD_VERSION" --notes $notes
+          if ($LASTEXITCODE -ne 0) { throw 'gh release create failed.' }
+          "Draft release $env:IF_TAG created with $(Split-Path $env:IF_ZIP -Leaf) and its checksum." >> $env:GITHUB_STEP_SUMMARY
+      - name: Remove the reference stubs and build outputs
+        if: always()
+        shell: pwsh
+        run: |
+          Remove-Item -LiteralPath .se2-ref -Recurse -Force -ErrorAction SilentlyContinue
+          Remove-Item -LiteralPath "$env:RUNNER_TEMP/if-release" -Recurse -Force -ErrorAction SilentlyContinue
+          Get-ChildItem -Path src, tests -Directory -Recurse -Include bin, obj -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+          if (Test-Path -LiteralPath .se2-ref) { throw 'The reference-stub folder could not be removed.' }

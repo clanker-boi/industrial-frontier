@@ -12,6 +12,15 @@
     <PathMap>$(MSBuildProjectDirectory)=/_/IndustrialFrontier.SE2.Plugin</PathMap>
   </PropertyGroup>
   <Import Project="PluginSources.props" />
+  <!--
+    Reference-stub mode (release CI only, .github/workflows/release.yml): Game2Dir holds the metadata-only reference
+    stubs that scripts/Publish-RefStubs.ps1 generated from the owner's install, plus its ref-stubs.json manifest, and
+    nothing else: no SpaceEngineers2.exe and no real game DLL. Only the GameAssembly stubs are passed to the compiler
+    (no dependency walk), which Publish-RefStubs.ps1 -Verify proves gives the same Player DLL as the real install.
+  -->
+  <PropertyGroup Condition="'$(IFReferenceStubs)' == 'true'">
+    <_FindDependencies>false</_FindDependencies>
+  </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../IndustrialFrontier.Core/IndustrialFrontier.Core.csproj" />
     <GameAssembly Include="VRage.Library;VRage.Core;VRage.DCS;VRage.Core.Game;VRage.Game;VRage.Multiplayer;Game2.Simulation;Game2.Game;Game2.Client" />
@@ -25,7 +34,8 @@
     <Error Condition="'$(Configuration)' != 'Player' And '$(Configuration)' != 'Dev'" Text="Build the plugin with -c Player (release) or -c Dev (driver, playtest and tests). '$(Configuration)' is not a plugin configuration." />
   </Target>
   <Target Name="CheckRetailGame" BeforeTargets="ResolveAssemblyReferences">
-    <Error Condition="'$(Game2Dir)' == '' Or !Exists('$(Game2Dir)/SpaceEngineers2.exe') Or !Exists('$(Game2Dir)/Game2.Simulation.dll')" Text="Set Game2Dir to the retail Steam Game2 folder. See docs/integration/SE2.md." />
+    <Error Condition="'$(IFReferenceStubs)' != 'true' And ('$(Game2Dir)' == '' Or !Exists('$(Game2Dir)/SpaceEngineers2.exe') Or !Exists('$(Game2Dir)/Game2.Simulation.dll'))" Text="Set Game2Dir to the retail Steam Game2 folder. See docs/integration/SE2.md." />
+    <Error Condition="'$(IFReferenceStubs)' == 'true' And ('$(Game2Dir)' == '' Or !Exists('$(Game2Dir)/ref-stubs.json'))" Text="IFReferenceStubs=true needs Game2Dir to be a reference-stub folder with ref-stubs.json. See docs/integration/HOSTED-CI.md." />
     <Error Condition="!Exists('$(Game2Dir)/%(GameAssembly.Identity).dll')" Text="Required game assembly %(GameAssembly.Identity) is missing." />
   </Target>
 </Project>

@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    TEST-ONLY metadata reader for reference stubs (scripts/Publish-RefStubs.ps1, tests/scripts/Test-RefStubs.ps1).
+    Reads an assembly's tables with System.Reflection.Metadata, without loading it or resolving any reference.
+    It reports identity, method bodies and resources; policy decisions stay in PowerShell. No packages. Not in the
+    solution and never shipped.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+</Project>
