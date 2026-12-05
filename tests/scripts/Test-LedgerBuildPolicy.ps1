@@ -102,6 +102,21 @@ try {
         AssertTrue ($failure -match 'ledger file allowlist' -and @(Get-ChildItem -LiteralPath $target).Count -eq 0) "The ledger loader must refuse and copy nothing for $engineDll."
         Remove-Item -LiteralPath (Join-Path $deploy $engineDll)
     }
+    # An older pinned build (V2InV1's v1 build) has the three pre-SaveProbe DLLs: the v1 list stages it, the default list refuses it.
+    Get-ChildItem -LiteralPath $deploy -File | Remove-Item
+    $manifest['files'] = @(foreach ($name in $script:SE2LedgerNamesV1) {
+        $path = Join-Path $deploy $name
+        'synthetic file' | Set-Content -LiteralPath $path
+        @{ name = $name; sha256 = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash }
+    })
+    $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $manifestPath
+    $failure = try { Copy-SE2LedgerSmokeBuild $manifestPath $source (Get-SE2PreparedIdentity $game) $target | Out-Null } catch { $_.Exception.Message }
+    AssertTrue ($failure -match 'ledger file count' -and @(Get-ChildItem -LiteralPath $target).Count -eq 0) 'The default ledger list must refuse a three-DLL build.'
+    $staged = @(Copy-SE2LedgerSmokeBuild $manifestPath $source (Get-SE2PreparedIdentity $game) $target -Names $script:SE2LedgerNamesV1)
+    AssertTrue (($staged -join ';') -ceq ($script:SE2LedgerNamesV1 -join ';') -and @(Get-ChildItem -LiteralPath $target -File).Count -eq 3 -and
+        -not (Test-Path -LiteralPath (Join-Path $target 'IndustrialFrontier.SE2.SaveProbe.dll'))) 'The v1 list must stage exactly the three pre-SaveProbe DLLs.'
+    $failure = try { Copy-SE2LedgerSmokeBuild $manifestPath $source (Get-SE2PreparedIdentity $game) $target -Names @('IndustrialFrontier.Core.dll') | Out-Null } catch { $_.Exception.Message }
+    AssertTrue ($failure -match 'ledger file list') 'Only the current or v1 ledger list is accepted.'
 } finally {
     if (Test-Path -LiteralPath $fixture) {
         Get-ChildItem -LiteralPath $deploy, $target -File -ErrorAction SilentlyContinue | Remove-Item

@@ -176,9 +176,18 @@ function PlayerFacts([string[]]$Outcomes = @('Declared'), [string[]]$Loaded = @(
     [ordered]@{ constructed = 1; disposed = 1; savedEntryOutcomes = $Outcomes; ledgerLoaded = $Loaded; configureDeclared = $Configure; ledgerFailures = $Failures }
 }
 $playerCheck = [ordered]@{ exitCode = 0; cleanEngineShutdown = $true; loggedWarningsOrErrors = 0; worldLoads = 1; closeWindowCount = 1
-    stoppedProcessCount = 0; protectedProcessCount = 0; pluginLoadedTags = 1 }
+    stoppedProcessCount = 0; protectedProcessCount = 0; pluginLoadedTags = 1
+    saveDiff = [pscustomobject]@{ changed = @(); added = @(); removed = @(); rewritten = $false } }
 $v = Test-SE2PlayerLateDeclareLaunch -Check $playerCheck -Player (PlayerFacts) -Events @() -RunId $run -ExpectLoaded 'Active (Valid)'
 Assert-True $v.ok ('Player late-declare load rejected: ' + ($v.failures -join ', '))
+$changedSave = [ordered]@{} + $playerCheck
+$changedSave.saveDiff = [pscustomobject]@{ changed = @('sessioncomponents.vrb'); added = @(); removed = @(); rewritten = $true }
+$v = Test-SE2PlayerLateDeclareLaunch -Check $changedSave -Player (PlayerFacts) -Events @() -RunId $run -ExpectLoaded 'Active (Valid)'
+Assert-True (-not $v.ok -and $v.failures -contains 'playerOnlySaveChanged') 'A Player-alone load or reload that changed the save accepted.'
+$noDiff = [ordered]@{} + $playerCheck
+$noDiff.Remove('saveDiff')
+$v = Test-SE2PlayerLateDeclareLaunch -Check $noDiff -Player (PlayerFacts) -Events @() -RunId $run -ExpectLoaded 'Active (Valid)'
+Assert-True (-not $v.ok -and $v.failures -contains 'noSaveDiff') 'A Player-alone launch without a save diff accepted.'
 $v = Test-SE2PlayerLateDeclareLaunch -Check $playerCheck -Player (PlayerFacts -Outcomes @()) -Events @() -RunId $run -ExpectLoaded 'Active (Valid)'
 Assert-True (-not $v.ok -and $v.failures -contains 'savedEntryRead:') 'A Player load without a declare-on-read accepted.'
 $v = Test-SE2PlayerLateDeclareLaunch -Check $playerCheck -Player (PlayerFacts -Outcomes @('Declared', 'AlreadyDeclared')) -Events @() -RunId $run -ExpectLoaded 'Active (Valid)'
@@ -200,6 +209,7 @@ Assert-True (-not $v.ok -and $v.failures -contains 'unexpectedEvents') 'Observat
 $savedCheck = [ordered]@{} + $playerCheck
 $savedCheck['saveFinishedLogLines'] = 1
 $savedCheck['saveContainerOnDisk'] = $true
+$savedCheck.saveDiff = [pscustomobject]@{ changed = @('savegame.vrb'); added = @(); removed = @(); rewritten = $true }
 $saveEvents = @((Ev 'pluginLoaded' @{ saveName = $save }), (Ev 'saveRequested' @{ saveName = $save }), (Ev 'saveCompleted' @{ saveName = $save; result = 'Success' }))
 $v = Test-SE2PlayerLateDeclareLaunch -Check $savedCheck -Player (PlayerFacts) -Events $saveEvents -RunId $run -ExpectLoaded 'Active (Valid)' -Saved
 Assert-True $v.ok ('Player save launch rejected: ' + ($v.failures -join ', '))

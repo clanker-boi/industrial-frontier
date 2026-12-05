@@ -196,6 +196,9 @@ Assert-True ($launcher.Contains("Error = 'UntestedGameBuild'") -and $launcher.Co
     $launcher.Contains("'savedBytesChanged'")) 'CompatPause must gate on UntestedGameBuild refusals and unchanged saved bytes.'
 Assert-True ($launcher.Contains("'v1BytesChangedWithoutCommand'") -and $launcher.Contains("Status = 'FutureVersion'; Mode = 'Rejected'; Steps = 0; Save = `$false; LoadedSha = `$ImportLedgerSha")) 'V1Load / V2InV1 gates missing.'
 Assert-True ($launcher.Contains('Copy-SE2LedgerSmokeBuild -ManifestPath $OldLedgerBuildInfo -ExpectedSource $OldLedgerSource')) 'V2InV1 must stage the older build from its pinned manifest.'
+Assert-True ($launcher.Contains('-Destination $oldDeploy -Names $script:SE2LedgerNamesV1')) 'V2InV1 must stage the older build with the three-DLL v1 allowlist (no SaveProbe).'
+Assert-True ((($script:SE2LedgerNamesV1) -join ';') -ceq 'IndustrialFrontier.SE2.Plugin.dll;IndustrialFrontier.Core.dll;IndustrialFrontier.SE2.LedgerDriver.dll' -and
+    $script:SE2LedgerNamesV1 -notcontains 'IndustrialFrontier.SE2.SaveProbe.dll' -and $script:SE2LedgerNames -contains 'IndustrialFrontier.SE2.SaveProbe.dll') 'The v1 allowlist is the three pre-SaveProbe DLLs.'
 foreach ($forbidden in @('-startLast', 'AllowExistingInstances = $true', 'Stop-Process -Name')) {
     Assert-True (-not $launcher.Contains($forbidden)) "Forbidden launcher construct: $forbidden"
 }

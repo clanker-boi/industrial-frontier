@@ -22,7 +22,7 @@ $script:IFPackageOptional = @('Launch-IndustrialFrontier.ps1', 'NOTICE.txt')
 $script:IFPackageAssemblies = @{ 'IndustrialFrontier.SE2.Plugin.dll' = 'IndustrialFrontier.SE2.Plugin'; 'IndustrialFrontier.Core.dll' = 'IndustrialFrontier.Core' }
 $script:IFAllowedPublicKeyTokens = @('')
 $script:IFGameNames = "^(VRage|Game2|SpaceEngineers2|Avalonia|Keen|Havok|Steamworks|steam_api|0?$($script:IFHarmonyName)|MonoMod)([.\-_]|$)"
-$script:IFDevNames = '^IndustrialFrontier\.(SE2|SE2\.(LedgerDriver|Playtest|SessionMarker|ContractTests|PluginDoubles)|Workbench|AssemblyPolicy|.*Tests?)$'
+$script:IFDevNames = '^IndustrialFrontier\.(SE2|SE2\.(LedgerDriver|Playtest|SessionMarker|SaveProbe|ContractTests|PluginDoubles)|Workbench|AssemblyPolicy|.*Tests?)$'
 $script:IFTextExtensions = @('.txt', '.cmd', '.ps1', '.json')
 $script:IFBuildInfoKeys = @('schemaVersion', 'kind', 'flavor', 'modVersion', 'sourceCommit', 'sourceTag', 'game', 'runtime', 'ledgerSchema', 'files', 'checks')
 $script:IFBuildInfoGameKeys = @('appId', 'steamBuildId', 'builtAgainst', 'minimum', 'testedOn')
@@ -217,7 +217,7 @@ function Get-IFAssemblyFileViolations([string]$DotNet, [string]$Tool, [string]$P
     if ($null -eq $dump) { return @("$file is not a managed .NET assembly.") }
     $name = [string]$dump.assembly.name
     if ($name -match $script:IFGameNames) { $found += "$file is a game or third-party assembly ('$name'); the package ships no game files." }
-    elseif ($name -match $script:IFDevNames) { $found += "$file is a dev/test assembly ('$name'): the LedgerDriver, Playtest, SessionMarker, contract and test assemblies never ship." }
+    elseif ($name -match $script:IFDevNames) { $found += "$file is a dev/test assembly ('$name'): the LedgerDriver, Playtest, SessionMarker, SaveProbe, contract and test assemblies never ship." }
     elseif (@($script:IFPackageAssemblies.Values) -cnotcontains $name) { $found += "$file is not one of our assemblies ('$name'; allowed: $(@($script:IFPackageAssemblies.Values) -join ', '))." }
     if ($script:IFPackageAssemblies.ContainsKey($file) -and $script:IFPackageAssemblies[$file] -cne $name) {
         $found += "$file has the wrong assembly identity: it is '$name', expected '$($script:IFPackageAssemblies[$file])'."

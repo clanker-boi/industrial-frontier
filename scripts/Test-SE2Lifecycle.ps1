@@ -1564,7 +1564,7 @@ if ($Mode -eq 'Ledger') {
                 $case.runId = $runId
                 $oldDeploy = Join-Path $root 'old-deploy'
                 New-Item -ItemType Directory -Path $oldDeploy -Force | Out-Null
-                $null = Copy-SE2LedgerSmokeBuild -ManifestPath $OldLedgerBuildInfo -ExpectedSource $OldLedgerSource -GameIdentity $compileIdentity -Destination $oldDeploy
+                $null = Copy-SE2LedgerSmokeBuild -ManifestPath $OldLedgerBuildInfo -ExpectedSource $OldLedgerSource -GameIdentity $compileIdentity -Destination $oldDeploy -Names $script:SE2LedgerNamesV1
                 $case['oldFiles'] = @(Get-ChildItem -LiteralPath $oldDeploy -File | ForEach-Object { [ordered]@{ name = $_.Name; sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash } })
                 $pluginArgument = '-plugins:' + (Join-Path $oldDeploy 'IndustrialFrontier.SE2.Plugin.dll') + ';' + (Join-Path $oldDeploy 'IndustrialFrontier.SE2.LedgerDriver.dll')
                 $save = 'IF-R00-' + $runId

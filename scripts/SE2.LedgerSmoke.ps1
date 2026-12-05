@@ -4,13 +4,17 @@
 # SE2.MarkerSmoke.ps1 (Get-SE2EventValue, Test-SE2EventSequence). PowerShell 5.1 and 7 compatible.
 
 $script:SE2LedgerNames = @('IndustrialFrontier.SE2.Plugin.dll', 'IndustrialFrontier.Core.dll', 'IndustrialFrontier.SE2.LedgerDriver.dll', 'IndustrialFrontier.SE2.SaveProbe.dll')
+# A pre-SaveProbe ledger build (the R00 v1 build that V2InV1 loads) ships only these three DLLs.
+$script:SE2LedgerNamesV1 = @('IndustrialFrontier.SE2.Plugin.dll', 'IndustrialFrontier.Core.dll', 'IndustrialFrontier.SE2.LedgerDriver.dll')
 $script:SE2LedgerPlugins = @('IndustrialFrontier.SE2.Plugin.dll', 'IndustrialFrontier.SE2.LedgerDriver.dll')
 
 # The compile-only ledger package (Build-SE2Ledger.ps1): exactly the four allowlisted DLLs, no
 # package, full-hash pinned, production plugin loaded before the test driver. The standalone save probe is
 # staged but is not in the pinned load order: only the PlayerLateDeclare case loads it, beside the Player plugin.
+# -Names picks the exact allowlist: the current four, or SE2LedgerNamesV1 for an older pinned build.
 function Copy-SE2LedgerSmokeBuild {
-    param([string]$ManifestPath, [string]$ExpectedSource, [string]$GameIdentity, [string]$Destination)
+    param([string]$ManifestPath, [string]$ExpectedSource, [string]$GameIdentity, [string]$Destination, [string[]]$Names = $script:SE2LedgerNames)
+    Assert-SE2SaveCondition (($Names -join ';') -ceq ($script:SE2LedgerNames -join ';') -or ($Names -join ';') -ceq ($script:SE2LedgerNamesV1 -join ';')) 'ledger file list'
     Assert-SE2NoReparseAncestor $ManifestPath
     $manifest = Read-SE2GuardJson $ManifestPath
     Assert-SE2SaveCondition ($manifest.schema -eq 1 -and $manifest.kind -ceq 'compile-only-ledger-plugin' -and
@@ -22,8 +26,8 @@ function Copy-SE2LedgerSmokeBuild {
     Assert-SE2NoReparseAncestor $directory
     Assert-SE2NoReparseAncestor $Destination
     $entries = @(Get-ChildItem -LiteralPath $directory -Force)
-    Assert-SE2SaveCondition ($entries.Count -eq $script:SE2LedgerNames.Count -and @($manifest.files).Count -eq $script:SE2LedgerNames.Count) 'ledger file count'
-    foreach ($name in $script:SE2LedgerNames) {
+    Assert-SE2SaveCondition ($entries.Count -eq $Names.Count -and @($manifest.files).Count -eq $Names.Count) 'ledger file count'
+    foreach ($name in $Names) {
         $entry = @($entries | Where-Object { $_.Name -ceq $name })
         $record = @($manifest.files | Where-Object { $_.name -ceq $name })
         Assert-SE2SaveCondition ($entry.Count -eq 1 -and -not $entry[0].PSIsContainer -and $record.Count -eq 1 -and
@@ -31,13 +35,13 @@ function Copy-SE2LedgerSmokeBuild {
         Assert-SE2NoReparseAncestor $entry[0].FullName
         Assert-SE2SaveCondition ((Get-FileHash -LiteralPath $entry[0].FullName -Algorithm SHA256).Hash -ceq $record[0].sha256) 'ledger source bytes changed'
     }
-    foreach ($name in $script:SE2LedgerNames) {
+    foreach ($name in $Names) {
         $target = Join-Path $Destination $name
         Copy-Item -LiteralPath (Join-Path $directory $name) -Destination $target -ErrorAction Stop
         $record = @($manifest.files | Where-Object { $_.name -ceq $name })
         Assert-SE2SaveCondition ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ceq $record[0].sha256) 'ledger staged bytes changed'
     }
-    return $script:SE2LedgerNames
+    return $Names
 }
 
 # ledger-probe.json for LedgerDriverConfig. Explicit 'D' strings keep PS5.1 and PS7 JSON identical.
@@ -787,7 +791,8 @@ function Get-SE2PlayerLogFacts {
 # pair). The session log must show exactly one declare-on-read with outcome Declared, exactly one "Ledger loaded:"
 # line with -ExpectLoaded (e.g. 'Active (Valid)' or 'Rejected (FutureVersion)'), no configure-time declare and no
 # ledger failure line. -Events: the save probe's observations when it was loaded beside the Player plugin (it must
-# have saved this run's world exactly once); otherwise the launch must have no observations at all.
+# have saved this run's world exactly once); otherwise the launch must have no observations at all, and its
+# Check.saveDiff (Compare-SE2LedgerSaveManifest of the save before and after) must show the save untouched.
 function Test-SE2PlayerLateDeclareLaunch {
     param($Check, $Player, [object[]]$Events, [string]$RunId, [string]$ExpectLoaded, [switch]$Saved)
     $failures = New-Object 'Collections.Generic.List[string]'
@@ -812,6 +817,9 @@ function Test-SE2PlayerLateDeclareLaunch {
         if (($phases -join ',') -cne 'pluginLoaded,saveRequested,saveCompleted') { $failures.Add('saveProbe:' + ($phases -join '+')) }
         if ($Check.saveFinishedLogLines -ne 1) { $failures.Add('saveFinishedLogLines') }
         if (-not $Check.saveContainerOnDisk) { $failures.Add('saveContainerOnDisk') }
+    } else {
+        if ($null -eq $Check['saveDiff']) { $failures.Add('noSaveDiff') }
+        elseif ($Check['saveDiff'].rewritten) { $failures.Add('playerOnlySaveChanged') }
     }
     return [pscustomobject]@{ ok = ($failures.Count -eq 0); failures = @($failures) }
 }

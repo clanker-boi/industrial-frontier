@@ -89,6 +89,10 @@ foreach ($pinned in @('src/IndustrialFrontier.SE2.LedgerDriver/IndustrialFrontie
         $text -match '<ProjectReference Include="\.\./IndustrialFrontier\.SE2\.Plugin/IndustrialFrontier\.SE2\.Plugin\.csproj" SetConfiguration="Configuration=Dev" />' -and
         $text -match "<Error Condition=""'\`$\(Configuration\)' != 'Dev'""") "$pinned is pinned to Dev and fails outside it."
 }
+# The PlayerLateDeclare save probe is test-only too: Dev only, failing outside it, and referencing no project or package.
+$saveProbe = Get-Content -LiteralPath (Full 'src/IndustrialFrontier.SE2.SaveProbe/IndustrialFrontier.SE2.SaveProbe.csproj') -Raw
+AssertTrue ($saveProbe -match '<Configurations>Dev</Configurations>' -and $saveProbe -match "<Error Condition=""'\`$\(Configuration\)' != 'Dev'""" -and
+    $saveProbe -notmatch '<ProjectReference|<PackageReference') 'The save probe is pinned to Dev, fails outside it and references no project or package.'
 
 $playerBuild = Get-Content -LiteralPath (Full 'scripts/Build-SE2.ps1') -Raw
 $ledgerBuild = Get-Content -LiteralPath (Full 'scripts/Build-SE2Ledger.ps1') -Raw
