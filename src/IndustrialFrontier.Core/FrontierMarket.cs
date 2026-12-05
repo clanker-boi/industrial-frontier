@@ -86,7 +86,8 @@ public static class FrontierMarket
     public static decimal Bid(FrontierStation station) => Price(station, checked(station.Stock + 1), false);
     public static decimal Ask(FrontierStation station) => Price(station, station.Stock, true);
 
-    private static decimal Price(FrontierStation station, long edgeStock, bool ask)
+    // Internal so read models (MarketBoard) price one inventory edge without allocating station copies.
+    internal static decimal Price(FrontierStation station, long edgeStock, bool ask)
     {
         var mid = Math.Clamp(station.BasePrice * station.TargetStock / Math.Max(1L, edgeStock),
             station.BasePrice / 5m, station.BasePrice * 5m);
