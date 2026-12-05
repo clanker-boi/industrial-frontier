@@ -18,7 +18,7 @@ public sealed partial class LedgerSessionState
     /// identical to the first is a clean NothingMoved refusal: no receipt, no revision, no quarantine.
     /// Internal: the grant and this entry are reachable only from the Dev ledger runtime/plugin, the guarded
     /// test driver (InternalsVisibleTo, Dev only) and the contract tests. The Player plugin does not compile
-    /// this file, so it has no physical-write path.
+    /// this file, so it has no fixture write path (its only physical write is the R01 station trade, LedgerSessionState.Station.cs).
     /// </summary>
     internal FixtureCommandResult ApplyFixture(LedgerCommandContext context, FixtureWriteGrant? grant, FixtureIntent intent,
         IFixtureInventory inventory)
