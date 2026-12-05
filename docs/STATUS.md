@@ -1,5 +1,29 @@
 # Industrial Frontier — DEV-003 native marker compile checkpoint
 
+## R00.5 phase 7 release tooling, December 5
+
+Branch `local/r01-phase7` (draft PR). It adds:
+- the owner-run local release fallback `scripts/Publish-IFRelease.ps1`, which
+  makes a draft release only and supports `-WhatIf`;
+- the player launcher (`packaging/player/launch.cmd` and
+  `Launch-IndustrialFrontier.ps1`), which uses `steam.exe -applaunch` and the
+  phase 6 version gate;
+- the player `README.txt` and `NOTICE.txt`;
+- `release-verify.yml`, and a `v*` tag trigger in `ci.yml`.
+
+Both release routes now share `scripts/SE2.ReleaseBuild.ps1`. Details are in
+docs/releases/R00.5-INSTALLABLE.md, "Phase status".
+
+- Tests: the new `Test-ReleaseTooling.ps1`, plus Test-ReleaseWorkflow,
+  Test-RefStubs, Test-PlayerPackage, Test-PlayerBuild and
+  Test-LauncherVersion, all passed locally on PS 7 and 5.1.
+- Dry run against the local install (Steam build 26536832): the zip passes
+  `Test-PlayerPackage.ps1`. The release-readiness guard fires (no
+  `IF.PlayerLedgerDeclare` until phase 4), so a real run stops before upload.
+- Next: the hidden player-package smoke on a scratch merge with phase 4 (#55),
+  when the game slot is free (steps in the plan). After #55 merges, add the
+  phase 3 spike names to the package forbidden lists.
+
 ## Ledger panel UI fixes: mouse wheel and button text, December 5
 
 The owner's in-game check of phase 4 found that the mouse wheel did not scroll

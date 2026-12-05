@@ -28,13 +28,9 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $repo = Split-Path $PSScriptRoot -Parent
 . (Join-Path $PSScriptRoot 'SE2.RefStubs.ps1')
-. (Join-Path $PSScriptRoot 'SE2.PlayerPackage.ps1')
+# Build, metadata and packaging steps shared with the owner-run scripts/Publish-IFRelease.ps1 (same zip layout).
+. (Join-Path $PSScriptRoot 'SE2.ReleaseBuild.ps1')
 if (-not $PackageTemplateDir) { $PackageTemplateDir = Join-Path $repo 'packaging/player' }
-function Invoke-Native([string]$What, [scriptblock]$Command) {
-    $output = @(& $Command | ForEach-Object { "$_" })
-    if ($LASTEXITCODE -ne 0) { throw "$What failed (exit $LASTEXITCODE): $($output -join [Environment]::NewLine)" }
-    return $output
-}
 
 if ($Tag -cnotmatch '^v(?<mod>\d+\.\d+\.\d+)$') { throw "Release tag '$Tag' is not vMAJOR.MINOR.PATCH." }
 $modVersion = $Matches['mod']
@@ -42,7 +38,7 @@ $pin = Get-IFReleaseGamePin $repo
 $steamBuildId = [string]$pin.steamBuildId
 $gameVersion = [string]$pin.gameVersion
 $names = @(Get-IFGameReferenceList $repo)
-$sourceCommit = (Invoke-Native 'git rev-parse' { git -C $repo rev-parse HEAD }) | Select-Object -First 1
+$sourceCommit = (Invoke-IFNative 'git rev-parse' { git -C $repo rev-parse HEAD }) | Select-Object -First 1
 $RefStubDir = [IO.Path]::GetFullPath($RefStubDir)
 $OutDir = [IO.Path]::GetFullPath($OutDir)
 if (Test-Path -LiteralPath $OutDir) { throw "OutDir already exists: $OutDir" }
@@ -57,76 +53,28 @@ try {
 
     # ---- 2. Player build against the stubs -------------------------------------------------------------------------
     $build = Join-Path $work 'build'
-    $project = Join-Path $repo 'src/IndustrialFrontier.SE2.Plugin/IndustrialFrontier.SE2.Plugin.csproj'
-    Push-Location $repo
-    try {
-        Invoke-Native 'Player build against the reference stubs' {
-            & $DotNet build $project -c Player '-p:IFReferenceStubs=true' "-p:Game2Dir=$RefStubDir" "-p:IFSteamBuild=$steamBuildId" '-p:ContinuousIntegrationBuild=true' -o $build --no-incremental -nologo -v q
-        } | Out-Null
-    } finally { Pop-Location }
+    $pluginDll = Invoke-IFPlayerReleaseBuild -RepositoryRoot $repo -Game2Dir $RefStubDir -SteamBuildId $steamBuildId -OutputDir $build -DotNet $DotNet -ReferenceStubs
 
     # ---- 3. Plugin metadata ----------------------------------------------------------------------------------------
-    $policy = Join-Path $work 'policy'
-    Invoke-Native 'Building the metadata reader' { & $DotNet build (Join-Path $repo 'tests/IndustrialFrontier.AssemblyPolicy/IndustrialFrontier.AssemblyPolicy.csproj') -c Release -nologo -v q -o $policy } | Out-Null
-    $dump = ((Invoke-Native 'Reading plugin metadata' { & $DotNet (Join-Path $policy 'IndustrialFrontier.AssemblyPolicy.dll') (Join-Path $build 'IndustrialFrontier.SE2.Plugin.dll') }) -join '') | ConvertFrom-Json
-    function Metadata([string]$key) { @($dump.assemblyAttributes | Where-Object { $_.type -ceq 'System.Reflection.AssemblyMetadataAttribute' -and $_.arguments[0] -ceq $key } | ForEach-Object { [string]$_.arguments[1] }) }
-    $problems = @()
-    if ((@(Metadata 'IF.Flavor') -join ',') -cne 'player') { $problems += "IF.Flavor is '$(@(Metadata 'IF.Flavor') -join ',')', not 'player'." }
-    $configuration = @($dump.assemblyAttributes | Where-Object { $_.type -ceq 'System.Reflection.AssemblyConfigurationAttribute' } | ForEach-Object { [string]$_.arguments[0] })
-    if (($configuration -join ',') -cne 'Player') { $problems += "Configuration is '$($configuration -join ',')', not Player." }
-    if (@($dump.assemblyAttributes | Where-Object { $_.type -ceq 'System.Runtime.CompilerServices.InternalsVisibleToAttribute' }).Count -gt 0) { $problems += 'The plugin carries InternalsVisibleTo.' }
-    # R00.5 phase 6 embeds these from VRage.Core in Game2Dir (the stubs) and IFSteamBuild; both must equal the pin.
-    $builtAgainst = @(Metadata 'IF.BuiltAgainstGame')
-    if (($builtAgainst -join ',') -cne $gameVersion) { $problems += "IF.BuiltAgainstGame is '$($builtAgainst -join ',')', the pin is '$gameVersion'." }
-    $steamMeta = @(Metadata 'IF.SteamBuild')
-    if (($steamMeta -join ',') -cne $steamBuildId) { $problems += "IF.SteamBuild is '$($steamMeta -join ',')', the pin is '$steamBuildId'." }
+    $policyTool = Build-IFAssemblyPolicyTool $DotNet $repo (Join-Path $work 'policy')
+    $dump = Get-IFAssemblyDump $DotNet $policyTool $pluginDll
+    if ($null -eq $dump) { throw 'The built plugin is not a managed assembly.' }
+    # R00.5 phase 6 embeds IF.BuiltAgainstGame / IF.SteamBuild from VRage.Core in Game2Dir (the stubs) and
+    # IFSteamBuild; both must equal the pin.
+    $problems = @(Get-IFPluginReleaseMetadataProblems $dump $gameVersion $steamBuildId)
     # Release guard (R00.5 phase 4, fail closed): see Get-IFReleaseReadinessViolations in SE2.PlayerPackage.ps1.
     $problems += @(Get-IFReleaseReadinessViolations $dump)
     if ($problems.Count -gt 0) { throw ("The Player plugin failed its metadata check:" + [Environment]::NewLine + (($problems | ForEach-Object { "  - $_" }) -join [Environment]::NewLine)) }
 
     # ---- 4. Package ------------------------------------------------------------------------------------------------
-    foreach ($required in @('launch.cmd', 'README.txt')) {
-        if (-not (Test-Path -LiteralPath (Join-Path $PackageTemplateDir $required) -PathType Leaf)) {
-            throw "The player package needs $required from $PackageTemplateDir (R00.5 phase 7, release tooling). It is not in this source tree yet."
-        }
-    }
-    $stage = Join-Path $work 'package'
-    New-Item -ItemType Directory -Path $stage | Out-Null
-    foreach ($dll in @('IndustrialFrontier.SE2.Plugin.dll', 'IndustrialFrontier.Core.dll')) { Copy-Item -LiteralPath (Join-Path $build $dll) -Destination $stage }
-    foreach ($name in @('launch.cmd', 'README.txt', 'Launch-IndustrialFrontier.ps1', 'NOTICE.txt')) {
-        $path = Join-Path $PackageTemplateDir $name
-        if (Test-Path -LiteralPath $path -PathType Leaf) { Copy-Item -LiteralPath $path -Destination $stage }
-    }
-    Copy-Item -LiteralPath (Join-Path $repo 'LICENSE') -Destination (Join-Path $stage 'LICENSE.txt')
-    $schema = 1
-    $codec = Join-Path $repo 'src/IndustrialFrontier.Core/WorldLedgerCodec.cs'
-    if ((Get-Content -LiteralPath $codec -Raw) -match 'public\s+const\s+int\s+Version\s*=\s*(\d+)') { $schema = [int]$Matches[1] }
-    $packageFiles = @(Get-ChildItem -LiteralPath $stage -File | Sort-Object Name)
-    $info = [ordered]@{
-        schemaVersion = 2
-        kind = 'se2-plugin'
-        flavor = 'player'
-        modVersion = $modVersion
-        sourceCommit = $sourceCommit
-        sourceTag = $Tag
-        game = [ordered]@{ appId = 1133870; steamBuildId = $steamBuildId; builtAgainst = $gameVersion; minimum = $gameVersion; testedOn = @($gameVersion) }
-        runtime = [ordered]@{ tfm = 'net9.0' }
-        ledgerSchema = $schema
-        files = @($packageFiles | ForEach-Object { [ordered]@{ name = $_.Name; sha256 = (Get-IFSha256Lower $_.FullName) } })
-        # Built against the reference stubs, not a retail install: stubCompile passed, retailCompile not run.
-        # playerSmoke stays not-run: a hosted runner cannot start the game.
-        checks = [ordered]@{ packagePolicy = 'passed'; retailCompile = 'not-run'; stubCompile = 'passed'; playerSmoke = 'not-run' }
-    }
-    $utf8 = New-Object Text.UTF8Encoding($false)
-    [IO.File]::WriteAllText((Join-Path $stage 'build-info.json'), ($info | ConvertTo-Json -Depth 6), $utf8)
-    $sums = @(Get-ChildItem -LiteralPath $stage -File | Sort-Object Name | ForEach-Object { "$(Get-IFSha256Lower $_.FullName)  $($_.Name)" })
-    [IO.File]::WriteAllText((Join-Path $stage 'SHA256SUMS.txt'), (($sums -join "`n") + "`n"), $utf8)
-    $zipName = "IndustrialFrontier-$modVersion-se2-$gameVersion.zip"
-    $zip = Join-Path $OutDir $zipName
-    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
-    [IO.Compression.ZipFile]::CreateFromDirectory($stage, $zip, [IO.Compression.CompressionLevel]::Optimal, $false)
-    $checksum = "$zip.sha256"
-    [IO.File]::WriteAllText($checksum, "$(Get-IFSha256Lower $zip)  $zipName`n", $utf8)
+    # Built against the reference stubs, not a retail install: stubCompile passed, retailCompile not run.
+    # playerSmoke stays not-run: a hosted runner cannot start the game.
+    $checks = [ordered]@{ packagePolicy = 'passed'; retailCompile = 'not-run'; stubCompile = 'passed'; playerSmoke = 'not-run' }
+    $package = New-IFPlayerReleasePackage -RepositoryRoot $repo -BuildDir $build -TemplateDir $PackageTemplateDir -StageDir (Join-Path $work 'package') -OutDir $OutDir `
+        -ModVersion $modVersion -Tag $Tag -SourceCommit $sourceCommit -SteamBuildId $steamBuildId -GameVersion $gameVersion -Checks $checks
+    $zipName = $package.ZipName
+    $zip = $package.Zip
+    $checksum = $package.Checksum
 
     # ---- 5. Existing player checks ---------------------------------------------------------------------------------
     & (Join-Path $repo 'tests/scripts/Test-PlayerBuild.ps1') -DotNet $DotNet
@@ -135,7 +83,7 @@ try {
     & $packageTest -Package $zip -Release -DotNet $DotNet
 
     Write-Host "Release package: $zipName"
-    Write-Host "SHA-256: $(Get-IFSha256Lower $zip)"
+    Write-Host "SHA-256: $(Get-IFSha256 $zip)"
     if ($env:GITHUB_OUTPUT) {
         Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "zip=$zip" -Encoding utf8
         Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "checksum=$checksum" -Encoding utf8

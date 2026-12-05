@@ -86,7 +86,8 @@ function Get-IFDevContentViolations($Dump) {
 
 # ---- Text hygiene: absolute local paths, machine and user names, SteamIDs, obvious secrets ---------------------
 function Get-IFMachineNames {
-    $generic = @('user', 'users', 'admin', 'administrator', 'runner', 'test', 'owner', 'player', 'guest', 'root', 'default', 'public', 'system')
+    # Generic words are not identifying. 'windows' is also a stock computer name, and player text names the OS.
+    $generic = @('user', 'users', 'admin', 'administrator', 'runner', 'test', 'owner', 'player', 'guest', 'root', 'default', 'public', 'system', 'windows')
     @($env:USERNAME, $env:USER, $env:COMPUTERNAME, $env:HOSTNAME) |
         Where-Object { $_ -and $_.Length -ge 4 -and $generic -notcontains $_.ToLowerInvariant() } | Sort-Object -Unique
 }
