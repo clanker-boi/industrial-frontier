@@ -70,6 +70,66 @@ public sealed class DiagnosticsSanitizerTests
             sanitizer.Sanitize(@"E:\Users\someone_else\Desktop and c:/users/other/x and C:\Users\Public\y"));
     }
 
+    [Theory]
+    [InlineData(@"Z:\home\deckuser\.steam\steam\x", @"%USERPROFILE%\.steam\steam\x")]
+    [InlineData(@"{""p"":""Z:\\home\\deckuser\\Games""}", @"{""p"":""%USERPROFILE%\\Games""}")]
+    [InlineData("loaded /home/deckuser/.local/share/Steam/x", "loaded %USERPROFILE%/.local/share/Steam/x")]
+    [InlineData("mac /Users/someone/Library/x", "mac %USERPROFILE%/Library/x")]
+    [InlineData("/home/deckuser", "%USERPROFILE%")]
+    [InlineData("https://example.org/home/page stays", "https://example.org/home/page stays")]
+    public void LinuxAndProtonHomesAreCaught(string input, string expected) =>
+        Assert.Equal(expected, new DiagnosticsSanitizer(new()).Sanitize(input));
+
+    [Theory]
+    [InlineData(@"C:\Users\John Smith\Documents\a.txt", @"%USERPROFILE%\Documents\a.txt")]
+    [InlineData(@"profile C:\Users\John Smith", "profile %USERPROFILE%")]
+    [InlineData("profile C:\\Users\\John Smith\r\nnext line", "profile %USERPROFILE%\r\nnext line")]
+    [InlineData(@"{""p"":""C:\\Users\\John Smith""}", @"{""p"":""%USERPROFILE%""}")]
+    [InlineData(@"{""p"":""C:\\Users\\John Smith\\x""}", @"{""p"":""%USERPROFILE%\\x""}")]
+    [InlineData(@"(C:\Users\Mary Ann Lee)", "(%USERPROFILE%)")]
+    [InlineData("/home/john smith/x", "%USERPROFILE%/x")]
+    public void OtherAccountNamesWithSpacesAreRemovedWhole(string input, string expected)
+    {
+        var result = new DiagnosticsSanitizer(new()).Sanitize(input);
+        Assert.Equal(expected, result);
+        Assert.DoesNotContain("Smith", result);
+    }
+
+    [Theory]
+    [InlineData(@"{""p"":""C:\\Users\\J\u00F6rg\\x""}", @"{""p"":""%USERPROFILE%\\x""}")]
+    [InlineData(@"{""p"":""C:\\Users\\\u5F20\u4F1F\\x""}", @"{""p"":""%USERPROFILE%\\x""}")]
+    [InlineData(@"{""p"":""/home/J\u00f6rg/x""}", @"{""p"":""%USERPROFILE%/x""}")]
+    public void JsonEscapedNonAsciiNamesInOtherProfileRootsAreRemoved(string input, string expected) =>
+        Assert.Equal(expected, new DiagnosticsSanitizer(new()).Sanitize(input));
+
+    [Fact]
+    public void KnownNonAsciiPathsAndNamesMatchTheirJsonEscapedForm()
+    {
+        var sanitizer = new DiagnosticsSanitizer(new(UserProfile: @"D:\Profiles\Jörg Ström", UserName: "Jörg Ström", MachineName: "Jörg-PC"));
+        var json = System.Text.Json.JsonSerializer.Serialize(new { p = @"D:\Profiles\Jörg Ström\x", u = "Jörg Ström", m = "Jörg-PC" });
+        Assert.Contains(@"\u00F6", json);
+        var result = sanitizer.Sanitize(json);
+        Assert.Equal(@"{""p"":""%USERPROFILE%\\x"",""u"":""%USERNAME%"",""m"":""%COMPUTERNAME%""}", result);
+        Assert.Equal(@"{""p"":""%USERPROFILE%\\x""}", sanitizer.Sanitize(@"{""p"":""D:\\Profiles\\J\u00f6rg Str\u00f6m\\x""}"));
+    }
+
+    [Theory]
+    [InlineData(@"saved to \\nas01\games\IF\x.zip", @"saved to %UNCPATH%\IF\x.zip")]
+    [InlineData(@"{""p"":""\\\\nas01\\games\\IF""}", @"{""p"":""%UNCPATH%\\IF""}")]
+    [InlineData(@"\\nas01.lan\Users$", "%UNCPATH%")]
+    [InlineData(@"{""p"":""%APPDATA%\\SpaceEngineers2\\Temp""}", @"{""p"":""%APPDATA%\\SpaceEngineers2\\Temp""}")]
+    [InlineData(@"{""p"":""D:\\Games\\x""}", @"{""p"":""D:\\Games\\x""}")]
+    public void UncRootsAreReplacedButEscapedLocalSeparatorsAreNot(string input, string expected) =>
+        Assert.Equal(expected, new DiagnosticsSanitizer(new()).Sanitize(input));
+
+    [Theory]
+    [InlineData("player [U:1:12345678] joined", "player [steamid removed] joined")]
+    [InlineData("owner=[U:1:1]", "owner=[steamid removed]")]
+    [InlineData("legacy STEAM_0:1:6172839 id", "legacy [steamid removed] id")]
+    [InlineData("array [1:2:3] and [U:x:1] stay", "array [1:2:3] and [U:x:1] stay")]
+    public void SteamId3AndSteamId2TokensAreDropped(string input, string expected) =>
+        Assert.Equal(expected, new DiagnosticsSanitizer(new()).Sanitize(input));
+
     [Fact]
     public void SanitizingIsIdempotentAndHandlesEmptyInput()
     {
@@ -218,6 +278,31 @@ public sealed class BugReportComposerTests
         Assert.DoesNotContain("Avery", excerpt);
         Assert.DoesNotContain("76561198012345678", excerpt);
         Assert.Contains(@"%USERPROFILE%\mods", excerpt.Replace('/', '\\'));
+    }
+
+    [Fact]
+    public void LegacyLifecycleLogsAreTheNewestFiveByLastWriteTimeNotByName()
+    {
+        var files = new FakeDiagnosticsFileSystem();
+        // Written oldest first (the fake advances its clock on every write). By name, 9 and 80 would sort
+        // newest; by last write, 30 and 4 are.
+        int[] pids = [9, 80, 700, 6000, 50000, 4, 30];
+        foreach (var pid in pids) files.Seed(Path.Combine(Paths.Root, $"lifecycle-{pid}.log"), $"pid {pid}\n");
+
+        var entries = new BugReportComposer(files, Paths, Sanitizer).BuildEntries(Snapshot(null), gameLogPath: null);
+
+        var legacy = entries.Select(e => e.Name).Where(n => n.StartsWith("logs/lifecycle-", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(["logs/lifecycle-30.log", "logs/lifecycle-4.log", "logs/lifecycle-50000.log", "logs/lifecycle-6000.log", "logs/lifecycle-700.log"], legacy);
+    }
+
+    [Fact]
+    public void TheManifestDoesNotClaimPersonaNamesAreRemoved()
+    {
+        Assert.DoesNotContain(BugReportComposer.NeverIncluded, item => item.Contains("persona", StringComparison.OrdinalIgnoreCase));
+        var entries = new BugReportComposer(Machine(), Paths, Sanitizer).BuildEntries(Snapshot(null), GameLog);
+        var manifest = Encoding.UTF8.GetString(entries.Single(e => e.Name == BugReportComposer.ManifestName).Content);
+        Assert.Contains(BugReportComposer.PersonaNotice, manifest);
+        Assert.Contains("are NOT detected or removed", manifest);
     }
 
     [Fact]
@@ -448,7 +533,7 @@ public sealed class LedgerDiagnosticsViewTests
 
         Assert.Equal("Active", view.Mode);
         Assert.Equal("9", view.Revision);
-        Assert.StartsWith("1 (", view.Schema);
+        Assert.StartsWith($"{WorldLedgerCodec.Version} (", view.Schema);
         Assert.Equal(LedgerDiagnosticsView.MaxReceipts, view.Receipts.Count);
         Assert.StartsWith($"tick {state.Receipts[^1].Tick} ", view.Receipts[0]);
         Assert.Contains("of 4,194,304 bytes", view.PayloadSize);
@@ -507,14 +592,17 @@ public sealed class PlayerDiagnosticsAdapterTests
     }
 
     [Fact]
-    public void CaptureCopiesThePublishedSnapshotAndReportsUncheckedCompatibility()
+    public void CaptureCopiesThePublishedSnapshotAndReportsTheLoadTimeCompatibility()
     {
         var session = new LedgerSessionState(isServer: true);
         session.Init(string.Empty);
         var at = new DateTimeOffset(2026, 12, 4, 0, 0, 0, TimeSpan.Zero);
         var snapshot = PlayerDiagnostics.Capture(session.Capture(), "SinglePlayer", "4.0.0.3169", DiagnosticsSettings.Default, "note", at);
         Assert.Equal(LedgerSessionMode.Uninitialized, snapshot.Ledger.Mode);
-        Assert.Equal("not checked", snapshot.Compatibility);
+        var compatibility = LedgerRuntime.Compatibility;
+        Assert.Equal(PlayerDiagnostics.DescribeCompatibility(compatibility, LedgerRuntime.AllowUntestedBuild), snapshot.Compatibility);
+        Assert.StartsWith(compatibility.State.ToString() + " ", snapshot.Compatibility);
+        Assert.DoesNotContain("not checked", snapshot.Compatibility);
         Assert.Equal("4.0.0.3169", snapshot.RunningGame);
         Assert.Equal(at, snapshot.CreatedUtc);
         Assert.Equal(Environment.Version.ToString(), snapshot.Runtime);

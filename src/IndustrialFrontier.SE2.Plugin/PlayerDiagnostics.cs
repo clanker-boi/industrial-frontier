@@ -74,8 +74,8 @@ internal static class PlayerDiagnostics
             plus < 0 ? UnknownValue : informational[(plus + 1)..],
             Metadata("IF.BuiltAgainstGame"),
             string.IsNullOrWhiteSpace(runningGame) ? UnknownValue : runningGame,
-            // Phase 6 adds the load-time compatibility check; until then the report says it did not run.
-            "not checked",
+            // Phase 6's load-time check of this plugin's IF.* metadata against the running VRage.Core.
+            DescribeCompatibility(LedgerRuntime.Compatibility, LedgerRuntime.AllowUntestedBuild),
             Environment.Version.ToString(),
             FormattableString.Invariant($"{os.Platform} {os.Version.Major}.{os.Version.Minor}"),
             string.IsNullOrWhiteSpace(sessionType) ? UnknownValue : sessionType,
@@ -83,6 +83,12 @@ internal static class PlayerDiagnostics
             settings,
             playerNote);
     }
+
+    /// <summary>The report's compatibility line: the phase 6 verdict and whether ledger commands are paused.
+    /// Versions only, never a path.</summary>
+    internal static string DescribeCompatibility(GameCompatibility compatibility, bool allowUntestedBuild) =>
+        $"{compatibility.State} (ledger commands {(compatibility.CommandsPaused(allowUntestedBuild) ? "paused" : "allowed")}" +
+        (!compatibility.IsTested && allowUntestedBuild ? ", allow on untested build is on)" : ")");
 
     /// <summary>Composes and writes the zip off the engine thread. Returns the zip path for the panel.</summary>
     internal static Task<BugReportResult> SaveBugReportAsync(BugReportSnapshot snapshot) => Task.Run(() =>

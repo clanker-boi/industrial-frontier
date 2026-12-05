@@ -79,11 +79,16 @@ public sealed class BugReportComposer
         "saves, world files and the ledger as stored in a save (ledger.json is decoded from the running session)",
         "screenshots",
         "the full game log (game-log-excerpt.txt holds only matching lines, at most 500)",
-        "Steam IDs (any SteamID64-shaped number is removed) and persona names",
+        "Steam IDs (SteamID64-shaped numbers and the STEAM_X:Y:Z and [U:1:n] forms are removed)",
         "other plugins' files",
         "environment variables",
         "any file outside the Industrial Frontier folder except the game log excerpt"
     ];
+
+    /// <summary>Persona (display) names cannot be recognised in free text, so the sanitizer does not remove
+    /// them; the manifest says so instead of claiming otherwise.</summary>
+    public const string PersonaNotice =
+        "Steam persona (display) names and other people's names are NOT detected or removed. Check the player note and the game log excerpt before you send this.";
 
     private readonly IDiagnosticsFileSystem files;
     private readonly DiagnosticsPaths paths;
@@ -225,7 +230,9 @@ public sealed class BugReportComposer
         var sessions = DiagnosticsLog.SessionFiles(files, paths).Take(DiagnosticsLog.MaxSessions);
         var legacy = files.ListFiles(paths.Root, LegacyLogPattern)
             .Where(f => DiagnosticsPaths.IsInside(paths.Root, f))
-            .OrderByDescending(f => Path.GetFileName(f), StringComparer.Ordinal)
+            // Newest first by last write: the names carry a process ID, which says nothing about age.
+            .OrderByDescending(f => files.GetLastWriteTimeUtc(f))
+            .ThenByDescending(f => Path.GetFileName(f), StringComparer.Ordinal)
             .Take(MaxLegacyLogs);
         return [.. sessions, .. legacy];
     }
@@ -265,7 +272,8 @@ public sealed class BugReportComposer
         text.Append("Game log excerpt: ").Append(excerpt is { } e
             ? FormattableString.Invariant($"{e.Matched} matching lines, the last {e.Kept} kept.")
             : "not included (no current game log was found).").Append('\n');
-        text.Append("Every text file was sanitized: user, AppData and Steam library paths and the machine and user names were replaced with placeholders, and SteamID64 numbers were removed.\n\n");
+        text.Append("Every text file was sanitized: user, AppData, Steam library, home and network (UNC) paths and the machine and user names were replaced with placeholders, and Steam IDs were removed.\n");
+        text.Append(PersonaNotice).Append("\n\n");
         text.Append("Deliberately left out:\n");
         foreach (var item in NeverIncluded) text.Append("  - ").Append(item).Append('\n');
         return text.ToString();
