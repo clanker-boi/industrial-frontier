@@ -18,7 +18,7 @@ or patching, and the release zip ships only our own DLLs. No game files are
 included; references resolve against the player's own install, as EULA
 section 9A describes.
 
-I have one note and one question:
+I have one note and two questions:
 
 1. **Building in CI.** Hosted CI has no game assemblies. So I generate
    reference stubs of the 14 SE2 assemblies the plugin compiles against, on my
@@ -33,6 +33,14 @@ I have one note and one question:
 2. **The Prototype Hub.** Would you consider listing Industrial Frontier in
    the SE2 Prototype Hub? I am happy to follow any packaging or review
    requirements you have.
+3. **Harmony and the module blacklist.** Your toolkit template and the Hub
+   plugins ship `0Harmony.dll` 2.3.6. On build 4.0.0.3169, a plugin made from
+   the template loads Harmony and patches fine. But the module blacklist in
+   `CoreSystems` lists `0Harmony.dll` (its comment calls it a temporary hotfix,
+   SE2-34320), so the game logs a warning, and Release builds then turn that
+   warning into a shutdown exception and the crash-report path. Is that
+   intended for Hub and template plugins, and is a fix or an allowlist
+   planned? Until I hear from you, Industrial Frontier stays without Harmony.
 
 Thank you for opening up plugins in SE2, and for the toolkit.
 
