@@ -76,9 +76,9 @@ function New-SE2LedgerProbe {
         $probe['Fixture'] = $Fixture
     }
     if ($Declare) {
-        # R00.5 phase 3 opt-in spike: the ledger stays disabled. Withhold observes only; OnSavedEntry may step and save.
+        # R00.5 phase 3 opt-in spike: the ledger stays disabled. Withhold runs no steps; either mode may save its run.
         Assert-SE2SaveCondition (-not ($Fill -or $Initialize -or $Plant -or $Panel -or $Ui -or $Perf -or $Fixture) -and
-            ($Declare -ceq 'OnSavedEntry' -or ($Steps -eq 0 -and -not $SaveName))) 'ledger declare mode'
+            ($Declare -ceq 'OnSavedEntry' -or $Steps -eq 0)) 'ledger declare mode'
         $probe['Declare'] = $Declare
     }
     return $probe
@@ -700,9 +700,11 @@ function Get-SE2UninstalledLoadVerdict {
 
 # A launch with the plugins loaded but the ledger never enabled (Declare Withhold or OnSavedEntry): exactly one
 # pluginLoaded event with ledgerEnabled false and the expected mode, then nothing at all from the ledger: no
-# component, no [Init], no capture and no saved-entry read. -Observe skips the clean-exit gate (the caller records it).
+# component, no [Init], no capture and no saved-entry read. -Saved (Withhold with a SaveName) requires exactly the
+# driver's own saveRequested then saveCompleted after it. -Observe skips the clean-exit gate (the caller records it).
 function Test-SE2WithheldLaunch {
-    param([object[]]$Events, [string]$RunId, $Check, [ValidateSet('Withhold', 'OnSavedEntry')][string]$Declare, [switch]$Observe)
+    param([object[]]$Events, [string]$RunId, $Check, [ValidateSet('Withhold', 'OnSavedEntry')][string]$Declare, [switch]$Observe,
+        [switch]$Saved)
     $failures = New-Object 'Collections.Generic.List[string]'
     if (-not $Observe) { foreach ($f in @(Get-SE2LedgerLaunchFailures -Check $Check -Events $Events -RunId $RunId)) { $failures.Add($f) } }
     elseif (@($Events | Where-Object { (Get-SE2EventValue $_ 'runId') -cne $RunId }).Count) { $failures.Add('foreignRunEvent') }
@@ -711,6 +713,11 @@ function Test-SE2WithheldLaunch {
         (Get-SE2EventValue $Events[0] 'ledgerEnabled') -ne $false -or (Get-SE2EventValue $Events[0] 'declare') -cne $Declare -or
         (Get-SE2EventValue $Events[0] 'armed') -ne ($Declare -ceq 'OnSavedEntry')) { $failures.Add('pluginLoaded') }
     $others = @($Events | Select-Object -Skip 1 | ForEach-Object { [string](Get-SE2EventValue $_ 'phase') })
+    if ($Saved) {
+        $saves = @($others | Where-Object { $_ -like 'save*' })
+        $others = @($others | Where-Object { $_ -notlike 'save*' })
+        if (($saves -join ',') -cne 'saveRequested,saveCompleted') { $failures.Add('save:' + ($saves -join '+')) }
+    }
     if ($others.Count) { $failures.Add('ledgerActivity:' + (($others | Select-Object -Unique) -join '+')) }
     return [pscustomobject]@{ ok = ($failures.Count -eq 0); failures = @($failures) }
 }

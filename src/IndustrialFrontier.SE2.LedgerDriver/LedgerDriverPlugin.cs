@@ -2,8 +2,12 @@ using IndustrialFrontier.Core;
 using IndustrialFrontier.SE2;
 using IndustrialFrontier.SE2.Plugin;
 using IndustrialFrontier.SE2.SessionMarker;
+using Keen.Game2.Game.SessionComponents;
+using Keen.Game2.Simulation.RuntimeSystems.CoreScenes;
+using Keen.VRage.Core;
 using Keen.VRage.Core.Game.Systems;
 using Keen.VRage.Core.Plugins;
+using Keen.VRage.Library.Utils;
 
 namespace IndustrialFrontier.SE2.LedgerDriver;
 
@@ -67,8 +71,9 @@ internal static class LedgerDriverRuntime
         }
     }
 
-    // Opt-in spike (Declare): the ledger is never enabled. Withhold only records the load; OnSavedEntry arms the
-    // Dev-only late declaration and observes the late-declared component like an enabled one. Called under Gate.
+    // Opt-in spike (Declare): the ledger is never enabled. Withhold records the load and, with a SaveName, saves the
+    // loaded world once; OnSavedEntry arms the Dev-only late declaration and observes the late-declared component
+    // like an enabled one. Called under Gate.
     private static bool TryActivateWithheld(LedgerDriverConfig cfg, LedgerScriptDriver driver)
     {
         var armed = cfg.Declare == LedgerDriverConfig.DeclareOnSavedEntry && LedgerRuntime.TryArmDeclareOnSavedEntry(driver);
@@ -83,6 +88,7 @@ internal static class LedgerDriverRuntime
         });
         if (!ok) return false;
         active = driver;
+        if (cfg.Declare == LedgerDriverConfig.DeclareWithhold) driver.StartWithheldSave();
         return true;
     }
 
@@ -112,6 +118,8 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
 {
     private readonly object gate = new();
     private SessionMarkerSaveTrigger? saveTrigger;
+    private Timer? serverWait;
+    private int serverQueued;
     private LedgerPanelProbe? panelProbe;
     private ILedgerUiProbe? uiProbe;
     private ILedgerUiProbe? fixtureProbe;
@@ -268,6 +276,61 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
             });
     }
 
+    /// <summary>
+    /// Declare Withhold with a SaveName only. No component means no ledgerReady, so the loaded server session is
+    /// found the way the EDGE-003 Cycle driver finds it (the core scene's GameServer entity) and saved once.
+    /// </summary>
+    public void StartWithheldSave()
+    {
+        if (cfg.SaveName is null) return;
+        lock (gate) serverWait ??= new Timer(_ => QueueFindServer(), null, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+    }
+
+    private void QueueFindServer()
+    {
+        if (Interlocked.CompareExchange(ref serverQueued, 1, 0) != 0) return;
+        try
+        {
+            if (!VRageCore.HasValue) { Interlocked.Exchange(ref serverQueued, 0); return; }
+            Singleton<VRageCore>.Instance.UpdateQueue.Enqueue(() =>
+            {
+                try
+                {
+                    if (Singleton<VRageCore>.Instance.Engine?.Scene?.UserObject is GameCoreScene scene &&
+                        scene.GameServer?.TryGet<WorldSessionComponent>()?.OwnedSession is { } server)
+                    {
+                        StopServerWait();
+                        StartSave(server);
+                        return; // serverQueued stays set: found once.
+                    }
+                }
+                catch (Exception ex)
+                {
+                    StopServerWait();
+                    cfg.WriteEvent("saveFailed", ex.GetType().Name);
+                    return;
+                }
+                Interlocked.Exchange(ref serverQueued, 0);
+            });
+        }
+        catch (Exception ex)
+        {
+            StopServerWait();
+            cfg.WriteEvent("saveFailed", ex.GetType().Name);
+        }
+    }
+
+    private void StopServerWait()
+    {
+        Timer? wait;
+        lock (gate)
+        {
+            wait = serverWait;
+            serverWait = null;
+        }
+        wait?.Dispose();
+    }
+
     public void LedgerSavedEntryRead(string outcome) =>
         cfg.WriteEvent("savedEntryRead", outcome.StartsWith("Failed", StringComparison.Ordinal) ? outcome : null,
             new Dictionary<string, object?> { ["outcome"] = outcome });
@@ -292,6 +355,7 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
             ui = uiProbe;
             uiProbe = null;
         }
+        StopServerWait();
         trigger?.Dispose();
         probe?.Dispose();
         ui?.Dispose();

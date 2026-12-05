@@ -1149,8 +1149,9 @@ if ($Mode -eq 'Ledger') {
         if ($LedgerCase -contains 'Withheld') {
             Invoke-SE2LedgerCase 'Withheld' {
                 param($case)
-                # (b) A ledger-bearing save loaded WITH the plugins but the component withheld; wait for the engine's
-                # own autosave (nothing else can save without the component), then reload that with the ledger enabled.
+                # (b) A ledger-bearing save loaded WITH the plugins but the component withheld; the driver saves the
+                # loaded world in place once (the engine's autosave did not fire within 420 s of a loaded save), then
+                # that save is reloaded with the ledger enabled.
                 $seed = New-SE2SpikeSeed $case
                 if (-not $seed) { return }
                 $case.runId = $seed.run
@@ -1158,8 +1159,9 @@ if ($Mode -eq 'Ledger') {
                 $case['withheldRunId'] = $runId
                 $save = 'IF-R00-' + $runId
                 $before = Copy-SE2LedgerSave -Source $seed.copy -Destination (Get-SE2LedgerSaveDir $save)
-                $read = Invoke-SE2LedgerLaunch 'withheld' (New-SE2LedgerProbe -RunId $runId -Declare Withhold) ('-start:' + $save) '' $observeOptions
-                $events = Test-SE2WithheldLaunch -Events $read.Events -RunId $runId -Check $read.Check -Declare Withhold -Observe
+                $read = Invoke-SE2LedgerLaunch 'withheld' (New-SE2LedgerProbe -RunId $runId -SaveName $save -Declare Withhold) ('-start:' + $save) `
+                    '"phase":"save(Completed|Failed)"' $observeOptions
+                $events = Test-SE2WithheldLaunch -Events $read.Events -RunId $runId -Check $read.Check -Declare Withhold -Observe -Saved
                 $read.Check['failures'] = $events.failures
                 $read.Check['gateFailures'] = @(Get-SE2LedgerLaunchFailures -Check $read.Check -Events $read.Events -RunId $runId)
                 $read.Check['eventsOk'] = $events.ok

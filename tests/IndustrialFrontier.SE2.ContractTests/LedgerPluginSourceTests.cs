@@ -454,7 +454,7 @@ public sealed class LedgerPluginSourceTests(Xunit.Abstractions.ITestOutputHelper
         Assert.True(LedgerDriverConfig.IsValidDeclare(args, null, 3, true, true, "s", "Oversize", "Absent", "Probe", true, true));
         Assert.True(LedgerDriverConfig.IsValidDeclare(args, "Withhold", 0, false, false, null, null, null, null, false, false));
         Assert.False(LedgerDriverConfig.IsValidDeclare(args, "Withhold", 1, false, false, null, null, null, null, false, false));
-        Assert.False(LedgerDriverConfig.IsValidDeclare(args, "Withhold", 0, false, false, "s", null, null, null, false, false));
+        Assert.True(LedgerDriverConfig.IsValidDeclare(args, "Withhold", 0, false, false, "s", null, null, null, false, false));
         Assert.True(LedgerDriverConfig.IsValidDeclare(args, "OnSavedEntry", 2, false, false, "s", null, null, null, false, false));
         Assert.False(LedgerDriverConfig.IsValidDeclare(args, "OnSavedEntry", 0, false, true, null, null, null, null, false, false));
         Assert.False(LedgerDriverConfig.IsValidDeclare(args, "OnSavedEntry", 0, true, false, null, null, null, null, false, false));

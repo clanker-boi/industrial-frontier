@@ -35,7 +35,8 @@ internal sealed class LedgerDriverConfig
     // opt-in that requests the default-off write grant for the ONE exact Key; without it every operation
     // is refused FixtureWritesDisabled. Operations may repeat an OperationId on purpose (replay, conflict).
     // Declare (R00.5 phase 3 opt-in spike, docs/integration/OPTIN-SPIKE-RESULT.md): optional. Withhold loads the
-    // plugins but never enables the ledger, so the component is not declared for the session (Steps 0, no save).
+    // plugins but never enables the ledger, so the component is not declared for the session (Steps 0; an
+    // optional SaveName saves the loaded world once).
     // OnSavedEntry also leaves it disabled but arms the Dev-only late declaration: the component is added to the
     // server session builder only when the engine reads a saved ledger entry. Neither allows Fill, Initialize, a
     // plant, panel, UI, performance or fixture probe.
@@ -259,8 +260,8 @@ internal sealed class LedgerDriverConfig
         !args.Contains("-enableMultiplayer", StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
-    /// Opt-in spike: Withhold is observation only (Steps 0, no save); OnSavedEntry may run steps and save its own run
-    /// save. Neither combines with Fill, Initialize, a plant, panel, UI, performance or fixture probe, or multiplayer.
+    /// Opt-in spike: Withhold runs no steps; OnSavedEntry may. Either may save its own run save. Neither combines
+    /// with Fill, Initialize, a plant, panel, UI, performance or fixture probe, or multiplayer.
     /// </summary>
     internal static bool IsValidDeclare(IReadOnlyList<string> args, string? declare, int steps, bool fill, bool initialize,
         string? saveName, string? plant, string? panel, string? ui, bool perf, bool fixture)
@@ -268,7 +269,7 @@ internal sealed class LedgerDriverConfig
         if (declare is null) return true;
         if (declare is not (DeclareWithhold or DeclareOnSavedEntry)) return false;
         if (fill || initialize || plant is not null || panel is not null || ui is not null || perf || fixture) return false;
-        if (declare == DeclareWithhold && (steps != 0 || saveName is not null)) return false;
+        if (declare == DeclareWithhold && steps != 0) return false;
         return !args.Contains("-enableMultiplayer", StringComparer.OrdinalIgnoreCase);
     }
 

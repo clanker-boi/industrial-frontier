@@ -24,7 +24,8 @@ $p = New-SE2LedgerProbe -RunId $run -Steps 2 -SaveName $save -Declare OnSavedEnt
 Assert-True ($p.Declare -ceq 'OnSavedEntry' -and $p.Steps -eq 2 -and $p.SaveName -ceq $save) 'OnSavedEntry probe.'
 Assert-True (-not (New-SE2LedgerProbe -RunId $run).Contains('Declare')) 'Default probe must not declare.'
 Assert-Throws { New-SE2LedgerProbe -RunId $run -Steps 1 -Declare Withhold } 'Withhold with steps accepted.'
-Assert-Throws { New-SE2LedgerProbe -RunId $run -SaveName $save -Declare Withhold } 'Withhold with a save accepted.'
+$p = New-SE2LedgerProbe -RunId $run -SaveName $save -Declare Withhold
+Assert-True ($p.SaveName -ceq $save -and $p.Steps -eq 0) 'Withhold with its own run save rejected.'
 Assert-Throws { New-SE2LedgerProbe -RunId $run -Initialize -Declare OnSavedEntry } 'Declare with Initialize accepted.'
 Assert-Throws { New-SE2LedgerProbe -RunId $run -Fill -Declare OnSavedEntry } 'Declare with Fill accepted.'
 Assert-Throws { New-SE2LedgerProbe -RunId $run -Plant Oversize -Declare OnSavedEntry } 'Declare with a plant accepted.'
@@ -53,6 +54,15 @@ Assert-True (-not $r.ok -and $r.failures -contains 'pluginLoaded') 'Wrong declar
 $dirty = [ordered]@{} + $clean; $dirty.loggedWarningsOrErrors = 2
 Assert-True (-not (Test-SE2WithheldLaunch -Events @($withhold) -RunId $run -Check $dirty -Declare Withhold).ok) 'Logged warnings accepted without -Observe.'
 Assert-True (Test-SE2WithheldLaunch -Events @($withhold) -RunId $run -Check $dirty -Declare Withhold -Observe).ok 'Observe must leave the exit gate to the caller.'
+$saveEvs = @((Ev 'saveRequested'), (Ev 'saveCompleted'))
+Assert-True (Test-SE2WithheldLaunch -Events (@($withhold) + $saveEvs) -RunId $run -Check $clean -Declare Withhold -Saved).ok 'Withheld launch with its save rejected.'
+$r = Test-SE2WithheldLaunch -Events (@($withhold) + $saveEvs) -RunId $run -Check $clean -Declare Withhold
+Assert-True (-not $r.ok -and ($r.failures -join ';').Contains('ledgerActivity:saveRequested+saveCompleted')) 'A save accepted without -Saved.'
+$r = Test-SE2WithheldLaunch -Events @($withhold, (Ev 'saveRequested'), (Ev 'saveFailed')) -RunId $run -Check $clean -Declare Withhold -Saved
+Assert-True (-not $r.ok -and $r.failures -contains 'save:saveRequested+saveFailed') 'A failed save accepted.'
+Assert-True (-not (Test-SE2WithheldLaunch -Events @($withhold) -RunId $run -Check $clean -Declare Withhold -Saved).ok) 'A missing save accepted.'
+$r = Test-SE2WithheldLaunch -Events (@($withhold) + $saveEvs + @(Ev 'ledgerInit')) -RunId $run -Check $clean -Declare Withhold -Saved
+Assert-True (-not $r.ok -and ($r.failures -join ';').Contains('ledgerActivity:ledgerInit')) 'Ledger activity beside the save accepted.'
 $foreign = Ev 'pluginLoaded' @{ ledgerEnabled = $false; declare = 'Withhold'; armed = $false }; $foreign.runId = 'other'
 Assert-True (-not (Test-SE2WithheldLaunch -Events @($foreign) -RunId $run -Check $dirty -Declare Withhold -Observe).ok) 'Foreign run event accepted.'
 
@@ -106,4 +116,6 @@ foreach ($case in @('Untouched', 'NeverInitialized', 'Withheld', 'LateDeclare'))
     Assert-True ($launcher.Contains("Invoke-SE2LedgerCase '$case'")) "Launcher case $case missing."
 }
 Assert-True ($launcher -match "\`$LedgerCase = @\('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'\)") 'The spike cases must stay out of the default set.'
+Assert-True ($launcher.Contains('New-SE2LedgerProbe -RunId $runId -SaveName $save -Declare Withhold') -and
+    $launcher.Contains('-Declare Withhold -Observe -Saved')) 'The withheld launch must save its own run save and require it.'
 Write-Host 'Opt-in spike policy checks passed.'
