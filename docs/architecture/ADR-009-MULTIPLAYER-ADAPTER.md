@@ -181,7 +181,16 @@ third-party or decompiled game code informs this ADR.
 
 1. This ADR (Proposed). No behavior change.
 2. Engine-free seam types, null adapter, fake adapter and contract tests. R00
-   behavior is unchanged and pinned by tests.
+   behavior is unchanged and pinned by tests. Landed as R01 task E8:
+   `src/IndustrialFrontier.SE2/LedgerSessionAdapter.cs` (the four seams,
+   `LedgerPlayerId`, `LedgerIntent`, the null adapter, adapter selection and
+   intent admission) and `LedgerSessionAdapterTests`. Nothing is wired into
+   the plugin. An admitted intent still carries a `RemoteClient` caller, so
+   today's gate refuses it in every environment. No refusal values were
+   added: `PermissionDenied`, `ConflictingOperation` and
+   `OperationJournalFull` arrive with phase 3, and so do the test-strategy
+   cases that need operation IDs (resend after stale generation, replay
+   after the revision moved, conflicting reuse, journal full).
 3. Operation IDs for every ledger action and a persisted journal (codec version bump).
 4. After VS4 ships: static findings, then the Keen co-op adapter behind an
    opt-in flag, then a retail case.
