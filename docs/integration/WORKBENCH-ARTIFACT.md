@@ -77,7 +77,8 @@ quit
 ```
 
 Orders take `limit=<cr>` (defaults to the current quote), `id=<guid>` and
-`expect=<port units>` (defaults to the port's current count). `replay <guid>`
+`expect=<port units>` (defaults to the port's current count). `replay <guid>` (or a
+unique prefix, such as the 8 digits a receipt shows)
 resubmits a recorded order and changes nothing. `fault conveyor <units>` or
 `fault drop` races the next port effect: the order becomes Uncertain and the
 exchange quarantines, as ADR-008 requires. The save kind is separate; this is

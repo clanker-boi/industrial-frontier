@@ -26,7 +26,7 @@ internal static class ExchangeWorkbench
     public const string Kind = "industrial-frontier-station-exchange-preview";
     /// <summary>Placeholder item definition for the one simulated commodity (not a game definition).</summary>
     public const string Commodity = "6a1f3c52-0d4e-4b7a-9c28-5e93f0b1d7a4";
-    private const string Help = "board | status | quote buy|sell <station> <units> | buy|sell <station> <units> [limit=<cr>] [id=<guid>] [expect=<units>] | replay <guid> | deposit|withdraw <station> <units> | wait <seconds> | haul <from> <to> <units> [ticks] | fault conveyor <units>|drop|none | receipts | save <path> | load <path> | quit";
+    private const string Help = "board | status | quote buy|sell <station> <units> | buy|sell <station> <units> [limit=<cr>] [id=<guid>] [expect=<units>] | replay <guid|prefix> | deposit|withdraw <station> <units> | wait <seconds> | haul <from> <to> <units> [ticks] | fault conveyor <units>|drop|none | receipts | save <path> | load <path> | quit";
     private static readonly Guid DemoBuy = new("0c7e9f2a-6b1d-4e53-a8f4-2d9b7c31e605");
     private static readonly Guid DemoSell = new("9b42d6e1-3f8a-4c07-b5e2-71a0c4d98f36");
     private static readonly Guid DemoGuard = new("e5d13a7c-82f9-4b60-9e1d-c3a7f5024b18");
@@ -98,10 +98,7 @@ internal static class ExchangeWorkbench
                     }
                     case "replay" when args.Length == 1:
                     {
-                        var id = Guid.Parse(args[0]);
-                        var previous = (lab.Receipts ?? []).FirstOrDefault(r => r.Order.OrderId == id)
-                            ?? throw new ArgumentException("No station receipt with that order ID.");
-                        lab = Submit(lab, previous.Order, ref fault);
+                        lab = Submit(lab, Recorded(lab, args[0]).Order, ref fault);
                         break;
                     }
                     case "deposit" or "withdraw" when args.Length == 2:
@@ -192,7 +189,8 @@ internal static class ExchangeWorkbench
         var actual = fault.Kind switch // the one port effect, with an optional injected race
         {
             FaultKind.Drop => observed,
-            FaultKind.Conveyor => Math.Clamp(expected + fault.Units, 0, FrontierMarket.MaxQuantity),
+            // Clamp the displacement first so an extreme injected value cannot overflow.
+            FaultKind.Conveyor => expected + Math.Clamp(fault.Units, -expected, FrontierMarket.MaxQuantity - expected),
             _ => expected
         };
         fault = new(FaultKind.None, 0);
@@ -221,6 +219,25 @@ internal static class ExchangeWorkbench
     {
         Console.WriteLine("REJECTED: " + error);
         return lab;
+    }
+
+    /// <summary>A recorded order by full GUID or by a unique prefix of its 32 hex digits (receipts show 8).</summary>
+    private static StationReceipt Recorded(ExchangeLab lab, string text)
+    {
+        var receipts = lab.Receipts ?? [];
+        if (Guid.TryParse(text, out var id))
+            return receipts.FirstOrDefault(r => r.Order.OrderId == id)
+                ?? throw new ArgumentException("No station receipt with that order ID.");
+        var prefix = text.Replace("-", "", StringComparison.Ordinal).ToLowerInvariant();
+        if (prefix.Length is < 4 or > 32 || !prefix.All(Uri.IsHexDigit))
+            throw new ArgumentException("Use a full order GUID or at least 4 hex digits of it.");
+        var matches = receipts.Where(r => r.Order.OrderId.ToString("N").StartsWith(prefix, StringComparison.Ordinal)).ToArray();
+        return matches.Length switch
+        {
+            1 => matches[0],
+            0 => throw new ArgumentException("No station receipt with that order ID."),
+            _ => throw new ArgumentException("Order ID prefix is ambiguous; give more digits or the full GUID.")
+        };
     }
 
     private static StationOrder? Order(ExchangeLab lab, TradeSide side, string[] args)
@@ -285,7 +302,8 @@ internal static class ExchangeWorkbench
             if (!advanced.Success) return Refuse(lab, advanced.Error!);
             next = next with { Market = advanced.State, Revision = checked(lab.Revision + 1) };
         }
-        var remaining = next.Clock.TicksDue(next.Market.Tick, elapsed);
+        // TicksDue is capped per call; the backlog shown is the uncapped remainder.
+        var remaining = Math.Max(0L, elapsed / next.Clock.PeriodMilliseconds - next.Market.Tick);
         Console.WriteLine(Inv($"CLOCK +{seconds}s: {due} tick(s) applied{(remaining > 0 ? $", {remaining} more due (catch-up bound {lab.Clock.MaxCatchUpTicks})" : "")}."));
         Status(next);
         return next;

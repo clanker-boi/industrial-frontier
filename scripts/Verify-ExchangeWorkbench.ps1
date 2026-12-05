@@ -64,8 +64,13 @@ try {
         $receipts[1].Order.Side -ceq 'Sell' -and $receipts[1].BeforeUnits -eq 20 -and $receipts[1].AfterUnits -eq 0 -and
         $receipts[1].Tick -eq 4 -and $receipts[1].Outcome -ceq 'Applied') 'Receipts do not witness the exact port deltas.'
     Assert-Exchange ((Get-Money $route) -eq 21000 -and (Get-Goods $route) -eq 340) 'Route created or destroyed credits or goods.'
-    $null = Invoke-Exchange @('load route save.json', "replay $sell", "sell foundry 19 id=$sell", 'save replay.json', 'quit')
+    $out = Invoke-Exchange @('load route save.json', "replay $sell", 'replay 9b42d6e1', "sell foundry 19 id=$sell", 'save replay.json', 'quit')
+    Assert-Exchange (([regex]::Matches($out, 'REPLAY r3 ')).Count -eq 2) 'Replay by full ID or receipt prefix did not return the receipt.'
     Assert-Exchange (Same-Exchange $route (Read-Exchange 'replay.json')) 'Replay or conflicting reuse after process restart changed state.'
+    $out = Invoke-Exchange @('buy quarry 1 id=aaaaaaaa-0000-4000-8000-000000000001', 'buy quarry 1 id=aaaaaaaa-0000-4000-8000-000000000002',
+        'replay aaaaaaaa', 'replay aaaaaaaa-0000-4000-8000-000000000001', 'replay 0123', 'replay xyz', 'save prefix.json', 'quit')
+    Assert-Exchange ($out.Contains('prefix is ambiguous') -and $out.Contains('REPLAY r1 ') -and $out.Contains('No station receipt') -and
+        $out.Contains('at least 4 hex digits') -and (Read-Exchange 'prefix.json').Revision -eq 2) 'Ambiguous, unknown or malformed replay prefix was not refused.'
     Write-Host 'PASS: port buy -> haul -> port sell, exact deltas, conservation, disk/process replay and conflict refusal.'
 
     $null = Invoke-Exchange @('buy quarry 20', 'sell quarry 20', 'save round trip.json', 'quit')
@@ -93,9 +98,17 @@ try {
         $uncertain.Market.Stations[0].Stock -eq 290 -and $uncertain.Market.Tick -eq 0 -and @(Get-Receipts $uncertain).Count -eq 2) 'Unverified effect settled or ticks ran.'
     $null = Invoke-Exchange @('load uncertain.json', 'buy quarry 1', 'save still quarantined.json', 'quit')
     Assert-Exchange (Same-Exchange $uncertain (Read-Exchange 'still quarantined.json')) 'Quarantine did not survive reload.'
-    Write-Host 'PASS: conveyor race -> Uncertain receipt, account untouched, quarantine survives a new process.'
+    $out = Invoke-Exchange @('buy quarry 10', 'fault conveyor 9223372036854775807', 'sell quarry 10', 'save extreme.json', 'quit')
+    Assert-Exchange ($out.Contains('UNCERTAIN port read 1000000000000, expected 0')) 'Extreme conveyor displacement was not clamped.'
+    Assert-Exchange ((Read-Exchange 'extreme.json').Ports[0].Units -eq 1000000000000) 'Clamped port quantity was not kept.'
+    $out = Invoke-Exchange @('fault conveyor -9223372036854775808', 'buy quarry 10', 'quit')
+    Assert-Exchange ($out.Contains('UNCERTAIN port read 0, expected 10')) 'Extreme negative displacement was not clamped.'
+    Write-Host 'PASS: conveyor race -> Uncertain receipt, account untouched, quarantine survives a new process; extreme displacements clamp.'
 
-    $null = Invoke-Exchange @('wait 30', 'wait 30', 'save one tick.json', 'wait 6000', 'wait 0', 'save clock.json', 'quit')
+    $out = Invoke-Exchange @('wait 30', 'wait 30', 'save one tick.json', 'wait 6000', 'wait 0', 'save clock.json', 'quit')
+    Assert-Exchange ($out.Contains('CLOCK +6000s: 10 tick(s) applied, 90 more due') -and $out.Contains('CLOCK +0s: 10 tick(s) applied, 80 more due')) 'Backlog message did not show the uncapped remainder.'
+    $fresh = Invoke-Exchange @('wait 6000', 'quit')
+    Assert-Exchange ($fresh.Contains('CLOCK +6000s: 10 tick(s) applied, 90 more due')) 'Fresh large backlog message was wrong.'
     $oneTick = Read-Exchange 'one tick.json'
     $clock = Read-Exchange 'clock.json'
     Assert-Exchange ($oneTick.Market.Tick -eq 1 -and $oneTick.Revision -eq 1 -and $clock.Market.Tick -eq 21 -and
