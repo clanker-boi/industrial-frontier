@@ -1,0 +1,180 @@
+# ADR-010 - physical station exchange (R01)
+
+December 5, 2026. Status: Accepted for R01. Records the owner's answers to
+the ten questions in [R01](../releases/R01.md#owner-questions-with-recommendations)
+and the ledger schema v3 that R01 phase E2 implements. Builds on ADR-007
+(world ledger persistence), ADR-008 (fixture inventory mutation) and ADR-009
+(multiplayer adapter seam).
+
+Owner decision: signed lan-mail
+REF 20261205-2141-r01-trading-plan-accept-my-10-recommenda,
+0002-user.windows-tui. Recommendations 2 to 10 are accepted as written
+("Other wise sure go ahead"). Recommendation 1 is accepted with a change:
+the owner asked why we don't just test native stations and spawned grids, so
+both become spikes in the first device window.
+
+## Context
+
+R01's gate is "mine or buy a commodity, haul it, sell it where demand is
+greater", with prices that respond and money and goods that reconcile. R00
+proved one exact physical mutation of one fixture container (ADR-008,
+DEV-002), a world-bound ledger in the native save (ADR-007) and single-player
+host authority. It did not prove a station entity, a native currency, a
+simulation clock, presence, or a durable binding to an arbitrary container.
+
+## Decisions
+
+### 1. Stations: our own records bound to a port container, with two spikes
+
+- **Baseline.** A station is a `FrontierStation` record from an authored
+  profile. In an enabled world the player binds each one to a cargo
+  container on a static grid, the station's **port**. This needs no spawning,
+  no patching and no native trade entity, so it is the plan R01 builds
+  against.
+- **Spike S7 (upgraded from a look-only lead).** Attach to or use SE2's
+  native `TraderComponent` or trade station. Pass: the plugin can read a
+  native station's offers and stock, or drive a trade, without patching or
+  reflection over private members.
+- **Spike S8 (new).** The plugin spawns a station grid that survives save,
+  reload and a copied save. Pass: same grid, blocks and ownership after each,
+  with no patching.
+- **What a pass changes.** Either spike passing can replace or supplement
+  port binding, but only through a follow-up owner decision recorded as an
+  amendment to this ADR. Until then the schema and the code stay on binding.
+  `PortBinding.PortKey` is an opaque durable key, so a native station or a
+  spawned grid's container can fill it without a schema change.
+
+### 2. Commodity
+
+Ore, if spike S2 proves an exact quantum for it. Otherwise one indivisible
+stackable item, the class DEV-002 proved. `ExactTransferArithmetic` already
+refuses an inexact quantum, so ore cannot slip in unproven. The choice is
+stored once per world as `Exchange.ItemDefinitionId`, and every station
+receipt must name it.
+
+### 3. Credits
+
+Simulated mod-ledger credits only: `FrontierState.Credits` and the stations'
+`Credits`, labelled "cr". No native SE2 currency in R01. No real money,
+ever.
+
+### 4. A physical write path in the Player build
+
+Allowed only for ports bound in a world where the Exchange is set up. Every
+trade uses the ADR-008 sequence: authority gate, replay check, native read,
+exact preflight, settlement, a trial encode of both outcomes, one native
+effect, a second read, an exact-delta check, then publish, in one
+server-scene continuation. An unverifiable effect is Uncertain and
+quarantines the ledger. The ADR-008 fixture grant stays Dev only.
+
+### 5. Leaving quarantine
+
+An explicit **"Acknowledge and resume"** action. It records a resolution
+receipt, refunds or replaces nothing automatically, and offers "Save bug
+report" first. Its receipt type and command are later R01 work (E3 or N1)
+and are not part of schema v3 as frozen here. Adding them is an optional
+member or a new receipt kind, decided with that task.
+
+### 6. Presence and distance
+
+A trade needs the player's character, or the grid they control, within
+**50 m** of the port. The two ports must be at least **2 km** apart, so the
+loop needs a haul. Both are host facts checked at bind and trade time; the
+ledger stores neither positions nor distances.
+
+### 7. Economy tick
+
+One tick per **60 s of game (simulation) time**, at most **10 catch-up
+ticks** per call, and **no ticking while the game is paused**. Stored as
+`Exchange.Clock` (`EconomyClock`, default `60000` ms and `10`). The ledger's
+`Tick` stays the only clock state, so reload and rollback never apply
+consumption twice. `Exchange.Paused` also stops ticks.
+
+### 8. Receipt journal: a ring of 1,024
+
+The station receipt journal keeps the **newest 1,024** receipts and drops
+the oldest, instead of the hard cap that stops trading when full (the
+simulated and fixture journals keep their caps).
+
+Why dropping is safe: a `StationOrder` carries `ExpectedRevision`, the
+ledger revision the player saw, and `StationExchange.Settle` applies it only
+as revision `ExpectedRevision + 1`. Every publish raises the revision, so by
+the time an order's receipt has left the ring the order is stale. A retry or
+replay of it is then refused as "the ledger changed", never applied a second
+time. A receipt still in the ring is a replay as before. Each receipt stores
+`Revision == Order.ExpectedRevision + 1`, and the codec checks it.
+
+Exception: while the ledger is quarantined, `StationExchange.Append` refuses
+to drop an Uncertain receipt. It is the quarantine's witness.
+
+### 9. The simulated trader in Player
+
+Once the Exchange is set up, Player hides the simulated Trade and Travel
+commands. Their data (`Cargo`, `Location`, simulated `Receipts`) stays in
+the save, and the workbench and Dev keep them.
+
+### 10. Version
+
+R01 ships as **`v0.2.0`**, after `v0.1.0`, with schema v3 and an "update
+every copy first" release note.
+
+## Schema v3
+
+```text
+WorldLedger v3 = the v2 members, then
+  Exchange?: {                                  // omitted while null
+    ItemDefinitionId: string,                   // the one commodity (decision 2)
+    Ports:  [{ StationId, PortKey, BoundAtRevision }],  // at most one per station
+    Clock:  { PeriodMilliseconds, MaxCatchUpTicks },    // decision 7
+    Paused: bool,                               // "disable for new actions"
+    Receipts?: StationReceipt[]                 // ring of 1,024; omitted while null, never empty
+  }
+StationReceipt = { Order, Outcome, BeforeUnits, AfterUnits, Total, Tick, Revision, AccountId }
+StationOrder   = { OrderId, StationId, Side, Units, LimitTotal, PortKey,
+                   ItemDefinitionId, ExpectedBeforeUnits, ExpectedRevision }
+```
+
+- **Migration.** v2 to v3 changes only the version number, like v1 to v2.
+  A v2 payload keeps its stored bytes until a command publishes, and is held
+  to the same canonical-bytes rule as v3. A v1 or v2 payload that carries an
+  `Exchange` member is Corrupt, not silently upgraded.
+- **Older builds.** Every v2 reader checks `Kind`, then `Version > 2`, before
+  it reads the body, so a v2 build (`v0.1.x`) reports any v3 world as
+  FutureVersion: Rejected, read-only, saved unchanged, "Please update the
+  mod".
+- **AccountId.** On the receipt, stamped by the host: `"host"` in single
+  player. The order carries no identity (ADR-009: intent, not trusted
+  identity). A multiplayer adapter can fill the field later without a schema
+  bump.
+- **One ID, one operation.** A station order ID may not match a simulated
+  trade's `CommandId` or a fixture `OperationId`. The codec checks all three
+  journals.
+- **Size.** A full ring with every key at its maximum adds about 1.04 MB. On
+  the largest ledger the tests build (32 maximum stations, a full simulated
+  journal and a SourcePending recovery journal) the payload is 3.1 MB, under
+  the 4 MiB cap.
+- **Goldens.** `world-ledger-v3-{active,pending,fixture-receipts}.json` are
+  the frozen v2 goldens with only the version changed;
+  `world-ledger-v3-exchange.json` freezes a set-up Exchange with two ports
+  and two receipts. None may be regenerated to make a format change pass.
+
+## Consequences
+
+- R01's Player build gains a physical write path, scoped to bound ports.
+  That is a deliberate widening of R00.5's "no physical write in Player",
+  guarded by everything ADR-008 requires.
+- Schema v3 is a one-way door for a world: once a v0.2 build publishes, a
+  v0.1 build only reads it. Release notes must say so.
+- Merging schema v3 makes `main` write v3. It must not reach a `v0.1.x`
+  release build.
+- S7 and S8 may later move stations onto native or spawned entities. The
+  ledger side (profiles, receipts, ring, clock) does not depend on how a
+  port is found.
+
+## Not decided here
+
+- The resolution receipt for "Acknowledge and resume" (decision 5).
+- Whether S7 or S8 replaces or supplements binding (decision 1).
+- Multiplayer attribution and permission facts beyond the `AccountId` field
+  (ADR-009).
+- More than one commodity, more than two stations, native currency.
