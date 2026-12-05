@@ -142,7 +142,8 @@ public sealed partial class LifecyclePlugin : IPlugin, IDisposable
         if (logs is not null) paths = paths with { LogsOverride = logs };
         PlayerSettings settings;
         try { settings = PlayerSettings.LoadForLaunch(files, paths); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { settings = PlayerSettings.Defaults; }
+        // Any failure reading settings.json falls back to the defaults: a bad file must never stop the plugin loading.
+        catch (Exception) { settings = PlayerSettings.Defaults; }
         LedgerRuntime.AllowUntestedBuild = settings.Compatibility.AllowUntestedBuild;
         var log = DiagnosticsLog.StartSession(files, paths, () => DateTimeOffset.UtcNow, Environment.ProcessId,
             settings.Diagnostics.VerboseLogging);

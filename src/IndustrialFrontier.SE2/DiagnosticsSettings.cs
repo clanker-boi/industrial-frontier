@@ -26,14 +26,17 @@ public sealed record DiagnosticsSettings(bool VerboseLogging = false, bool KeepV
     {
         ArgumentNullException.ThrowIfNull(files);
         ArgumentNullException.ThrowIfNull(paths);
-        var document = SettingsFile.TryRead(files, paths);
-        if (document is null) return new(Default, false, false);
-        var stored = FromSection(document[SectionName] as JsonObject);
-        if (!stored.VerboseLogging || stored.KeepVerboseOn) return new(stored, false, true);
-        var effective = stored with { VerboseLogging = false };
-        try { Write(files, paths, document, effective); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
-        return new(effective, true, true);
+        lock (SettingsFile.WriteGate)
+        {
+            var document = SettingsFile.TryRead(files, paths);
+            if (document is null) return new(Default, false, false);
+            var stored = FromSection(document[SectionName] as JsonObject);
+            if (!stored.VerboseLogging || stored.KeepVerboseOn) return new(stored, false, true);
+            var effective = stored with { VerboseLogging = false };
+            try { Write(files, paths, document, effective); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            return new(effective, true, true);
+        }
     }
 
     /// <summary>Stores these settings from the panel, preserving any other sections of the file. A file that

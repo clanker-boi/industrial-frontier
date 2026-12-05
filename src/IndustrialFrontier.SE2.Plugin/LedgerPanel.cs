@@ -70,6 +70,7 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
     private InputDeviceManager? devices;
     private Action<InputDeviceManager>? inputHandler;
     private int inputErrorLogged;
+    private int focusErrorLogged;
     private Session? announcedFor;
     private (LedgerEnableStage Stage, string? Message) lastEnable;
     private string reportStatus = string.Empty;
@@ -203,14 +204,21 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
         }
     }
 
-    private static bool WindowActive()
+    // Fails closed: when the window state cannot be read, the hotkey does nothing (logged once).
+    private bool WindowActive()
     {
         try { return Singleton<VRageCore>.Instance.Engine.Single<IPlatformWindows>().Window.IsActive; }
-        catch (Exception) { return true; } // the key state is already this process's own input
+        catch (Exception ex)
+        {
+            if (Interlocked.Exchange(ref focusErrorLogged, 1) == 0) report($"Ledger panel hotkey ignored: window state unavailable ({ex.GetType().Name}).");
+            return false;
+        }
     }
 
-    // UI thread. A focused text box (chat, a name field, the panel's own note) owns the keys.
-    private static bool TextInputFocused()
+    // UI thread. A focused text box (chat, a name field, the panel's own note) owns the keys. Fails closed: when
+    // focus cannot be determined (an unknown app lifetime, no top level, an exception), the hotkey is treated as
+    // typed into a text box and ignored (logged once).
+    private bool TextInputFocused()
     {
         try
         {
@@ -220,9 +228,19 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
                 IClassicDesktopStyleApplicationLifetime desktop => desktop.MainWindow,
                 _ => null
             };
-            return root is not null && TopLevel.GetTopLevel(root)?.FocusManager?.GetFocusedElement() is TextBox;
+            var focus = root is null ? null : TopLevel.GetTopLevel(root)?.FocusManager;
+            if (focus is null)
+            {
+                if (Interlocked.Exchange(ref focusErrorLogged, 1) == 0) report("Ledger panel hotkey ignored: keyboard focus unavailable.");
+                return true;
+            }
+            return focus.GetFocusedElement() is TextBox;
         }
-        catch (Exception) { return false; }
+        catch (Exception ex)
+        {
+            if (Interlocked.Exchange(ref focusErrorLogged, 1) == 0) report($"Ledger panel hotkey ignored: keyboard focus unavailable ({ex.GetType().Name}).");
+            return true;
+        }
     }
 
     // Once per loaded world: a HUD line naming the key, so the panel (and Enable) can be found.
@@ -407,7 +425,7 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
         }, report);
     }
 
-    private void SetDiagnostics(DiagnosticsSettings settings) => Task.Run(() =>
+    private void SetDiagnostics(DiagnosticsSettings settings) => PlayerDiagnostics.QueueSettingsChange(() =>
     {
         var saved = PlayerDiagnostics.SetDiagnostics(settings);
         report($"Diagnostics settings: verbose {settings.VerboseLogging}, keep on {settings.KeepVerboseOn}{(saved ? string.Empty : " (settings.json not written)")}.");
@@ -416,9 +434,9 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
             settingsStatus = saved ? string.Empty : "settings.json could not be written; the change applies to this session only.";
             Refresh();
         }, report);
-    });
+    }, report);
 
-    private void SetAllowUntestedBuild(bool allow) => Task.Run(() =>
+    private void SetAllowUntestedBuild(bool allow) => PlayerDiagnostics.QueueSettingsChange(() =>
     {
         var saved = PlayerDiagnostics.SetAllowUntestedBuild(allow);
         report($"Allow on untested build: {allow}{(saved ? string.Empty : " (settings.json not written)")}.");
@@ -427,7 +445,7 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
             settingsStatus = saved ? string.Empty : "settings.json could not be written; the change applies to this session only.";
             Refresh();
         }, report);
-    });
+    }, report);
 
     private static string SessionType(LedgerHostCommands.HostGate gate) => gate switch
     {

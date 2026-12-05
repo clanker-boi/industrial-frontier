@@ -82,6 +82,7 @@ public sealed partial class IndustrialFrontierLedgerObjectBuilderSerializer
             string payload => new IndustrialFrontierLedgerObjectBuilder { Payload = payload },
             _ => throw new InvalidDataException("Unexpected ledger generic value.")
         };
+        if (value is not null) SavedEntryRead();
     }
 
     public override SerializationSchema GetSchema(Version version) =>

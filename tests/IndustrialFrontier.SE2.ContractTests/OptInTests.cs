@@ -19,6 +19,7 @@ using Keen.VRage.DCS.Annotations;
 using Keen.VRage.DCS.Components;
 using Keen.VRage.DCS.Scenes;
 using Keen.VRage.Library.Filesystem.StorageManagers;
+using Keen.VRage.Library.Serialization.Generic;
 using Keen.VRage.Library.Utils;
 using Keen.VRage.Multiplayer;
 using Xunit;
@@ -80,6 +81,17 @@ public sealed class OptInTests : IDisposable
         Assert.Single(saved.SessionComponents.Types);
         Assert.Equal(new[] { "Saved ledger entry read: Declared.", "Saved ledger entry read: AlreadyDeclared.", "Saved ledger entry read: NoBuilder." },
             log.Where(l => l.StartsWith("Saved ledger entry", StringComparison.Ordinal)).ToArray());
+    }
+
+    [Fact]
+    public void AGenericSavedEntryReadAlsoDeclares()
+    {
+        var saved = Configure();
+        IndustrialFrontierLedgerObjectBuilder? value = null;
+        var generic = new GenericObjectDeserializationContext("payload");
+        IndustrialFrontierLedgerObjectBuilderSerializer.Instance.DeserializeInto(ref generic, ref value);
+        Assert.Equal("payload", value!.Payload);
+        Assert.Equal(typeof(LedgerSessionComponent), Assert.Single(saved.SessionComponents.Types));
     }
 
     [Fact]
@@ -616,6 +628,102 @@ public sealed class PlayerSettingsTests
         Assert.Equal("{ hand edit", files.Text(paths.Settings));
         Assert.Empty(files.Writes);
         Assert.Equal(PlayerSettings.Defaults with { FileWasReadable = false }, PlayerSettings.LoadForLaunch(files, paths));
+    }
+
+    [Theory]
+    [InlineData("""{"compatibility":{"allowUntestedBuild":true},"compatibility":{"allowUntestedBuild":false}}""")]
+    [InlineData("""{"hotkey":{"togglePanel":"Ctrl+Alt+P","togglePanel":"F8"}}""")]
+    [InlineData("""{"custom":[{"a":1,"a":2}],"diagnostics":{"verboseLogging":true}}""")]
+    public void ARepeatedKeyAnywhereGivesDefaultsAndTheFileIsNeverOverwritten(string text)
+    {
+        var files = new FakeDiagnosticsFileSystem();
+        files.Seed(paths.Settings, text);
+        Assert.Null(SettingsFile.TryRead(files, paths));
+        Assert.Equal(PlayerSettings.Defaults, PlayerSettings.LoadForLaunch(files, paths));
+        Assert.Equal(DiagnosticsSettings.Default, DiagnosticsSettings.LoadForLaunch(files, paths).Settings);
+        Assert.False(PlayerSettings.SaveCompatibility(files, paths, new CompatibilitySettings(true)));
+        Assert.False(new DiagnosticsSettings(true).Save(files, paths));
+        Assert.Equal(text, files.Text(paths.Settings));
+        Assert.Empty(files.Writes);
+    }
+
+    [Fact]
+    public void CommentsAndTrailingCommasInAHandEditAreAccepted()
+    {
+        var files = new FakeDiagnosticsFileSystem();
+        files.Seed(paths.Settings, """
+            {
+              // the player's note
+              "compatibility": { "allowUntestedBuild": true, },
+              /* block */ "hotkey": { "togglePanel": "Ctrl+Alt+P" },
+            }
+            """);
+        var loaded = PlayerSettings.LoadForLaunch(files, paths);
+        Assert.True(loaded.FileWasReadable);
+        Assert.True(loaded.Compatibility.AllowUntestedBuild);
+        Assert.Equal(new PanelHotkey(true, false, true, "P"), loaded.Hotkey);
+        Assert.True(PlayerSettings.SaveCompatibility(files, paths, new CompatibilitySettings(false)));
+        var stored = JsonNode.Parse(files.Text(paths.Settings))!;
+        Assert.False((bool)stored["compatibility"]!["allowUntestedBuild"]!);
+        Assert.Equal("Ctrl+Alt+P", (string?)stored["hotkey"]!["togglePanel"]);
+    }
+
+    [Fact]
+    public void LaunchDeletesOnlyStaleSettingsTempFiles()
+    {
+        var files = new FakeDiagnosticsFileSystem();
+        var stale = paths.Settings + SettingsFile.TempMarker + Guid.NewGuid().ToString("N");
+        var other = Path.Combine(paths.Root, "notes.tmp-1");
+        files.Seed(paths.Settings, "{}");
+        files.Seed(stale, "{\"half");
+        files.Seed(other, "keep");
+        PlayerSettings.LoadForLaunch(files, paths);
+        Assert.False(files.FileExists(stale));
+        Assert.True(files.FileExists(other));
+        Assert.True(files.FileExists(paths.Settings));
+        Assert.Equal(Path.GetFullPath(stale), Assert.Single(files.Deletes));
+    }
+
+    [Fact]
+    public void ConcurrentSectionSavesAreSerializedAndNoneIsLost()
+    {
+        var files = new FakeDiagnosticsFileSystem();
+        files.Seed(paths.Settings, "{}");
+        var results = new bool[200];
+        Parallel.For(0, results.Length, i => results[i] = i % 2 == 0
+            ? new DiagnosticsSettings(true, true).Save(files, paths)
+            : PlayerSettings.SaveCompatibility(files, paths, new CompatibilitySettings(true)));
+        Assert.All(results, Assert.True);
+        var loaded = PlayerSettings.LoadForLaunch(files, paths);
+        Assert.Equal(new DiagnosticsSettings(true, true), loaded.Diagnostics);
+        Assert.True(loaded.Compatibility.AllowUntestedBuild);
+        Assert.DoesNotContain(files.AllFiles, f => f.Contains(SettingsFile.TempMarker, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task QueuedSettingsChangesRunOneAtATimeInOrderAndFailuresAreReported()
+    {
+        var order = new List<int>();
+        var reports = new List<string>();
+        var running = 0;
+        var overlapped = false;
+        Task last = Task.CompletedTask;
+        for (var i = 0; i < 50; i++)
+        {
+            var n = i;
+            last = PlayerDiagnostics.QueueSettingsChange(() =>
+            {
+                if (Interlocked.Increment(ref running) != 1) overlapped = true;
+                Thread.Sleep(n % 3);
+                lock (order) order.Add(n);
+                Interlocked.Decrement(ref running);
+                if (n == 10) throw new IOException("disk");
+            }, r => { lock (reports) reports.Add(r); });
+        }
+        await last.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.False(overlapped);
+        Assert.Equal(Enumerable.Range(0, 50), order);
+        Assert.Equal("Settings change failed (IOException).", Assert.Single(reports));
     }
 
     [Fact]

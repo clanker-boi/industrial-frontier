@@ -14,8 +14,19 @@ public static class SettingsFile
     public const int MaxSettingsBytes = 64 * 1024;
     public const string TempMarker = ".tmp-";
 
-    /// <summary>The parsed document, or null when the file is missing, larger than 64 KiB, unreadable or not
-    /// a JSON object.</summary>
+    /// <summary>One lock for every settings.json read-modify-write in this process, so two panel changes made
+    /// in quick succession cannot interleave and lose one of them.</summary>
+    internal static readonly object WriteGate = new();
+
+    private static readonly JsonDocumentOptions ReadOptions = new()
+    {
+        // Hand edits: comments and a trailing comma are accepted rather than discarding the whole file.
+        CommentHandling = JsonCommentHandling.Skip,
+        AllowTrailingCommas = true
+    };
+
+    /// <summary>The parsed document, or null when the file is missing, larger than 64 KiB, unreadable, not a
+    /// JSON object, or has a repeated key at any depth. Never throws for a bad file.</summary>
     public static JsonObject? TryRead(IDiagnosticsFileSystem files, DiagnosticsPaths paths)
     {
         ArgumentNullException.ThrowIfNull(files);
@@ -24,9 +35,50 @@ public static class SettingsFile
         {
             if (!files.FileExists(paths.Settings) || files.GetLength(paths.Settings) > MaxSettingsBytes) return null;
             using var stream = files.OpenRead(paths.Settings);
-            return JsonNode.Parse(stream) as JsonObject;
+            if (JsonNode.Parse(stream, documentOptions: ReadOptions) is not JsonObject document) return null;
+            // JsonNode builds objects lazily, so a repeated key would only throw at the first lookup, outside
+            // this try. Walk the whole tree here so every object is built (and checked) now.
+            Materialize(document);
+            return document;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { return null; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException
+            or ArgumentException or InvalidOperationException) { return null; }
+    }
+
+    private static void Materialize(JsonNode? node)
+    {
+        switch (node)
+        {
+            case JsonObject obj:
+                foreach (var property in obj) Materialize(property.Value);
+                break;
+            case JsonArray array:
+                foreach (var item in array) Materialize(item);
+                break;
+        }
+    }
+
+    /// <summary>Removes temp files a crashed write left next to settings.json. Call once at launch, before any
+    /// write. Never throws.</summary>
+    public static void DeleteStaleTempFiles(IDiagnosticsFileSystem files, DiagnosticsPaths paths)
+    {
+        ArgumentNullException.ThrowIfNull(files);
+        ArgumentNullException.ThrowIfNull(paths);
+        lock (WriteGate)
+        {
+            try
+            {
+                var prefix = Path.GetFileName(paths.Settings) + TempMarker;
+                foreach (var file in files.ListFiles(paths.Root, prefix + "*"))
+                {
+                    if (!DiagnosticsPaths.IsInside(paths.Root, file) ||
+                        !Path.GetFileName(file).StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
+                    try { files.DeleteFile(file); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { }
+        }
     }
 
     /// <summary>Writes the whole document: temp file first, then one replacing move. Throws IOException or
@@ -41,7 +93,13 @@ public static class SettingsFile
         var temp = paths.Settings + TempMarker + Guid.NewGuid().ToString("N");
         try
         {
-            using (var stream = files.OpenWrite(temp, createNew: true)) stream.Write(bytes);
+            using (var stream = files.OpenWrite(temp, createNew: true))
+            {
+                stream.Write(bytes);
+                // On disk before the move, so a power cut cannot leave settings.json pointing at empty data.
+                if (stream is FileStream file) file.Flush(flushToDisk: true);
+                else stream.Flush();
+            }
             files.MoveFile(temp, paths.Settings, overwrite: true);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -60,20 +118,23 @@ public static class SettingsFile
         ArgumentNullException.ThrowIfNull(paths);
         ArgumentException.ThrowIfNullOrWhiteSpace(sectionName);
         ArgumentNullException.ThrowIfNull(section);
-        JsonObject document;
-        try
+        lock (WriteGate)
         {
-            if (files.FileExists(paths.Settings))
+            JsonObject document;
+            try
             {
-                if (TryRead(files, paths) is not { } existing) return false;
-                document = existing;
+                if (files.FileExists(paths.Settings))
+                {
+                    if (TryRead(files, paths) is not { } existing) return false;
+                    document = existing;
+                }
+                else document = new JsonObject();
+                document[sectionName] = section;
+                WriteAtomic(files, paths, document);
+                return true;
             }
-            else document = new JsonObject();
-            document[sectionName] = section;
-            WriteAtomic(files, paths, document);
-            return true;
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
     }
 }
 
@@ -99,6 +160,7 @@ public sealed record PlayerSettings(
     {
         ArgumentNullException.ThrowIfNull(files);
         ArgumentNullException.ThrowIfNull(paths);
+        SettingsFile.DeleteStaleTempFiles(files, paths);
         var launch = DiagnosticsSettings.LoadForLaunch(files, paths);
         var document = SettingsFile.TryRead(files, paths);
         var hotkey = PanelHotkey.FromSection(document?[PanelHotkey.SectionName] as JsonObject, out var custom, out var invalid);

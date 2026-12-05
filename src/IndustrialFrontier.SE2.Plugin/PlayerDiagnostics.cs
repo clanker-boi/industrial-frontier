@@ -122,6 +122,26 @@ internal static class PlayerDiagnostics
         return composer.Compose(snapshot, FindGameLogIn(files, GameDataFolder()));
     });
 
+    private static readonly object SettingsQueueGate = new();
+    private static Task settingsTail = Task.CompletedTask;
+
+    /// <summary>Runs settings changes off the calling thread, one at a time and in the order they were queued,
+    /// so a quick on-then-off cannot land on disk as "on". A change that throws is reported, never unobserved.
+    /// Returns the task for this change.</summary>
+    internal static Task QueueSettingsChange(Action change, Action<string> report)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+        ArgumentNullException.ThrowIfNull(report);
+        lock (SettingsQueueGate)
+        {
+            return settingsTail = settingsTail.ContinueWith(_ =>
+            {
+                try { change(); }
+                catch (Exception ex) { report($"Settings change failed ({ex.GetType().Name})."); }
+            }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+        }
+    }
+
     /// <summary>Turns verbose logging on or off for this session and stores the choice. Returns false when
     /// settings.json could not be written (the session setting still applies).</summary>
     internal static bool SetDiagnostics(DiagnosticsSettings settings)
