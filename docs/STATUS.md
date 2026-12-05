@@ -30,6 +30,33 @@ docs/releases/R00.5-INSTALLABLE.md, "Phase status".
   notification (phase 4), the `settings.json` wiring of the opt-in (merges
   with PR #50 or phase 4) and launcher packaging (phase 7).
 
+## R00.5 phase 5 player diagnostics (headless core), December 4
+
+Branch `local/r01-diagnostics`, stacked on PR #47. The read-only, local-only
+diagnostics core is in `src/IndustrialFrontier.SE2` and is linked into the
+Player plugin. It has a sanitizer, a bug-report composer behind a
+file-system abstraction, per-session log rotation, the diagnostics part of
+`settings.json` and the read-only ledger view. The plugin adapter
+(`PlayerDiagnostics.cs`) is compiled but **not wired**. The panel tab and
+"Save bug report" button wait for phase 4's panel access path, and the
+session log keeps the R00 file name the harness reads. Details are in
+docs/releases/R00.5-INSTALLABLE.md, "Phase status".
+
+- Headless: Core 207 and contract 386 tests passed, 45 of them new. All
+  tests/scripts passed on PS 7 and 5.1. Test-PlayerBuild.ps1 now requires
+  the diagnostics types in Player.
+- Retail compile only at `d9dd35a`, Steam build 26536832 (4.0.0.3169),
+  SDK 10.0.404, 0 warnings. **No launch.**
+  - Player (`Build-SE2.ps1`): Plugin `49C97CF7A2EF5B2A8F60F525185B8BCDB5E541B02B3970CBC055D2DD53E07A4D`,
+    Core `1203FFE56C7E6005353AC3F85ADE104DF375F526FFB2F1880EC5CABBC970FD28`.
+  - The retail Player DLL carries flavor `player`, no IVT and no dev-only
+    types or strings. Its new framework references are
+    `System.IO.Compression`, `System.Security.Cryptography` and
+    `System.Text.RegularExpressions`, all part of the shared runtime.
+- Next: wire the Diagnostics tab and the bug-report button once phase 4
+  settles panel access. Then do the phase's hidden retail run, which writes
+  one bundle; publish only its manifest.
+
 ## R00.5 phase 1 build split, December 4
 
 The plugin now builds as `Player` (the release source set) or `Dev` (test

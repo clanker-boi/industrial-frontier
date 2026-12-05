@@ -42,6 +42,7 @@
     <Compile Include="../../src/IndustrialFrontier.SE2.Plugin/LedgerDebugMenu.Dev.cs" Link="Ledger/LedgerDebugMenu.Dev.cs" />
     <Compile Include="../../src/IndustrialFrontier.SE2.Plugin/LedgerDebugEntry.Dev.cs" Link="Ledger/LedgerDebugEntry.Dev.cs" />
     <Compile Include="../../src/IndustrialFrontier.SE2.Plugin/LedgerPanelView.cs" Link="Ledger/LedgerPanelView.cs" />
+    <Compile Include="../../src/IndustrialFrontier.SE2.Plugin/PlayerDiagnostics.cs" Link="Ledger/PlayerDiagnostics.cs" />
     <Compile Include="../../src/IndustrialFrontier.SE2.LedgerDriver/LedgerDriverConfig.cs" Link="Ledger/LedgerDriverConfig.cs" />
     <Compile Include="../../src/IndustrialFrontier.SE2.LedgerDriver/LedgerDriverScript.cs" Link="Ledger/LedgerDriverScript.cs" />
     <Compile Include="../../src/IndustrialFrontier.SE2.LedgerDriver/LedgerDriverPlugin.cs" Link="Ledger/LedgerDriverPlugin.cs" />
