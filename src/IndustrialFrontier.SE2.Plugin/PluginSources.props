@@ -25,11 +25,19 @@
     <Compile Include="$(IFPluginDir)LedgerSessionComponent.cs" />
     <Compile Include="$(IFPluginDir)LifecyclePlugin.cs" />
     <Compile Include="$(IFPluginDir)LifecyclePlugin.LedgerPanel.cs" />
+    <Compile Include="$(IFPluginDir)PlayerDiagnostics.cs" />
     <!-- The pure ledger state machine is compiled in, so the package stays plugin + Core DLLs
          and the object builder, serializer and component resolve from this one assembly. -->
     <Compile Include="$(IFSharedDir)LedgerSessionState.cs" Link="Shared/LedgerSessionState.cs" />
     <Compile Include="$(IFSharedDir)LedgerCommandAuthority.cs" Link="Shared/LedgerCommandAuthority.cs" />
     <Compile Include="$(IFSharedDir)GameCompatibility.cs" Link="Shared/GameCompatibility.cs" />
+    <!-- R00.5 phase 5 player diagnostics: engine-free, read-only, local only. -->
+    <Compile Include="$(IFSharedDir)DiagnosticsSanitizer.cs" Link="Shared/DiagnosticsSanitizer.cs" />
+    <Compile Include="$(IFSharedDir)DiagnosticsFileSystem.cs" Link="Shared/DiagnosticsFileSystem.cs" />
+    <Compile Include="$(IFSharedDir)DiagnosticsSettings.cs" Link="Shared/DiagnosticsSettings.cs" />
+    <Compile Include="$(IFSharedDir)DiagnosticsLog.cs" Link="Shared/DiagnosticsLog.cs" />
+    <Compile Include="$(IFSharedDir)BugReportComposer.cs" Link="Shared/BugReportComposer.cs" />
+    <Compile Include="$(IFSharedDir)LedgerDiagnosticsView.cs" Link="Shared/LedgerDiagnosticsView.cs" />
     <AssemblyMetadata Include="IF.Flavor" Value="player" Condition="'$(Configuration)' != 'Dev'" />
   </ItemGroup>
   <!-- Dev only: test seams for the guarded LedgerDriver, the playtest plugin and the contract tests. -->

@@ -213,8 +213,15 @@ try {
             @('IndustrialFrontier.SE2.Plugin.LedgerSessionComponent', 'ClassifyAuthority'),
             @('IndustrialFrontier.SE2.Plugin.LedgerHostCommands', 'FindHost'),
             @('IndustrialFrontier.SE2.Plugin.LedgerHostCommands', 'Queue'),
-            @('IndustrialFrontier.SE2.Plugin.LedgerHostCommands', 'ResolveCaller'))) {
-        AssertTrue (Has $p $required[0] $required[1]) "Player lost a player-safety gate: $($required -join '::')"
+            @('IndustrialFrontier.SE2.Plugin.LedgerHostCommands', 'ResolveCaller'),
+            # R00.5 phase 5: read-only player diagnostics ship in Player.
+            @('IndustrialFrontier.SE2.DiagnosticsSanitizer', 'Sanitize'),
+            @('IndustrialFrontier.SE2.BugReportComposer', 'Compose'),
+            @('IndustrialFrontier.SE2.DiagnosticsLog', 'StartSession'),
+            @('IndustrialFrontier.SE2.DiagnosticsSettings', 'LoadForLaunch'),
+            @('IndustrialFrontier.SE2.LedgerDiagnosticsView', 'Format'),
+            @('IndustrialFrontier.SE2.Plugin.PlayerDiagnostics', 'SaveBugReportAsync'))) {
+        AssertTrue (Has $p $required[0] $required[1]) "Player lost a required player member: $($required -join '::')"
     }
     AssertTrue (@($p.assemblyReferences) -contains 'IndustrialFrontier.Core') 'Player references Core (the 4 MiB codec cap lives there).'
 
