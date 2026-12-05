@@ -5,7 +5,7 @@ The canonical gameplay scope and gates are in [DESIGN.md](../../DESIGN.md#7-play
 | Release | Focus | Playtest outcome |
 | --- | --- | --- |
 | R00 | [Integration workbench](R00.md) | Load, inspect, persist, round-trip |
-| R01 | Frontier Exchange | Haul and trade where demand exists |
+| R01 | [Frontier Exchange](R01.md) (in-game plan) | Haul and trade where demand exists |
 | R02 | First Claim | Discover, claim, compete for a resource site |
 | R03 | Frontier Threat | Defeat a finite threat with lasting consequences |
 | R04 | Industrial Chain | Supply a real customer via a manufacturing chain |
