@@ -927,7 +927,9 @@ if ($Mode -eq 'Ledger') {
         if ($LedgerCase -contains 'LedgerPanel') {
             Invoke-SE2LedgerCase 'LedgerPanel' {
                 param($case)
-                foreach ($uiProbe in @('PanelAbsent', 'Panel')) {
+                # R00.5 phase 4: the panel is always registered in a loaded world (no IF_R00_LEDGER_PANEL), so the
+                # R00 PanelAbsent negative launch no longer describes the product; only the positive probe runs.
+                foreach ($uiProbe in @('Panel')) {
                     Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
                     $enabled = $uiProbe -ceq 'Panel'
                     $probeArgs = @{ RunId = $runId; Ui = $uiProbe }
