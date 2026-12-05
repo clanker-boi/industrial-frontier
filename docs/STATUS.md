@@ -2,7 +2,7 @@
 
 ## R00.5 phase 7 release tooling, December 5
 
-Branch `local/r01-phase7` (draft PR #58, rebased onto main `03a85bf`). It adds:
+Branch `local/r01-phase7` (draft PR #58, rebased onto main `236d12a`). It adds:
 - the owner-run local release fallback `scripts/Publish-IFRelease.ps1`, which
   makes a draft release only and supports `-WhatIf`;
 - the player launcher (`packaging/player/launch.cmd` and
@@ -24,11 +24,21 @@ docs/releases/R00.5-INSTALLABLE.md, "Phase status".
   and `-Release` passes. The guard itself is unchanged.
 - The package forbidden lists now name the phase 3 spike's Dev-only type and
   members. `Test-PlayerBuild.ps1` checks that the Dev DLL trips them.
-- The hidden player-package smoke passed: suite
-  `fd2aea95eb554ee8afa4793ff86f0404` at `551bd97`, on the zip's own DLLs
-  (PlayerFresh: fresh world, no-plugins reload and plugin reload, all with a
-  clean exit). The panel toggle by key and the toast stay with the owner
-  checks.
+- Review fixes, from an independent review of #58:
+  - M1: GitHub's tag must name HEAD.
+  - M2: the release builds from a fresh detached worktree, and every IF*
+    property is passed explicitly. An ignored `.csproj.user` can no longer
+    inject metadata; this was checked.
+  - M3: `release.yml` and the local script release only a commit on main,
+    and `release.yml` also requires a green `ci.yml` run.
+  - L1: dry-run zips are marked `dryRun` and refused by `-Release`.
+  - L2: a game that differs from the pin blocks a real run.
+  - L3: the tag patterns are strict.
+- Tooling smoke: suite `fd2aea95eb554ee8afa4793ff86f0404` at branch head
+  `551bd97` passed on a dry-run zip's DLLs. It is not release evidence,
+  because the commit is embedded in the version. The release smoke runs on
+  the zip built at the commit to be tagged; see the v0.1.0 checklist in the
+  plan.
 
 ## Ledger panel UI fixes: mouse wheel and button text, December 5
 

@@ -106,13 +106,21 @@ update that file in a PR first (step 8).
 
 ### 7. Release
 
+For `v0.1.0`, follow the full checklist in docs/releases/R00.5-INSTALLABLE.md
+(phase 7 status). It adds a hidden smoke of the zip built at the commit to be
+tagged, before the tag.
+
 1. Merge to main and wait for green CI.
-2. Tag and push: `git tag v0.1.0` then `git push origin v0.1.0`.
+2. Tag that main commit and push: `git tag v0.1.0` then `git push origin v0.1.0`.
 3. Actions, "Release build (reference stubs)": the run waits for the owner.
-   Select Review deployments, then `release`, then Approve.
+   Select Review deployments, then `release`, then Approve. The run first
+   checks that the tag commit is on main and that its latest `ci.yml` run
+   succeeded. If CI is still running, wait for it and rerun the workflow.
 4. The run builds, checks and creates a **draft** release. The draft holds only
    `IndustrialFrontier-<version>-se2-<game>.zip` and its `.sha256`.
-5. Review the draft and publish it.
+5. Actions, "Release verify", Run workflow with the tag. It must be
+   green on the draft.
+6. Review the draft and publish it.
 
 To rerun by hand: Actions, the release workflow, Run workflow, and pick the
 **tag** (not a branch) under "Use workflow from".
