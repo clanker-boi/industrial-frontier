@@ -49,6 +49,11 @@ function Get-IFAssemblyDump([string]$DotNet, [string]$Tool, [string]$Path) {
     return ($text.Substring($start) | ConvertFrom-Json)
 }
 
+function Get-IFAssemblyMetadataValues($Dump, [string]$Key) {
+    @($Dump.assemblyAttributes | Where-Object { $_.type -ceq 'System.Reflection.AssemblyMetadataAttribute' -and $null -ne $_.arguments -and $_.arguments[0] -ceq $Key } |
+        ForEach-Object { [string]$_.arguments[1] })
+}
+
 function Get-IFAssemblyFlavor($Dump) {
     @($Dump.assemblyAttributes | Where-Object { $_.type -ceq 'System.Reflection.AssemblyMetadataAttribute' -and $null -ne $_.arguments -and $_.arguments[0] -ceq 'IF.Flavor' } |
         ForEach-Object { [string]$_.arguments[1] })
@@ -229,6 +234,38 @@ function Get-IFAssemblyFileViolations([string]$DotNet, [string]$Tool, [string]$P
     return @($found | Select-Object -Unique)
 }
 
+# R00.5 phase 6 metadata in the plugin DLL against build-info.json: a release must name the game build it was
+# compiled against (never "unknown", which is a build without a game), and the DLL and build-info.json must agree
+# on that build, the Steam build ID, the ledger schema and the mod version.
+function Get-IFVersionMetadataViolations([string]$DotNet, [string]$Tool, [string]$PluginPath, [string]$InfoPath) {
+    $file = [IO.Path]::GetFileName($PluginPath)
+    $dump = Get-IFAssemblyDump $DotNet $Tool $PluginPath
+    if ($null -eq $dump) { return @() }    # already reported as not a managed assembly
+    try { $info = Get-Content -LiteralPath $InfoPath -Raw -Encoding UTF8 | ConvertFrom-Json } catch { return @() }    # reported by the build-info check
+    if ($null -eq $info -or $info -isnot [PSCustomObject]) { return @() }
+    function InfoField($object, [string]$name) { if ($null -eq $object -or $object -isnot [PSCustomObject]) { return $null }; $p = $object.PSObject.Properties[$name]; if ($null -eq $p) { return $null }; return $p.Value }
+    $game = InfoField $info 'game'
+    $found = @()
+    $pairs = @(
+        @{ Key = 'IF.BuiltAgainstGame'; Field = 'game.builtAgainst'; Expected = (InfoField $game 'builtAgainst'); Shape = '^\d+\.\d+\.\d+\.\d+$' },
+        @{ Key = 'IF.SteamBuild'; Field = 'game.steamBuildId'; Expected = (InfoField $game 'steamBuildId'); Shape = '^\d{1,12}$' },
+        @{ Key = 'IF.LedgerSchema'; Field = 'ledgerSchema'; Expected = (InfoField $info 'ledgerSchema'); Shape = '^[1-9]\d*$' }
+    )
+    foreach ($pair in $pairs) {
+        $values = @(Get-IFAssemblyMetadataValues $dump $pair.Key)
+        $value = $values -join ','
+        if ($values.Count -ne 1) { $found += "$file carries $($values.Count) $($pair.Key) values; a release plugin carries exactly one."; continue }
+        if ($value -ceq 'unknown') { $found += "$file carries $($pair.Key) 'unknown': it was built without a game, so it is not a release build."; continue }
+        if ($value -cnotmatch $pair.Shape) { $found += "$file carries $($pair.Key) '$value', which is not a valid value."; continue }
+        if ($null -ne $pair.Expected -and $value -cne [string]$pair.Expected) { $found += "$file carries $($pair.Key) '$value', which does not match build-info.json $($pair.Field) '$($pair.Expected)'." }
+    }
+    $informational = @($dump.assemblyAttributes | Where-Object { $_.type -ceq 'System.Reflection.AssemblyInformationalVersionAttribute' } | ForEach-Object { [string]$_.arguments[0] })
+    $mod = InfoField $info 'modVersion'
+    if ($informational.Count -ne 1) { $found += "$file carries no single AssemblyInformationalVersion, so its mod version cannot be compared with build-info.json." }
+    elseif ($null -ne $mod -and ($informational[0] -split '\+', 2)[0] -cne [string]$mod) { $found += "$file mod version '$($informational[0])' does not match build-info.json modVersion '$mod'." }
+    return $found
+}
+
 # Checks an unpacked package folder. Returns violation messages; an empty result means the package passed.
 function Get-IFPackageFolderViolations([string]$Directory, [string]$DotNet, [string]$Tool) {
     $found = @()
@@ -259,6 +296,9 @@ function Get-IFPackageFolderViolations([string]$Directory, [string]$DotNet, [str
     }
     if ($files -ccontains 'build-info.json') { $found += @(Get-IFBuildInfoViolations (Join-Path $Directory 'build-info.json') $files $Directory) }
     if ($files -ccontains 'SHA256SUMS.txt') { $found += @(Get-IFChecksumViolations (Join-Path $Directory 'SHA256SUMS.txt') $files $Directory) }
+    if ($files -ccontains 'IndustrialFrontier.SE2.Plugin.dll' -and $files -ccontains 'build-info.json') {
+        $found += @(Get-IFVersionMetadataViolations $DotNet $Tool (Join-Path $Directory 'IndustrialFrontier.SE2.Plugin.dll') (Join-Path $Directory 'build-info.json'))
+    }
     return @($found | Select-Object -Unique)
 }
 
