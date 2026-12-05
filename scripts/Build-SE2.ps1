@@ -1,6 +1,8 @@
 <#
-Build against a local retail game. Compilation checks public API signatures,
-not runtime behavior. Never stage into the game installation.
+Build the PLAYER plugin (Configuration=Player: no test seams, no physical-write path, no
+InternalsVisibleTo) against a local retail game. Compilation checks public API signatures,
+not runtime behavior. Never stage into the game installation. The Dev flavor is built by
+Build-SE2Ledger.ps1 (with the driver) and Test-SE2Lifecycle.ps1 (with the playtest plugin).
 #>
 param(
     [string]$Game2Dir = $env:SE2_GAME2_DIR,
@@ -53,9 +55,10 @@ $manifest | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath $infoPath -Encod
 $project = Join-Path $repo 'src/IndustrialFrontier.SE2.Plugin/IndustrialFrontier.SE2.Plugin.csproj'
 Push-Location $repo
 try {
-    & $DotNet build $project -c Release "-p:Game2Dir=$Game2Dir" -o $build --no-incremental
+    & $DotNet build $project -c Player "-p:Game2Dir=$Game2Dir" -o $build --no-incremental
     if ($LASTEXITCODE -ne 0) { throw 'Retail compilation failed. Inspect installed signatures and record compiler errors in issue #1.' }
     $manifest['retailCompile'] = 'passed'
+    $manifest['configuration'] = 'Player'
     $manifest['sdk'] = (& $DotNet --version)
     if ($LASTEXITCODE -ne 0) { throw 'Cannot record build SDK.' }
 } catch {

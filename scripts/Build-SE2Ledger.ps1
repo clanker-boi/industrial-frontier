@@ -1,5 +1,6 @@
-# Compile-only ledger package for EDGE-013: the production plugin (default-off ledger session
-# component), Core, and the separate test-only ledger driver. NEVER launches SE2, installs a game
+# Compile-only ledger package for EDGE-013: the plugin in its Dev configuration (default-off ledger
+# session component plus the *.Dev.cs test seams the driver needs), Core, and the separate test-only
+# ledger driver. Dev only: the driver project refuses any other configuration (R00.5 build split). NEVER launches SE2, installs a game
 # plugin or copies any engine assemblies. No Harmony and no NuGet packages. Sibling of
 # Build-SE2SessionMarker.ps1 (left unchanged); the production Build-SE2.ps1 is unchanged.
 param(
@@ -32,11 +33,11 @@ $project = Join-Path $repo 'src/IndustrialFrontier.SE2.LedgerDriver/IndustrialFr
 # Defence in depth: every compiled project and linked source must stay patch- and package-free.
 $sources = @()
 foreach ($dir in @('src/IndustrialFrontier.Core', 'src/IndustrialFrontier.SE2.Plugin', 'src/IndustrialFrontier.SE2.LedgerDriver')) {
-    $sources += @(Get-ChildItem -LiteralPath (Join-Path $repo $dir) -File -Recurse -Include '*.cs', '*.csproj' |
+    $sources += @(Get-ChildItem -LiteralPath (Join-Path $repo $dir) -File -Recurse -Include '*.cs', '*.csproj', '*.props' |
         Where-Object { $_.FullName -notmatch '[\\/](obj|bin)[\\/]' })
 }
 foreach ($linked in @('src/IndustrialFrontier.SE2/LedgerSessionState.cs', 'src/IndustrialFrontier.SE2/LedgerCommandAuthority.cs',
-        'src/IndustrialFrontier.SE2/FixtureInventoryCommand.cs',
+        'src/IndustrialFrontier.SE2/LedgerSessionState.Fixture.Dev.cs', 'src/IndustrialFrontier.SE2/FixtureInventoryCommand.Dev.cs',
         'src/IndustrialFrontier.SE2.Playtest/DisposableSave.cs',
         'src/IndustrialFrontier.SE2.SessionMarker/SessionMarkerSaveTrigger.cs')) {
     $sources += @(Get-Item -LiteralPath (Join-Path $repo $linked))
@@ -62,7 +63,7 @@ Push-Location $repo
 try {
     & $DotNet restore $project "-p:Game2Dir=$($installation.Game2Dir)" --packages $privatePackages
     if ($LASTEXITCODE -ne 0) { throw 'Isolated ledger restore failed.' }
-    & $DotNet build $project -c Release "-p:Game2Dir=$($installation.Game2Dir)" -o $build --no-incremental --no-restore
+    & $DotNet build $project -c Dev "-p:Game2Dir=$($installation.Game2Dir)" -o $build --no-incremental --no-restore
     if ($LASTEXITCODE -ne 0) { throw 'Ledger retail compile failed. This does NOT authorize a game launch.' }
 } finally {
     Pop-Location

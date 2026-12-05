@@ -757,29 +757,36 @@ public sealed class FixtureDriverTests : IDisposable
         // The grant is requested only by the driver, only on the explicit opt-in.
         var requesters = files.Where(f => File.ReadAllText(f).Contains("TryGrantFixtureWrites(", StringComparison.Ordinal))
             .Select(f => Path.GetFileName(f)).Order().ToArray();
-        Assert.Equal(["LedgerDriverPlugin.cs", "LedgerSessionComponent.cs"], requesters);
+        Assert.Equal(["LedgerDriverPlugin.cs", "LedgerSessionComponent.Dev.cs"], requesters);
         Assert.Contains("cfg.Fixture is { AllowWrites: true }", File.ReadAllText(files.Single(f => f.EndsWith("LedgerDriverPlugin.cs"))));
 
         // A grant is minted only through the runtime's guarded grant path (the type's own declaration aside).
         var minters = files.Where(f => File.ReadAllText(f).Contains("FixtureWriteGrant.TryCreate(", StringComparison.Ordinal))
             .Select(f => Path.GetFileName(f)).Order().ToArray();
-        Assert.Equal(["LedgerSessionComponent.cs"], minters);
+        Assert.Equal(["LedgerSessionComponent.Dev.cs"], minters);
         // The physical effect entry is called only by the test driver's fixture script.
         var appliers = files.Where(f => File.ReadAllText(f).Contains(".ApplyFixture(", StringComparison.Ordinal))
             .Select(f => Path.GetFileName(f)).Order().ToArray();
         Assert.Equal(["LedgerDriverScript.cs"], appliers);
         // Grant creation and the effect entry are internal; the production plugin opens internals to the
         // test driver only, and the shared SE2 assembly to the contract tests only.
-        var command = File.ReadAllText(files.Single(f => f.EndsWith("FixtureInventoryCommand.cs")));
+        var command = File.ReadAllText(files.Single(f => f.EndsWith("FixtureInventoryCommand.Dev.cs")));
         Assert.Contains("internal static FixtureWriteGrant? TryCreate(", command);
         Assert.DoesNotMatch(new Regex(@"public\s+static\s+FixtureWriteGrant\?\s+TryCreate"), command);
-        Assert.Contains("internal FixtureCommandResult ApplyFixture(", File.ReadAllText(files.Single(f => f.EndsWith("LedgerSessionState.cs"))));
-        Assert.Contains("internal static bool TryEnable(", File.ReadAllText(files.Single(f => f.EndsWith("LedgerSessionComponent.cs"))));
+        Assert.Contains("internal FixtureCommandResult ApplyFixture(", File.ReadAllText(files.Single(f => f.EndsWith("LedgerSessionState.Fixture.Dev.cs"))));
+        Assert.DoesNotContain("ApplyFixture(", File.ReadAllText(files.Single(f => f.EndsWith("LedgerSessionState.cs"))));
+        Assert.Contains("internal static bool TryEnable(", File.ReadAllText(files.Single(f => f.EndsWith("LedgerSessionComponent.Dev.cs"))));
         Assert.Contains("internal static LedgerCaller AuthenticatedServer", File.ReadAllText(files.Single(f => f.EndsWith("LedgerCommandAuthority.cs"))));
-        string[] Visible(string project) => Regex.Matches(File.ReadAllText(Path.Combine(root, "src", project, project + ".csproj")),
+        string[] Visible(string file) => Regex.Matches(File.ReadAllText(Path.Combine(root, "src", file)),
             "InternalsVisibleTo Include=\"([^\"]+)\"").Select(m => m.Groups[1].Value).Order().ToArray();
-        Assert.Equal(["IndustrialFrontier.SE2.LedgerDriver"], Visible("IndustrialFrontier.SE2.Plugin"));
-        Assert.Equal(["IndustrialFrontier.SE2.ContractTests"], Visible("IndustrialFrontier.SE2"));
+        // R00.5: the plugin's friend assembly is declared only in the Dev item group of its explicit source list.
+        Assert.Empty(Visible("IndustrialFrontier.SE2.Plugin/IndustrialFrontier.SE2.Plugin.csproj"));
+        Assert.Equal(["IndustrialFrontier.SE2.LedgerDriver"], Visible("IndustrialFrontier.SE2.Plugin/PluginSources.props"));
+        var devGroup = Regex.Match(File.ReadAllText(Path.Combine(root, "src", "IndustrialFrontier.SE2.Plugin", "PluginSources.props")),
+            @"<ItemGroup Condition=""'\$\(Configuration\)' == 'Dev'"">(.*?)</ItemGroup>", RegexOptions.Singleline);
+        Assert.True(devGroup.Success);
+        Assert.Contains("InternalsVisibleTo Include=\"IndustrialFrontier.SE2.LedgerDriver\"", devGroup.Groups[1].Value);
+        Assert.Equal(["IndustrialFrontier.SE2.ContractTests"], Visible("IndustrialFrontier.SE2/IndustrialFrontier.SE2.csproj"));
 
         // The retail adapter is never compiled into the contract tests.
         var project = File.ReadAllText(Path.Combine(root, "tests", "IndustrialFrontier.SE2.ContractTests", "IndustrialFrontier.SE2.ContractTests.csproj"));

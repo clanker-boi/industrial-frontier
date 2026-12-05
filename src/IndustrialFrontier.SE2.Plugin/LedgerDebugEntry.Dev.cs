@@ -6,6 +6,9 @@ using Keen.VRage.Library.UI.PropertyInspector;
 
 namespace IndustrialFrontier.SE2.Plugin;
 
+// DEV BUILD ONLY (Configuration=Dev): the legacy Debug Menu entry (IF_R00_LEDGER_DEBUG, needs developer mode).
+// Listed only in the Dev item group of PluginSources.props; never part of the Player plugin.
+
 /// <summary>Read-only inspector properties and two buttons using metadata for our own public members.</summary>
 internal sealed class LedgerDebugEntry(Action<LedgerHostAction, long> command) : IAccessible
 {

@@ -1,7 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <IsTestProject>true</IsTestProject>
-    <DefineConstants>$(DefineConstants);IF_CONTRACT_TESTS</DefineConstants>
+    <!-- The contract tests exercise the Dev source set (R00.5 build split), so they define IF_DEV_HOOKS too. -->
+    <DefineConstants>$(DefineConstants);IF_CONTRACT_TESTS;IF_DEV_HOOKS</DefineConstants>
     <IsPackable>false</IsPackable>
     <IsPublishable>false</IsPublishable>
   </PropertyGroup>
@@ -13,8 +14,9 @@
     <ProjectReference Include="../../src/IndustrialFrontier.SE2/IndustrialFrontier.SE2.csproj" />
     <!-- Actual sources with original doubles; NEVER deploy this test assembly. -->
     <Compile Include="../../src/IndustrialFrontier.SE2.Plugin/LifecyclePlugin.cs" Link="LifecyclePlugin.cs" />
-    <Compile Include="../../src/IndustrialFrontier.SE2.Plugin/StorageInspector.cs" Link="StorageInspector.cs" />
-    <Compile Include="../../src/IndustrialFrontier.SE2.Plugin/StorageSnapshot.cs" Link="StorageSnapshot.cs" />
+    <Compile Include="../../src/IndustrialFrontier.SE2.Plugin/LifecyclePlugin.Dev.cs" Link="LifecyclePlugin.Dev.cs" />
+    <Compile Include="../../src/IndustrialFrontier.SE2.Plugin/StorageInspector.Dev.cs" Link="StorageInspector.Dev.cs" />
+    <Compile Include="../../src/IndustrialFrontier.SE2.Plugin/StorageSnapshot.Dev.cs" Link="StorageSnapshot.Dev.cs" />
     <Compile Include="../../src/IndustrialFrontier.SE2.Playtest/LifecyclePlaytestPlugin.cs" Link="LifecyclePlaytestPlugin.cs" />
     <Compile Include="../../src/IndustrialFrontier.SE2.Playtest/DisposableSave.cs" Link="DisposableSave.cs" />
     <!-- Opt-in SessionMarker sources against original doubles. Its AssemblyMetadata.cs is NOT
@@ -30,9 +32,10 @@
          driver. Their AssemblyMetadata.cs is NOT linked, for the same collision reason. -->
     <Compile Include="../../src/IndustrialFrontier.SE2.Plugin/IndustrialFrontierLedgerObjectBuilder.cs" Link="Ledger/IndustrialFrontierLedgerObjectBuilder.cs" />
     <Compile Include="../../src/IndustrialFrontier.SE2.Plugin/LedgerSessionComponent.cs" Link="Ledger/LedgerSessionComponent.cs" />
+    <Compile Include="../../src/IndustrialFrontier.SE2.Plugin/LedgerSessionComponent.Dev.cs" Link="Ledger/LedgerSessionComponent.Dev.cs" />
     <Compile Include="../../src/IndustrialFrontier.SE2.Plugin/LedgerHostCommands.cs" Link="Ledger/LedgerHostCommands.cs" />
-    <Compile Include="../../src/IndustrialFrontier.SE2.Plugin/LedgerDebugMenu.cs" Link="Ledger/LedgerDebugMenu.cs" />
-    <Compile Include="../../src/IndustrialFrontier.SE2.Plugin/LedgerDebugEntry.cs" Link="Ledger/LedgerDebugEntry.cs" />
+    <Compile Include="../../src/IndustrialFrontier.SE2.Plugin/LedgerDebugMenu.Dev.cs" Link="Ledger/LedgerDebugMenu.Dev.cs" />
+    <Compile Include="../../src/IndustrialFrontier.SE2.Plugin/LedgerDebugEntry.Dev.cs" Link="Ledger/LedgerDebugEntry.Dev.cs" />
     <Compile Include="../../src/IndustrialFrontier.SE2.Plugin/LedgerPanelView.cs" Link="Ledger/LedgerPanelView.cs" />
     <Compile Include="../../src/IndustrialFrontier.SE2.LedgerDriver/LedgerDriverConfig.cs" Link="Ledger/LedgerDriverConfig.cs" />
     <Compile Include="../../src/IndustrialFrontier.SE2.LedgerDriver/LedgerDriverScript.cs" Link="Ledger/LedgerDriverScript.cs" />

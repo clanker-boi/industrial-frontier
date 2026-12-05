@@ -11,6 +11,9 @@ using static IndustrialFrontier.SE2.Plugin.LedgerHostCommands;
 
 namespace IndustrialFrontier.SE2.Plugin;
 
+// DEV BUILD ONLY (Configuration=Dev): the legacy Debug Menu entry (IF_R00_LEDGER_DEBUG, needs developer mode).
+// Listed only in the Dev item group of PluginSources.props; never part of the Player plugin.
+
 /// <summary>Optional local Debug Menu. The engine queue owns the registration and the server scene owns commands.</summary>
 internal sealed class LedgerDebugMenu(Action<string> report) : IDisposable
 {
