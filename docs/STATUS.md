@@ -1,5 +1,33 @@
 # Industrial Frontier — DEV-003 native marker compile checkpoint
 
+## Hidden-harness focus steal: foreground lock, December 5
+
+On December 5, PanelVisual and the v0.1.0 PlayerFresh smoke both failed the
+focus monitor. The hidden game window was in the foreground for 4 of 33 and 2
+of 28 samples, first at 7.25 s and 6.25 s, during renderer device creation and
+before world load.
+
+- Cause, verified without a game launch:
+  - Windows lets a process that the foreground process started take the
+    foreground, and its children inherit that right.
+  - The runner descends from the foreground terminal, which the owner had left
+    idle.
+  - A test window, 1x1, offscreen and transparent, started from this shell took
+    the foreground with SetForegroundWindow.
+  - After the parent runner called LockSetForegroundWindow, the same call was
+    refused.
+- Fix: `scripts/SE2.ForegroundLock.ps1`.
+  - `Invoke-SE2OwnedLaunch`, the only place that starts SE2 (Test-DeviceWindow
+    runs it in-process), takes the lock just before `Process.Start`.
+  - It releases the lock in the launch's finally block, or at once if the start
+    throws.
+  - It records the outcome (`foregroundLock*`) in the controller result.
+  - If the lock is refused, the launch goes ahead and the read-only focus
+    monitor still fails it on any focus steal.
+  - No system setting or registry value is changed.
+- Tests: `Test-LedgerEdge017Policy.ps1` covers the wiring (with mutation
+  checks), the import allowlist and a live lock/unlock round trip.
+- Not yet run: no game launch. The next step is the lead-scheduled hidden run.
 ## R01 E2 ledger schema v3 and E6 ADR-010, December 5
 
 The owner answered the ten R01 questions (signed lan-mail

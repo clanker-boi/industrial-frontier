@@ -45,6 +45,7 @@ param(
 . (Join-Path $PSScriptRoot 'SE2.LedgerFixture.ps1')
 . (Join-Path $PSScriptRoot 'SE2.LedgerPerformance.ps1')
 . (Join-Path $PSScriptRoot 'SE2.FocusMonitor.ps1')
+. (Join-Path $PSScriptRoot 'SE2.ForegroundLock.ps1')
 $repo = Split-Path $PSScriptRoot -Parent
 if ($env:OS -ne 'Windows_NT') { throw 'The retail lifecycle fixture requires Windows.' }
 $installation = Resolve-SE2Installation -Game2Dir $Game2Dir -SteamDir $SteamDir
@@ -306,13 +307,16 @@ function Invoke-SE2OwnedLaunch {
     $focusMonitor = Start-SE2FocusMonitor
     $focus = $null
     $focusHit = $false
+    $foregroundLock = $null
     $started = [DateTimeOffset]::UtcNow
     try {
         if ($Mode -eq 'Ledger' -and @(Get-Process SpaceEngineers2* -ErrorAction SilentlyContinue).Count) {
             throw 'A foreign SpaceEngineers2 process is running. Ledger launch cancelled.'
         }
+        # The game must not inherit this runner's right to take the foreground (see SE2.FocusMonitor.ps1).
+        $foregroundLock = Lock-SE2Foreground
         $process = [Diagnostics.Process]::Start($start)
-    } catch { $null = $focusMonitor.Stop(); throw }
+    } catch { Unlock-SE2Foreground $foregroundLock; $null = $focusMonitor.Stop(); throw }
     $owned = [Collections.Generic.HashSet[int]]::new()
     $null = $owned.Add($process.Id)
     $foreign = [Collections.Generic.HashSet[int]]::new()
@@ -448,6 +452,7 @@ function Invoke-SE2OwnedLaunch {
             }
         }
         if ($process.HasExited) { $exitCode = $process.ExitCode }
+        Unlock-SE2Foreground $foregroundLock
         $focus = Get-SE2FocusSummary -Samples $focusMonitor.Stop() -OwnedPids @($owned)
         $controllerResult = [ordered]@{ runId = $runId; mode = $Mode; timedOut = $timedOut; finished = $loopFinished; exitCode = $exitCode
             processId = $process.Id; loadedEnginePid = $loadedEnginePid; worldLoadObserved = ($null -ne $worldLoadedAt); closeWindowCount = $closedWindowCount
@@ -458,6 +463,7 @@ function Invoke-SE2OwnedLaunch {
             foreignProcessCount = $foreign.Count; crashReporterCount = $reporters.Count
             crashReporterImages = @($reporterImages); protectedProcessCount = $protected.Count }
         foreach ($key in @($focus.Keys)) { $controllerResult[$key] = $focus[$key] }
+        foreach ($key in @($foregroundLock.Keys)) { $controllerResult[$key] = $foregroundLock[$key] }
         if ($MeasurePerformance) { $controllerResult['performanceSamples'] = @($perfSamples.ToArray()) }
         $controllerResult | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $root $ControllerResultName) -Encoding utf8
     }
