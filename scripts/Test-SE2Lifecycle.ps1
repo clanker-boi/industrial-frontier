@@ -904,6 +904,8 @@ if ($Mode -eq 'Ledger') {
                     if ($Probe.Contains('SaveName') -and -not $read.Check.saveContainerOnDisk) { $gate += 'noSave' }
                     $read.Check['failures'] = @($gate)
                     $read.Check['spikePhases'] = @($phases | Where-Object { $_ -clike 'spike*' })
+                    # A guarded step error is a spike finding, not a launch failure: recorded here, judged in R01-SPIKES.md.
+                    $read.Check['spikeStepErrors'] = @($phases | Where-Object { $_ -ceq 'spikeStepError' }).Count
                     $case.launches += $read.Check
                     # Callers wrap the call in @(): an empty or one-item result unrolls (StrictMode has no .Count on $null).
                     return @($gate)
