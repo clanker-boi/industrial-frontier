@@ -19,13 +19,89 @@ concurrency:
   group: release-verify-${{ github.event.release.tag_name || inputs.tag }}
   cancel-in-progress: true
 jobs:
+  # A published or edited release is visible to a read-only token.
   verify:
     name: Verify the release's player package
+    if: github.event_name == 'release'
     runs-on: windows-latest
     timeout-minutes: 15
     permissions:
-      # GitHub shows a DRAFT release and its assets only to tokens with push access, so a manual check of a draft
-      # needs contents: write. No step writes to the release or the repo (Test-ReleaseTooling.ps1 checks this).
+      contents: read
+    env:
+      IF_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - name: Check the tag name
+        shell: pwsh
+        run: |
+          if ($env:IF_TAG -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+\z') { throw "Release tag '$env:IF_TAG' is not vMAJOR.MINOR.PATCH." }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: refs/tags/${{ env.IF_TAG }}
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: '10.0.x'
+      - name: Download the release assets
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'if-release-assets'
+          New-Item -ItemType Directory -Path $dir | Out-Null
+          gh release download $env:IF_TAG --repo $env:GITHUB_REPOSITORY --dir $dir --pattern '*.zip' --pattern '*.zip.sha256'
+          if ($LASTEXITCODE -ne 0) { throw 'gh release download failed.' }
+      - name: Check the checksum, the package and build-info.json
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'if-release-assets'
+          $zips = @(Get-ChildItem -LiteralPath $dir -Filter '*.zip' -File)
+          if ($zips.Count -ne 1) { throw "Expected exactly one zip asset, found $($zips.Count)." }
+          $zip = $zips[0]
+          $sumFile = Join-Path $dir ($zip.Name + '.sha256')
+          if (-not (Test-Path -LiteralPath $sumFile)) { throw "The release has no $($zip.Name).sha256 asset." }
+          $hash = (Get-FileHash -LiteralPath $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          $expected = "$hash  $($zip.Name)"
+          if ((Get-Content -LiteralPath $sumFile -Raw).Trim() -cne $expected) { throw "$($zip.Name).sha256 does not match the zip ($hash)." }
+
+          ./tests/scripts/Test-PlayerPackage.ps1 -Package $zip.FullName -Release
+
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = [IO.Compression.ZipFile]::OpenRead($zip.FullName)
+          try {
+            $entry = $archive.GetEntry('build-info.json')
+            $reader = New-Object IO.StreamReader($entry.Open())
+            try { $info = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
+          } finally { $archive.Dispose() }
+          $commit = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -ne 0) { throw 'git rev-parse failed.' }
+          if ([string]$info.sourceCommit -cne $commit) { throw "build-info.json sourceCommit '$($info.sourceCommit)' is not the tag's commit $commit." }
+          if ([string]$info.sourceTag -cne $env:IF_TAG) { throw "build-info.json sourceTag '$($info.sourceTag)' is not $env:IF_TAG." }
+          if ('v' + [string]$info.modVersion -cne $env:IF_TAG) { throw "build-info.json modVersion '$($info.modVersion)' does not match $env:IF_TAG." }
+
+          $checks = ($info.checks.PSObject.Properties | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ', '
+          $files = ($info.files | ForEach-Object { "| ``$($_.name)`` | ``$($_.sha256)`` |" }) -join "`n"
+          @"
+          ## Release $env:IF_TAG verified
+
+          - Zip: ``$($zip.Name)``, SHA-256 ``$hash``
+          - Source: ``$commit`` (tag $env:IF_TAG)
+          - Game: Steam build $($info.game.steamBuildId), built against $($info.game.builtAgainst), minimum $($info.game.minimum), tested on $(@($info.game.testedOn) -join ', ')
+          - Ledger schema: $($info.ledgerSchema); checks: $checks
+
+          | File | SHA-256 |
+          | --- | --- |
+          $files
+          "@ >> $env:GITHUB_STEP_SUMMARY
+  # Manual check, also of a DRAFT: GitHub shows a draft and its assets only to tokens with push access, so only this
+  # job has contents: write. Its steps are identical to the job above (Test-ReleaseTooling.ps1 checks this), and no
+  # step writes to the release or the repo.
+  verify-dispatch:
+    name: Verify a release's player package (manual, drafts too)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
       contents: write
     env:
       IF_TAG: ${{ github.event.release.tag_name || inputs.tag }}

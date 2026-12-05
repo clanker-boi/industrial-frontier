@@ -25,6 +25,28 @@ function Resolve-IFRemoteTagCommit([string[]]$Lines, [string]$Tag) {
     return $direct
 }
 
+# The CI gate shared by .github/workflows/release.yml and Publish-IFRelease.ps1. $Runs are `gh run list --commit
+# <sha> --workflow ci.yml --json status,conclusion,databaseId,event,headBranch` objects. Only push runs on main or on
+# the release tag count: a pull_request run (its head can be this commit while it merges into another base), a
+# workflow_dispatch run or a run on another branch proves nothing about main. Every counted run must have finished
+# and succeeded, so a newer run that is still going (and may fail) blocks the release. Returns problem messages.
+function Get-IFCiGateProblems($Runs, [string]$Tag, [string]$Commit) {
+    $counted = @(@($Runs) | Where-Object { $null -ne $_ -and [string]$_.event -ceq 'push' -and ([string]$_.headBranch -ceq 'main' -or [string]$_.headBranch -ceq $Tag) })
+    if ($counted.Count -eq 0) { return @("no ci.yml push run on main or $Tag exists for $Commit (pull_request, workflow_dispatch and other-branch runs do not count).") }
+    $problems = @()
+    $running = @($counted | Where-Object { [string]$_.status -cne 'completed' })
+    if ($running.Count -gt 0) { $problems += "ci.yml push run(s) $(@($running | ForEach-Object { "$($_.databaseId) ($($_.headBranch), $($_.status))" }) -join ', ') for $Commit have not finished; wait for them and rerun." }
+    $failed = @($counted | Where-Object { [string]$_.status -ceq 'completed' -and [string]$_.conclusion -cne 'success' })
+    if ($failed.Count -gt 0) { $problems += "ci.yml push run(s) $(@($failed | ForEach-Object { "$($_.databaseId) ($($_.headBranch), $($_.conclusion))" }) -join ', ') for $Commit did not succeed; every push run on main or $Tag must." }
+    return @($problems)
+}
+
+# Environment variables MSBuild would read as properties that can inject code or symbols into the release build.
+# A release refuses to build while any is set (the IF* properties are passed explicitly instead).
+$script:IFRiskyBuildEnvironment = @('DefineConstants', 'CustomBeforeMicrosoftCommonProps', 'CustomAfterMicrosoftCommonProps',
+    'CustomBeforeMicrosoftCommonTargets', 'CustomAfterMicrosoftCommonTargets', 'CustomBeforeMicrosoftCSharpTargets',
+    'CustomAfterMicrosoftCSharpTargets', 'DirectoryBuildPropsPath', 'DirectoryBuildTargetsPath', 'DirectoryPackagesPropsPath')
+
 # WorldLedgerCodec.Version from the source tree: the ledger schema the build and build-info.json record.
 function Get-IFLedgerSchemaVersion([string]$RepositoryRoot) {
     $codec = Join-Path $RepositoryRoot 'src/IndustrialFrontier.Core/WorldLedgerCodec.cs'
@@ -35,7 +57,10 @@ function Get-IFLedgerSchemaVersion([string]$RepositoryRoot) {
 # Builds the Player plugin, deterministic, into $OutputDir. -ReferenceStubs builds against metadata-only stubs
 # (IFReferenceStubs=true); otherwise $Game2Dir is the real local Game2 folder. Every IF* property that reaches the
 # plugin's metadata is passed on the command line (global properties beat environment variables and project
-# defaults), so the release metadata comes from the caller, never from the environment.
+# defaults), so the release metadata comes from the caller, never from the environment. The repo has a root
+# Directory.Build.props but no Directory.Build.targets or Directory.Packages.props, so MSBuild would search the
+# parent folders of the source tree (for a fresh worktree, the temp folder) for those two: the build turns both
+# imports off. Risky MSBuild environment variables ($script:IFRiskyBuildEnvironment) refuse the build.
 function Invoke-IFPlayerReleaseBuild {
     param(
         [Parameter(Mandatory = $true)][string]$RepositoryRoot,
@@ -47,6 +72,8 @@ function Invoke-IFPlayerReleaseBuild {
         [string]$DotNet = 'dotnet',
         [switch]$ReferenceStubs
     )
+    $risky = @($script:IFRiskyBuildEnvironment | Where-Object { -not [string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable($_)) })
+    if ($risky.Count -gt 0) { throw "Refusing the release build: the environment sets $($risky -join ', '), which MSBuild would read into the build. Clear it and rerun." }
     $project = Join-Path $RepositoryRoot 'src/IndustrialFrontier.SE2.Plugin/IndustrialFrontier.SE2.Plugin.csproj'
     # The tag names the version; the source must already say the same (the global property must not rename a build).
     $versionProps = Get-Content -LiteralPath (Join-Path $RepositoryRoot 'src/IndustrialFrontier.SE2.Plugin/PluginVersion.props') -Raw
@@ -55,6 +82,7 @@ function Invoke-IFPlayerReleaseBuild {
     if ($ReferenceStubs) { $arguments += '-p:IFReferenceStubs=true' } else { $arguments += '-p:IFReferenceStubs=false' }
     $arguments += @("-p:Game2Dir=$Game2Dir", "-p:IFSteamBuild=$SteamBuildId", "-p:IFBuiltAgainstGame=$GameVersion", "-p:IFTestedOnGame=$GameVersion",
         "-p:IFModVersion=$ModVersion", "-p:IFLedgerSchema=$(Get-IFLedgerSchemaVersion $RepositoryRoot)",
+        '-p:ImportDirectoryBuildTargets=false', '-p:ImportDirectoryPackagesProps=false',
         '-p:ContinuousIntegrationBuild=true', '-noAutoResponse', '-o', $OutputDir, '--no-incremental', '-nologo', '-v', 'q')
     $what = if ($ReferenceStubs) { 'Player build against the reference stubs' } else { 'Player build against the local install' }
     Push-Location $RepositoryRoot

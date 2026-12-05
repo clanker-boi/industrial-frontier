@@ -114,8 +114,11 @@ tagged, before the tag.
 2. Tag that main commit and push: `git tag v0.1.0` then `git push origin v0.1.0`.
 3. Actions, "Release build (reference stubs)": the run waits for the owner.
    Select Review deployments, then `release`, then Approve. The run first
-   checks that the tag commit is on main and that its latest `ci.yml` run
-   succeeded. If CI is still running, wait for it and rerun the workflow.
+   checks that the tag commit is on main and that every `ci.yml` push run for
+   it (on main, and the run the tag push itself starts) has finished green.
+   Pull request and manual runs do not count. Approve only after the tag's
+   `ci.yml` run is green; if the gate refused because a run was still going,
+   rerun the workflow.
 4. The run builds, checks and creates a **draft** release. The draft holds only
    `IndustrialFrontier-<version>-se2-<game>.zip` and its `.sha256`.
 5. Actions, "Release verify", Run workflow with the tag. It must be

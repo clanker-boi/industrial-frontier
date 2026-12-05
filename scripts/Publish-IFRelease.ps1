@@ -101,13 +101,14 @@ else {
 $gh = Get-Command gh -ErrorAction SilentlyContinue
 if (-not $gh) { Add-Blocker 'the GitHub CLI (gh) is not installed or not on PATH.' }
 else {
-    $runs = Invoke-Quiet { gh run list @repoArgs --commit $sourceCommit --workflow ci.yml --limit 20 --json status,conclusion,databaseId,event }
-    $latest = $null
-    if ($runs.Code -eq 0) { $latest = @(($runs.Output -join "`n") | ConvertFrom-Json | Where-Object { $_.status -eq 'completed' }) | Select-Object -First 1 }
+    # The same gate as release.yml (Get-IFCiGateProblems): push runs on main or the tag only, all finished and green.
+    $runs = Invoke-Quiet { gh run list @repoArgs --commit $sourceCommit --workflow ci.yml --limit 50 --json status,conclusion,databaseId,event,headBranch }
     if ($runs.Code -ne 0) { Add-Blocker "could not read ci.yml runs for $sourceCommit with gh." }
-    elseif ($null -eq $latest) { Add-Blocker "no completed ci.yml run exists for $sourceCommit; push the tag and wait for CI." }
-    elseif ($latest.conclusion -ne 'success') { Add-Blocker "the latest completed ci.yml run for $sourceCommit ($($latest.databaseId)) concluded '$($latest.conclusion)', not success." }
-    else { Write-Host "CI: ci.yml run $($latest.databaseId) succeeded at $sourceCommit." }
+    else {
+        $ciProblems = @(Get-IFCiGateProblems (($runs.Output -join "`n") | ConvertFrom-Json) $Tag $sourceCommit)
+        foreach ($problem in $ciProblems) { Add-Blocker "CI gate: $problem" }
+        if ($ciProblems.Count -eq 0) { Write-Host "CI: every ci.yml push run on main or $Tag succeeded at $sourceCommit." }
+    }
     $existing = Invoke-Quiet { gh release view $Tag @repoArgs --json tagName,isDraft }
     if ($existing.Code -eq 0) { Add-Blocker "a GitHub release for $Tag already exists; delete the old draft first or use a new tag." }
 }

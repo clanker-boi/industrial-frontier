@@ -34,6 +34,14 @@ docs/releases/R00.5-INSTALLABLE.md, "Phase status".
   - L1: dry-run zips are marked `dryRun` and refused by `-Release`.
   - L2: a game that differs from the pin blocks a real run.
   - L3: the tag patterns are strict.
+- Review fixes, round 2:
+  - the CI gate (shared by both routes) counts only `ci.yml` push runs on
+    main or the tag, and every one must have finished green;
+  - the release build turns off the parent-folder `Directory.Build.targets`
+    and `Directory.Packages.props` imports, and refuses risky MSBuild
+    environment variables;
+  - `release-verify.yml` writes only in its manual (draft) job;
+  - the "Release flow" docs match the scripts.
 - Tooling smoke: suite `fd2aea95eb554ee8afa4793ff86f0404` at branch head
   `551bd97` passed on a dry-run zip's DLLs. It is not release evidence,
   because the commit is embedded in the version. The release smoke runs on

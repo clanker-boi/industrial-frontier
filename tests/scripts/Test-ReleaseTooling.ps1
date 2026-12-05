@@ -284,6 +284,21 @@ $ifProperties = @([regex]::Matches($propertyText, '\$\((IF[A-Za-z0-9_]+)\)') | F
 AssertTrue ($ifProperties.Count -ge 6) "Expected the plugin's IF* build properties, found: $($ifProperties -join ', ')"
 foreach ($property in $ifProperties) { AssertTrue ($releaseBuild.Contains("-p:$property=")) "Invoke-IFPlayerReleaseBuild must pass -p:$property explicitly, so the environment cannot set it." }
 AssertTrue ($releaseBuild.Contains("'-noAutoResponse'")) 'The release build must ignore Directory.Build.rsp and MSBuild.rsp response files.'
+# No Directory.Build.targets / Directory.Packages.props of our own, so the build turns off the parent-folder search
+# for them (a fresh worktree lives under the temp folder).
+$ownImports = @(& git -C $repo ls-files | Where-Object { $_ -match '(^|/)(Directory\.Build\.targets|Directory\.Packages\.props)$' })
+AssertTrue ($ownImports.Count -eq 0) "The repo now has $($ownImports -join ', '); the release build's ImportDirectoryBuildTargets=false / ImportDirectoryPackagesProps=false would drop it."
+AssertTrue ($releaseBuild.Contains("'-p:ImportDirectoryBuildTargets=false'") -and $releaseBuild.Contains("'-p:ImportDirectoryPackagesProps=false'")) 'The release build must not import a Directory.Build.targets or Directory.Packages.props from a parent folder.'
+foreach ($name in @('DefineConstants', 'CustomAfterMicrosoftCommonTargets', 'CustomBeforeMicrosoftCommonTargets')) {
+    $before = [Environment]::GetEnvironmentVariable($name)
+    [Environment]::SetEnvironmentVariable($name, 'injected')
+    $failure = $null
+    try { Invoke-IFPlayerReleaseBuild -RepositoryRoot $repo -Game2Dir $repo -SteamBuildId '1' -GameVersion '1.0.0.0' -ModVersion '0.1.0' -OutputDir (Join-Path ([IO.Path]::GetTempPath()) 'if-never-built') | Out-Null }
+    catch { $failure = $_.Exception.Message }
+    finally { [Environment]::SetEnvironmentVariable($name, $before) }
+    AssertTrue ($null -ne $failure -and $failure.Contains("environment sets $name")) "The release build must refuse while $name is set in the environment. Got: $failure"
+}
+AssertTrue ($publish.Contains('--json status,conclusion,databaseId,event,headBranch') -and $publish.Contains('Get-IFCiGateProblems ')) 'Publish-IFRelease.ps1 must use the shared CI gate (push runs on main or the tag, all finished and green).'
 Write-Host "PASS: release scripts (shared build, metadata, readiness guard and packaging; local route never uses stubs; one --draft --verify-tag create, never in -WhatIf, never a publish; GitHub tag = HEAD, on main, fresh worktree, explicit $($ifProperties -join '/'), pin match, dry-run marked; strict tag pattern)."
 
 # ---- 5. release-verify.yml and ci.yml ----------------------------------------------------------------------------
@@ -311,6 +326,32 @@ function Get-ReleaseVerifyViolations([string]$Text) {
     foreach ($line in ($Text -split "`n")) {
         if ($line.Contains('${{') -and $line -notmatch '^\s*(group|IF_TAG|ref|GH_TOKEN):') { $found += "An expression is used outside env/with (script injection risk): $($line.Trim())" }
     }
+    # Two jobs with identical steps: the release-event job reads; only the manual (draft) job may write.
+    $jobsAt = [regex]::Match($Text, '(?m)^jobs:\s*$')
+    $jobs = [ordered]@{}
+    if ($jobsAt.Success) {
+        $jobText = $Text.Substring($jobsAt.Index + $jobsAt.Length) -replace '\r\n', "`n"
+        $heads = @([regex]::Matches($jobText, '(?m)^  ([A-Za-z0-9_-]+):\s*$'))
+        for ($i = 0; $i -lt $heads.Count; $i++) {
+            $end = if ($i + 1 -lt $heads.Count) { $heads[$i + 1].Index } else { $jobText.Length }
+            $jobs[$heads[$i].Groups[1].Value] = $jobText.Substring($heads[$i].Index, $end - $heads[$i].Index)
+        }
+    }
+    if ((@($jobs.Keys) -join ',') -cne 'verify,verify-dispatch') { $found += "release-verify.yml must have exactly the jobs verify and verify-dispatch; has $(@($jobs.Keys) -join ', ')." }
+    else {
+        function Get-JobPart([string]$job, [string]$pattern) { $m = [regex]::Match($job, $pattern); if ($m.Success) { return $m.Groups[1].Value.Trim() } else { return $null } }
+        $permsPattern = '(?ms)^    permissions:\s*\n(.*?)^    (?=\S)'
+        $verifyPerms = Get-JobPart $jobs['verify'] $permsPattern
+        $dispatchPerms = Get-JobPart $jobs['verify-dispatch'] $permsPattern
+        if ($jobs['verify'] -notmatch "(?m)^    if: github\.event_name == 'release'\s*$" -or $verifyPerms -cne 'contents: read') { $found += "The verify job must run only for release events, with permissions contents: read." }
+        if ($jobs['verify-dispatch'] -notmatch "(?m)^    if: github\.event_name == 'workflow_dispatch'\s*$" -or $dispatchPerms -cne 'contents: write') { $found += "The verify-dispatch job must run only for workflow_dispatch (contents: write, for drafts)." }
+        # Job-level comments (two-space indent) between the jobs are not steps.
+        $verifySteps = Get-JobPart $jobs['verify'] '(?s)(\n    env:\n.*)$'
+        $dispatchSteps = Get-JobPart $jobs['verify-dispatch'] '(?s)(\n    env:\n.*)$'
+        if ($null -ne $verifySteps) { $verifySteps = ($verifySteps -replace '(?m)^  #[^\n]*(\n|$)', '').TrimEnd() }
+        if ($null -ne $dispatchSteps) { $dispatchSteps = ($dispatchSteps -replace '(?m)^  #[^\n]*(\n|$)', '').TrimEnd() }
+        if ($null -eq $verifySteps -or $verifySteps -cne $dispatchSteps) { $found += 'The verify and verify-dispatch jobs must have identical env and steps.' }
+    }
     return @($found)
 }
 $verify = Read-Text (Join-Path $repo '.github/workflows/release-verify.yml')
@@ -321,18 +362,27 @@ function Replace-Once([string]$text, [string]$old, [string]$new) {
     $i = $text.IndexOf($old); AssertTrue ($i -ge 0) "Self-test anchor missing in release-verify.yml: $old"
     return $text.Substring(0, $i) + $new + $text.Substring($i + $old.Length)
 }
+# Step mutations apply to both jobs, whose steps must stay identical.
+function Replace-All([string]$text, [string]$old, [string]$new) {
+    AssertTrue ($text.IndexOf($old) -ge 0) "Self-test anchor missing in release-verify.yml: $old"
+    return $text.Replace($old, $new)
+}
 function Assert-Rejected([string]$label, [string]$text, [string]$expect) {
     $hits = @(Get-ReleaseVerifyViolations $text)
     AssertTrue (@($hits | Where-Object { $_.Contains($expect) }).Count -gt 0) "Mutation '$label' was not rejected for '$expect': $($hits -join '; ')"
 }
 Assert-Rejected 'pull_request trigger' (Replace-Once $verify "  workflow_dispatch:$nl" "  pull_request:$nl  workflow_dispatch:$nl") 'release and workflow_dispatch only'
-Assert-Rejected 'unpinned action' (Replace-Once $verify 'actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9' 'actions/setup-dotnet@v4') 'not pinned'
+Assert-Rejected 'unpinned action' (Replace-All $verify 'actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9' 'actions/setup-dotnet@v4') 'not pinned'
 Assert-Rejected 'release edit' ($verify.TrimEnd() + "$nl          gh release edit `$env:IF_TAG --draft$nl") 'never create, edit'
-Assert-Rejected 'secret' (Replace-Once $verify '${{ github.token }}' '${{ secrets.OTHER }}') 'no secrets'
-Assert-Rejected 'no -Release' (Replace-Once $verify '-Package $zip.FullName -Release' '-Package $zip.FullName') '-Release'
-Assert-Rejected 'expression in run' (Replace-Once $verify "if (`$env:IF_TAG -cnotmatch" "if ('`${{ inputs.tag }}' -cnotmatch") 'script injection'
+Assert-Rejected 'secret' (Replace-All $verify '${{ github.token }}' '${{ secrets.OTHER }}') 'no secrets'
+Assert-Rejected 'no -Release' (Replace-All $verify '-Package $zip.FullName -Release' '-Package $zip.FullName') '-Release'
+Assert-Rejected 'expression in run' (Replace-All $verify "if (`$env:IF_TAG -cnotmatch" "if ('`${{ inputs.tag }}' -cnotmatch") 'script injection'
 Assert-Rejected 'write-all' (Replace-Once $verify "permissions:$nl  contents: read" 'permissions: write-all') 'contents: read'
+Assert-Rejected 'release job writes' (Replace-Once $verify "    permissions:$nl      contents: read$nl" "    permissions:$nl      contents: write$nl") 'only for release events'
+Assert-Rejected 'dispatch job on every event' (Replace-Once $verify "    if: github.event_name == 'workflow_dispatch'$nl" '') 'only for workflow_dispatch'
+Assert-Rejected 'steps differ' ($verify.TrimEnd() + "$nl      - name: Extra$nl        run: echo hi$nl") 'identical env and steps'
+Assert-Rejected 'single write job' ([regex]::Replace($verify, '(?s)\r?\n  # Manual check.*$', '')) 'exactly the jobs verify and verify-dispatch'
 $ci = Read-Text (Join-Path $repo '.github/workflows/ci.yml')
 AssertTrue ($ci -match "(?m)^  push:\s*\r?\n    branches: \[[^\]]*\]\s*\r?\n(\s*#.*\r?\n)*    tags: \['v\*'\]") "ci.yml must also run on push of v* tags."
 AssertTrue (([regex]::Matches($ci, '(?m)^\s*\./tests/scripts/Test-ReleaseTooling\.ps1\s*$')).Count -eq 2) 'ci.yml must run Test-ReleaseTooling.ps1 on PowerShell 7 and 5.1.'
-Write-Host 'PASS: release-verify.yml (release/dispatch only, pinned, no secrets or release writes, checksum, -Release package check, sourceCommit; 7 negative self-tests) and the ci.yml v* tag trigger.'
+Write-Host 'PASS: release-verify.yml (release/dispatch only, pinned, no secrets or release writes, checksum, -Release package check, sourceCommit; read-only release job, write only for the manual draft job, identical steps; 11 negative self-tests) and the ci.yml v* tag trigger.'
