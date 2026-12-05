@@ -67,8 +67,11 @@ source or an explicit diagnostic reason.
 
 Cloud publisher AND commit attribution MUST be **2clanker2furious**, NEVER
 pgardner-sensorops or another SensorOps/work identity. Recheck before writes.
-Local Codex/Claude can use their separately user-authorized project identity
-(recorded Claude: PrestonGardner5081). That does not change cloud account policy.
+Local Codex/Claude can use their separately user-authorized project identity.
+Local Claude now commits as the repo owner **clanker-boi**
+(`340371965+clanker-boi@users.noreply.github.com`; set per worktree, recheck
+before each commit). PrestonGardner5081 is historical only. That does not change
+cloud account policy.
 Never request/commit credentials, tokens, passwords or private keys.
 
 Inspect dirty worktrees before switching/pulling. Never reset, force-push or
