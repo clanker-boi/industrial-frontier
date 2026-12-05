@@ -2,7 +2,7 @@
 
 ## R00.5 phase 7 release tooling, December 5
 
-Branch `local/r01-phase7` (draft PR). It adds:
+Branch `local/r01-phase7` (draft PR #58, rebased onto main `03a85bf`). It adds:
 - the owner-run local release fallback `scripts/Publish-IFRelease.ps1`, which
   makes a draft release only and supports `-WhatIf`;
 - the player launcher (`packaging/player/launch.cmd` and
@@ -17,12 +17,15 @@ docs/releases/R00.5-INSTALLABLE.md, "Phase status".
 - Tests: the new `Test-ReleaseTooling.ps1`, plus Test-ReleaseWorkflow,
   Test-RefStubs, Test-PlayerPackage, Test-PlayerBuild and
   Test-LauncherVersion, all passed locally on PS 7 and 5.1.
-- Dry run against the local install (Steam build 26536832): the zip passes
-  `Test-PlayerPackage.ps1`. The release-readiness guard fires (no
-  `IF.PlayerLedgerDeclare` until phase 4), so a real run stops before upload.
-- Next: the hidden player-package smoke on a scratch merge with phase 4 (#55),
-  when the game slot is free (steps in the plan). After #55 merges, add the
-  phase 3 spike names to the package forbidden lists.
+- Dry run against the local install (Steam build 26536832), before phase 4:
+  the zip passed `Test-PlayerPackage.ps1`, and the release-readiness guard
+  fired (no `IF.PlayerLedgerDeclare`), so a real run stopped before upload.
+  After the rebase onto phase 4, the same dry run reports Readiness: passed,
+  and `-Release` passes. The guard itself is unchanged.
+- The package forbidden lists now name the phase 3 spike's Dev-only type and
+  members. `Test-PlayerBuild.ps1` checks that the Dev DLL trips them.
+- Next: the hidden player-package smoke from this branch when the game slot
+  is free (steps in the plan).
 
 ## Ledger panel UI fixes: mouse wheel and button text, December 5
 
