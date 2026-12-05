@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Offline game-compatibility check (docs/integration/GAME-COMPAT.md, scripts/Test-GameCompat.ps1).
+    Reads a plugin DLL and a game build's assemblies (a retail Game2 folder or a reference-stub folder) with
+    System.Reflection.Metadata only: nothing is loaded, executed or resolved by the runtime, so it works on
+    metadata-only reference stubs too. No packages, no patching library, no SE2 toolkit dependency.
+    A developer tool: never shipped with the plugin or the workbench.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <IsPublishable>false</IsPublishable>
+    <RootNamespace>IndustrialFrontier.CompatCheck</RootNamespace>
+  </PropertyGroup>
+</Project>

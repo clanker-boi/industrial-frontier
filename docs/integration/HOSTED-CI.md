@@ -103,6 +103,9 @@ Keen will be told through the owner's message
 builds against the installed game on the owner's PC and uploads a draft with
 `gh`.
 
+The release run also checks the DLLs from the packaged zip against the same stubs with the offline compatibility
+check before it creates the draft. A break fails the release. See [GAME-COMPAT.md](GAME-COMPAT.md).
+
 ## Other hosted routes (not used)
 
 Do not put game files in this repository, public or private packages, caches,

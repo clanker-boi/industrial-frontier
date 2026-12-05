@@ -1,5 +1,24 @@
 # Industrial Frontier — DEV-003 native marker compile checkpoint
 
+## Offline game-compatibility check, December 5
+
+`scripts/Test-GameCompat.ps1` (tool `tools/IndustrialFrontier.CompatCheck`) checks
+that every game type and member our plugin DLLs reference still resolves, with
+the same signature, against a game build's assemblies or its reference stubs.
+It is metadata only and needs no game launch. It is meant for the 7 Dec SE2
+update. The release workflow now runs it on the packaged DLLs against the stubs
+before the draft release. `Publish-RefStubs.ps1` runs it against new stubs, and
+`-CompatPlugin` adds the update-day check of the old DLLs. Usage:
+docs/integration/GAME-COMPAT.md.
+
+- Steam build 26536832 (4.0.0.3169): the Player and Dev builds PASS against the
+  install and against the 26536832 reference stubs. No breaks, no warnings.
+- 13 synthetic unit tests (v1/v2 assemblies emitted during the test) and
+  tests/scripts/Test-GameCompatCheck.ps1. Test-ReleaseWorkflow has 3 new negative
+  self-tests (34 in total after the merge with the phase 7 release tooling).
+- Not run: `Publish-RefStubs.ps1 -Verify` with the new step. SE2 was running
+  (another agent's slot), and the script refuses while SE2 runs.
+
 ## R01 E2 ledger schema v3 and E6 ADR-010, December 5
 
 The owner answered the ten R01 questions (signed lan-mail

@@ -19,8 +19,15 @@ See docs/integration/HOSTED-CI.md and docs/releases/OWNER-SETUP-RELEASE-CI.md.
      two IndustrialFrontier DLLs must be byte-identical. Any difference is reported as a metadata diff and stops.
   6. Writes ref-stubs.json (names, versions, tokens, SHA-256 of each stub and of its source DLL, Steam build id,
      game version, generator, verification result; no local paths).
+  6b. Runs the offline compatibility check (scripts/Test-GameCompat.ps1, docs/integration/GAME-COMPAT.md) against the
+     new stubs: the Player plugin built in step 5 must pass. With -CompatPlugin, the DLLs you pass (typically the
+     ones built for the PREVIOUS game build, e.g. the last release) are checked too. Their breaks are reported, not
+     fatal: that is the update-day list of what to fix before rebuilding.
   7. Without -WhatIf/-Verify: copies the stubs and manifest into builds/<steam build>/ of a local clone of the
      private repo, re-checks that folder, commits, tags steam-<steam build> and pushes with YOUR git credentials.
+
+.PARAMETER CompatPlugin
+Plugin DLLs built for an earlier game build, to check against the new stubs before anything is pushed.
 
 .PARAMETER WhatIf
 Does steps 1-6 and lists exactly what would be pushed. Pushes nothing.
@@ -41,6 +48,7 @@ param(
     [string]$RepoDir = $(if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'IndustrialFrontier\se2-ref-stubs' } else { $null }),
     [string]$RepoUrl = 'https://github.com/clanker-boi/se2-ref-stubs.git',
     [string]$Branch = 'main',
+    [string[]]$CompatPlugin,
     [switch]$Verify
 )
 $ErrorActionPreference = 'Stop'
@@ -167,7 +175,21 @@ try {
     $violations = @(Get-IFRefStubFolderViolations -Directory $stage -ExpectedNames $names -SteamBuildId $steamBuildId -GameVersion $gameVersion -DotNet $DotNet -Tool $tool)
     if ($violations.Count -gt 0) { throw ("Stub folder check failed:" + [Environment]::NewLine + (($violations | ForEach-Object { "  - $_" }) -join [Environment]::NewLine)) }
 
+    # ---- 5b. Offline compatibility check against the new stubs --------------------------------------------------
+    $compatScript = Join-Path $PSScriptRoot 'Test-GameCompat.ps1'
+    & $compatScript -GameDir $stage -Plugin (Join-Path $stubOut 'IndustrialFrontier.SE2.Plugin.dll') -DotNet $DotNet
+    if ($LASTEXITCODE -ne 0) { throw 'The Player plugin built against the new stubs fails the offline compatibility check against them. Do not push.' }
+    $compatPrevious = $null
+    if (@($CompatPlugin | Where-Object { $_ }).Count -gt 0) {
+        & $compatScript -GameDir $stage -Plugin $CompatPlugin -DotNet $DotNet
+        $compatPrevious = ($LASTEXITCODE -eq 0)
+    }
+
     Write-Host "PASS: $($names.Count) stubs are metadata only, keep the game's identities, and build a byte-identical Player plugin."
+    if ($null -ne $compatPrevious) {
+        if ($compatPrevious) { Write-Host 'The -CompatPlugin DLLs (built for the earlier game build) still match the new build.' }
+        else { Write-Warning 'The -CompatPlugin DLLs (built for the earlier game build) have breaks against the new build (listed above). Fix them before releasing for this build.' }
+    }
     Write-Host "Player plugin SHA-256 (real install = stubs): $($comparison['IndustrialFrontier.SE2.Plugin.dll'][0])"
     Write-Host "Would push to $RepoUrl, folder builds/$steamBuildId, tag steam-${steamBuildId}:"
     foreach ($f in $files) { Write-Host ("  {0,-26} {1,-12} token '{2}'  stub sha256 {3}" -f $f.name, $f.version, $f.publicKeyToken, $f.sha256) }

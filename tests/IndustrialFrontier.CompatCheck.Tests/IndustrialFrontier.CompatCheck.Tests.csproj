@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Unit tests for the offline game-compatibility check (tools/IndustrialFrontier.CompatCheck). Every assembly the
+    tests check is synthetic: emitted at test time with System.Reflection.Emit (PersistedAssemblyBuilder) into a
+    temporary folder. No game DLL, reference stub or SE2 installation is used or needed.
+  -->
+  <PropertyGroup>
+    <IsTestProject>true</IsTestProject>
+    <IsPackable>false</IsPackable>
+    <IsPublishable>false</IsPublishable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5"><PrivateAssets>all</PrivateAssets></PackageReference>
+    <ProjectReference Include="../../tools/IndustrialFrontier.CompatCheck/IndustrialFrontier.CompatCheck.csproj" />
+  </ItemGroup>
+</Project>
