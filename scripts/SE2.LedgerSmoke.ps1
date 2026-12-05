@@ -716,13 +716,14 @@ function Test-SE2WithheldLaunch {
 }
 
 # Case Untouched: a fresh world with the plugins loaded and the ledger off, then its save loaded with NO plugins.
-# Passed when the save names no project bundle and the plugin-free load reached the world without a load error.
+# Passed when the plugin-free load reached the world without a load error. Whether the save metadata names the
+# project bundle is recorded, not gated: retail lists it once the plugin is loaded, ledger or not, and the
+# plugin-free load still succeeds (docs/integration/OPTIN-SPIKE-RESULT.md).
 function Get-SE2UntouchedVerdict {
     param($Fresh, $SaveInfo, $Plain)
     $failures = New-Object 'Collections.Generic.List[string]'
     if ($null -eq $Fresh -or -not $Fresh.ok) { $failures.Add('freshLaunch') }
     if ($null -eq $SaveInfo) { $failures.Add('noSave') }
-    elseif ($SaveInfo.projectBundle) { $failures.Add('projectBundleInSave') }
     if ($null -eq $Plain) { $failures.Add('noPluginFreeLoad') }
     else {
         if ($Plain.timedOut) { $failures.Add('pluginFreeTimedOut') }

@@ -75,7 +75,7 @@ $vanillaSave = [pscustomobject]@{ projectBundle = $false }
 $loaded = [ordered]@{ timedOut = $false; worldLoadObserved = $true; loadFailed = $false }
 Assert-True ((Get-SE2UntouchedVerdict -Fresh $okFresh -SaveInfo $vanillaSave -Plain $loaded).status -ceq 'passed') 'Untouched pass rejected.'
 $v = Get-SE2UntouchedVerdict -Fresh $okFresh -SaveInfo ([pscustomobject]@{ projectBundle = $true }) -Plain $loaded
-Assert-True ($v.status -ceq 'failed' -and $v.failures -contains 'projectBundleInSave') 'A save naming the project bundle passed.'
+Assert-True ($v.status -ceq 'passed') 'A bundle-listing save with a clean plugin-free load must pass (bundle is recorded, not gated).'
 $v = Get-SE2UntouchedVerdict -Fresh $okFresh -SaveInfo $vanillaSave -Plain ([ordered]@{ timedOut = $false; worldLoadObserved = $false; loadFailed = $true })
 Assert-True ($v.status -ceq 'failed' -and $v.failures -contains 'pluginFreeLoadRefused' -and $v.failures -contains 'pluginFreeLoadFailed') 'A refused plugin-free load passed.'
 Assert-True ((Get-SE2UntouchedVerdict -Fresh $okFresh -SaveInfo $null -Plain $null).failures -contains 'noSave') 'No save passed.'
