@@ -1,8 +1,12 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using Keen.VRage.Input;
 using Keen.VRage.UI.Screens;
 using Keen.VRage.UI.Shared.ViewModels;
@@ -12,6 +16,9 @@ namespace IndustrialFrontier.SE2.Plugin;
 /// <summary>
 /// The panel screen: Ledger (state, commands, and Enable for a world without the ledger), Diagnostics (a
 /// read-only ledger view, verbose logging, Save bug report) and Settings (hotkey, Allow on untested build).
+/// Each tab scrolls inside a height-bounded ScrollViewer, and the screen turns any mouse wheel event over the panel
+/// that no ScrollViewer consumed into a scroll of the open tab. Buttons are padded, size to their label with a
+/// minimum width, and keep the label inside SE2's button content box (see <see cref="LedgerPanelLayout"/>).
 /// </summary>
 public sealed class LedgerPanelScreen : ScreenView
 {
@@ -21,39 +28,43 @@ public sealed class LedgerPanelScreen : ScreenView
     private readonly TextBlock balances = Field(LedgerPanelView.BalancesName);
     private readonly TextBlock warning = Field(LedgerPanelView.WarningName);
     private readonly TextBlock status = Field(LedgerPanelView.StatusName);
-    private readonly Button initialize = new() { Name = LedgerPanelView.InitializeName, Content = "Initialize" };
-    private readonly Button advance = new() { Name = LedgerPanelView.AdvanceName, Content = "Advance one tick" };
-    private readonly Button close = new() { Name = LedgerPanelView.CloseName, Content = "Close" };
+    private readonly Button initialize = ActionButton(LedgerPanelView.InitializeName, LedgerPanelView.InitializeLabel);
+    private readonly Button advance = ActionButton(LedgerPanelView.AdvanceName, LedgerPanelView.AdvanceLabel);
+    private readonly Button close = ActionButton(LedgerPanelView.CloseName, LedgerPanelView.CloseLabel);
     private readonly StackPanel ledgerSection = new() { Spacing = 12 };
 
     private readonly StackPanel notEnabledSection = new() { Spacing = 12 };
     private readonly TextBlock notEnabled = Field(LedgerPanelView.NotEnabledName);
     private readonly TextBlock enableStatus = Field(LedgerPanelView.EnableStatusName);
-    private readonly Button enable = new() { Name = LedgerPanelView.EnableName, Content = "Enable Industrial Frontier for this world" };
+    private readonly Button enable = ActionButton(LedgerPanelView.EnableName, LedgerPanelView.EnableLabel);
     private readonly StackPanel confirm = new() { Spacing = 8, IsVisible = false };
-    private readonly Button enableConfirm = new() { Name = LedgerPanelView.EnableConfirmName, Content = "Enable and reload" };
-    private readonly Button enableCancel = new() { Name = LedgerPanelView.EnableCancelName, Content = "Cancel" };
+    private readonly Button enableConfirm = ActionButton(LedgerPanelView.EnableConfirmName, LedgerPanelView.EnableConfirmLabel);
+    private readonly Button enableCancel = ActionButton(LedgerPanelView.EnableCancelName, LedgerPanelView.EnableCancelLabel);
 
     private readonly TextBlock diagnosticsSummary = Field(LedgerPanelView.DiagnosticsSummaryName);
     private readonly TextBlock diagnosticsDetail = Field(LedgerPanelView.DiagnosticsDetailName);
-    private readonly CheckBox verbose = new() { Name = LedgerPanelView.VerboseName, Content = "Verbose logging" };
-    private readonly CheckBox keepVerbose = new() { Name = LedgerPanelView.KeepVerboseName, Content = "Keep verbose logging on after a restart" };
+    private readonly CheckBox verbose = Option(LedgerPanelView.VerboseName, "Verbose logging");
+    private readonly CheckBox keepVerbose = Option(LedgerPanelView.KeepVerboseName, "Keep verbose logging on after a restart");
     private readonly TextBox note = new()
     {
-        Name = LedgerPanelView.NoteName, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MaxLength = 2000, Height = 70,
-        Watermark = "Optional: what happened? (included in the report)"
+        Name = LedgerPanelView.NoteName, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MaxLength = 2000,
+        MinHeight = LedgerPanelLayout.NoteMinHeight, MaxHeight = LedgerPanelLayout.NoteMaxHeight,
+        Watermark = "What happened? (optional)"
     };
-    private readonly Button saveReport = new() { Name = LedgerPanelView.SaveReportName, Content = "Save bug report" };
+    private readonly Button saveReport = ActionButton(LedgerPanelView.SaveReportName, LedgerPanelView.SaveReportLabel);
     private readonly TextBlock reportStatus = Field(LedgerPanelView.ReportStatusName);
 
     private readonly TextBlock hotkey = Field(LedgerPanelView.HotkeyName);
-    private readonly CheckBox allowUntested = new() { Name = LedgerPanelView.AllowUntestedName, Content = "Allow on untested build" };
+    private readonly CheckBox allowUntested = Option(LedgerPanelView.AllowUntestedName, "Allow on untested build");
     private readonly TextBlock settingsStatus = Field(LedgerPanelView.SettingsStatusName);
     private readonly TextBlock compatibility = Field("IfPanelCompatibility");
 
+    private readonly TabControl tabs;
     private LedgerPanelViewModel? model;
     private bool applying;
     private int wasDisposed;
+    private ScrollViewer? wheelTarget;
+    private double wheelStart;
 
     public LedgerPanelScreen()
     {
@@ -94,7 +105,7 @@ public sealed class LedgerPanelScreen : ScreenView
             if (!applying) model?.SetAllowUntestedBuild(allowUntested.IsChecked == true);
         };
 
-        var tabs = new TabControl
+        tabs = new TabControl
         {
             Items =
             {
@@ -142,8 +153,8 @@ public sealed class LedgerPanelScreen : ScreenView
             BorderBrush = new SolidColorBrush(Color.FromRgb(75, 96, 118)),
             BorderThickness = new Thickness(1),
             Padding = new Thickness(26),
-            Width = 620,
-            MaxHeight = 640,
+            Width = LedgerPanelLayout.PanelWidth,
+            MaxHeight = LedgerPanelLayout.PanelMaxHeight,
             Child = new DockPanel
             {
                 Children =
@@ -154,6 +165,10 @@ public sealed class LedgerPanelScreen : ScreenView
                 }
             }
         };
+        // Both passes see handled events too: the tunnel pass records where the open tab was, and the bubble pass
+        // scrolls it only when nothing below (the tab's own ScrollViewer) already did.
+        AddHandler(PointerWheelChangedEvent, OnWheelTunnel, RoutingStrategies.Tunnel, handledEventsToo: true);
+        AddHandler(PointerWheelChangedEvent, OnWheelBubble, RoutingStrategies.Bubble, handledEventsToo: true);
         // ScreenManager supplies the initial model in the base constructor.
         if (DataContext is LedgerPanelViewModel initial)
         {
@@ -204,6 +219,31 @@ public sealed class LedgerPanelScreen : ScreenView
         finally { applying = false; }
     }
 
+    // The open tab's ScrollViewer: every tab's content is one (see Tab).
+    private ScrollViewer? OpenTabScroller() => (tabs.SelectedItem as TabItem)?.Content as ScrollViewer;
+
+    private void OnWheelTunnel(object? sender, PointerWheelEventArgs e)
+    {
+        wheelTarget = OpenTabScroller();
+        wheelStart = wheelTarget?.Offset.Y ?? 0;
+    }
+
+    // A wheel over the title, the tab strip, the Close row or a gap the theme does not hit-test still scrolls the
+    // open tab, and so does a wheel event something below marked handled without scrolling. A text box that
+    // scrolled its own text keeps the event.
+    private void OnWheelBubble(object? sender, PointerWheelEventArgs e)
+    {
+        var target = wheelTarget;
+        wheelTarget = null;
+        if (target is null || !ReferenceEquals(target, OpenTabScroller()) || WasDisposed || State != ScreenLifetimeState.Open) return;
+        if (target.Offset.Y != wheelStart) return;
+        if (e.Handled && e.Source is Visual source && source.FindAncestorOfType<TextBox>(includeSelf: true) is not null) return;
+        var next = LedgerPanelLayout.WheelOffset(target.Offset.Y, e.Delta.Y, target.Extent.Height, target.Viewport.Height);
+        if (next == target.Offset.Y) return;
+        target.Offset = new Vector(target.Offset.X, next);
+        e.Handled = true;
+    }
+
     private void DiagnosticsChanged()
     {
         if (applying) return;
@@ -221,12 +261,55 @@ public sealed class LedgerPanelScreen : ScreenView
 
     private static TextBlock Field(string name) => new() { Name = name, TextWrapping = TextWrapping.Wrap };
 
-    private static TextBlock Heading(string text) => new() { Text = text, FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 6, 0, 0) };
+    private static TextBlock Heading(string text) => new()
+    {
+        Text = text, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 0, 0)
+    };
 
+    // Every tab's content scrolls vertically inside the panel's bounded height and never sideways, so text wraps to
+    // the panel width. The scroll bar stays shown so the player can see there is more. The header text is sized on
+    // its own TextBlock: a FontSize on the TabItem would also be inherited by the tab's content.
     private static TabItem Tab(string header, Control content) => new()
     {
-        Header = header,
-        Content = new ScrollViewer { Content = content, Padding = new Thickness(0, 8, 12, 8) }
+        Header = new TextBlock { Text = header, FontSize = LedgerPanelLayout.TabHeaderFontSize },
+        Content = new ScrollViewer
+        {
+            Content = content,
+            Padding = new Thickness(0, 8, 12, 8),
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            AllowAutoHide = false
+        }
+    };
+
+    // The only way the panel makes a button. No fixed Width or Height: the button sizes to its label, at least
+    // ButtonMinWidth wide and padded on both sides. The label wraps to a second line (then trims) instead of being
+    // shrunk by the theme, because its width stays within the theme's content box.
+    private static Button ActionButton(string name, string label) => new()
+    {
+        Name = name,
+        MinWidth = LedgerPanelLayout.ButtonMinWidth,
+        Padding = new Thickness(LedgerPanelLayout.ButtonPaddingHorizontal, LedgerPanelLayout.ButtonPaddingVertical),
+        HorizontalAlignment = HorizontalAlignment.Left,
+        HorizontalContentAlignment = HorizontalAlignment.Center,
+        VerticalContentAlignment = VerticalAlignment.Center,
+        Content = new TextBlock
+        {
+            Text = label,
+            FontSize = LedgerPanelLayout.ButtonFontSize,
+            MaxWidth = LedgerPanelLayout.ButtonTextMaxWidth,
+            TextWrapping = TextWrapping.Wrap,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            MaxLines = LedgerPanelLayout.ButtonTextMaxLines,
+            TextAlignment = TextAlignment.Center
+        }
+    };
+
+    // Check box text wraps instead of running past the panel edge.
+    private static CheckBox Option(string name, string label) => new()
+    {
+        Name = name,
+        Content = new TextBlock { Text = label, TextWrapping = TextWrapping.Wrap }
     };
 
     private static Control Docked(Control control, Dock dock)

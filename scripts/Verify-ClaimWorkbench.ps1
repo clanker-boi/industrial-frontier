@@ -34,7 +34,9 @@ function Read-Claim([string]$Name) {
     $materials = [decimal]$state.Market.Cargo + [decimal]$state.Market.Consumed + [decimal]$state.SafeRemaining +
         [decimal]$state.RidgeRemaining + [decimal]$state.RivalSupplies + [decimal]$state.ConstructionUnits
     foreach ($station in $state.Market.Stations) { $money += [decimal]$station.Credits; $materials += [decimal]$station.Stock }
-    Assert-Claim ($money -eq 21320 -and $materials -eq 670) 'Campaign violated total credit/material conservation.'
+    # Credits are whole cents. ConvertFrom-Json can yield doubles, and pwsh 7.7 casts them to decimal exactly
+    # (9899.9 -> 9899.8999...), so compare money at cents.
+    Assert-Claim ([decimal]::Round($money, 2) -eq 21320 -and $materials -eq 670) 'Campaign violated total credit/material conservation.'
     return $state
 }
 function Same-Claim($Left, $Right) { return (($Left | ConvertTo-Json -Depth 30 -Compress) -ceq ($Right | ConvertTo-Json -Depth 30 -Compress)) }

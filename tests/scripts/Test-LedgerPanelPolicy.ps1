@@ -150,3 +150,15 @@ try {
     }
 }
 Write-Host 'PASS: the positive probe saves to its guarded name; the negative probe and F3 mapping remain off.'
+
+# Panel layout (owner in-game check, December 5: the wheel did not scroll, button text was too large). Details and
+# the size arithmetic are in tests/IndustrialFrontier.SE2.ContractTests/LedgerPanelLayoutTests.cs.
+$screenSource = Get-Content -LiteralPath (Join-Path $repo 'src/IndustrialFrontier.SE2.Plugin/LedgerPanelScreen.cs') -Raw
+Assert-True ($screenSource.Contains('Content = new ScrollViewer') -and
+    ([regex]::Matches($screenSource, '\bTab\("\w+"')).Count -eq 3 -and $screenSource -cnotmatch '\bnew\s+TabItem\b') 'Every panel tab must be a ScrollViewer made by Tab().'
+Assert-True ($screenSource.Contains('AddHandler(PointerWheelChangedEvent, OnWheelTunnel, RoutingStrategies.Tunnel, handledEventsToo: true);') -and
+    $screenSource.Contains('AddHandler(PointerWheelChangedEvent, OnWheelBubble, RoutingStrategies.Bubble, handledEventsToo: true);')) 'The panel must scroll the open tab on unconsumed wheel events.'
+Assert-True ($screenSource -cnotmatch '\bnew\s+Button\b|\bButton\s+\w+\s*=\s*new\b' -and $screenSource -cnotmatch '\bContent\s*=\s*"') 'Panel buttons must come from ActionButton with a label constant.'
+$fixedSizes = @([regex]::Matches($screenSource, '(?<![\w.])(Width|Height)\s*=\s*[^,\r\n}]+') | ForEach-Object { $_.Value.Trim() })
+Assert-True ($fixedSizes.Count -eq 1 -and $fixedSizes[0] -ceq 'Width = LedgerPanelLayout.PanelWidth') ('Fixed control sizes: ' + ($fixedSizes -join '; '))
+Write-Host 'PASS: every panel tab scrolls (wheel included), and buttons size to their labels without fixed widths.'

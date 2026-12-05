@@ -10,7 +10,7 @@ function AssertTrue([bool]$ok, [string]$why) { if (-not $ok) { throw $why } }
 . (Join-Path $repo 'scripts/SE2.PreparedBuild.ps1')
 . (Join-Path $repo 'scripts/SE2.LedgerSmoke.ps1')
 
-foreach ($dir in @('src/IndustrialFrontier.SE2.Plugin', 'src/IndustrialFrontier.SE2.LedgerDriver')) {
+foreach ($dir in @('src/IndustrialFrontier.SE2.Plugin', 'src/IndustrialFrontier.SE2.LedgerDriver', 'src/IndustrialFrontier.SE2.SaveProbe')) {
     $sources = @(Get-ChildItem -LiteralPath (Join-Path $repo $dir) -File -Recurse |
         Where-Object { ($_.Extension -eq '.cs' -or $_.Extension -eq '.csproj') -and $_.FullName -notmatch '[\\/](obj|bin)[\\/]' })
     AssertTrue ($sources.Count -ge 3) "Ledger sources missing in $dir."
@@ -57,7 +57,22 @@ AssertTrue ($driverProject -match 'Include="\.\./IndustrialFrontier\.SE2\.Playte
     $driverProject -match 'Include="\.\./IndustrialFrontier\.SE2\.SessionMarker/SessionMarkerSaveTrigger\.cs"') 'The proven save entry and trigger are linked verbatim.'
 AssertTrue ($build -match 'clean exact checkout' -and $build -match 'Get-SE2StagePath') 'Compile-only staging must require a clean source outside the game.'
 AssertTrue ($build.Contains('(Get-SE2PreparedIdentity $currentBuild) -cne (Get-SE2PreparedIdentity $gameIdentity)')) 'Compare the stable game identity across compilation.'
-AssertTrue ($build.Contains("`$names = @('IndustrialFrontier.SE2.Plugin.dll', 'IndustrialFrontier.Core.dll', 'IndustrialFrontier.SE2.LedgerDriver.dll')")) 'Exactly the three allowlisted DLLs may be staged.'
+AssertTrue ($build.Contains("`$names = @('IndustrialFrontier.SE2.Plugin.dll', 'IndustrialFrontier.Core.dll', 'IndustrialFrontier.SE2.LedgerDriver.dll', 'IndustrialFrontier.SE2.SaveProbe.dll')")) 'Exactly the four allowlisted DLLs may be staged.'
+AssertTrue ($build.Contains("'src/IndustrialFrontier.SE2.SaveProbe'")) 'The save probe sources are scanned for patching libraries and packages too.'
+# PlayerLateDeclare save probe: standalone (no project reference, so it loads beside the Player plugin), Dev only,
+# guarded like the driver, and it saves only the run-own world it was launched on. It declares and registers nothing.
+$saveProbeProject = ReadText 'src/IndustrialFrontier.SE2.SaveProbe/IndustrialFrontier.SE2.SaveProbe.csproj'
+$saveProbeConfig = ReadText 'src/IndustrialFrontier.SE2.SaveProbe/SaveProbeConfig.cs'
+$saveProbePlugin = ReadText 'src/IndustrialFrontier.SE2.SaveProbe/SaveProbePlugin.cs'
+AssertTrue ($saveProbeProject -notmatch 'ProjectReference|PackageReference' -and $saveProbeProject.Contains("'`$(Configuration)' != 'Dev'") -and
+    $saveProbeProject -match 'Include="\.\./IndustrialFrontier\.SE2\.Playtest/DisposableSave\.cs"' -and
+    $saveProbeProject -match 'Include="\.\./IndustrialFrontier\.SE2\.SessionMarker/SessionMarkerSaveTrigger\.cs"') 'The save probe is standalone, Dev only, and links the proven save entry and trigger.'
+AssertTrue (-not (Test-Path -LiteralPath (Join-Path $repo 'src/IndustrialFrontier.SE2.SaveProbe/AssemblyMetadata.cs')) -and
+    $saveProbePlugin -notmatch 'WithComponent|\bSessionComponent\b|CustomSerializer|ISessionConfigurator|MetadataIndexer') 'The save probe must declare no component, indexer or serializer.'
+AssertTrue ($saveProbePlugin -match 'IF_R00_SAVE_PROBE_CONFIG' -and $saveProbePlugin -match 'if \(cfg is null\) return;') 'The save probe needs explicit opt-in and does nothing on a guard mismatch.'
+AssertTrue ($saveProbeConfig -match 'disposable\.marker' -and $saveProbeConfig -match 'se2-playtests' -and $saveProbeConfig -match 'starts\.Length == 1' -and
+    $saveProbeConfig.Contains('starts[0] == "-start:" + own') -and -not $saveProbeConfig.Contains('"-startContent:EmptyWorld"') -and
+    $saveProbeConfig -match 'HasReparseAncestor\(appData\)' -and $saveProbeConfig -match 'HasReparseAncestor\(reportFile\)') 'The save probe saves only the run-own loaded world, in place.'
 AssertTrue ($productionBuild.Contains("`$files = @('IndustrialFrontier.SE2.Plugin.dll', 'IndustrialFrontier.Core.dll')")) 'Production staging must contain the plugin and Core only.'
 AssertTrue ($build -match 'Unknown dependency') 'Any other built DLL must abort packaging.'
 AssertTrue ($build -notmatch 'Start-Process|Process\]::Start|Test-SE2Lifecycle|Test-DeviceWindow') 'Build script must never launch game.'
@@ -87,6 +102,21 @@ try {
         AssertTrue ($failure -match 'ledger file allowlist' -and @(Get-ChildItem -LiteralPath $target).Count -eq 0) "The ledger loader must refuse and copy nothing for $engineDll."
         Remove-Item -LiteralPath (Join-Path $deploy $engineDll)
     }
+    # An older pinned build (V2InV1's v1 build) has the three pre-SaveProbe DLLs: the v1 list stages it, the default list refuses it.
+    Get-ChildItem -LiteralPath $deploy -File | Remove-Item
+    $manifest['files'] = @(foreach ($name in $script:SE2LedgerNamesV1) {
+        $path = Join-Path $deploy $name
+        'synthetic file' | Set-Content -LiteralPath $path
+        @{ name = $name; sha256 = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash }
+    })
+    $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $manifestPath
+    $failure = try { Copy-SE2LedgerSmokeBuild $manifestPath $source (Get-SE2PreparedIdentity $game) $target | Out-Null } catch { $_.Exception.Message }
+    AssertTrue ($failure -match 'ledger file count' -and @(Get-ChildItem -LiteralPath $target).Count -eq 0) 'The default ledger list must refuse a three-DLL build.'
+    $staged = @(Copy-SE2LedgerSmokeBuild $manifestPath $source (Get-SE2PreparedIdentity $game) $target -Names $script:SE2LedgerNamesV1)
+    AssertTrue (($staged -join ';') -ceq ($script:SE2LedgerNamesV1 -join ';') -and @(Get-ChildItem -LiteralPath $target -File).Count -eq 3 -and
+        -not (Test-Path -LiteralPath (Join-Path $target 'IndustrialFrontier.SE2.SaveProbe.dll'))) 'The v1 list must stage exactly the three pre-SaveProbe DLLs.'
+    $failure = try { Copy-SE2LedgerSmokeBuild $manifestPath $source (Get-SE2PreparedIdentity $game) $target -Names @('IndustrialFrontier.Core.dll') | Out-Null } catch { $_.Exception.Message }
+    AssertTrue ($failure -match 'ledger file list') 'Only the current or v1 ledger list is accepted.'
 } finally {
     if (Test-Path -LiteralPath $fixture) {
         Get-ChildItem -LiteralPath $deploy, $target -File -ErrorAction SilentlyContinue | Remove-Item

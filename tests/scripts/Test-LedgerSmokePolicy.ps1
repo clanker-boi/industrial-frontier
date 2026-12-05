@@ -185,9 +185,20 @@ Assert-True ($launcher.Contains('ledger-smoke-summary.json') -and $launcher.Cont
 $enters = @([regex]::Matches($launcher, 'Enter-SE2LedgerRun (\S.*)') | ForEach-Object { $_.Groups[1].Value.Trim() })
 # Both mod panel probe variants use a fresh folder, as do the existing launcher sites.
 # The only re-entries are (f) and the opt-in spike's NeverInitialized and Withheld cases reloading their own
-# seed save in place. Eight of the fresh folders belong to the opt-in spike cases, six to phase 4's PlayerFresh and EnableFlow.
-Assert-True (@($enters | Where-Object { $_ -ceq "([Guid]::NewGuid().ToString('N'))" }).Count -eq 29 -and
+# seed save in place. Eight of the fresh folders belong to the opt-in spike cases, six to phase 4's PlayerFresh and EnableFlow,
+# and eight to phase 6's V1Load (3), V2InV1 (1) and CompatPause (4), and four to PlayerLateDeclare.
+Assert-True (@($enters | Where-Object { $_ -ceq "([Guid]::NewGuid().ToString('N'))" }).Count -eq 41 -and
     (@($enters | Where-Object { $_ -cne "([Guid]::NewGuid().ToString('N'))" }) -join ';') -ceq '$seedRun -Reenter;$seed.run -Reenter;$seed.run -Reenter') 'Every ledger case must use a fresh run folder (the suite folder already exists).'
+# R00.5 phase 6 retail cases: the pause must be proven by UntestedGameBuild refusals and unchanged bytes, the opt-in only
+# through the run's own isolated settings.json, and a v2 save must read as FutureVersion in the older (v1) build.
+Assert-True ($launcher.Contains("Join-Path `$appData 'IndustrialFrontier'") -and $launcher.Contains("'{`"compatibility`":{`"allowUntestedBuild`":'")) 'CompatPause must write settings.json only inside the run appdata.'
+Assert-True ($launcher.Contains("Error = 'UntestedGameBuild'") -and $launcher.Contains("'initializeNotPaused'") -and $launcher.Contains("'commandsNotPaused'") -and
+    $launcher.Contains("'savedBytesChanged'")) 'CompatPause must gate on UntestedGameBuild refusals and unchanged saved bytes.'
+Assert-True ($launcher.Contains("'v1BytesChangedWithoutCommand'") -and $launcher.Contains("Status = 'FutureVersion'; Mode = 'Rejected'; Steps = 0; Save = `$false; LoadedSha = `$ImportLedgerSha")) 'V1Load / V2InV1 gates missing.'
+Assert-True ($launcher.Contains('Copy-SE2LedgerSmokeBuild -ManifestPath $OldLedgerBuildInfo -ExpectedSource $OldLedgerSource')) 'V2InV1 must stage the older build from its pinned manifest.'
+Assert-True ($launcher.Contains('-Destination $oldDeploy -Names $script:SE2LedgerNamesV1')) 'V2InV1 must stage the older build with the three-DLL v1 allowlist (no SaveProbe).'
+Assert-True ((($script:SE2LedgerNamesV1) -join ';') -ceq 'IndustrialFrontier.SE2.Plugin.dll;IndustrialFrontier.Core.dll;IndustrialFrontier.SE2.LedgerDriver.dll' -and
+    $script:SE2LedgerNamesV1 -notcontains 'IndustrialFrontier.SE2.SaveProbe.dll' -and $script:SE2LedgerNames -contains 'IndustrialFrontier.SE2.SaveProbe.dll') 'The v1 allowlist is the three pre-SaveProbe DLLs.'
 foreach ($forbidden in @('-startLast', 'AllowExistingInstances = $true', 'Stop-Process -Name')) {
     Assert-True (-not $launcher.Contains($forbidden)) "Forbidden launcher construct: $forbidden"
 }

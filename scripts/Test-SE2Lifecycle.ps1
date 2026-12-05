@@ -25,9 +25,15 @@ param(
     # (docs/integration/OPTIN-SPIKE-RESULT.md); never in the default set.
     # PlayerFresh and EnableFlow are R00.5 phase 4 (per-world opt-in); never in the default set. PlayerFresh loads
     # the PLAYER plugin (-PlayerBuildDir: a Build-SE2.ps1 stage of this clean revision) instead of the Dev pair.
-    [ValidateSet('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad', 'Rollback', 'DebugPanel', 'UiProbe', 'LedgerPanel', 'Performance', 'Mutation', 'PhysicalRoundtrip', 'Untouched', 'NeverInitialized', 'Withheld', 'LateDeclare', 'PlayerFresh', 'EnableFlow')][string[]]$LedgerCase = @('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'),
+    # PlayerLateDeclare (v0.1.0 release check) seeds ledger saves with the Dev pair (Active, and a FutureVersion plant),
+    # then loads each with the PLAYER plugin alone, saves it with the Player plugin plus the standalone save probe,
+    # reloads it with the Player plugin alone, and verifies the payload bytes with the Dev pair. Needs -PlayerBuildDir.
+    [ValidateSet('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad', 'Rollback', 'DebugPanel', 'UiProbe', 'LedgerPanel', 'Performance', 'Mutation', 'PhysicalRoundtrip', 'Untouched', 'NeverInitialized', 'Withheld', 'LateDeclare', 'PlayerFresh', 'EnableFlow', 'V1Load', 'CompatPause', 'V2InV1', 'PlayerLateDeclare')][string[]]$LedgerCase = @('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'),
     [switch]$LedgerDebug,
     [string]$PlayerBuildDir,
+    # R00.5 phase 6 V1Load/V2InV1: import a ledger save written by another build; V2InV1 also loads the older (v1) build named here.
+    [string]$ImportLedgerSave, [string]$ImportLedgerSha, [long]$ImportLedgerRevision = -1, [string]$ImportLedgerWorldId,
+    [string]$OldLedgerBuildInfo, [string]$OldLedgerSource,
     [switch]$Run,
     [switch]$AllowExistingInstances
 )
@@ -43,21 +49,28 @@ $repo = Split-Path $PSScriptRoot -Parent
 if ($env:OS -ne 'Windows_NT') { throw 'The retail lifecycle fixture requires Windows.' }
 $installation = Resolve-SE2Installation -Game2Dir $Game2Dir -SteamDir $SteamDir
 if ($Flow -ne 'Reload' -and $Mode -ne 'Cycle') { throw 'Save flows need the Cycle driver.' }
-if ($Mode -eq 'Ledger' -and $LedgerCase -contains 'PlayerFresh') {
+if ($Mode -eq 'Ledger' -and ($LedgerCase -contains 'PlayerFresh' -or $LedgerCase -contains 'PlayerLateDeclare')) {
     # -PlayerBuildDir is a Build-SE2.ps1 -StageDir: build-info.json at its root, the plugin pair under deploy\.
     $playerDeployDir = if ($PlayerBuildDir) { Join-Path $PlayerBuildDir 'deploy' } else { $null }
     if (-not $PlayerBuildDir -or -not (Test-Path -LiteralPath (Join-Path $playerDeployDir 'IndustrialFrontier.SE2.Plugin.dll') -PathType Leaf) -or
         -not (Test-Path -LiteralPath (Join-Path $playerDeployDir 'IndustrialFrontier.Core.dll') -PathType Leaf)) {
-        throw 'The PlayerFresh case needs -PlayerBuildDir: a Build-SE2.ps1 stage with deploy\IndustrialFrontier.SE2.Plugin.dll and IndustrialFrontier.Core.dll.'
+        throw 'The PlayerFresh and PlayerLateDeclare cases need -PlayerBuildDir: a Build-SE2.ps1 stage with deploy\IndustrialFrontier.SE2.Plugin.dll and IndustrialFrontier.Core.dll.'
     }
     $playerInfo = Join-Path $PlayerBuildDir 'build-info.json'
     if (-not (Test-Path -LiteralPath $playerInfo -PathType Leaf)) { throw 'The Player build has no build-info.json.' }
     $playerManifest = Get-Content -LiteralPath $playerInfo -Raw | ConvertFrom-Json
-    if ($playerManifest.configuration -cne 'Player') { throw 'The PlayerFresh case needs a Player configuration build.' }
+    if ($playerManifest.configuration -cne 'Player') { throw 'The PlayerFresh and PlayerLateDeclare cases need a Player configuration build.' }
     if ($playerManifest.sourceDirty -ne $false -or $playerManifest.sourceRevision -cne (& git -C (Split-Path $PSScriptRoot -Parent) rev-parse HEAD)) {
         throw 'The Player build must come from this clean revision.'
     }
-} elseif ($PlayerBuildDir) { throw '-PlayerBuildDir is only for the PlayerFresh ledger case.' }
+} elseif ($PlayerBuildDir) { throw '-PlayerBuildDir is only for the PlayerFresh and PlayerLateDeclare ledger cases.' }
+if (($ImportLedgerSave -or $ImportLedgerSha -or $ImportLedgerWorldId -or $ImportLedgerRevision -ne -1) -and
+    ($Mode -ne 'Ledger' -or -not ($LedgerCase -contains 'V1Load' -or $LedgerCase -contains 'V2InV1'))) {
+    throw '-ImportLedger* arguments are only for the V1Load and V2InV1 ledger cases.'
+}
+if (($OldLedgerBuildInfo -or $OldLedgerSource) -and ($Mode -ne 'Ledger' -or $LedgerCase -notcontains 'V2InV1')) {
+    throw '-OldLedgerBuildInfo and -OldLedgerSource are only for the V2InV1 ledger case.'
+}
 if ($LedgerDebug -and ($Mode -ne 'Ledger' -or $LedgerCase -notcontains 'DebugPanel')) {
     throw '-LedgerDebug requires -Mode Ledger and the DebugPanel case.'
 }
@@ -140,7 +153,7 @@ if ($Mode -eq 'SessionMarker') {
     New-SE2SessionMarkerProbe -RunId $runId -FixtureId $sessionFixture -Nonce $sessionNonce -SaveName $saveName |
         ConvertTo-Json | Set-Content -LiteralPath $markerConfig -Encoding ascii
 } elseif ($Mode -eq 'Ledger') {
-    # -MarkerBuildInfo/-MarkerSource pin the Build-SE2Ledger.ps1 manifest (3 allowlisted DLLs).
+    # -MarkerBuildInfo/-MarkerSource pin the Build-SE2Ledger.ps1 manifest (4 allowlisted DLLs).
     . (Join-Path $PSScriptRoot 'SE2.MarkerSmoke.ps1')
     $names = @(Copy-SE2LedgerSmokeBuild -ManifestPath $MarkerBuildInfo -ExpectedSource $MarkerSource -GameIdentity $compileIdentity -Destination $deploy)
 } elseif ($PreparedBuild) {
@@ -260,7 +273,8 @@ function Invoke-SE2OwnedLaunch {
         [string]$CloseAfterObservation, [string]$LedgerConfigPath, [switch]$Observe, [string]$CloseAfterEngineLog = '',
         [ValidateRange(10, 560)][int]$CloseCapSeconds = 100, [ValidateRange(0, 600)][int]$LaunchTimeoutSeconds = 0,
         [ValidateRange(0, 600)][int]$NoLoadCloseSeconds = 0, [switch]$EnableLedgerDebug, [switch]$EnableLedgerPanel,
-        [switch]$MeasurePerformance, [string]$KillAfterObservation, [ValidateRange(10, 300)][int]$MinWorldSeconds = 10)
+        [switch]$MeasurePerformance, [string]$KillAfterObservation, [ValidateRange(10, 300)][int]$MinWorldSeconds = 10,
+        [string]$SaveProbeConfigPath)
     # -KillAfterObservation (ADR-008 interruption only): once the world loaded and the pattern appears in
     # this launch's observations, the owned processes are force-stopped instead of window-closed.
     if ($KillAfterObservation -and ($Mode -ne 'Ledger' -or $CloseAfterObservation -or $Observe -or $MeasurePerformance)) {
@@ -281,6 +295,11 @@ function Invoke-SE2OwnedLaunch {
     Set-SE2PlaytestEnvironment -StartInfo $start -Mode $environmentMode -ConfigPath $config -PluginLogDirectory $pluginLogs -StorageBlock $StorageBlock
     if ($MarkerConfigPath) { $start.EnvironmentVariables['IF_R00_MARKER_CONFIG'] = $MarkerConfigPath }
     if ($LedgerConfigPath) { $start.EnvironmentVariables['IF_R00_LEDGER_CONFIG'] = $LedgerConfigPath }
+    # PlayerLateDeclare only: the standalone save probe beside the Player plugin (never with the ledger driver).
+    if ($SaveProbeConfigPath) {
+        if ($LedgerConfigPath -or $Mode -ne 'Ledger') { throw 'The save probe runs only in a Ledger launch without the ledger driver.' }
+        $start.EnvironmentVariables['IF_R00_SAVE_PROBE_CONFIG'] = $SaveProbeConfigPath
+    }
     Set-SE2LedgerDebugEnvironment -StartInfo $start -Enabled:$EnableLedgerDebug
     Set-SE2LedgerPanelEnvironment -StartInfo $start -Enabled:$EnableLedgerPanel
     # EDGE-017: read-only foreground sampling for the whole owned launch (see SE2.FocusMonitor.ps1).
@@ -604,17 +623,33 @@ if ($Mode -eq 'Ledger') {
         }
         $probePath = Join-Path $root 'ledger-probe.json'
         $observed = Join-Path $root 'ledger-observations.jsonl'
+        $saveProbePath = Join-Path $root 'save-probe.json'
         Assert-SE2NoReparseAncestor $probePath
         Assert-SE2NoReparseAncestor $observed
-        Assert-SE2SaveCondition (-not (Test-Path -LiteralPath $observed) -and -not (Test-Path -LiteralPath $probePath)) 'stale ledger launch files'
+        Assert-SE2NoReparseAncestor $saveProbePath
+        Assert-SE2SaveCondition (-not (Test-Path -LiteralPath $observed) -and -not (Test-Path -LiteralPath $probePath) -and
+            -not (Test-Path -LiteralPath $saveProbePath)) 'stale ledger launch files'
         $launchArguments = @('-allowMultiple', '-hiddenWindow', '-nosplash', '-windowed', '-forceDisableCrashReporting', $Start, ('-appData:' + $appData))
+        $saveProbeName = $null
         if ($Options.ContainsKey('Plugins')) {
-            # PlayerFresh: the Player plugin alone, with no driver and no probe file.
+            # PlayerFresh / PlayerLateDeclare: the Player plugin (plus, to save, the standalone save probe), with no
+            # driver and no driver probe file.
             Assert-SE2SaveCondition (-not $Probe) 'a plugin override has no driver probe'
             $launchArguments += $Options.Plugins
             $Options = $Options.Clone()
             $Options.Remove('Plugins')
+            if ($Options.ContainsKey('SaveProbe')) {
+                # The probe saves exactly this run's own loaded save, in place (SaveProbeConfig guards the same).
+                $saveProbeName = [string]$Options.SaveProbe
+                $Options.Remove('SaveProbe')
+                Assert-SE2SaveCondition ($saveProbeName -ceq ('IF-R00-' + $runId) -and $Start -ceq ('-start:' + $saveProbeName) -and
+                    $launchArguments[-1].Contains('IndustrialFrontier.SE2.SaveProbe.dll')) 'save probe launch'
+                [ordered]@{ RunId = [Guid]::ParseExact($runId, 'N').ToString('D'); SaveName = $saveProbeName } |
+                    ConvertTo-Json | Set-Content -LiteralPath $saveProbePath -Encoding ascii
+                $Options['SaveProbeConfigPath'] = $saveProbePath
+            }
         }
+        Assert-SE2SaveCondition (-not $Options.ContainsKey('SaveProbe')) 'the save probe needs the Player plugin override'
         if ($Probe) {
             $launchArguments += $pluginArgument
             $Probe | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $probePath -Encoding ascii
@@ -625,6 +660,7 @@ if ($Mode -eq 'Ledger') {
         $kept = Join-Path $root ('ledger-observations-' + $Label + '.jsonl')
         if (Test-Path -LiteralPath $observed -PathType Leaf) { Move-Item -LiteralPath $observed -Destination $kept }
         if ($Probe) { Move-Item -LiteralPath $probePath -Destination (Join-Path $root ('ledger-probe-' + $Label + '.json')) }
+        if ($saveProbeName) { Move-Item -LiteralPath $saveProbePath -Destination (Join-Path $root ('save-probe-' + $Label + '.json')) }
         $events = @(Get-Content -LiteralPath $kept -ErrorAction SilentlyContinue | ForEach-Object { ConvertFrom-Json -InputObject $_ })
         $lines = @($launch.GameLines)
         $check = [ordered]@{ label = $Label; runId = $runId; enginePid = $launch.EnginePid; exitCode = $launch.ExitCode
@@ -655,6 +691,10 @@ if ($Mode -eq 'Ledger') {
             if ($Probe.Contains('Ui') -and $Probe.Ui -ceq 'Panel') {
                 $check['panelSaveMeta'] = Get-SE2LedgerPanelSaveEvidence -SaveDir (Get-SE2LedgerSaveDir $Probe.SaveName)
             }
+        }
+        if ($saveProbeName) {
+            $check['saveContainerOnDisk'] = Test-Path -LiteralPath (Get-SE2LedgerSaveDir $saveProbeName) -PathType Container
+            $check['saveFinishedLogLines'] = @($lines | Where-Object { $_.Contains('[Saving] Finished save ' + $saveProbeName + ': Success') }).Count
         }
         if ($Options.ContainsKey('Observe')) {
             # Record what the engine did; nothing here decides acceptance (Get-SE2UninstalledLoadVerdict does).
@@ -1313,6 +1353,98 @@ if ($Mode -eq 'Ledger') {
                 if (@($again.Check.failures).Count) { $case.failure = 'player-reload: ' + ($again.Check.failures -join ', ') }
             }
         }
+        if ($LedgerCase -contains 'PlayerLateDeclare') {
+            Invoke-SE2LedgerCase 'PlayerLateDeclare' {
+                param($case)
+                # v0.1.0 release check: the PLAYER build's declare-on-saved-entry (IF.PlayerLedgerDeclare=on-saved-entry)
+                # on worlds that already hold a ledger entry. Per seed (Active, and a FutureVersion plant -> Rejected):
+                #   1 seed      Dev pair, saved
+                #   2 load      the Player plugin ALONE: one "Saved ledger entry read: Declared." and "Ledger loaded: ..."
+                #   3 save      the Player plugin + the standalone save probe: same lines, and one in-place save
+                #   4 reload    the Player plugin ALONE on that save: same lines again
+                #   5 verify    Dev pair (OnSavedEntry) on the Player-written save: payload SHA, revision, world id unchanged
+                # Every launch has its own run folder, so each Player session log belongs to that launch only.
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case.runId = $runId
+                $playerDeploy = Join-Path $root 'player-deploy'
+                New-Item -ItemType Directory -Path $playerDeploy -Force | Out-Null
+                $case['playerFiles'] = @(foreach ($name in @('IndustrialFrontier.SE2.Plugin.dll', 'IndustrialFrontier.Core.dll')) {
+                    Copy-Item -LiteralPath (Join-Path $playerDeployDir $name) -Destination $playerDeploy
+                    [ordered]@{ name = $name; sha256 = (Get-FileHash -LiteralPath (Join-Path $playerDeploy $name) -Algorithm SHA256).Hash }
+                })
+                Copy-Item -LiteralPath (Join-Path $deploy 'IndustrialFrontier.SE2.SaveProbe.dll') -Destination $playerDeploy
+                $case['saveProbeSha256'] = (Get-FileHash -LiteralPath (Join-Path $playerDeploy 'IndustrialFrontier.SE2.SaveProbe.dll') -Algorithm SHA256).Hash
+                $case['playerSourceRevision'] = $playerManifest.sourceRevision
+                $playerOnly = '-plugins:' + (Join-Path $playerDeploy 'IndustrialFrontier.SE2.Plugin.dll')
+                $playerSave = $playerOnly + ';' + (Join-Path $playerDeploy 'IndustrialFrontier.SE2.SaveProbe.dll')
+                $case['variants'] = [ordered]@{}
+                $failed = @()
+                foreach ($variant in @('Active', 'FutureVersion')) {
+                    $sub = [ordered]@{ status = 'failed'; failure = $null; launches = @(); runIds = [ordered]@{} }
+                    $case.variants[$variant] = $sub
+                    # 1. Seed with the Dev pair.
+                    if ($variant -eq 'Active') {
+                        $seed = New-SE2SpikeSeed $sub
+                        if (-not $seed) { $failed += $variant; continue }
+                        $expect = @{ Loaded = 'Active (Valid)'; Status = 'Valid'; Mode = 'Active'; Sha = $seed.facts.savedSha
+                            Revision = $seed.facts.savedRevision; WorldId = $seed.facts.worldId; Message = $null }
+                        $seedCopy = $seed.copy
+                        $sub.runIds['seed'] = $seed.run
+                    } else {
+                        Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                        $sub.runIds['seed'] = $runId
+                        $plant = Invoke-SE2LedgerStep 'plant' (New-SE2LedgerProbe -RunId $runId -SaveName ('IF-R00-' + $runId) -Plant FutureVersion) '-startContent:EmptyWorld' @{
+                            Status = 'FutureVersion'; Mode = 'Rejected'; Steps = 0; Save = $true; Planted = $true; Message = 'Please update the mod' }
+                        $sub.launches += $plant.check
+                        if (-not $plant.ok) { $sub.failure = 'plant acceptance: ' + ($plant.check.failures -join ', '); $failed += $variant; continue }
+                        $sub['seed'] = [ordered]@{ plantedSha = $plant.facts.plantedSha; save = Get-SE2LedgerSaveInfo (Join-Path $root 'saves/plant') }
+                        $expect = @{ Loaded = 'Rejected (FutureVersion)'; Status = 'FutureVersion'; Mode = 'Rejected'; Sha = $plant.facts.plantedSha
+                            Revision = $null; WorldId = $null; Message = 'Please update the mod' }
+                        $seedCopy = Join-Path $root 'saves/plant'
+                    }
+                    # 2-4. Player launches, each in a fresh run folder on a copy of the save under test.
+                    $source = $seedCopy
+                    foreach ($step in @('load', 'save', 'reload')) {
+                        Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                        $sub.runIds[$step] = $runId
+                        $save = 'IF-R00-' + $runId
+                        $before = Copy-SE2LedgerSave -Source $source -Destination (Get-SE2LedgerSaveDir $save)
+                        $options = @{ Plugins = $(if ($step -eq 'save') { $playerSave } else { $playerOnly }) }
+                        $close = ''
+                        if ($step -eq 'save') { $options['SaveProbe'] = $save; $close = '"phase":"save(Completed|Failed)"' }
+                        $read = Invoke-SE2LedgerLaunch ('player-' + $step) $null ('-start:' + $save) $close $options
+                        $read.Check['player'] = Get-SE2PlayerLogFacts (Join-Path $appData 'IndustrialFrontier/logs')
+                        $read.Check['saveDiff'] = Compare-SE2LedgerSaveManifest -Before $before -After (Get-SE2LedgerSaveManifest (Get-SE2LedgerSaveDir $save))
+                        $verdict = Test-SE2PlayerLateDeclareLaunch -Check $read.Check -Player $read.Check.player -Events $read.Events -RunId $runId `
+                            -ExpectLoaded $expect.Loaded -Saved:($step -eq 'save')
+                        $read.Check['failures'] = $verdict.failures
+                        $sub.launches += $read.Check
+                        if (-not $verdict.ok) { $sub.failure = "player-${step}: " + ($verdict.failures -join ', '); break }
+                        if ($step -eq 'save') {
+                            $source = Join-Path $root 'saves/player-saved'
+                            $null = Copy-SE2LedgerSave -Source (Get-SE2LedgerSaveDir $save) -Destination $source
+                            $sub['playerSave'] = Get-SE2LedgerSaveInfo $source
+                        }
+                    }
+                    if ($sub.failure) { $failed += $variant; continue }
+                    # 5. Dev pair on a copy of the Player-written save: the payload bytes must be the seed's.
+                    Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                    $sub.runIds['verify'] = $runId
+                    $verifySave = 'IF-R00-' + $runId
+                    $null = Copy-SE2LedgerSave -Source $source -Destination (Get-SE2LedgerSaveDir $verifySave)
+                    $verify = Invoke-SE2LedgerStep 'dev-verify' (New-SE2LedgerProbe -RunId $runId -Declare OnSavedEntry) ('-start:' + $verifySave) @{
+                        Declare = 'OnSavedEntry'; Status = $expect.Status; Mode = $expect.Mode; Steps = 0; Save = $false; LoadedSha = $expect.Sha
+                        LoadedRevision = $expect.Revision; WorldId = $expect.WorldId; Message = $expect.Message }
+                    $sub.launches += $verify.check
+                    $sub['payload'] = [ordered]@{ expectedSha = $expect.Sha; loadedSha = $verify.facts.loadedSha; loadedBytes = $verify.facts.loadedBytes }
+                    if (-not $verify.ok) { $sub.failure = 'dev-verify: ' + ($verify.check.failures -join ', '); $failed += $variant; continue }
+                    $sub.status = 'passed'
+                }
+                if ($failed.Count) {
+                    $case.failure = (@($failed | ForEach-Object { $_ + ': ' + $case.variants[$_].failure }) -join '; ')
+                }
+            }
+        }
         if ($LedgerCase -contains 'EnableFlow') {
             Invoke-SE2LedgerCase 'EnableFlow' {
                 param($case)
@@ -1361,6 +1493,184 @@ if ($Mode -eq 'Ledger') {
                     LoadedSha = $verdict.facts.savedSha; LoadedRevision = $verdict.facts.savedRevision; WorldId = $verdict.facts.worldId }
                 $case.launches += $reload.check
                 if (-not $reload.ok) { $case.failure = 'reload: ' + ($reload.check.failures -join ', ') }
+            }
+        }
+        # ---- R00.5 phase 6 retail cases (V1Load, V2InV1, CompatPause); never in the default set ----
+        function Get-P6PluginLines {
+            $folders = @($pluginLogs, (Join-Path $appData 'IndustrialFrontier/logs'))
+            return @($folders | Where-Object { Test-Path -LiteralPath $_ -PathType Container } | ForEach-Object {
+                Get-ChildItem -LiteralPath $_ -Filter '*.log' -File -ErrorAction SilentlyContinue } | Sort-Object Name |
+                ForEach-Object { Get-Content -LiteralPath $_.FullName } | ForEach-Object { ($_ -replace '^.*?(Compatibility:|Settings:)', '$1') } |
+                Where-Object { $_ -match '^(Compatibility:|Settings:)' })
+        }
+        function Set-P6Settings([object]$Allow) {
+            $dir = Join-Path $appData 'IndustrialFrontier'
+            New-Item -ItemType Directory -Path $dir -Force | Out-Null
+            $path = Join-Path $dir 'settings.json'
+            if ($null -eq $Allow) { Remove-Item -LiteralPath $path -ErrorAction SilentlyContinue; return }
+            ('{"compatibility":{"allowUntestedBuild":' + $(if ($Allow) { 'true' } else { 'false' }) + '}}') |
+                Set-Content -LiteralPath $path -Encoding ascii
+        }
+        function Get-P6Events($Events, [string]$Phase) { @(@($Events) | Where-Object { [string](Get-SE2EventValue $_ 'phase') -ceq $Phase }) }
+        if ($LedgerCase -contains 'V1Load') {
+            Invoke-SE2LedgerCase 'V1Load' {
+                param($case)
+                # R00.5 phase 6 step 3 / review follow-up 8: a v1 ledger save written by an older build, loaded by this v2 build.
+                if (-not $ImportLedgerSave -or $ImportLedgerSha -cnotmatch '^[0-9A-F]{64}$' -or $ImportLedgerRevision -lt 0 -or
+                    $ImportLedgerWorldId -cnotmatch '^[0-9a-f]{32}$') { throw 'V1Load needs -ImportLedgerSave, -ImportLedgerSha, -ImportLedgerRevision and -ImportLedgerWorldId.' }
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case.runId = $runId
+                $save = 'IF-R00-' + $runId
+                $null = Copy-SE2LedgerSave -Source $ImportLedgerSave -Destination (Get-SE2LedgerSaveDir $save)
+                $first = Invoke-SE2LedgerStep 'v1-save' (New-SE2LedgerProbe -RunId $runId -SaveName $save) ('-start:' + $save) @{
+                    Status = 'Valid'; Mode = 'Active'; Steps = 0; Save = $true; LoadedSha = $ImportLedgerSha
+                    LoadedRevision = $ImportLedgerRevision; WorldId = $ImportLedgerWorldId }
+                $first.check['compatLines'] = @(Get-P6PluginLines)
+                if ($first.ok -and $first.facts.savedSha -cne $first.facts.loadedSha) { $first.check.failures += 'v1BytesChangedWithoutCommand'; $first = [pscustomobject]@{ ok = $false; check = $first.check; facts = $first.facts } }
+                $case.launches += $first.check
+                if (-not $first.ok) { $case.failure = 'v1-save: ' + ($first.check.failures -join ', '); return }
+                $v1Copy = Join-Path $root 'saves/v1-save'
+
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case['commandRunId'] = $runId
+                $save = 'IF-R00-' + $runId
+                $null = Copy-SE2LedgerSave -Source $v1Copy -Destination (Get-SE2LedgerSaveDir $save)
+                $second = Invoke-SE2LedgerStep 'v2-command' (New-SE2LedgerProbe -RunId $runId -Steps 1 -SaveName $save) ('-start:' + $save) @{
+                    Status = 'Valid'; Mode = 'Active'; Steps = 1; Save = $true; LoadedSha = $first.facts.savedSha
+                    LoadedRevision = $first.facts.savedRevision; WorldId = $ImportLedgerWorldId }
+                $case.launches += $second.check
+                if (-not $second.ok) { $case.failure = 'v2-command: ' + ($second.check.failures -join ', '); return }
+                $v2Copy = Join-Path $root 'saves/v2-command'
+
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case['reloadRunId'] = $runId
+                $save = 'IF-R00-' + $runId
+                $null = Copy-SE2LedgerSave -Source $v2Copy -Destination (Get-SE2LedgerSaveDir $save)
+                $third = Invoke-SE2LedgerStep 'v2-reload' (New-SE2LedgerProbe -RunId $runId) ('-start:' + $save) @{
+                    Status = 'Valid'; Mode = 'Active'; Steps = 0; Save = $false; LoadedSha = $second.facts.savedSha
+                    LoadedRevision = $second.facts.savedRevision; WorldId = $ImportLedgerWorldId }
+                $case.launches += $third.check
+                if (-not $third.ok) { $case.failure = 'v2-reload: ' + ($third.check.failures -join ', ') }
+            }
+        }
+        if ($LedgerCase -contains 'V2InV1') {
+            Invoke-SE2LedgerCase 'V2InV1' {
+                param($case)
+                # A v1 reader classifies any payload with Version > 1 as FutureVersion: load the v2 save in an older (v1) build.
+                if (-not $ImportLedgerSave -or $ImportLedgerSha -cnotmatch '^[0-9A-F]{64}$' -or -not $OldLedgerBuildInfo -or $OldLedgerSource -cnotmatch '^[0-9a-f]{40}$') {
+                    throw 'V2InV1 needs -ImportLedgerSave, -ImportLedgerSha, -OldLedgerBuildInfo and -OldLedgerSource.'
+                }
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case.runId = $runId
+                $oldDeploy = Join-Path $root 'old-deploy'
+                New-Item -ItemType Directory -Path $oldDeploy -Force | Out-Null
+                $null = Copy-SE2LedgerSmokeBuild -ManifestPath $OldLedgerBuildInfo -ExpectedSource $OldLedgerSource -GameIdentity $compileIdentity -Destination $oldDeploy -Names $script:SE2LedgerNamesV1
+                $case['oldFiles'] = @(Get-ChildItem -LiteralPath $oldDeploy -File | ForEach-Object { [ordered]@{ name = $_.Name; sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash } })
+                $pluginArgument = '-plugins:' + (Join-Path $oldDeploy 'IndustrialFrontier.SE2.Plugin.dll') + ';' + (Join-Path $oldDeploy 'IndustrialFrontier.SE2.LedgerDriver.dll')
+                $save = 'IF-R00-' + $runId
+                $null = Copy-SE2LedgerSave -Source $ImportLedgerSave -Destination (Get-SE2LedgerSaveDir $save)
+                $step = Invoke-SE2LedgerStep 'old-build' (New-SE2LedgerProbe -RunId $runId) ('-start:' + $save) @{
+                    Status = 'FutureVersion'; Mode = 'Rejected'; Steps = 0; Save = $false; LoadedSha = $ImportLedgerSha; Message = 'update the mod' }
+                $case.launches += $step.check
+                if (-not $step.ok) { $case.failure = 'old-build: ' + ($step.check.failures -join ', ') }
+            }
+        }
+        if ($LedgerCase -contains 'CompatPause') {
+            Invoke-SE2LedgerCase 'CompatPause' {
+                param($case)
+                # R00.5 phase 6 steps 1-2 with a -BuiltAgainstGameOverride build (the running game is then NewerUntested).
+                $pausedLine = '^Compatibility: NewerUntested; game [0-9.]+; built against [0-9.]+; .* ledger commands paused\.$'
+                $allowedLine = '^Compatibility: NewerUntested; .* ledger commands allowed \(allow on untested build is on\)\.$'
+                # (a) Fresh world, default settings: Initialize and scripted commands are refused UntestedGameBuild; the save passes through.
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case['pausedFreshRunId'] = $runId
+                $save = 'IF-R00-' + $runId
+                $read = Invoke-SE2LedgerLaunch 'paused-fresh' (New-SE2LedgerProbe -RunId $runId -Steps 2 -Initialize -SaveName $save) '-startContent:EmptyWorld' '"phase":"save(Completed|Failed)"'
+                $result = Test-SE2LedgerLaunch -Events $read.Events -RunId $runId -Check $read.Check -Expect @{
+                    Status = 'Missing'; Mode = 'Uninitialized'; Steps = 2; Save = $true; Message = 'saved without the mod' }
+                $failures = @($result.failures | Where-Object { $_ -cne 'unexpectedInitialize' })
+                $inits = @(Get-P6Events $read.Events 'initialized')
+                if ($inits.Count -ne 1 -or (Get-SE2EventValue $inits[0] 'accepted') -ne $false -or (Get-SE2EventValue $inits[0] 'errorType') -cne 'UntestedGameBuild') { $failures += 'initializeNotPaused' }
+                $refused = @(Get-P6Events $read.Events 'commandRefused')
+                if ($refused.Count -ne 2 -or @($refused | Where-Object { (Get-SE2EventValue $_ 'errorType') -cne 'UntestedGameBuild' }).Count) { $failures += 'commandsNotPaused' }
+                $lines = @(Get-P6PluginLines)
+                if (@($lines | Where-Object { $_ -match $pausedLine }).Count -ne 1) { $failures += 'compatibilityLine' }
+                if (@($lines | Where-Object { $_ -match 'allow on untested build False' }).Count -lt 1) { $failures += 'settingsLine' }
+                $read.Check['compatLines'] = $lines
+                $read.Check['facts'] = $result.facts
+                $read.Check['initialized'] = @($inits | ForEach-Object { [ordered]@{ accepted = Get-SE2EventValue $_ 'accepted'; errorType = Get-SE2EventValue $_ 'errorType' } })
+                $read.Check['refusals'] = @($refused | ForEach-Object { Get-SE2EventValue $_ 'errorType' })
+                $read.Check['failures'] = $failures
+                $case.launches += $read.Check
+                if ($failures.Count) { $case.failure = 'paused-fresh: ' + ($failures -join ', '); return }
+
+                # (b) The mod panel on a fresh world: record the banner and the disabled command buttons from the probe's tree dump.
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case['panelRunId'] = $runId
+                $probe = New-SE2LedgerProbe -RunId $runId -Ui Panel -SaveName ('IF-R00-' + $runId)
+                $read = Invoke-SE2LedgerLaunch 'panel' $probe '-startContent:EmptyWorld' '"phase":"ui(Done|Failed)"' @{
+                    EnableLedgerDebug = $true; EnableLedgerPanel = $true; CloseCapSeconds = 245; LaunchTimeoutSeconds = 270 }
+                $failures = @(Get-SE2LedgerLaunchFailures -Check $read.Check -Events $read.Events -RunId $runId | Where-Object { $_ -cne 'failedPhase' })
+                $tree = @(Get-ChildItem -LiteralPath $appData -Recurse -File -Filter 'tree1.json' -ErrorAction SilentlyContinue | Where-Object { $_.Directory.Name -ceq 'ui' })
+                $bannerNodes = @(); $buttons = @()
+                if ($tree.Count -eq 1) {
+                    $json = Get-Content -LiteralPath $tree[0].FullName -Raw | ConvertFrom-Json
+                    $nodes = @(Get-SE2EventValue $json 'nodes')
+                    $bannerNodes = @($nodes | Where-Object { [string](Get-SE2EventValue $_ 'text') -match '^Space Engineers 2 was updated \([0-9.]+\)\. Industrial Frontier [0-9.]+ was tested on [0-9.]+\. Ledger commands are paused until a compatible version is install' } |
+                        ForEach-Object { [ordered]@{ name = Get-SE2EventValue $_ 'name'; visible = Get-SE2EventValue $_ 'visible'; text = Get-SE2EventValue $_ 'text' } })
+                    $buttons = @($nodes | Where-Object { [string](Get-SE2EventValue $_ 'name') -cin 'IfLedgerInitialize', 'IfLedgerAdvance' } |
+                        ForEach-Object { [ordered]@{ name = Get-SE2EventValue $_ 'name'; enabled = Get-SE2EventValue $_ 'enabled' } })
+                } else { $failures += 'tree1' }
+                if (@($bannerNodes | Where-Object { $_.visible -eq $true }).Count -lt 1) { $failures += 'banner' }
+                if ($buttons.Count -lt 2 -or @($buttons | Where-Object { $_.enabled -ne $false }).Count) { $failures += 'commandButtonsEnabled' }
+                $read.Check['bannerNodes'] = $bannerNodes
+                $read.Check['commandButtons'] = $buttons
+                $read.Check['uiPhases'] = @($read.Events | ForEach-Object { '{0}{1}' -f (Get-SE2EventValue $_ 'phase'), $(if (Get-SE2EventValue $_ 'errorType') { ':' + (Get-SE2EventValue $_ 'errorType') }) })
+                $read.Check['failures'] = $failures
+                $case.launches += $read.Check
+                if ($failures.Count) { $case.failure = 'panel: ' + ($failures -join ', '); return }
+
+                # (c) "Allow on untested build" on in this run's settings.json: Initialize and one physical Deposit apply.
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case['allowedRunId'] = $runId
+                Set-P6Settings $true
+                $save = 'IF-R00-' + $runId
+                $deposit = New-SE2FixtureOperation -OperationId ([Guid]::NewGuid()) -Direction Deposit -Units 5 -ExpectedBefore 1
+                $allowed = Invoke-SE2LedgerStep 'allowed' (New-SE2LedgerProbe -RunId $runId -Initialize -SaveName $save `
+                        -Fixture (New-SE2FixtureScript -Operations @($deposit) -AllowWrites)) '-startContent:SurvivalNOFTUE' @{
+                        Status = 'Missing'; Mode = 'Uninitialized'; Initialize = $true; Steps = 0; Message = 'saved without the mod'; Save = $true; ExtraRevisions = 1 } `
+                    -FixtureExpect @{ Grant = $true; Before = @{ Units = 1; Revision = 0; Credits = [decimal]1000; Receipts = 0 }
+                        Ops = @(@{ Phase = 'fixtureApplied'; Error = $null; Refusal = $null }) }
+                $lines = @(Get-P6PluginLines)
+                $allowed.check['compatLines'] = $lines
+                if (@($lines | Where-Object { $_ -match $allowedLine }).Count -ne 1 -or @($lines | Where-Object { $_ -match 'allow on untested build True' }).Count -lt 1) {
+                    $allowed.check.failures += 'allowedCompatibilityLine'; $allowed = [pscustomobject]@{ ok = $false; check = $allowed.check; facts = $allowed.facts }
+                }
+                $case.launches += $allowed.check
+                if (-not $allowed.ok) { $case.failure = 'allowed: ' + ($allowed.check.failures -join ', '); return }
+                $allowedCopy = Join-Path $root 'saves/allowed'
+
+                # (d) Setting off again: the Active ledger loads, a Deposit is refused UntestedGameBuild, and the save keeps its bytes.
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case['pausedLoadedRunId'] = $runId
+                Set-P6Settings $false
+                $save = 'IF-R00-' + $runId
+                $null = Copy-SE2LedgerSave -Source $allowedCopy -Destination (Get-SE2LedgerSaveDir $save)
+                $second = New-SE2FixtureOperation -OperationId ([Guid]::NewGuid()) -Direction Deposit -Units 1 -ExpectedBefore 6
+                $paused = Invoke-SE2LedgerStep 'paused-loaded' (New-SE2LedgerProbe -RunId $runId -SaveName $save `
+                        -Fixture (New-SE2FixtureScript -Operations @($second) -AllowWrites)) ('-start:' + $save) @{
+                        Status = 'Valid'; Mode = 'Active'; Steps = 0; Save = $true; LoadedSha = $allowed.facts.savedSha
+                        LoadedRevision = $allowed.facts.savedRevision; WorldId = $allowed.facts.worldId } `
+                    -FixtureExpect @{ Grant = $true; Before = @{ Units = 6; Revision = 1; Credits = [decimal]937.50; Receipts = 1 }
+                        Ops = @(@{ Phase = 'fixtureRefused'; Error = 'UntestedGameBuild'; Refusal = $null }) }
+                $lines = @(Get-P6PluginLines)
+                $paused.check['compatLines'] = $lines
+                $extra = @()
+                if (@($lines | Where-Object { $_ -match $pausedLine }).Count -ne 1) { $extra += 'compatibilityLine' }
+                if ($paused.facts.savedSha -cne $paused.facts.loadedSha) { $extra += 'savedBytesChanged' }
+                if ($extra.Count) { $paused.check.failures += $extra; $paused = [pscustomobject]@{ ok = $false; check = $paused.check; facts = $paused.facts } }
+                $case.launches += $paused.check
+                if (-not $paused.ok) { $case.failure = 'paused-loaded: ' + ($paused.check.failures -join ', ') }
             }
         }
         $failed = @($ledgerSummary.cases.Keys | Where-Object { $ledgerSummary.cases[$_].status -ne 'passed' })

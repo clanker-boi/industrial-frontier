@@ -19,6 +19,28 @@ docs/integration/GAME-COMPAT.md.
 - Not run: `Publish-RefStubs.ps1 -Verify` with the new step. SE2 was running
   (another agent's slot), and the script refuses while SE2 runs.
 
+## Ledger panel UI fixes: mouse wheel and button text, December 5
+
+The owner's in-game check of phase 4 found that the mouse wheel did not scroll
+the panel and that some text was too large for its buttons. Both are fixed
+from the layout code only. The game was not launched for this change.
+
+- Wheel: each tab is a vertical ScrollViewer inside the panel's bounded
+  height, with the scroll bar always shown. The screen also handles wheel
+  events itself, including ones already marked handled. When nothing below
+  scrolled, it scrolls the open tab by 50 px a notch, clamped. So the wheel
+  works over the title, tab strip, Close row and gaps.
+- Buttons: SE2's button theme adds no padding. It also shrinks content wider
+  than 256 px. Every panel button now comes from one helper: padded 16/6, no
+  fixed size, MinWidth 120, and an 18 px label at most 224 px wide that wraps
+  to two lines, then trims. "Enable Industrial Frontier for this world" is
+  now "Enable for this world". Check box and heading text wraps. Tab headers
+  are 22 px. The note box grows from 70 to 140 px.
+- Tests: `LedgerPanelLayoutTests` (label fit, no fixed sizes, every tab a
+  ScrollViewer, the wheel handler, and the scroll arithmetic) and a layout
+  block in Test-LedgerPanelPolicy.ps1.
+- Next: the owner re-checks the panel in game. The per-control list is in the PR.
+
 ## R00.5 phase 4 per-world opt-in, panel hotkey, settings, Diagnostics tab, December 5
 
 The Player build now declares the ledger only for a world whose save already
@@ -51,6 +73,15 @@ docs/releases/R00.5-INSTALLABLE.md, "Phase status".
 
   The first PlayerFresh attempt failed on a `LocKey` HUD line, which the game
   reported as a missing localization key. A plain-text toast fixed it.
+- PlayerLateDeclare, Player DLL alone on Dev-seeded saves, suite `80021a9a`:
+  passed (10 launches, all exit 0, no forced stop, no focus violation).
+  - Active seed: each of the load, save and reload logged `Saved ledger entry
+    read: Declared.` and `Ledger loaded: Active (Valid).`
+  - FutureVersion plant: each of the load, save and reload logged `Saved ledger entry
+    read: Declared.` and `Ledger loaded: Rejected (FutureVersion).`
+  - A test-only save probe made the Player launch save. A Dev verify of the
+    Player-written save then read the same ledger payload SHA, revision and
+    world id as the seed (Active rev 8; the FutureVersion payload unchanged).
 - Retail compile at `ed0125e`, 0 warnings:
   - Player: Plugin `D1EE58702EFE72B0DFA49D31F93D42D5C5901F76A4D5992D038201FD55E18333`, Core `D2A4A532D3739A618E21C53ADDE6DACADD307D2116850E5BEAA069BEADEB1B8E`.
   - Dev: Plugin `C6ADFBE6C7788EEE84A71E7E3558D2D9920673DC2C8DA9349C9D0E6A46DA2C5E`, LedgerDriver `47DC8662A9FAF560BF86EFE6AF523930E769719E75744001D07618D95042684D`.

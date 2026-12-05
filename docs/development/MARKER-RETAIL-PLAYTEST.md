@@ -2,7 +2,9 @@
 
 > **Retired (R00 landing, 2026-12-04).** The Harmony-based `IndustrialFrontier.SE2.MarkerPlaytest`
 > project, `scripts/Build-SE2Marker.ps1` and the lifecycle `-Mode Marker` were removed. SE2 4.0.0.3169
-> blacklists `0Harmony.dll`; the project uses the Harmony-free session-component route instead
+> flags `0Harmony.dll` in its module blacklist (it loads and patches, but the game then exits
+> through the crash-report path; see docs/integration/HARMONY-PROBE.md). By policy, pending Keen's
+> answer, the project uses the Harmony-free session-component route instead
 > (EDGE-012, `IndustrialFrontier.SE2.SessionMarker`). This page is kept as history only.
 
 **Scope: compiled test-only candidate; no native runtime acceptance yet.**
