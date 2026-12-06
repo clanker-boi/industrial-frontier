@@ -134,10 +134,17 @@ public sealed class ExchangePanelViewTests
         Assert.NotEqual(original.Order.LimitTotal, order.LimitTotal);
         Assert.Equal(24, order.ExpectedRevision);
         Assert.Equal(16, order.ExpectedBeforeUnits);
+        Assert.Null(ExchangePanelView.RequoteAfterStale(null, original, advanced, Quarry, Generation, Nonce + 1));
         Assert.Null(ExchangePanelView.RequoteAfterStale(stale with { NativeInvoked = true }, original,
             advanced, Quarry, Generation, Nonce + 1));
         Assert.Null(ExchangePanelView.RequoteAfterStale(stale, original, ledger, Quarry, Generation, Nonce + 1)!.Confirmation);
         Assert.Null(ExchangePanelView.RequoteAfterStale(stale, original, advanced, Quarry, Guid.Empty, Nonce + 1)!.Confirmation);
+        var later = stale with
+        {
+            Snapshot = new LedgerSnapshot(LedgerSessionMode.Active, WorldLedgerDecodeStatus.Valid,
+                advanced with { Revision = 25 }, null, null)
+        };
+        Assert.Null(ExchangePanelView.RequoteAfterStale(later, original, advanced, Quarry, Generation, Nonce + 1)!.Confirmation);
 
         var receipt = Assert.IsType<StationReceipt>(
             StationExchange.Settle(ledger.State, null, original.Order, 12, 24).Receipt);
