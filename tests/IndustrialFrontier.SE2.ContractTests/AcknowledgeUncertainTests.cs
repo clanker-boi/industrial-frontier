@@ -396,6 +396,50 @@ public sealed class AcknowledgeUncertainTests
     }
 
     [Fact]
+    public void TwoWitnessesOfOneStationNeedTwoAcknowledgements()
+    {
+        var state = FrontierState.Fixture();
+        var first = Witness(state, "quarry", FakePort.QuarryPort, 1, 0x58);
+        var second = Witness(state, "quarry", FakePort.QuarryPort, 2, 0x59);
+        var session = Session(WorldLedger.Create(3, state, mode: WorldLedgerMode.Quarantined, exchange: Exchange([first, second])));
+
+        var one = session.AcknowledgeUncertain(Context(session), "quarry", second.Order.OrderId);
+        Assert.True(one.Accepted, one.Error);
+        Assert.False(one.Resumed);
+        Assert.Equal(LedgerSessionMode.Quarantined, session.Mode);
+        // The station is still quarantined by its other witness.
+        var two = session.AcknowledgeUncertain(Context(session), "quarry", first.Order.OrderId);
+        Assert.True(two.Accepted, two.Error);
+        Assert.True(two.Resumed);
+        Assert.Equal(LedgerSessionMode.Active, session.Mode);
+        Assert.Equal([5L, 4L], session.Capture().Ledger!.Exchange!.Receipts!.Select(r => r.Resolution!.Revision));
+    }
+
+    [Fact]
+    public void ARecoveryJournalKeepsTheQuarantineAfterTheStationIsAcknowledged()
+    {
+        var state = FrontierState.Fixture();
+        state = FrontierMarket.Trade(state, state.WorldId, new(Guid.NewGuid(), "quarry", TradeSide.Buy, 20)).State;
+        var journal = FrontierRecovery.BeginNext(FrontierRecovery.Prepare(state, state.WorldId,
+            new(Guid.NewGuid(), state.Location, TradeSide.Sell, 5),
+            new(new("0b7d3e91-5c2a-4f86-b14e-7a9d2c6e3f58"), "iron-unit", "player-hold", "station-hold", 1, 7)));
+        var witness = Witness(state, "quarry", FakePort.QuarryPort, 1, 0x5a);
+        var session = Session(WorldLedger.Create(2, state, journal, WorldLedgerMode.Quarantined, exchange: Exchange([witness])));
+        Assert.Equal(LedgerSessionMode.Quarantined, session.Mode);
+        Assert.NotNull(session.Capture().Ledger!.Pending);
+
+        var result = session.AcknowledgeUncertain(Context(session), "quarry", witness.Order.OrderId);
+        Assert.True(result.Accepted, result.Error);
+        Assert.False(result.Resumed);
+        var published = session.Capture();
+        Assert.Equal(LedgerSessionMode.Quarantined, published.Mode);
+        Assert.Equal(WorldLedgerMode.Quarantined, published.Ledger!.Mode);
+        Assert.NotNull(published.Ledger.Pending);
+        Assert.NotNull(published.Ledger.Exchange!.Receipts![0].Resolution);
+        Assert.Equal(LedgerCommandRefusal.Quarantined, session.ApplyStationTrade(Context(session), Buy(session), Near, new FakePort()).Refusal);
+    }
+
+    [Fact]
     public void AcknowledgeIsAllowedWhileTheExchangeIsPausedAndLeavesItPaused()
     {
         var (session, witness) = Quarantined(exchangePaused: true);

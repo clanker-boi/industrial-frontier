@@ -306,8 +306,12 @@ an Uncertain station trade as an optional member of the existing
      not.
   2. The Exchange must be set up and the station known.
   3. A receipt that already carries its resolution is an idempotent replay
-     at any revision. It publishes nothing and returns the receipt, so a
-     retry after a lost response is answered.
+     at any revision, while the receipt is still in the ring. It publishes
+     nothing and returns the receipt, so a retry after a lost response is
+     answered. Once an acknowledged receipt has left a full ring, a retry is
+     refused instead (`StaleRevision`, or at the current revision
+     `StationNotQuarantined` or `DomainRejected`), still publishing nothing;
+     the panel re-reads.
   4. A new acknowledgement then needs the current revision (`StaleRevision`).
      A station that is not quarantined is refused with the distinct
      `StationNotQuarantined`. An order that is not one of the station's
@@ -332,7 +336,8 @@ an Uncertain station trade as an optional member of the existing
   to before, so every frozen v3 golden is unchanged and an unreleased v3
   reader from before N1e decodes it. That reader disallows unknown members,
   as ADR-008's `FixtureReceipts` precedent records, so it reports a payload
-  that carries a resolution as Corrupt. Its session holds such a world
+  that carries a resolution as Corrupt. The tests check this against a model
+  of that reader's receipt members and strict rules, not the old build itself. Its session holds such a world
   read-only and captures the bytes unchanged; it never drops the member
   silently. A new frozen golden, `world-ledger-v3-acknowledged.json`, pins the
   member's bytes.

@@ -306,17 +306,20 @@ public sealed class WorldLedgerExchangeTests(ITestOutputHelper output)
     {
         // A receipt without a resolution encodes exactly as before N1e, so no frozen golden carries the member and each
         // still decodes and re-encodes byte for byte (the canonical-bytes rule for v1, v2 and v3 alike).
+        var visited = 0;
         foreach (var version in new[] { 1, 2, 3 })
         foreach (var name in new[] { "active", "pending", "fixture-receipts", "exchange" })
         {
             var path = Path.Combine(AppContext.BaseDirectory, "Golden", $"world-ledger-v{version}-{name}.json");
-            if (!File.Exists(path)) continue;
+            if (version < 3 && name == "exchange") continue; // the Exchange exists only in v3
             var golden = File.ReadAllBytes(path);
+            visited++;
             Assert.DoesNotContain("Resolution", Encoding.UTF8.GetString(golden));
             var decoded = WorldLedgerCodec.Decode(golden);
             Assert.Equal(WorldLedgerDecodeStatus.Valid, decoded.Status);
             if (version == WorldLedgerCodec.Version) Assert.Equal(golden, WorldLedgerCodec.Encode(decoded.Ledger!));
         }
+        Assert.Equal(10, visited);
         // Clearing the resolution gives exactly the receipt an encoder from before N1e wrote: the member is all that differs.
         var ledger = AcknowledgedLedger();
         var cleared = Text(ledger with
@@ -326,8 +329,9 @@ public sealed class WorldLedgerExchangeTests(ITestOutputHelper output)
         Assert.Equal(Text(ledger).Replace(""","Resolution":{"Revision":8,"Tick":0,"AccountId":"host"}""", ""), cleared);
     }
 
-    // The receipt members a v3 reader from before N1e knew, frozen from StationExchange.cs at fc7aa3f, read with that
-    // codec's strict rules (unmapped members disallowed, constructor parameters required).
+    // A MODEL of the v3 reader from before N1e, not that build itself: the receipt members it knew, frozen from
+    // StationExchange.cs at fc7aa3f, read with that codec's strict rules (unmapped members disallowed, constructor
+    // parameters required). The current codec keeps the same rules, which the last two asserts below check.
     private sealed record PreN1eStationReceipt(StationOrder Order, FixtureOutcome Outcome, long BeforeUnits, long? AfterUnits,
         decimal Total, long Tick, long Revision, string AccountId);
 
