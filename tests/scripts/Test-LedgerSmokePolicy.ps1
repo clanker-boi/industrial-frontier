@@ -185,12 +185,27 @@ foreach ($bad in @({ New-SE2LedgerProbe -RunId $run -Spike AnchorSurvey }, { New
     Assert-True $caught ('Bad anchor probe accepted: ' + $bad)
 }
 Assert-True ((New-SE2LedgerProbe -RunId $run -SaveName ('IF-R00-' + $run) -Spike AnchorSurvey).Spike -ceq 'AnchorSurvey') 'Anchor survey probe shape.'
+# R01 W1b: the same split. W1bSurvey writes in a fresh fixture world and saves its own run; W1bVerify never saves.
+foreach ($bad in @({ New-SE2LedgerProbe -RunId $run -Spike W1bSurvey }, { New-SE2LedgerProbe -RunId $run -SaveName ('IF-R00-' + $run) -Spike W1bVerify },
+        { New-SE2LedgerProbe -RunId $run -SaveName ('IF-R00-' + $run) -Spike W1bSurvey -Steps 1 }, { New-SE2LedgerProbe -RunId $run -Spike W1b })) {
+    $caught = $false
+    try { $null = & $bad } catch { $caught = $true }
+    Assert-True $caught ('Bad W1b probe accepted: ' + $bad)
+}
+$w1bSurvey = New-SE2LedgerProbe -RunId $run -SaveName ('IF-R00-' + $run) -Spike W1bSurvey
+$w1bVerify = New-SE2LedgerProbe -RunId $run -Spike W1bVerify
+Assert-True ($w1bSurvey.Spike -ceq 'W1bSurvey' -and $w1bSurvey.Steps -eq 0 -and $w1bVerify.Spike -ceq 'W1bVerify' -and -not $w1bVerify.Contains('SaveName')) 'W1b probe shape.'
 Write-Host 'PASS: spike probes run alone; only the survey saves its own run.'
 
 # ---- Launcher wiring (source checks) ----
 $launcher = Get-Content -LiteralPath (Join-Path $repo 'scripts/Test-SE2Lifecycle.ps1') -Raw
 $policy = Get-Content -LiteralPath (Join-Path $repo 'scripts/SE2.PlaytestPolicy.ps1') -Raw
 Assert-True ($launcher.Contains("Get-SE2EventValue `$doneEvent[0] 'coversAnchorTest'") -and $launcher.Contains("`$gate += 'anchorWindowShort'")) 'AnchoredPort launches fail when the sample window misses the anchor test.'
+# W1b: a launch fails only when the probe did not finish; verdicts and the cross-launch key comparison are recorded.
+Assert-True ($launcher.Contains("(Get-SE2EventValue `$doneEvent[0] 'coversSplitWatch') -ne `$true) { `$gate += 'w1bSplitWatchShort' }") -and
+    $launcher.Contains("if (-not `$summary.Count) { `$gate += 'noW1bSummary' }") -and $launcher.Contains("-Spike W1bSurvey) ``") -and
+    $launcher.Contains("'-startContent:SurvivalNOFTUE' '`"phase`":`"(save(Completed|Failed)|spikeFailed|ledgerFailed)`"' 360") -and
+    $launcher.Contains("sameAfterReload = [bool]`$keyFinal -and") -and $launcher.Contains("sameAfterCopy = [bool]`$keyFinal -and")) 'W1b launches gate on spikeDone, w1bSummary and the split watch, and compare the key across save, reload and copy.'
 Assert-True ($launcher.Contains("'Ledger')][string]`$Mode") -and $launcher.Contains("`$Mode -eq 'SessionMarker' -or `$Mode -eq 'Ledger'")) 'Ledger must share the marker isolation rules.'
 Assert-True ($launcher.Contains('Copy-SE2LedgerSmokeBuild -ManifestPath $MarkerBuildInfo -ExpectedSource $MarkerSource')) 'Ledger manifest validation not wired.'
 Assert-True ($launcher.Contains("(Join-Path `$deploy 'IndustrialFrontier.SE2.Plugin.dll') + ';' + (Join-Path `$deploy 'IndustrialFrontier.SE2.LedgerDriver.dll')")) 'Plugin must load before the driver.'
@@ -206,8 +221,8 @@ $enters = @([regex]::Matches($launcher, 'Enter-SE2LedgerRun (\S.*)') | ForEach-O
 # Both mod panel probe variants use a fresh folder, as do the existing launcher sites.
 # The only re-entries are (f) and the opt-in spike's NeverInitialized and Withheld cases reloading their own
 # seed save in place. Eight of the fresh folders belong to the opt-in spike cases, six to phase 4's PlayerFresh and EnableFlow,
-# and eight to phase 6's V1Load (3), V2InV1 (1) and CompatPause (4), four to PlayerLateDeclare, one to PanelVisual, one to PanelInput, two to R01 W1's Spikes and two to S8's AnchoredPort (survey run, copied-save run each) and one to R01 N2a's EconomyTick.
-Assert-True (@($enters | Where-Object { $_ -ceq "([Guid]::NewGuid().ToString('N'))" }).Count -eq 48 -and
+# and eight to phase 6's V1Load (3), V2InV1 (1) and CompatPause (4), four to PlayerLateDeclare, one to PanelVisual, one to PanelInput, two to R01 W1's Spikes and two to S8's AnchoredPort and two to R01 W1b's W1b (survey run, copied-save run each) and one to R01 N2a's EconomyTick.
+Assert-True (@($enters | Where-Object { $_ -ceq "([Guid]::NewGuid().ToString('N'))" }).Count -eq 50 -and
     (@($enters | Where-Object { $_ -cne "([Guid]::NewGuid().ToString('N'))" }) -join ';') -ceq '$seedRun -Reenter;$seed.run -Reenter;$seed.run -Reenter') 'Every ledger case must use a fresh run folder (the suite folder already exists).'
 # R00.5 phase 6 retail cases: the pause must be proven by UntestedGameBuild refusals and unchanged bytes, the opt-in only
 # through the run's own isolated settings.json, and a v2 save must read as FutureVersion in the older (v1) build.

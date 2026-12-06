@@ -1,5 +1,7 @@
 using Keen.Game2.Simulation.GameSystems.Economy;
 using Keen.Game2.Simulation.Utils;
+using Keen.Game2.Simulation.WorldObjects.CubeBlocks;
+using Keen.Game2.Simulation.WorldObjects.CubeGrids;
 using Keen.Game2.Simulation.WorldObjects.Items;
 using Keen.VRage.Core.Game.Definitions;
 using Keen.VRage.Core.Game.Systems;
@@ -10,8 +12,9 @@ using Keen.VRage.Physics.Data;
 namespace IndustrialFrontier.SE2.LedgerDriver;
 
 // DEV/TEST ONLY (R01 W1 spike window, docs/integration/R01-SPIKES.md). The ledger driver project builds only with
-// -c Dev and is never part of the Player package. This file is the ONLY spike file that names a native write; the
-// contract test OnlyTheTestDriverAdapterNamesNativeInventoryMutation pins its exact call set. Every caller runs on the
+// -c Dev and is never part of the Player package. This file is the ONLY spike file that names a native world write
+// (the one exception is the W1b-T character move in DevCharacterPlacement.Dev.cs); the contract test
+// OnlyTheTestDriverAdapterNamesNativeInventoryMutation pins its exact inventory call set. Every caller runs on the
 // server scene thread of a disposable SurvivalNOFTUE run (LedgerDriverConfig.IsValidSpike: Survey only). No Harmony,
 // no patching, no reflection.
 internal static class LedgerSpikeNative
@@ -66,4 +69,31 @@ internal static class LedgerSpikeNative
         block.DebugName = debugName;
         GridBuilder.AddBlockToGrid(grid, cell, IntegerOrientation.Identity, block);
     }
+
+    /// <summary>R01 W1b-K: one static, rotated grid of several cargo blocks built in ONE GridBuilder pass (so no attach
+    /// is needed for them). Each entry is a placement cell (0.25 m units) and the debug name for that block. The caller
+    /// spaces the cells by at least the block's measured extent, so no two blocks share a cell. Dev probes only, in a
+    /// disposable fixture world.</summary>
+    public static Entity SpawnOrientedGrid(Session server, PrefabDefinition gridPrefab, PrefabDefinition cargoBlock, Vector3D position,
+        Vector3 forward, Vector3 up, string debugName, IReadOnlyList<(Vector3I Cell, string BlockName)> blocks)
+    {
+        var builder = new GridBuilder(server, gridPrefab.Get());
+        builder.SetDebugName(debugName);
+        builder.SetPosition(position);
+        builder.SetRotation(forward, up);
+        builder.SetMotionType(BodyArgs.Motion.Static);
+        foreach (var (cell, blockName) in blocks)
+        {
+            var block = cargoBlock.Get();
+            block.DebugName = blockName;
+            builder.AddBlock(cell, IntegerOrientation.Identity, block);
+        }
+        return builder.BuildOne();
+    }
+
+    /// <summary>R01 W1b-K: removes one block from a live grid through CubeGridComponent.RemoveBlock, the call the game's
+    /// own server delete path makes. The caller never removes a grid's last block (the game removes the whole grid
+    /// instead in that case). A removal that disconnects the grid lets the engine's splitter move the smaller part to a
+    /// new grid. Dev probes only, in a disposable fixture world.</summary>
+    public static void RemoveBlock(CubeGridComponent grid, CubeBlockComponent block) => grid.RemoveBlock(block);
 }
