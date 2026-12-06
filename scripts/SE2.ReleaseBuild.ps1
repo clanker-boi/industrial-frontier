@@ -111,8 +111,178 @@ function Get-IFPluginReleaseMetadataProblems($Dump, [string]$GameVersion, [strin
 $script:IFPlayerTemplateRequired = @('launch.cmd', 'README.txt')
 $script:IFPlayerTemplateOptional = @('Launch-IndustrialFrontier.ps1', 'NOTICE.txt')
 
+# ---- Reproducible packaging -------------------------------------------------------------------------------------
+# The same staged files must give the same zip bytes on PowerShell 5.1 and 7, on Windows and Linux, at any clock time,
+# so the hosted and the local release of one commit differ only in the build-info fields that say how they were built
+# (docs/releases/R00.5-INSTALLABLE.md, "Reproducible zip"). [IO.Compression.ZipFile]::CreateFromDirectory cannot
+# promise that: it stamps each entry with the file's last-write time, takes the file system's enumeration order, records
+# the host OS and (on Linux) Unix permissions, and its Deflate output depends on the runtime's zlib (.NET Framework's
+# zlib under 5.1 and zlib-ng under 7 compress the same DLL to different bytes at every level but NoCompression). So the
+# package zip is written here, field by field:
+#   - entries: the files of one flat folder, sorted ordinally (byte order of the ASCII names), no folder entries;
+#   - method 0 (stored, i.e. CompressionLevel NoCompression): no compressor, so no runtime-specific bytes;
+#   - every entry's DOS time is $SourceDateEpoch (the source commit's committer time), read as UTC;
+#   - version made by 20 (host 0, MS-DOS), version needed 10, flags 0 (ASCII names only), internal and external
+#     attributes 0, no extra fields, no comments, no data descriptors, no Zip64.
+$script:IFCrc32Table = $null
+function Get-IFCrc32([byte[]]$Bytes) {
+    if ($null -eq $script:IFCrc32Table) {
+        $table = New-Object 'long[]' 256
+        for ($n = 0; $n -lt 256; $n++) {
+            [long]$c = $n
+            for ($k = 0; $k -lt 8; $k++) { if (($c -band 1L) -ne 0) { $c = 0xEDB88320L -bxor ($c -shr 1) } else { $c = $c -shr 1 } }
+            $table[$n] = $c
+        }
+        $script:IFCrc32Table = $table
+    }
+    $table = $script:IFCrc32Table
+    [long]$crc = 0xFFFFFFFFL
+    foreach ($b in $Bytes) { $crc = $table[[int](($crc -bxor $b) -band 0xFFL)] -bxor ($crc -shr 8) }
+    return [uint32]($crc -bxor 0xFFFFFFFFL)
+}
+
+# The committer time of $Commit as Unix seconds: the package's entry time (the SOURCE_DATE_EPOCH convention).
+function Get-IFSourceDateEpoch([string]$RepositoryRoot, [string]$Commit) {
+    $line = @(Invoke-IFNative 'git log (committer time)' { git -C $RepositoryRoot -c log.showSignature=false show -s --format=%ct $Commit }) | Select-Object -First 1
+    if ("$line" -cnotmatch '^\d{1,12}\z') { throw "Cannot read the committer time of $Commit (got '$line')." }
+    return [long]$line
+}
+
+# Unix seconds to the zip's MS-DOS (date, time) pair, in UTC, clamped to the range DOS time can hold (1980-2107).
+function ConvertTo-IFDosDateTime([long]$UnixSeconds) {
+    $t = [DateTimeOffset]::FromUnixTimeSeconds($UnixSeconds).UtcDateTime
+    $min = New-Object DateTime(1980, 1, 1, 0, 0, 0, ([DateTimeKind]::Utc))
+    $max = New-Object DateTime(2107, 12, 31, 23, 59, 58, ([DateTimeKind]::Utc))
+    if ($t -lt $min) { $t = $min } elseif ($t -gt $max) { $t = $max }
+    $date = (($t.Year - 1980) -shl 9) -bor ($t.Month -shl 5) -bor $t.Day
+    $time = ($t.Hour -shl 11) -bor ($t.Minute -shl 5) -bor [int][Math]::Floor($t.Second / 2)
+    return [pscustomobject]@{ Date = [uint16]$date; Time = [uint16]$time }
+}
+
+# Writes the files of the flat folder $SourceDir to the new zip $Path, reproducibly (see above). Refuses subfolders,
+# non-ASCII or path-like names, an existing $Path and anything that would need Zip64.
+function Write-IFReproducibleZip {
+    param(
+        [Parameter(Mandatory = $true)][string]$SourceDir,
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][long]$SourceDateEpoch
+    )
+    # .NET file APIs resolve relative paths against the process folder, PowerShell against its location: resolve here.
+    $SourceDir = (Resolve-Path -LiteralPath $SourceDir).ProviderPath
+    $Path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+    $items = @(Get-ChildItem -LiteralPath $SourceDir -Force)
+    $folders = @($items | Where-Object { $_.PSIsContainer })
+    if ($folders.Count -gt 0) { throw "The package folder must be flat; it holds the folder(s) $(@($folders | ForEach-Object { $_.Name }) -join ', ')." }
+    [string[]]$names = @($items | ForEach-Object { $_.Name })
+    if ($names.Count -eq 0) { throw "The package folder $SourceDir is empty." }
+    if ($names.Count -ge 65535) { throw 'Too many files for a zip without Zip64.' }
+    [Array]::Sort($names, [StringComparer]::Ordinal)
+    foreach ($name in $names) {
+        if ($name -cnotmatch '^[\x21-\x7E]([\x20-\x7E]*[\x21-\x7E])?\z' -or $name -match '[\\/:]') { throw "The package file name '$name' is not a plain printable-ASCII file name." }
+    }
+    if (Test-Path -LiteralPath $Path) { throw "The zip already exists: $Path" }
+    $dos = ConvertTo-IFDosDateTime $SourceDateEpoch
+    $ascii = [Text.Encoding]::ASCII
+    $central = New-Object IO.MemoryStream
+    $cw = New-Object IO.BinaryWriter($central)
+    $stream = [IO.File]::Open($Path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    $complete = $false
+    try {
+        $w = New-Object IO.BinaryWriter($stream)
+        foreach ($name in $names) {
+            $bytes = [IO.File]::ReadAllBytes((Join-Path $SourceDir $name))
+            $offset = $stream.Position
+            if ($bytes.Length -ge 0xFFFFFFFFL -or $offset -ge 0xFFFFFFFFL) { throw 'The package is too large for a zip without Zip64.' }
+            $crc = Get-IFCrc32 $bytes
+            $nameBytes = $ascii.GetBytes($name)
+            # Local file header: signature, version needed 1.0, flags 0, method 0 (stored), time, date, CRC-32,
+            # compressed and uncompressed size, name length, extra length 0, name.
+            $w.Write([uint32]0x04034b50); $w.Write([uint16]10); $w.Write([uint16]0); $w.Write([uint16]0)
+            $w.Write($dos.Time); $w.Write($dos.Date); $w.Write([uint32]$crc)
+            $w.Write([uint32]$bytes.Length); $w.Write([uint32]$bytes.Length)
+            $w.Write([uint16]$nameBytes.Length); $w.Write([uint16]0); $w.Write($nameBytes)
+            $w.Write($bytes)
+            # Central directory header: as above after version made by 2.0 (host 0), then comment length 0, disk 0,
+            # internal attributes 0, external attributes 0 and the local header offset.
+            $cw.Write([uint32]0x02014b50); $cw.Write([uint16]20); $cw.Write([uint16]10); $cw.Write([uint16]0); $cw.Write([uint16]0)
+            $cw.Write($dos.Time); $cw.Write($dos.Date); $cw.Write([uint32]$crc)
+            $cw.Write([uint32]$bytes.Length); $cw.Write([uint32]$bytes.Length)
+            $cw.Write([uint16]$nameBytes.Length); $cw.Write([uint16]0); $cw.Write([uint16]0)
+            $cw.Write([uint16]0); $cw.Write([uint16]0); $cw.Write([uint32]0); $cw.Write([uint32]$offset)
+            $cw.Write($nameBytes)
+        }
+        $cw.Flush()
+        $centralOffset = $stream.Position
+        if ($centralOffset + $central.Length -ge 0xFFFFFFFFL) { throw 'The package is too large for a zip without Zip64.' }
+        $w.Write($central.ToArray())
+        # End of central directory: signature, disk 0, central directory disk 0, entry counts, its size and offset,
+        # comment length 0.
+        $w.Write([uint32]0x06054b50); $w.Write([uint16]0); $w.Write([uint16]0)
+        $w.Write([uint16]$names.Count); $w.Write([uint16]$names.Count)
+        $w.Write([uint32]$central.Length); $w.Write([uint32]$centralOffset); $w.Write([uint16]0)
+        $w.Flush()
+        $complete = $true
+    } finally {
+        $stream.Dispose(); $central.Dispose()
+        if (-not $complete) { Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue }
+    }
+}
+
+# JSON for build-info.json, the same bytes on PowerShell 5.1 and 7 and on every OS (ConvertTo-Json is not: 5.1 pads
+# with wide indents, 7 uses two spaces and the platform newline). Two-space indent, CRLF (as 7 wrote it on Windows),
+# no trailing newline, keys in insertion order (so a dictionary must be ordered), non-ASCII escaped. Writes strings,
+# integers, booleans, null, ordered dictionaries and arrays only.
+function ConvertTo-IFCanonicalJson($Value, [int]$Depth = 0) {
+    $nl = "`r`n"
+    if ($null -eq $Value) { return 'null' }
+    if ($Value -is [bool]) { if ($Value) { return 'true' } else { return 'false' } }
+    if ($Value -is [string]) {
+        $sb = New-Object Text.StringBuilder
+        [void]$sb.Append('"')
+        foreach ($ch in $Value.ToCharArray()) {
+            $code = [int]$ch
+            if ($code -eq 0x22) { [void]$sb.Append('\"') }
+            elseif ($code -eq 0x5C) { [void]$sb.Append('\\') }
+            elseif ($code -eq 0x0A) { [void]$sb.Append('\n') }
+            elseif ($code -eq 0x0D) { [void]$sb.Append('\r') }
+            elseif ($code -eq 0x09) { [void]$sb.Append('\t') }
+            elseif ($code -lt 0x20 -or $code -gt 0x7E) { [void]$sb.Append('\u').Append($code.ToString('x4')) }
+            else { [void]$sb.Append($ch) }
+        }
+        [void]$sb.Append('"')
+        return $sb.ToString()
+    }
+    if ($Value -is [byte] -or $Value -is [int16] -or $Value -is [uint16] -or $Value -is [int] -or $Value -is [uint32] -or $Value -is [long]) {
+        return ([long]$Value).ToString([Globalization.CultureInfo]::InvariantCulture)
+    }
+    $pad = '  ' * ($Depth + 1)
+    $close = '  ' * $Depth
+    if ($Value -is [Collections.IDictionary]) {
+        if ($Value -isnot [Collections.Specialized.IOrderedDictionary]) { throw 'ConvertTo-IFCanonicalJson needs an ordered dictionary ([ordered]@{}), so the key order is fixed.' }
+        if ($Value.Count -eq 0) { return '{}' }
+        $members = @(foreach ($key in $Value.Keys) { $pad + (ConvertTo-IFCanonicalJson ([string]$key) 0) + ': ' + (ConvertTo-IFCanonicalJson $Value[$key] ($Depth + 1)) })
+        return '{' + $nl + ($members -join (',' + $nl)) + $nl + $close + '}'
+    }
+    if ($Value -is [Collections.IEnumerable]) {
+        $items = @(foreach ($item in $Value) { $pad + (ConvertTo-IFCanonicalJson $item ($Depth + 1)) })
+        if ($items.Count -eq 0) { return '[]' }
+        return '[' + $nl + ($items -join (',' + $nl)) + $nl + $close + ']'
+    }
+    throw "ConvertTo-IFCanonicalJson does not write a $($Value.GetType().FullName)."
+}
+
+# The file names of a flat folder, sorted ordinally (culture-free: the same order on every OS and PowerShell).
+function Get-IFOrdinalFileNames([string]$Directory) {
+    [string[]]$names = @(Get-ChildItem -LiteralPath $Directory -File -Force | ForEach-Object { $_.Name })
+    [Array]::Sort($names, [StringComparer]::Ordinal)
+    return $names
+}
+
 # Stages, zips and checksums the player package. $Checks is the build-info "checks" object (ordered). Returns the
 # zip path, its .sha256 path and the zip name. $OutDir must exist; the zip is IndustrialFrontier-<mod>-se2-<game>.zip.
+# $SourceDateEpoch (Get-IFSourceDateEpoch of $SourceCommit) is every entry's time. The zip is reproducible
+# (Write-IFReproducibleZip, ConvertTo-IFCanonicalJson, ordinal file order): the same inputs give the same bytes
+# whatever the clock, the file times, the OS or the PowerShell edition.
 function New-IFPlayerReleasePackage {
     param(
         [Parameter(Mandatory = $true)][string]$RepositoryRoot,
@@ -126,6 +296,7 @@ function New-IFPlayerReleasePackage {
         [Parameter(Mandatory = $true)][string]$SteamBuildId,
         [Parameter(Mandatory = $true)][string]$GameVersion,
         [Parameter(Mandatory = $true)]$Checks,
+        [Parameter(Mandatory = $true)][long]$SourceDateEpoch,
         # Publish-IFRelease.ps1 -WhatIf: records "dryRun": true, which Test-PlayerPackage.ps1 -Release refuses.
         [switch]$DryRun
     )
@@ -143,7 +314,7 @@ function New-IFPlayerReleasePackage {
     }
     Copy-Item -LiteralPath (Join-Path $RepositoryRoot 'LICENSE') -Destination (Join-Path $StageDir 'LICENSE.txt')
     $schema = Get-IFLedgerSchemaVersion $RepositoryRoot
-    $packageFiles = @(Get-ChildItem -LiteralPath $StageDir -File | Sort-Object Name)
+    $packageFiles = @(Get-IFOrdinalFileNames $StageDir)
     $info = [ordered]@{
         schemaVersion = 2
         kind = 'se2-plugin'
@@ -154,18 +325,17 @@ function New-IFPlayerReleasePackage {
         game = [ordered]@{ appId = 1133870; steamBuildId = $SteamBuildId; builtAgainst = $GameVersion; minimum = $GameVersion; testedOn = @($GameVersion) }
         runtime = [ordered]@{ tfm = 'net9.0' }
         ledgerSchema = $schema
-        files = @($packageFiles | ForEach-Object { [ordered]@{ name = $_.Name; sha256 = (Get-IFSha256 $_.FullName) } })
+        files = @($packageFiles | ForEach-Object { [ordered]@{ name = $_; sha256 = (Get-IFSha256 (Join-Path $StageDir $_)) } })
         checks = $Checks
     }
     if ($DryRun) { $info['dryRun'] = $true }
     $utf8 = New-Object Text.UTF8Encoding($false)
-    [IO.File]::WriteAllText((Join-Path $StageDir 'build-info.json'), ($info | ConvertTo-Json -Depth 6), $utf8)
-    $sums = @(Get-ChildItem -LiteralPath $StageDir -File | Sort-Object Name | ForEach-Object { "$(Get-IFSha256 $_.FullName)  $($_.Name)" })
+    [IO.File]::WriteAllText((Join-Path $StageDir 'build-info.json'), (ConvertTo-IFCanonicalJson $info), $utf8)
+    $sums = @(Get-IFOrdinalFileNames $StageDir | ForEach-Object { "$(Get-IFSha256 (Join-Path $StageDir $_))  $_" })
     [IO.File]::WriteAllText((Join-Path $StageDir 'SHA256SUMS.txt'), (($sums -join "`n") + "`n"), $utf8)
     $zipName = "IndustrialFrontier-$ModVersion-se2-$GameVersion.zip"
     $zip = Join-Path $OutDir $zipName
-    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
-    [IO.Compression.ZipFile]::CreateFromDirectory($StageDir, $zip, [IO.Compression.CompressionLevel]::Optimal, $false)
+    Write-IFReproducibleZip -SourceDir $StageDir -Path $zip -SourceDateEpoch $SourceDateEpoch
     $checksum = "$zip.sha256"
     [IO.File]::WriteAllText($checksum, "$(Get-IFSha256 $zip)  $zipName`n", $utf8)
     return [pscustomobject]@{ Zip = $zip; Checksum = $checksum; ZipName = $zipName }

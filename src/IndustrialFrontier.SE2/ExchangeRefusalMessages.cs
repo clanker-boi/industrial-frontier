@@ -71,6 +71,8 @@ public static class ExchangeRefusalMessages
         LedgerCommandRefusal.OtherPortMissing => "Another station's port could not be found. Restore its binding before choosing this port.",
         LedgerCommandRefusal.PortNotEmpty => "Empty the current port before binding a different container.",
         LedgerCommandRefusal.PortAlreadyBound => "That container is already bound to a station. Choose a different port.",
+        // R01 N1e: "Acknowledge and resume" on a station with no unacknowledged Uncertain trade.
+        LedgerCommandRefusal.StationNotQuarantined => "This station has no Uncertain trade to acknowledge. Refresh the Exchange.",
         _ => Unknown
     };
 

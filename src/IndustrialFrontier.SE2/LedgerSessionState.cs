@@ -65,7 +65,10 @@ public enum LedgerCommandRefusal
     // host cannot find its port, so the separation cannot be measured. PortNotEmpty: a rebind while the station's
     // current port is neither empty nor missing. PortAlreadyBound: the key is already a binding (of any station).
     ExchangeAlreadySetUp, PortFactsUnknown, PortNotStatic, PortNotIsolated, PortTooFar, PortTooClose, OtherPortMissing,
-    PortNotEmpty, PortAlreadyBound
+    PortNotEmpty, PortAlreadyBound,
+    // R01 N1e "Acknowledge and resume" (LedgerSessionState.Station.cs, ADR-010 decision 5 and amendment 3): the ledger is
+    // not quarantined, or the station has no unacknowledged Uncertain trade, so there is nothing to acknowledge.
+    StationNotQuarantined
 }
 
 /// <summary>
@@ -113,8 +116,10 @@ public sealed record LedgerCommandResult(LedgerCommandRefusal Refusal, string? E
 ///
 /// Mode/journal rule: a ledger with a non-null Pending journal is always Quarantined. A loaded
 /// journal is recovered WITHOUT evidence (never re-running its effect) and the quarantine is
-/// published. Quarantine is sticky here, with or without a journal; clearing it requires an
-/// explicit reviewed restoration this class does not provide. No command here creates a journal.
+/// published. Quarantine is sticky here, with or without a journal. The only way out is
+/// AcknowledgeUncertain (R01 N1e), and only for a quarantine whose every witness is an acknowledged
+/// station receipt: a recovery journal or an Uncertain fixture receipt keeps it. No command here
+/// creates a journal.
 /// Command authority applies to the simulated ledger. Native save ordering, writer exclusion
 /// and physical-effect authority require separate evidence.
 /// </summary>

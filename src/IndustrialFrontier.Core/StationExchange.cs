@@ -26,9 +26,33 @@ public sealed record StationOrder(Guid OrderId, string StationId, TradeSide Side
 /// price was taken at; Revision is the ledger revision that published the receipt, always
 /// Order.ExpectedRevision + 1. AccountId is the project account the host charged or paid: "host" in single
 /// player, and the attribution a multiplayer adapter fills in later without a schema bump (ADR-009).
+/// Resolution (R01 N1e, ADR-010 amendment 3) is set only on an Uncertain receipt the host player has acknowledged
+/// ("Acknowledge and resume"). It is omitted while null, so a receipt without one encodes exactly as before.
 /// </summary>
 public sealed record StationReceipt(StationOrder Order, FixtureOutcome Outcome, long BeforeUnits, long? AfterUnits,
-    decimal Total, long Tick, long Revision, string AccountId);
+    decimal Total, long Tick, long Revision, string AccountId,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] StationResolution? Resolution = null);
+
+/// <summary>
+/// The host player's acknowledgement of one Uncertain station receipt (R01 N1e, ADR-010 decision 5 and amendment 3).
+/// It records that the player saw the witness and chose to resume. It refunds, replaces or compensates nothing, and the
+/// receipt's Outcome stays Uncertain, so a replay of the order still reports Uncertain. Revision is the ledger revision
+/// that published the acknowledgement (always after the receipt's own), Tick the economy tick at that revision, and
+/// AccountId the host-stamped account that acknowledged: "host" in single player.
+/// </summary>
+public sealed record StationResolution(long Revision, long Tick, string AccountId);
+
+/// <summary>
+/// What StationExchange.Acknowledge decided. Resolved: the named receipt was the station's unresolved Uncertain witness
+/// and now carries a resolution. AlreadyResolved: it already carried one (an idempotent retry; nothing changes).
+/// NotQuarantined: the ledger is not quarantined, or this station has no unresolved Uncertain receipt. Invalid: a bad
+/// argument, or the order does not name one of this station's unresolved Uncertain receipts. RevisionExhausted: the
+/// ledger revision cannot rise.
+/// </summary>
+public enum StationAcknowledgement { Resolved, AlreadyResolved, NotQuarantined, Invalid, RevisionExhausted }
+
+public sealed record StationAcknowledgeOutcome(StationAcknowledgement Kind, StationReceipt[]? Journal, StationReceipt? Receipt,
+    string? Error);
 
 /// <summary>
 /// How the host must treat an incoming order BEFORE any port I/O (StationExchange.Admit). Replay and Conflict
@@ -214,8 +238,8 @@ public static class StationExchange
     /// <summary>
     /// The journal after publishing receipt: the newest MaxReceipts, oldest dropped first, never empty.
     /// Refuses (returns the journal unchanged with an Error) a receipt that is not newer than the last one, a
-    /// reused order ID, or, while the ledger is quarantined, dropping an Uncertain receipt: that receipt is the
-    /// quarantine's witness and must stay until the quarantine is resolved.
+    /// reused order ID, or, while the ledger is quarantined, dropping an unresolved Uncertain receipt: that receipt is
+    /// the quarantine's witness and must stay until the player acknowledges it (Acknowledge). A resolved one may leave.
     /// </summary>
     public static (StationReceipt[]? Journal, string? Error) Append(IReadOnlyList<StationReceipt>? receipts,
         StationReceipt receipt, WorldLedgerMode mode)
@@ -228,9 +252,57 @@ public static class StationExchange
             return (current, "Order ID already has a receipt.");
         var all = (receipts ?? []).Append(receipt).ToArray();
         var drop = Math.Max(0, all.Length - MaxReceipts);
-        if (mode == WorldLedgerMode.Quarantined && all.Take(drop).Any(r => r.Outcome == FixtureOutcome.Uncertain))
+        if (mode == WorldLedgerMode.Quarantined && all.Take(drop).Any(IsUnresolved))
             return (current, "An Uncertain receipt cannot leave the journal while the ledger is quarantined.");
         return (all[drop..], null);
+    }
+
+    /// <summary>An Uncertain receipt the host player has not acknowledged: a quarantine witness.</summary>
+    public static bool IsUnresolved(StationReceipt receipt) =>
+        receipt is { Outcome: FixtureOutcome.Uncertain, Resolution: null };
+
+    /// <summary>
+    /// "Acknowledge and resume" (R01 N1e, ADR-010 decision 5 and amendment 3), the ledger side. A station is quarantined
+    /// when the ledger is Quarantined and the journal holds an unresolved Uncertain receipt of that station. orderId must
+    /// name one of them: the witness the player saw. The result's Journal is the journal with that receipt carrying a
+    /// StationResolution at currentRevision + 1. Nothing else changes: no refund, no stock or credit move, and the
+    /// Outcome stays Uncertain. Decided in this order, from the journal alone:
+    /// 1. Invalid arguments (empty station, order ID or account, negative tick).
+    /// 2. The order names this station's Uncertain receipt that already carries a resolution: AlreadyResolved, with the
+    ///    journal unchanged, whatever the mode or revision (idempotent).
+    /// 3. The station is not quarantined: NotQuarantined.
+    /// 4. The order does not name one of this station's unresolved Uncertain receipts: Invalid.
+    /// 5. currentRevision is long.MaxValue: RevisionExhausted.
+    /// The caller decides whether the ledger leaves quarantine (no other witness or recovery journal left).
+    /// </summary>
+    public static StationAcknowledgeOutcome Acknowledge(IReadOnlyList<StationReceipt>? receipts, string? stationId, Guid orderId,
+        WorldLedgerMode mode, long currentRevision, long tick, string accountId = HostAccountId)
+    {
+        var current = receipts?.ToArray();
+        StationAcknowledgeOutcome Outcome(StationAcknowledgement kind, StationReceipt? receipt = null, string? error = null) =>
+            new(kind, current, receipt, error);
+        if (string.IsNullOrEmpty(stationId)) return Outcome(StationAcknowledgement.Invalid, error: "A station is required.");
+        if (orderId == Guid.Empty) return Outcome(StationAcknowledgement.Invalid, error: "An order ID is required.");
+        if (!IsKey(accountId)) return Outcome(StationAcknowledgement.Invalid, error: "An account is required.");
+        if (tick < 0) return Outcome(StationAcknowledgement.Invalid, error: "Tick is out of range.");
+        var index = current is null ? -1 : Array.FindIndex(current, r => r.Order.OrderId == orderId);
+        var target = index < 0 ? null : current![index];
+        var ofStation = target is not null && string.Equals(target.Order.StationId, stationId, StringComparison.Ordinal);
+        if (ofStation && target!.Outcome == FixtureOutcome.Uncertain && target.Resolution is not null)
+            return Outcome(StationAcknowledgement.AlreadyResolved, target);
+        var quarantined = mode == WorldLedgerMode.Quarantined && current is not null &&
+            current.Any(r => IsUnresolved(r) && string.Equals(r.Order.StationId, stationId, StringComparison.Ordinal));
+        if (!quarantined)
+            return Outcome(StationAcknowledgement.NotQuarantined, error: "This station has no Uncertain trade to acknowledge.");
+        if (!ofStation || !IsUnresolved(target!))
+            return Outcome(StationAcknowledgement.Invalid, error: "The order is not an unacknowledged Uncertain trade of this station.");
+        if (currentRevision is < 0 or long.MaxValue) return Outcome(StationAcknowledgement.RevisionExhausted);
+        var next = currentRevision + 1;
+        if (next <= current![^1].Revision) return Outcome(StationAcknowledgement.Invalid, error: "Receipt revision must increase.");
+        var resolved = target! with { Resolution = new(next, tick, accountId) };
+        var journal = current.ToArray();
+        journal[index] = resolved;
+        return new(StationAcknowledgement.Resolved, journal, resolved, null);
     }
 
     /// <summary>Structural journal check used by the world-ledger codec. Null means no station activity yet.</summary>
@@ -240,6 +312,7 @@ public static class StationExchange
         if (receipts is null) return;
         if (receipts.Count is < 1 or > MaxReceipts) throw new InvalidDataException("Invalid station journal.");
         var ids = new HashSet<Guid>(state.Receipts.Select(r => r.Intent.CommandId));
+        var resolutions = new HashSet<long>();
         var lastRevision = 0L;
         foreach (var receipt in receipts)
         {
@@ -256,8 +329,18 @@ public static class StationExchange
                   receipt.AfterUnits is >= 0 and <= FrontierMarket.MaxQuantity
                 : receipt.AfterUnits is null;
             if (!consistent) throw new InvalidDataException("Invalid station receipt.");
+            // R01 N1e: a resolution only on an Uncertain receipt, published after it at a revision of its own (one
+            // acknowledgement per publish), at a tick between the receipt's and the ledger's, by a valid account.
+            if (receipt.Resolution is { } resolution &&
+                (receipt.Outcome != FixtureOutcome.Uncertain || resolution.Revision <= receipt.Revision ||
+                 resolution.Revision > ledgerRevision || resolution.Tick < receipt.Tick || resolution.Tick > state.Tick ||
+                 !IsKey(resolution.AccountId) || !resolutions.Add(resolution.Revision)))
+                throw new InvalidDataException("Invalid station receipt resolution.");
             lastRevision = receipt.Revision;
         }
+        // No retained receipt was published at a revision that published an acknowledgement.
+        if (receipts.Any(r => resolutions.Contains(r.Revision)))
+            throw new InvalidDataException("Invalid station receipt resolution.");
     }
 
     internal static bool IsKey(string? value) => value is { Length: > 0 and <= MaxKeyLength } &&

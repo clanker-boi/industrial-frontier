@@ -11,7 +11,8 @@ approval; also runnable locally against a stub folder from scripts/Publish-RefSt
      guard: IF.PlayerLedgerDeclare=on-saved-entry, which R00.5 phase 4 sets (PluginSources.props). A plugin without
      it fails closed, so no Player release can be built while a world's existing ledger could be dropped on save.
   4. Stages the player package (our two DLLs, the phase 7 launcher and README, LICENSE.txt, build-info.json,
-     SHA256SUMS.txt), zips it as IndustrialFrontier-<mod>-se2-<game>.zip and writes <zip>.sha256.
+     SHA256SUMS.txt), zips it reproducibly as IndustrialFrontier-<mod>-se2-<game>.zip (entry times = the
+     commit's committer time; see Write-IFReproducibleZip) and writes <zip>.sha256.
   5. Runs tests/scripts/Test-PlayerBuild.ps1 and tests/scripts/Test-PlayerPackage.ps1 -Package <zip> -Release.
 
 Outputs only our files to -OutDir. Never copies, lists or prints the stub folder's contents.
@@ -71,7 +72,8 @@ try {
     # playerSmoke stays not-run: a hosted runner cannot start the game.
     $checks = [ordered]@{ packagePolicy = 'passed'; retailCompile = 'not-run'; stubCompile = 'passed'; playerSmoke = 'not-run' }
     $package = New-IFPlayerReleasePackage -RepositoryRoot $repo -BuildDir $build -TemplateDir $PackageTemplateDir -StageDir (Join-Path $work 'package') -OutDir $OutDir `
-        -ModVersion $modVersion -Tag $Tag -SourceCommit $sourceCommit -SteamBuildId $steamBuildId -GameVersion $gameVersion -Checks $checks
+        -ModVersion $modVersion -Tag $Tag -SourceCommit $sourceCommit -SteamBuildId $steamBuildId -GameVersion $gameVersion -Checks $checks `
+        -SourceDateEpoch (Get-IFSourceDateEpoch $repo $sourceCommit)
     $zipName = $package.ZipName
     $zip = $package.Zip
     $checksum = $package.Checksum
