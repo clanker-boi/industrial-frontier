@@ -159,7 +159,7 @@ Write-Host 'PASS: fixture probes are explicit, bounded and default-off.'
 # ---- Launcher wiring (source checks) ----
 $launcher = Get-Content -LiteralPath (Join-Path $repo 'scripts/Test-SE2Lifecycle.ps1') -Raw
 Assert-True ($launcher.Contains(". (Join-Path `$PSScriptRoot 'SE2.LedgerFixture.ps1')")) 'Fixture helpers not loaded.'
-Assert-True ($launcher -match "'Performance', 'Mutation', 'PhysicalRoundtrip', 'Untouched', 'NeverInitialized', 'Withheld', 'LateDeclare', 'PlayerFresh', 'EnableFlow', 'V1Load', 'CompatPause', 'V2InV1', 'PlayerLateDeclare', 'PanelVisual', 'Spikes'\)\]\[string\[\]\]\`$LedgerCase = @\('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'\)") 'Fixture cases must exist and stay out of the default set.'
+Assert-True ($launcher -match "'Performance', 'Mutation', 'PhysicalRoundtrip', 'Untouched', 'NeverInitialized', 'Withheld', 'LateDeclare', 'PlayerFresh', 'EnableFlow', 'V1Load', 'CompatPause', 'V2InV1', 'PlayerLateDeclare', 'PanelVisual', 'PanelInput', 'Spikes'\)\]\[string\[\]\]\`$LedgerCase = @\('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'\)") 'Fixture cases must exist and stay out of the default set.'
 Assert-True ($launcher.Contains("Mutation did not pass in this invocation.")) 'PhysicalRoundtrip must depend on Mutation.'
 Assert-True ($launcher.Contains("@{ KillAfterObservation = '`"phase`":`"(fixtureDone|fixtureFailed|ledgerFailed)`"' }")) 'Interruption must follow the finished script.'
 Assert-True ($launcher.Contains("throw '-KillAfterObservation is a Ledger-only interruption and excludes window close.'")) 'Kill option must be Ledger-only.'

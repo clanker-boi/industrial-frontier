@@ -8,6 +8,9 @@ public sealed partial class LifecyclePlugin
     // The separate guarded fixture invokes the same toggle as the local input action.
     internal static bool TryToggleLedgerPanel() => Volatile.Read(ref activePanel)?.Toggle() == true;
 
+    // The PanelInput probe closes the panel through the hotkey's toggle path (a hidden window gets no key presses).
+    internal static bool TryToggleLedgerPanelAsHotkey() => Volatile.Read(ref activePanel)?.ToggleAsHotkey() == true;
+
     partial void PanelCreated(LedgerPanel panel) => Volatile.Write(ref activePanel, panel);
 
     partial void PanelDisposed(LedgerPanel panel) => Interlocked.CompareExchange(ref activePanel, null, panel);

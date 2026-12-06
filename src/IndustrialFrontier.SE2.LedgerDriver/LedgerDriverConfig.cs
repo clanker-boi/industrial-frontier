@@ -240,6 +240,8 @@ internal sealed class LedgerDriverConfig
     public const string UiPanelAbsent = "PanelAbsent";
     /// <summary>Opens the mod panel, visits every tab and scrolls Diagnostics, dumping a GIF at each point. No command, no save.</summary>
     public const string UiVisual = "Visual";
+    /// <summary>Checks that the open panel turns the HUD toolbar input context off and the hotkey path still closes it. No command, no save.</summary>
+    public const string UiInput = "Input";
 
     /// <summary>
     /// UI probes use a fresh single-player EmptyWorld without scripted steps, Fill, Initialize,
@@ -253,7 +255,7 @@ internal sealed class LedgerDriverConfig
         {
             UiPanel => ledgerPanel == "1" && saveName is not null,
             UiProbe or UiPanelAbsent => ledgerPanel is null && saveName is null,
-            UiVisual => ledgerPanel == "1" && saveName is null,
+            UiVisual or UiInput => ledgerPanel == "1" && saveName is null,
             _ => false
         };
         if (!modeAdmitted || ledgerDebug != "1" || panel is not null) return false;
