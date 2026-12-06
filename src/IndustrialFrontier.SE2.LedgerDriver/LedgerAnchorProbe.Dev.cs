@@ -70,6 +70,8 @@ internal sealed class LedgerAnchorProbe(LedgerDriverConfig cfg, Session server, 
     internal const int AnchorTestMarginSeconds = 15;
     internal const int WindowTicks = 36;
     private const int RayWaitTicks = 3;
+    private const int HolderGraceSamples = 3;
+    private const int MaxHolderSearches = 8;
 
     private readonly Stopwatch wall = new();
     private readonly object gate = new();
@@ -89,6 +91,8 @@ internal sealed class LedgerAnchorProbe(LedgerDriverConfig cfg, Session server, 
     private string? rayError;
     private Entity? stationGrid;
     private Entity? blockHolder;
+    private int holderMisses;
+    private int holderSearches;
     private Timer? timer;
     private int disposed;
     private int queued;
@@ -395,14 +399,21 @@ internal sealed class LedgerAnchorProbe(LedgerDriverConfig cfg, Session server, 
     /// <summary>The grid holding the block named StationBlockName, any motion type; cached while it still holds it.</summary>
     private Entity? FindBlockHolder()
     {
-        if (blockHolder is { } cached && server.IsEntityInScene(cached) && Holds(cached)) return cached;
+        if (blockHolder is { } cached && server.IsEntityInScene(cached) && Holds(cached)) { holderMisses = 0; return cached; }
+        // Survey: the add is committed at the engine's next block commit; keep the attached station for a few samples
+        // instead of searching the world.
+        if (Survey && blockHolder is not null && ReferenceEquals(blockHolder, stationGrid) && ++holderMisses <= HolderGraceSamples) return null;
         blockHolder = null;
+        // Bounded search: grids within StationRadius of the character only, and none after MaxHolderSearches misses.
+        if (holderSearches >= MaxHolderSearches || Position(FindCharacter()) is not { } around) return null;
+        holderSearches++;
         var seen = 0;
         foreach (Entity grid in server.GetEntitiesOfType<CubeGridComponent>())
         {
             if (++seen > 512) break;
             if (grid.DebugName is { } n && n.StartsWith(Prefix, StringComparison.Ordinal)) continue;
-            if (Holds(grid)) return blockHolder = grid;
+            if (Position(grid) is not { } p || Distance(p, around) > StationRadius) continue;
+            if (Holds(grid)) { holderSearches = 0; return blockHolder = grid; }
         }
         return null;
     }
