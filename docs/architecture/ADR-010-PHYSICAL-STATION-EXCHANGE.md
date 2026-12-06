@@ -254,6 +254,22 @@ none of them.
   authenticated (ADR-007). The frozen goldens already satisfy the rule and
   are unchanged.
 
+## Amendment 2: the commodity is iron ore (R01 N1b)
+
+December 6, 2026. Owner decision D5 in signed lan-mail
+REF 20261206-0343-r01-trading-in-game-ok-with-my-4-recomme,
+0002-user.windows-tui: iron ore, with this divisible amendment. Spike S2
+proved an exact 1e-6 quantum for ore, so decision 2's condition holds.
+
+- The port preflight allows a Divisible item only when its quantum is
+  exactly 1e-6. Any other or unknown quantum still refuses.
+- Orders, receipts and the ledger stay in whole units. The port may hold a
+  fraction; the port quantity an order is checked against is the floor of
+  the exact total, and the fraction is never traded.
+- S2 also found SE2 capacity is mass only, so a port may report no volume.
+  Verification still requires the exact mass delta, and a masked or partial
+  effect still quarantines.
+
 ## Not decided here
 
 - The resolution receipt for "Acknowledge and resume" (decision 5).

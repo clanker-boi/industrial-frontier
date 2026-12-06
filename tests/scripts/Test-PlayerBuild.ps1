@@ -250,7 +250,10 @@ try {
             @('IndustrialFrontier.SE2.LedgerSessionState', 'SetExchangePaused'),
             @('IndustrialFrontier.SE2.LedgerCommandRefusal', 'PortNotIsolated'),
             @('IndustrialFrontier.SE2.LedgerCommandRefusal', 'PortTooClose'),
-            @('IndustrialFrontier.SE2.LedgerCommandRefusal', 'PortNotEmpty'))) {
+            @('IndustrialFrontier.SE2.LedgerCommandRefusal', 'PortNotEmpty'),
+            # R01 N1b: the port key codec ships in Player.
+            @('IndustrialFrontier.SE2.PortKey', 'TryFormat'),
+            @('IndustrialFrontier.SE2.PortKey', 'TryParse'))) {
         AssertTrue (Has $p $required[0] $required[1]) "Player lost a required player member: $($required -join '::')"
     }
     AssertTrue (@($p.assemblyReferences) -contains 'IndustrialFrontier.Core') 'Player references Core (the 4 MiB codec cap lives there).'

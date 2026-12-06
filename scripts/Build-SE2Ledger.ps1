@@ -48,6 +48,7 @@ foreach ($linked in @('src/IndustrialFrontier.SE2/LedgerSessionState.cs', 'src/I
         'src/IndustrialFrontier.SE2/GameCompatibility.cs',
         'src/IndustrialFrontier.SE2/LedgerSessionState.Station.cs', 'src/IndustrialFrontier.SE2/StationPort.cs',
         'src/IndustrialFrontier.SE2/ExactTransferArithmetic.cs', 'src/IndustrialFrontier.SE2/LedgerSessionState.Exchange.cs',
+        'src/IndustrialFrontier.SE2/PortKey.cs',
         'src/IndustrialFrontier.SE2.Playtest/DisposableSave.cs',
         'src/IndustrialFrontier.SE2.SessionMarker/SessionMarkerSaveTrigger.cs')) {
     $sources += @(Get-Item -LiteralPath (Join-Path $repo $linked))

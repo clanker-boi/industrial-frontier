@@ -24,13 +24,14 @@ internal sealed class FakePort : IPortInventory
     public string Key { get; set; }
     public List<PortStack> Stacks { get; } = [];
     public decimal UnitMass { get; set; } = 2m;
-    public decimal UnitVolume { get; set; } = 0.5m;
+    public decimal? UnitVolume { get; set; } = 0.5m;
     public decimal MassMax { get; set; } = 10_000m;
-    public decimal VolumeMax { get; set; } = 10_000m;
+    public decimal? VolumeMax { get; set; } = 10_000m;
     public int? SlotLimit { get; set; } = 20;
     public decimal? MaxStack { get; set; } = 100m;
     public bool Stackable { get; set; } = true;
     public bool Divisible { get; set; }
+    public decimal? Quantum { get; set; }
     public bool FitsFilter { get; set; } = true;
     public bool TraitsKnown { get; set; } = true;
     public PortWriters Writers { get; set; } = PortWriters.Isolated;
@@ -49,7 +50,38 @@ internal sealed class FakePort : IPortInventory
 
     public decimal Units => Stacks.Where(s => s.DefinitionId == Item).Sum(s => s.Amount);
     private decimal Mass => Stacks.Sum(s => s.Amount * (s.DefinitionId == Item ? UnitMass : 3m));
-    private decimal Volume => Stacks.Sum(s => s.Amount * (s.DefinitionId == Item ? UnitVolume : 1m));
+    // Null for a mass-only container: no unit volume, so no volume reading.
+    private decimal? Volume => UnitVolume is { } unit ? Stacks.Sum(s => s.Amount * (s.DefinitionId == Item ? unit : 1m)) : null;
+
+    /// <summary>A mass-only container (R01 N1b, spike S2): no volume limit and no unit volume.</summary>
+    public FakePort MassOnly()
+    {
+        UnitVolume = null;
+        VolumeMax = null;
+        return this;
+    }
+
+    /// <summary>Iron ore as spike S2 measured it: stackable, divisible with the 1e-6 quantum, mass 1.</summary>
+    public FakePort Ore()
+    {
+        Divisible = true;
+        Quantum = PortItemTraits.ProvenQuantum;
+        UnitMass = 1m;
+        return MassOnly();
+    }
+
+    /// <summary>Removes an exact (possibly fractional) amount of the item across its stacks.</summary>
+    public void Remove(decimal amount)
+    {
+        for (var i = 0; i < Stacks.Count && amount > 0;)
+        {
+            if (Stacks[i].DefinitionId != Item) { i++; continue; }
+            var take = Math.Min(amount, Stacks[i].Amount);
+            amount -= take;
+            if (take == Stacks[i].Amount) Stacks.RemoveAt(i);
+            else { Stacks[i] = Stacks[i] with { Amount = Stacks[i].Amount - take }; i++; }
+        }
+    }
 
     public FakePort With(params (string Definition, decimal Amount)[] stacks)
     {
@@ -64,7 +96,7 @@ internal sealed class FakePort : IPortInventory
         if (ThrowOnObserve || (ThrowOnSecondObserve && Applies > 0)) throw new InvalidOperationException("native");
         if (Unavailable is not null) return PortRead.Unavailable(Unavailable);
         var traits = TraitsKnown
-            ? new PortItemTraits(itemDefinitionId, Stackable, Divisible, UnitMass, UnitVolume, MaxStack, FitsFilter)
+            ? new PortItemTraits(itemDefinitionId, Stackable, Divisible, UnitMass, UnitVolume, MaxStack, FitsFilter, Quantum)
             : null;
         var observation = new PortObservation(Key, Stacks.ToArray(), Mass, MassMax, Volume, VolumeMax, SlotLimit, traits, Writers,
             OnServerScene);
@@ -1144,6 +1176,173 @@ public sealed class StationTradeTests
         Unchanged(session, before, result, port, observes: 1);
     }
 
+    // ---- R01 N1b: mass-only ports and iron ore (Divisible, 1e-6 quantum) ----------------------------------------
+
+    [Fact]
+    public void AMassOnlyPortBuysAndSellsWithNoVolumeReadings()
+    {
+        var session = Active();
+        var port = new FakePort().MassOnly();
+        var buy = Trade(session, Buy(session, units: 10), port);
+        Assert.True(buy.Accepted, buy.Error);
+        Assert.True(buy.Before!.MassOnly && buy.After!.MassOnly);
+        Assert.Null(buy.Before.Item!.UnitVolume);
+        var sell = Trade(session, Sell(session, units: 4, before: 10), port);
+        Assert.True(sell.Accepted, sell.Error);
+        Assert.Equal(6, port.Units);
+        Assert.Equal(3, session.Capture().Revision);
+    }
+
+    [Theory]
+    [InlineData("volumeMaxOnly")]
+    [InlineData("volumeCurrentOnly")]
+    [InlineData("unitVolumeOnly")]
+    [InlineData("noUnitVolume")]
+    public void AMixOfKnownAndNullVolumesIsAnInvalidRead(string name)
+    {
+        var session = Active();
+        var port = new FakePort().With((Item, 3));
+        switch (name)
+        {
+            case "volumeMaxOnly": port.MassOnly(); port.Tamper = o => o with { VolumeMax = 100m }; break;
+            case "volumeCurrentOnly": port.MassOnly(); port.Tamper = o => o with { VolumeCurrent = 0m }; break;
+            case "unitVolumeOnly": port.MassOnly(); port.Tamper = o => o with { Item = o.Item! with { UnitVolume = 0.5m } }; break;
+            case "noUnitVolume": port.Tamper = o => o with { Item = o.Item! with { UnitVolume = null } }; break;
+        }
+        var before = session.Capture();
+        var result = Trade(session, Buy(session, units: 5, before: 3), port);
+        Assert.Equal(PortRefusal.InvalidObservation, result.PortRefusal);
+        Unchanged(session, before, result, port, observes: 1);
+    }
+
+    [Fact]
+    public void AMassOnlyPortStillRefusesABuyOverItsMassLimit()
+    {
+        var session = Active();
+        var port = new FakePort { MassMax = 9m }.MassOnly(); // 5 units need 10
+        var before = session.Capture();
+        var result = Trade(session, Buy(session), port);
+        Assert.Equal(PortRefusal.InsufficientMass, result.PortRefusal);
+        Unchanged(session, before, result, port, observes: 1);
+    }
+
+    [Theory]
+    [InlineData("volumeAppears", "volumeDelta")]
+    [InlineData("volumeMaxAppears", "capacity")]
+    public void AMassOnlyPortThatReadsAVolumeAfterTheEffectQuarantines(string name, string token)
+    {
+        var session = Active();
+        var port = new FakePort().MassOnly();
+        port.Concurrent = p => p.Tamper = name == "volumeAppears"
+            ? o => o with { VolumeCurrent = 0m }
+            : o => o with { VolumeMax = 100m };
+        var result = Trade(session, Buy(session), port);
+        Assert.Equal(LedgerCommandRefusal.StationUncertain, result.Refusal);
+        Assert.Contains(token, result.VerificationFailures);
+        Assert.Equal(LedgerSessionMode.Quarantined, session.Mode);
+    }
+
+    [Fact]
+    public void OreWithFractionalStacksSellsWholeUnitsAndLeavesTheFractionBehind()
+    {
+        var session = Active();
+        var port = new FakePort().Ore().With((Item, 2m), (Item, 0.5m), (Item, 0.000001m));
+        // Exact total 2.500001: BeforeUnits is its floor, 2.
+        var result = Trade(session, Sell(session, units: 2, before: 2), port);
+        Assert.True(result.Accepted, result.Error);
+        Assert.Equal((2L, (long?)0L), (result.Receipt!.BeforeUnits, result.Receipt.AfterUnits));
+        Assert.Equal(0.500001m, port.Units);
+        Assert.Equal(0.500001m, result.After!.MassCurrent);
+        // No whole unit is left, so the fraction cannot be sold.
+        var left = new FakePort().Ore();
+        left.Stacks.AddRange(port.Stacks);
+        var before = session.Capture();
+        var none = Trade(session, Sell(session, units: 1, before: 0), left);
+        Assert.Equal(PortRefusal.InsufficientUnits, none.PortRefusal);
+        Unchanged(session, before, none, left, observes: 1);
+    }
+
+    [Fact]
+    public void OreBuysWholeUnitsIntoAPortHoldingAFraction()
+    {
+        var session = Active();
+        var port = new FakePort().Ore().With((Item, 0.75m));
+        var result = Trade(session, Buy(session, units: 3, before: 0), port);
+        Assert.True(result.Accepted, result.Error);
+        Assert.Equal((0L, (long?)3L), (result.Receipt!.BeforeUnits, result.Receipt.AfterUnits));
+        Assert.Equal(3.75m, port.Units);
+    }
+
+    [Theory]
+    [InlineData(3L, true)]
+    [InlineData(2L, false)]
+    public void OreExpectedBeforeUnitsIsMatchedAgainstTheFloorOfTheExactTotal(long expected, bool stale)
+    {
+        var session = Active();
+        var port = new FakePort().Ore().With((Item, 2.999999m));
+        var before = session.Capture();
+        var result = Trade(session, Sell(session, units: 1, before: expected), port);
+        if (!stale) { Assert.True(result.Accepted, result.Error); Assert.Equal(1.999999m, port.Units); return; }
+        Assert.Equal(PortRefusal.StaleInventory, result.PortRefusal);
+        Unchanged(session, before, result, port, observes: 1);
+    }
+
+    [Theory]
+    [InlineData("quantumUnknown", PortRefusal.Divisible)]
+    [InlineData("coarserQuantum", PortRefusal.Divisible)]
+    [InlineData("finerQuantum", PortRefusal.Divisible)]
+    [InlineData("offQuantumStack", PortRefusal.FractionalQuantity)]
+    [InlineData("indivisibleFraction", PortRefusal.FractionalQuantity)]
+    public void OnlyTheProvenQuantumAllowsFractionalStacks(string name, PortRefusal expected)
+    {
+        var session = Active();
+        var port = new FakePort().Ore().With((Item, 2.5m));
+        switch (name)
+        {
+            case "quantumUnknown": port.Quantum = null; break;
+            case "coarserQuantum": port.Quantum = 0.001m; break;
+            case "finerQuantum": port.Quantum = 0.0000001m; break;
+            case "offQuantumStack": port.Stacks.Add(new(Item, 0.0000005m, false)); break;
+            case "indivisibleFraction": port.Divisible = false; break;
+        }
+        var before = session.Capture();
+        var result = Trade(session, Sell(session, units: 1, before: 2), port);
+        Assert.Equal(expected, result.PortRefusal);
+        Unchanged(session, before, result, port, observes: 1);
+    }
+
+    [Theory]
+    [InlineData("partialReportedAsAll", "targetDelta")]
+    [InlineData("partialReportedExactly", "movedAmount")]
+    [InlineData("conveyorMasksPartial", "writers")]
+    [InlineData("offQuantumAfter", "targetFractional")]
+    public void AMaskedOrPartialOreEffectStillGoesUncertain(string name, string token)
+    {
+        var session = Active();
+        var port = new FakePort().Ore().With((Item, 2.5m));
+        var order = Sell(session, units: 2, before: 2);
+        switch (name)
+        {
+            // The engine removed 1.5 of the 2: the remaining 1.0 holds a whole unit, so nothing looks fractional.
+            case "partialReportedAsAll": port.Fault = m => { port.Remove(1.5m); return 2m; }; break;
+            case "partialReportedExactly": port.Fault = m => { port.Remove(1.5m); return 1.5m; }; break;
+            // A partial removal of 1.5 masked by another writer taking 0.5: the net delta matches, isolation does not.
+            case "conveyorMasksPartial":
+                port.Fault = m => { port.Remove(1.5m); return 2m; };
+                port.Concurrent = p => { p.Remove(0.5m); p.Writers = PortWriters.Shared; };
+                break;
+            case "offQuantumAfter":
+                port.Fault = m => { port.Remove(2m); port.Remove(0.0000005m); port.Stacks.Add(new(Item, 0.0000005m, false)); return 2m; };
+                break;
+        }
+        var result = Trade(session, order, port);
+        Assert.Equal(LedgerCommandRefusal.StationUncertain, result.Refusal);
+        Assert.Contains(token, result.VerificationFailures);
+        Assert.True(result.NativeInvoked);
+        Assert.Equal(LedgerSessionMode.Quarantined, session.Mode);
+        Assert.Equal(FixtureOutcome.Uncertain, result.Receipt!.Outcome);
+    }
+
     // ---- Source policy ------------------------------------------------------------------------------------------
 
     private static string Repo()
@@ -1171,7 +1370,7 @@ public sealed class StationTradeTests
         // Listed in the Player group of the plugin's explicit source list (not the Dev group).
         var props = File.ReadAllText(Path.Combine(root, "src", "IndustrialFrontier.SE2.Plugin", "PluginSources.props"));
         var devGroup = Regex.Match(props, @"<ItemGroup Condition=""'\$\(Configuration\)' == 'Dev'"">(.*?)</ItemGroup>", RegexOptions.Singleline).Groups[1].Value;
-        foreach (var file in new[] { "LedgerSessionState.Station.cs", "StationPort.cs", "ExactTransferArithmetic.cs", "LedgerSessionState.Exchange.cs" })
+        foreach (var file in new[] { "LedgerSessionState.Station.cs", "StationPort.cs", "ExactTransferArithmetic.cs", "LedgerSessionState.Exchange.cs", "PortKey.cs" })
         {
             Assert.Contains($"$(IFSharedDir){file}", props);
             Assert.DoesNotContain(file, devGroup);
