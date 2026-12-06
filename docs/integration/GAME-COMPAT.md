@@ -21,7 +21,7 @@ number of types and members it checked. It reports these breaks:
 | `MissingType` | A referenced game type is gone, and no type forwarder points to it. |
 | `MissingMember` | No field or method of that name exists on the type or its game base types. |
 | `SignatureMismatch` | The name exists, but with different parameter, return or field types (the old and new signatures are both printed). |
-| `InaccessibleType` / `InaccessibleMember` | It exists but is no longer public or protected. |
+| `InaccessibleType` / `InaccessibleMember` | The checker cannot establish that the plugin can access the type or member. |
 | `SealedBaseType` | A plugin class derives from a game class that is now sealed. |
 | `NotImplemented` | A game base class or interface gained an abstract member that a plugin class does not implement. |
 | `OverridesSealed` / `OverrideTargetMissing` | A plugin override targets a game virtual that is now sealed, or no longer exists (the game would never call it). |
@@ -30,8 +30,11 @@ For each break it lists the plugin methods that use it. The exit code is 0 when 
 there is at least one. Bad input, such as no game build or a missing DLL, stops with an error.
 
 The check covers the binary contract only: names, signatures, accessibility and inheritance. It cannot see
-behaviour changes, renamed content or definitions, or members we reach by reflection. A pass means the plugin will
-load and bind. It does not mean the plugin works. Run the usual playtests after a pass.
+behaviour changes, renamed content or definitions, or members we reach by reflection. A pass covers the metadata checks the tool performs; run the usual playtests after a pass.
+Protected member access requires a proven descendant caller and, for instance access, a direct argument-free use
+on that caller's own instance. The checker can reject other valid protected access patterns when it cannot
+prove the receiver. A required member not found before an unresolved game ancestor fails the check; a matching
+member found on a known ancestor is still accepted.
 
 ## Usage
 

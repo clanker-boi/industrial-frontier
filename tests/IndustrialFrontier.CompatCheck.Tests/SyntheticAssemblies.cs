@@ -9,7 +9,9 @@ public sealed record GameShape
 {
     public bool WidgetExists { get; init; } = true;
     public bool WithX { get; init; } = true;
-    public bool XInternal { get; init; }
+    public MethodAttributes XAccess { get; init; } = MethodAttributes.Public;
+    public bool XOnExternalBase { get; init; }
+    public bool WidgetExternalBase { get; init; }
     public bool YTakesLong { get; init; }
     public bool CountIsLong { get; init; }
     public bool TickExists { get; init; } = true;
@@ -18,6 +20,10 @@ public sealed record GameShape
     public bool BaseHasExtraAbstract { get; init; }
     public bool ThingHasExtraMethod { get; init; }
 }
+
+public enum WidgetCaller { Unrelated, DescendantThis, DescendantThisAndOther, DescendantBranchesPastThis }
+
+public class DetachedCompatBase { }
 
 /// <summary>
 /// Emits original synthetic assemblies with PersistedAssemblyBuilder:
@@ -44,11 +50,30 @@ public static class SyntheticAssemblies
     public static void WriteGame(string dir, GameShape shape)
     {
         Directory.CreateDirectory(dir);
-        File.WriteAllBytes(Path.Combine(dir, GameName + ".dll"), EmitGame(shape));
+        Type? externalBase = null;
+        var context = new AssemblyLoadContext("compat-game-base-fixture", isCollectible: true);
+        try
+        {
+            if (shape.XOnExternalBase)
+            {
+                const string baseName = "Game2.FixtureBase";
+                var assembly = new PersistedAssemblyBuilder(new AssemblyName(baseName), typeof(object).Assembly);
+                var type = assembly.DefineDynamicModule(baseName).DefineType(baseName + ".WidgetBase", TypeAttributes.Public);
+                type.DefineDefaultConstructor(MethodAttributes.Public);
+                Ret(type.DefineMethod("X", MethodAttributes.Public, typeof(void), Type.EmptyTypes));
+                type.CreateType();
+                var bytes = Save(assembly);
+                File.WriteAllBytes(Path.Combine(dir, baseName + ".dll"), bytes);
+                using var stream = new MemoryStream(bytes);
+                externalBase = context.LoadFromStream(stream).GetType(baseName + ".WidgetBase", throwOnError: true);
+            }
+            File.WriteAllBytes(Path.Combine(dir, GameName + ".dll"), EmitGame(shape, externalBase));
+        }
+        finally { context.Unload(); }
     }
 
     /// <summary>Builds the plugin against the given game assembly bytes (loaded only to give Emit its types).</summary>
-    public static void WritePlugin(string dir, GameShape compiledAgainst)
+    public static void WritePlugin(string dir, GameShape compiledAgainst, WidgetCaller caller = WidgetCaller.Unrelated)
     {
         Directory.CreateDirectory(dir);
         var context = new AssemblyLoadContext("compat-fixture", isCollectible: true);
@@ -56,23 +81,23 @@ public static class SyntheticAssemblies
         {
             using var stream = new MemoryStream(EmitGame(compiledAgainst));
             var game = context.LoadFromStream(stream);
-            File.WriteAllBytes(Path.Combine(dir, PluginName + ".dll"), EmitPlugin(game));
+            File.WriteAllBytes(Path.Combine(dir, PluginName + ".dll"), EmitPlugin(game, caller));
         }
         finally { context.Unload(); }
     }
 
-    private static byte[] EmitGame(GameShape shape)
+    private static byte[] EmitGame(GameShape shape, Type? externalBase = null)
     {
         var assembly = new PersistedAssemblyBuilder(new AssemblyName(GameName) { Version = new Version(1, 0, 0, 0) }, typeof(object).Assembly);
         var module = assembly.DefineDynamicModule(GameName);
 
         if (shape.WidgetExists)
         {
-            var widget = module.DefineType(Ns + ".Widget", TypeAttributes.Public | TypeAttributes.Class);
+            var widget = module.DefineType(Ns + ".Widget", TypeAttributes.Public | TypeAttributes.Class, externalBase ?? (shape.WidgetExternalBase ? typeof(DetachedCompatBase) : typeof(object)));
             widget.DefineDefaultConstructor(MethodAttributes.Public);
             widget.DefineField("Count", shape.CountIsLong ? typeof(long) : typeof(int), FieldAttributes.Public);
             if (shape.WithX)
-                Ret(widget.DefineMethod("X", (shape.XInternal ? MethodAttributes.Assembly : MethodAttributes.Public) | MethodAttributes.HideBySig, typeof(void), Type.EmptyTypes));
+                Ret(widget.DefineMethod("X", shape.XAccess | MethodAttributes.HideBySig, typeof(void), Type.EmptyTypes));
             var y = widget.DefineMethod("Y", MethodAttributes.Public | MethodAttributes.HideBySig, typeof(int), [shape.YTakesLong ? typeof(long) : typeof(int)]);
             var il = y.GetILGenerator();
             il.Emit(OpCodes.Ldc_I4_0);
@@ -107,7 +132,7 @@ public static class SyntheticAssemblies
         return Save(assembly);
     }
 
-    private static byte[] EmitPlugin(Assembly game)
+    private static byte[] EmitPlugin(Assembly game, WidgetCaller caller)
     {
         var widget = game.GetType(Ns + ".Widget", throwOnError: true)!;
         var holder = game.GetType(Ns + ".TickHolder", throwOnError: true)!;
@@ -122,8 +147,11 @@ public static class SyntheticAssemblies
         var use = user.DefineMethod("Use", MethodAttributes.Public | MethodAttributes.Static, typeof(void), Type.EmptyTypes);
         var il = use.GetILGenerator();
         var ctor = widget.GetConstructor(Type.EmptyTypes)!;
-        il.Emit(OpCodes.Newobj, ctor);
-        il.Emit(OpCodes.Call, widget.GetMethod("X")!);
+        if (caller == WidgetCaller.Unrelated)
+        {
+            il.Emit(OpCodes.Newobj, ctor);
+            il.Emit(OpCodes.Call, widget.GetMethod("X")!);
+        }
         il.Emit(OpCodes.Newobj, ctor);
         il.Emit(OpCodes.Ldfld, widget.GetField("Count")!);
         il.Emit(OpCodes.Pop);
@@ -148,6 +176,28 @@ public static class SyntheticAssemblies
         var myWidget = module.DefineType(PluginName + ".MyWidget", TypeAttributes.Public | TypeAttributes.Class, holder);
         myWidget.DefineDefaultConstructor(MethodAttributes.Public);
         Ret(myWidget.DefineMethod("Tick", MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.HideBySig, typeof(void), Type.EmptyTypes));
+        if (caller != WidgetCaller.Unrelated)
+        {
+            var alsoOtherReceiver = caller is WidgetCaller.DescendantThisAndOther or WidgetCaller.DescendantBranchesPastThis;
+            var callX = myWidget.DefineMethod("CallX", MethodAttributes.Public, typeof(void), alsoOtherReceiver ? [widget] : []);
+            var body = callX.GetILGenerator();
+            var target = widget.GetMethod("X")!;
+            var call = body.DefineLabel();
+            if (caller == WidgetCaller.DescendantBranchesPastThis)
+            {
+                body.Emit(OpCodes.Ldarg_1);
+                body.Emit(OpCodes.Br_S, call);
+            }
+            body.Emit(OpCodes.Ldarg_0);
+            body.MarkLabel(call);
+            body.Emit(OpCodes.Call, target);
+            if (caller == WidgetCaller.DescendantThisAndOther)
+            {
+                body.Emit(OpCodes.Ldarg_1);
+                body.Emit(OpCodes.Call, target);
+            }
+            body.Emit(OpCodes.Ret);
+        }
         myWidget.CreateType();
 
         return Save(assembly);

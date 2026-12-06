@@ -1,3 +1,5 @@
+using System.Reflection;
+using System.Runtime.Loader;
 using Xunit;
 
 namespace IndustrialFrontier.CompatCheck.Tests;
@@ -28,6 +30,73 @@ public sealed class CompatCheckerTests : IDisposable
         SyntheticAssemblies.WriteGame(gameDir, shape);
         using var checker = new CompatChecker(gameDir);
         return checker.Check(Path.Combine(_pluginDir, SyntheticAssemblies.PluginName + ".dll"));
+    }
+
+    [Fact]
+    public void PublicMemberMadeProtectedFailsForUnrelatedCaller()
+    {
+        var report = CheckAgainst(new GameShape { XAccess = MethodAttributes.Family }, "v2-x-protected");
+        var context = new AssemblyLoadContext("compat-review", isCollectible: true);
+        try
+        {
+            context.LoadFromAssemblyPath(Path.Combine(_root, "v2-x-protected", SyntheticAssemblies.GameName + ".dll"));
+            var plugin = context.LoadFromAssemblyPath(Path.Combine(_pluginDir, SyntheticAssemblies.PluginName + ".dll"));
+            var invocation = Assert.Throws<TargetInvocationException>(() =>
+                plugin.GetType("Fixture.Plugin.PluginUser")!.GetMethod("Use")!.Invoke(null, null));
+            Assert.IsType<MethodAccessException>(invocation.InnerException);
+        }
+        finally { context.Unload(); }
+        Assert.Equal("Game2.Fixture.Widget::X", Single(report, ProblemKind.InaccessibleMember).Target);
+    }
+
+    [Fact]
+    public void UnresolvedBaseHierarchyFailsForRequiredMember()
+    {
+        var report = CheckAgainst(new GameShape { WithX = false, WidgetExternalBase = true }, "v2-unavailable-base");
+        var problem = Single(report, ProblemKind.MissingMember);
+        Assert.Equal("Game2.Fixture.Widget::X", problem.Target);
+        Assert.Contains("base hierarchy could not be resolved", problem.Detail);
+    }
+
+    [Fact]
+    public void InheritedMemberStillResolvesAcrossKnownGameAssemblies()
+    {
+        var report = CheckAgainst(new GameShape { WithX = false, XOnExternalBase = true }, "v2-known-base");
+        Assert.True(report.Passed, string.Join("; ", report.Problems));
+    }
+
+    [Fact]
+    public void ResolvedMembersDoNotFailBecauseOfAnUnknownAncestor()
+    {
+        var report = CheckAgainst(new GameShape { WidgetExternalBase = true }, "v2-base-not-needed");
+        Assert.True(report.Passed, string.Join("; ", report.Problems));
+    }
+
+    [Fact]
+    public void ProtectedAccessFromADescendantOnThisIsPreserved()
+    {
+        SyntheticAssemblies.WritePlugin(_pluginDir, new GameShape(), WidgetCaller.DescendantThis);
+        var report = CheckAgainst(new GameShape { XAccess = MethodAttributes.Family }, "v2-protected-this");
+        Assert.True(report.Passed, string.Join("; ", report.Problems));
+        var context = new AssemblyLoadContext("compat-descendant-this", isCollectible: true);
+        try
+        {
+            context.LoadFromAssemblyPath(Path.Combine(_root, "v2-protected-this", SyntheticAssemblies.GameName + ".dll"));
+            var plugin = context.LoadFromAssemblyPath(Path.Combine(_pluginDir, SyntheticAssemblies.PluginName + ".dll"));
+            var descendant = plugin.GetType("Fixture.Plugin.MyWidget", throwOnError: true)!;
+            descendant.GetMethod("CallX")!.Invoke(Activator.CreateInstance(descendant), null);
+        }
+        finally { context.Unload(); }
+    }
+
+    [Theory]
+    [InlineData(WidgetCaller.DescendantThisAndOther)]
+    [InlineData(WidgetCaller.DescendantBranchesPastThis)]
+    public void ProtectedAccessFromADescendantStillRequiresAProvenReceiverAtEveryUse(WidgetCaller caller)
+    {
+        SyntheticAssemblies.WritePlugin(_pluginDir, new GameShape(), caller);
+        var report = CheckAgainst(new GameShape { XAccess = MethodAttributes.Family }, "v2-protected-other");
+        Assert.Equal("Game2.Fixture.Widget::X", Single(report, ProblemKind.InaccessibleMember).Target);
     }
 
     private static CompatProblem Single(CompatReport report, ProblemKind kind)
@@ -83,7 +152,7 @@ public sealed class CompatCheckerTests : IDisposable
     [Fact]
     public void MemberThatIsNoLongerPublicIsReported()
     {
-        var problem = Single(CheckAgainst(new GameShape { XInternal = true }, "v2-x-internal"), ProblemKind.InaccessibleMember);
+        var problem = Single(CheckAgainst(new GameShape { XAccess = MethodAttributes.Assembly }, "v2-x-internal"), ProblemKind.InaccessibleMember);
         Assert.Equal("Game2.Fixture.Widget::X", problem.Target);
     }
 

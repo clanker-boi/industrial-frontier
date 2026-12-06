@@ -26,6 +26,7 @@
 // metadata-only reference stubs, which the runtime refuses to load, and adds inheritance checks (sealed bases,
 // new abstract/interface members, overrides of removed or sealed methods).
 using System.Collections.Immutable;
+using System.Reflection.Emit;
 using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
@@ -129,7 +130,7 @@ public sealed class CompatChecker : IDisposable
         private readonly Dictionary<TypeReferenceHandle, Target> _resolved = [];
         private readonly Dictionary<string, (string Version, int Types, int Members)> _stats = new(StringComparer.Ordinal);
         private readonly HashSet<string> _ignoresAccessChecksTo = new(StringComparer.OrdinalIgnoreCase);
-        private readonly List<(int Token, string Name, byte[] IL)> _bodies = [];
+        private readonly List<(MethodDefinitionHandle Method, string Name, byte[] IL)> _bodies = [];
         private CompatReport _report = null!;
         private string _pluginName = "";
 
@@ -254,15 +255,16 @@ public sealed class CompatChecker : IDisposable
                 Count(scope, member: true);
                 var name = md.GetString(reference.Name);
                 var isField = reference.GetKind() == MemberReferenceKind.Field;
+                var method = isField ? default : reference.DecodeMethodSignature(SignatureNames.Instance, default);
                 var signature = isField
                     ? reference.DecodeFieldSignature(SignatureNames.Instance, default)
-                    : Names.Method(reference.DecodeMethodSignature(SignatureNames.Instance, default));
+                    : Names.Method(method);
                 var label = parent.Name + "::" + name;
-                var (result, access, owner, candidates, stop) = FindMember(parent.Target, name, isField, signature);
+                var (result, access, declaring, isStatic, candidates, stop) = FindMember(parent.Target, name, isField, signature);
                 var token = MetadataTokens.GetToken(handle);
                 switch (result)
                 {
-                    case Lookup.Found when !MemberAccessible(access, owner!):
+                    case Lookup.Found when !MemberAccessible(access, declaring!.Value, isStatic, handle, isField, isField || method.ParameterTypes.Length == 0):
                         Problem(ProblemKind.InaccessibleMember, scope, label, Kind(isField) + " " + signature + " is no longer accessible", UsedBy(token));
                         break;
                     case Lookup.Mismatch:
@@ -273,7 +275,8 @@ public sealed class CompatChecker : IDisposable
                         Problem(ProblemKind.MissingMember, scope, label, "expected " + Kind(isField) + " " + signature, UsedBy(token));
                         break;
                     case Lookup.Unverifiable:
-                        _report.Warnings.Add(new CompatWarning(scope, label, "not found before base type " + stop + ", whose assembly is not in this folder"));
+                        Problem(ProblemKind.MissingMember, scope, label,
+                            "could not verify required " + Kind(isField) + " " + signature + ": base hierarchy could not be resolved at " + stop, UsedBy(token));
                         break;
                 }
             }
@@ -294,7 +297,7 @@ public sealed class CompatChecker : IDisposable
             return (target, Names.ScopeAssembly(md, typeRef)!, Names.Of(md, typeRef));
         }
 
-        private (Lookup Result, int Access, GameAssembly? Owner, List<string> Candidates, string Stop) FindMember(Target start, string name, bool isField, string signature)
+        private (Lookup Result, MethodAttributes Access, Target? Declaring, bool IsStatic, List<string> Candidates, string Stop) FindMember(Target start, string name, bool isField, string signature)
         {
             var candidates = new List<string>();
             var chain = Walk(start);
@@ -309,7 +312,9 @@ public sealed class CompatChecker : IDisposable
                         var field = levelMd.GetFieldDefinition(fieldHandle);
                         if (levelMd.GetString(field.Name) != name) continue;
                         var found = field.DecodeSignature(SignatureNames.Instance, default);
-                        if (found == signature) return (Lookup.Found, (int)(field.Attributes & FieldAttributes.FieldAccessMask), level.Asm, candidates, "");
+                        if (found == signature)
+                            return (Lookup.Found, (MethodAttributes)(field.Attributes & FieldAttributes.FieldAccessMask),
+                                level, (field.Attributes & FieldAttributes.Static) != 0, candidates, "");
                         candidates.Add("field " + found);
                     }
                 }
@@ -320,17 +325,82 @@ public sealed class CompatChecker : IDisposable
                         var method = levelMd.GetMethodDefinition(methodHandle);
                         if (levelMd.GetString(method.Name) != name) continue;
                         var found = Names.Method(method.DecodeSignature(SignatureNames.Instance, default));
-                        if (found == signature) return (Lookup.Found, (int)(method.Attributes & MethodAttributes.MemberAccessMask), level.Asm, candidates, "");
+                        if (found == signature)
+                            return (Lookup.Found, method.Attributes & MethodAttributes.MemberAccessMask,
+                                level, (method.Attributes & MethodAttributes.Static) != 0, candidates, "");
                         candidates.Add("method " + found);
                     }
                 }
             }
-            if (chain.Stop == Stop.Unavailable) return (Lookup.Unverifiable, 0, null, candidates, chain.StopName);
-            return (candidates.Count > 0 ? Lookup.Mismatch : Lookup.Missing, 0, null, candidates, chain.StopName);
+            if (chain.Stop == Stop.Unavailable) return (Lookup.Unverifiable, 0, null, false, candidates, chain.StopName);
+            return (candidates.Count > 0 ? Lookup.Mismatch : Lookup.Missing, 0, null, false, candidates, chain.StopName);
         }
 
-        // Field and method access masks share values: 4 Family, 5 FamORAssem, 6 Public are reachable from a plugin.
-        private bool MemberAccessible(int access, GameAssembly owner) => access is 4 or 5 or 6 || Friendly(owner);
+        // Field and method access masks have the same values.
+        private bool MemberAccessible(MethodAttributes access, Target declaring, bool isStatic,
+            MemberReferenceHandle reference, bool isField, bool hasNoArguments)
+        {
+            if (access == MethodAttributes.Public || _ignoresAccessChecksTo.Contains(declaring.Asm.Name)) return true;
+            if ((access is MethodAttributes.Assembly or MethodAttributes.FamORAssem) && declaring.Asm.Friends.Contains(_pluginName))
+                return true;
+            if (access is not (MethodAttributes.Family or MethodAttributes.FamORAssem)) return false;
+
+            var tokens = new HashSet<int> { MetadataTokens.GetToken(reference) };
+            for (var row = 1; row <= md.GetTableRowCount(TableIndex.MethodSpec); row++)
+            {
+                var spec = MetadataTokens.MethodSpecificationHandle(row);
+                if (md.GetMethodSpecification(spec).Method == reference) tokens.Add(MetadataTokens.GetToken(spec));
+            }
+            // An explicit override is not a call site. Do not infer its access from an unrelated IL use.
+            foreach (var type in md.TypeDefinitions)
+                foreach (var implementation in md.GetTypeDefinition(type).GetMethodImplementations())
+                    if (md.GetMethodImplementation(implementation).MethodDeclaration == reference) return false;
+
+            var foundUse = false;
+            foreach (var (handle, _, il) in _bodies)
+            {
+                if (!IlMemberUses.TryRead(il, tokens, out var uses, out var branchTargets, out var thisMayBeChanged)) return false;
+                if (uses.Count == 0) continue;
+                var method = md.GetMethodDefinition(handle);
+                if (!DerivesFrom(method.GetDeclaringType(), declaring)) return false;
+                foundUse = true;
+                if (isStatic) continue;
+
+                // For instance members, a descendant caller alone doesn't prove the receiver is valid.
+                // Only accept straight-line, argument-free accesses on the caller's own instance.
+                if (!hasNoArguments || thisMayBeChanged || (method.Attributes & MethodAttributes.Static) != 0) return false;
+                var regions = pe.GetMethodBody(method.RelativeVirtualAddress).ExceptionRegions;
+                foreach (var use in uses)
+                {
+                    var direct = isField
+                        ? use.OpCode == OpCodes.Ldfld || use.OpCode == OpCodes.Ldflda
+                        : use.OpCode == OpCodes.Call || use.OpCode == OpCodes.Callvirt || use.OpCode == OpCodes.Ldvirtftn;
+                    if (!direct || !use.PrecededByLoadThis || branchTargets.Contains(use.Offset)
+                        || regions.Any(r => r.HandlerOffset == use.Offset || (r.Kind == ExceptionRegionKind.Filter && r.FilterOffset == use.Offset)))
+                        return false;
+                }
+            }
+            return foundUse;
+        }
+
+        private bool DerivesFrom(TypeDefinitionHandle caller, Target declaring)
+        {
+            // For a generic instantiation, matching only the definition does not prove family access.
+            if (declaring.Definition.GetGenericParameters().Count != 0) return false;
+            var visited = new HashSet<TypeDefinitionHandle>();
+            while (visited.Add(caller))
+            {
+                var baseType = md.GetTypeDefinition(caller).BaseType;
+                if (BaseDefinition(baseType) is { } pluginBase)
+                {
+                    caller = pluginBase;
+                    continue;
+                }
+                return GameType(baseType) is { } gameBase
+                    && Walk(gameBase.Target).Levels.Any(level => level.Asm == declaring.Asm && level.Handle == declaring.Handle);
+            }
+            return false;
+        }
 
         // ---- inheritance ------------------------------------------------------------------------------------
 
@@ -584,7 +654,7 @@ public sealed class CompatChecker : IDisposable
                 var method = md.GetMethodDefinition(handle);
                 if (method.RelativeVirtualAddress == 0) continue;
                 var il = pe.GetMethodBody(method.RelativeVirtualAddress).GetILBytes() ?? [];
-                _bodies.Add((MetadataTokens.GetToken(handle), Names.Of(md, method.GetDeclaringType()) + "::" + md.GetString(method.Name), il));
+                _bodies.Add((handle, Names.Of(md, method.GetDeclaringType()) + "::" + md.GetString(method.Name), il));
             }
         }
 
