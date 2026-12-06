@@ -46,6 +46,11 @@
     <Compile Include="$(IFSharedDir)LedgerSessionState.Exchange.cs" Link="Shared/LedgerSessionState.Exchange.cs" />
     <!-- R01 N1b: the host's port key codec (grid metres, block cell, definition, slot). Engine-free. -->
     <Compile Include="$(IFSharedDir)PortKey.cs" Link="Shared/PortKey.cs" />
+    <!-- R01 N1 binding: bind-time rules (D1, D2, D4), the IExchangeBindHost seam (unavailable by default) and the Exchange
+         tab's set-up model. Engine-free; N1c adds the retail adapter after the W1b probes. -->
+    <Compile Include="$(IFSharedDir)ExchangeBinding.cs" Link="Shared/ExchangeBinding.cs" />
+    <Compile Include="$(IFSharedDir)ExchangeBindHost.cs" Link="Shared/ExchangeBindHost.cs" />
+    <Compile Include="$(IFSharedDir)ExchangeBindModel.cs" Link="Shared/ExchangeBindModel.cs" />
     <Compile Include="$(IFSharedDir)ExactTransferArithmetic.cs" Link="Shared/ExactTransferArithmetic.cs" />
     <!-- R01 N2a: the server-owned economy tick (scheduler, periodic and lazy drivers), engine-free. The retail host and
          the 2 s timer source are EconomyTickHost.cs; LedgerSessionComponent runs one scheduler per ledger session. -->

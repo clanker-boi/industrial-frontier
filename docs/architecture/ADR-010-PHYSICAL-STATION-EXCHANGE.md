@@ -347,6 +347,49 @@ an Uncertain station trade as an optional member of the existing
 - **The panel (N2b, not built here).** The Acknowledge button offers "Save
   bug report" first. See [R01](../releases/R01.md#acknowledge-and-resume-phase-n1e).
 
+## Amendment 4: the bind flow (R01 N1 binding)
+
+December 6, 2026. Implements owner design calls D1, D2 and D4 (signed lan-mail
+REF 20261206-0343-r01-trading-in-game-ok-with-my-4-recomme,
+0002-user.windows-tui) as the player-facing bind flow, engine-free, in
+`src/IndustrialFrontier.SE2/ExchangeBinding.cs`,
+`LedgerSessionState.BindStationPort` and the `IExchangeBindHost` seam
+(`ExchangeBindHost.cs`).
+
+- **D1, the list.** The host reports every container within 50 m of the
+  player (`PortBindSurvey`). Per container: `PortKey`, distance, static grid,
+  cargo block, conveyor connected (yes, no, unknown), loot container (yes,
+  no, unknown), its stacks (display only) and its distance to each bound port.
+  It also reports each bound port's state (empty, missing, occupied, unknown).
+- **D2, strict isolation at bind time.** A port must be a cargo block on a
+  static grid, with no connected conveyor and not a loot container. An
+  unknown conveyor or loot fact refuses. The trade still asks the port
+  adapter for its own isolation verdict in the trade's continuation (decision
+  4); passing D2 at bind time authorizes nothing at trade time.
+- **D4, rebind.** The player's intent is explicit: Bind for a station with no
+  port, Rebind naming the current port the player saw. A rebind needs the
+  current port empty or missing; occupied or unknown refuses.
+- **The command.** `BindStationPort(context, stationId, portKey,
+  replacesPortKey, survey)` runs the usual ledger gate first (lifecycle,
+  generation, caller, environment, untested build, revision, quarantine, the
+  same checks as `SetUpExchange` and `BindPort`), then `PortBindRules.Evaluate`
+  on the host's fresh survey, then amendment 1's checks again. A rules
+  refusal is `PortIneligible` with a typed `PortBindRefusal`; each has a
+  player message. Binding is allowed while the Exchange is paused.
+- **Schema.** None. Schema v3's `Exchange.Ports` already holds the binding,
+  and a rebind replaces it with a new `BoundAtRevision`. No new member, no
+  golden change.
+- **Economy tick.** Set-up creates the Exchange, which the tick needs, so the
+  panel calls `LedgerRuntime.WakeEconomy()` after an accepted set-up. A bind
+  or rebind does not change the tick and does not wake it.
+- **Seam and gating.** The production default `UnavailableExchangeBindHost`
+  lists nothing and refuses every submission, so the Player build shows no
+  set-up section until N1c installs the retail adapter after the W1b probes.
+  Set-up and binding are gated like trading: `IFExchangeTrading`, the
+  untested-build pause and the host's availability. They create Exchange
+  state that only the opted-in, in-development Exchange uses, so a player who
+  has not opted in never writes it.
+
 ## Not decided here
 
 - Whether S7 or S8 replaces or supplements binding (decision 1).
