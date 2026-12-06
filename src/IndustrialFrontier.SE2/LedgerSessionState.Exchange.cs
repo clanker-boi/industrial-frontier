@@ -26,13 +26,15 @@ public enum CurrentPortState
 /// - IsStatic: the container's grid is static (spike S1: bind on static grids only).
 /// - Writers: the isolation verdict (port eligibility rule (a)); only Isolated may bind.
 /// - PlayerDistanceMeters: from the player's character, or the grid they control, to the port block.
-/// - OtherPortDistanceMeters: to the nearest port bound to ANOTHER station; null when the host could not measure it
-///   (no other station is bound, or the other station's port is missing). The ledger decides which: it knows whether
-///   another station is bound.
-/// - CurrentPort: the state of this station's current port, read only for a rebind.
+/// - OtherPortDistances: the distance from this port to each port bound to ANOTHER station, keyed by that port's
+///   PortKey; a null value (or no entry) means the host could not find that port. Null or empty when no other station
+///   is bound. The ledger, which knows the bindings, decides which entries it needs; extra entries are ignored.
+/// - CurrentPortKey and CurrentPort: for a rebind, the key of the station's current port as the host measured it, and
+///   that port's state. CurrentPortKey must equal the current binding, so the state is never read from the new port.
+///   Both are ignored for a first bind.
 /// </summary>
 public sealed record PortBindFacts(string PortKey, bool IsStatic, PortWriters Writers, double PlayerDistanceMeters,
-    double? OtherPortDistanceMeters, CurrentPortState CurrentPort)
+    IReadOnlyDictionary<string, double?>? OtherPortDistances, string? CurrentPortKey, CurrentPortState CurrentPort)
 {
     /// <summary>The player must be within this distance of the port to bind it, as for a trade.</summary>
     public const double MaxBindDistanceMeters = StationPresence.MaxTradeDistanceMeters;
@@ -73,10 +75,10 @@ public sealed partial class LedgerSessionState
     /// <summary>
     /// Binds a station to a port container (ADR-010 decisions 1 and 6), or rebinds it, at the next revision; the binding
     /// records that revision as BoundAtRevision. Refuses, publishing nothing, when: no Exchange; an unknown station or
-    /// an invalid key; the key is already a binding; the facts are missing, name another port or hold an invalid value;
-    /// the grid is not static; the port is not Isolated (Unknown refuses too); the player is over 50 m away; another
-    /// station is bound and its port is missing, or this port is under 2 km from it; or, for a rebind, the current port
-    /// is neither empty nor missing. No other station bound: the separation does not apply.
+    /// an invalid key; the key is already a binding; the facts are missing, name another port (or, for a rebind, another
+    /// current port) or hold an invalid value; the grid is not static; the port is not Isolated (Unknown refuses too); the
+    /// player is over 50 m away; any other station's bound port is missing, or this port is under 2 km from it; or, for a
+    /// rebind, the current port is neither empty nor missing. No other station bound: the separation does not apply.
     /// </summary>
     public LedgerCommandResult BindPort(LedgerCommandContext context, string stationId, string portKey, PortBindFacts? facts) =>
         ExecuteLedger(context, ledger =>
@@ -87,19 +89,21 @@ public sealed partial class LedgerSessionState
             if (!IsPortKey(portKey)) return Refusal(LedgerCommandRefusal.DomainRejected, "A port key is required.");
             if (exchange.Ports.Any(p => string.Equals(p.PortKey, portKey, StringComparison.Ordinal)))
                 return Refusal(LedgerCommandRefusal.PortAlreadyBound);
+            var current = exchange.Ports.FirstOrDefault(p => string.Equals(p.StationId, stationId, StringComparison.Ordinal));
+            var others = exchange.Ports.Where(p => !ReferenceEquals(p, current)).ToArray();
             if (facts is null || !string.Equals(facts.PortKey, portKey, StringComparison.Ordinal) || !Enum.IsDefined(facts.Writers) ||
                 !Enum.IsDefined(facts.CurrentPort) || !Distance(facts.PlayerDistanceMeters) ||
-                (facts.OtherPortDistanceMeters is { } measured && !Distance(measured)))
+                (current is not null && !string.Equals(facts.CurrentPortKey, current.PortKey, StringComparison.Ordinal)) ||
+                others.Any(p => Separation(facts, p) is { } measured && !Distance(measured)))
                 return Refusal(LedgerCommandRefusal.PortFactsUnknown);
             if (!facts.IsStatic) return Refusal(LedgerCommandRefusal.PortNotStatic);
             if (facts.Writers != PortWriters.Isolated) return Refusal(LedgerCommandRefusal.PortNotIsolated);
             if (facts.PlayerDistanceMeters > PortBindFacts.MaxBindDistanceMeters) return Refusal(LedgerCommandRefusal.PortTooFar);
-            var current = exchange.Ports.FirstOrDefault(p => string.Equals(p.StationId, stationId, StringComparison.Ordinal));
-            if (exchange.Ports.Any(p => !ReferenceEquals(p, current)))
-            {
-                if (facts.OtherPortDistanceMeters is not { } separation) return Refusal(LedgerCommandRefusal.OtherPortMissing);
-                if (separation < PortBindFacts.MinPortSeparationMeters) return Refusal(LedgerCommandRefusal.PortTooClose);
-            }
+            // Every other station's bound port must be found and at least 2 km away. One missing port refuses, whatever
+            // the others measure.
+            if (others.Any(p => Separation(facts, p) is null)) return Refusal(LedgerCommandRefusal.OtherPortMissing);
+            if (others.Any(p => Separation(facts, p) < PortBindFacts.MinPortSeparationMeters))
+                return Refusal(LedgerCommandRefusal.PortTooClose);
             if (current is not null && facts.CurrentPort is not (CurrentPortState.Empty or CurrentPortState.Missing))
                 return Refusal(LedgerCommandRefusal.PortNotEmpty);
             if (ledger.Revision == long.MaxValue) return Refusal(LedgerCommandRefusal.RevisionExhausted);
@@ -143,6 +147,9 @@ public sealed partial class LedgerSessionState
     private static (LedgerCommandRefusal, string?, WorldLedger?) Next(WorldLedger next) => (LedgerCommandRefusal.None, null, next);
 
     private static bool Distance(double meters) => double.IsFinite(meters) && meters >= 0;
+
+    private static double? Separation(PortBindFacts facts, PortBinding other) =>
+        facts.OtherPortDistances is { } distances && distances.TryGetValue(other.PortKey, out var meters) ? meters : null;
 
     // The ledger's opaque key rule (Core StationExchange.IsKey): 1..256 chars, no control or white space. PortKey.cs is
     // the host's format for container ports; the ledger accepts any key so a native station could fill it (ADR-010).

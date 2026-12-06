@@ -36,10 +36,16 @@ public sealed class ExchangeSetupTests
     private static LedgerCommandContext Context(LedgerSessionState session, long? revision = null, LedgerCaller? caller = null) =>
         new(caller ?? LedgerCaller.AuthenticatedServer, session.SessionGeneration, revision ?? session.Capture().Revision);
 
-    // A fact set that passes every check for a first bind with no other station bound.
+    // A fact set that passes every check for a first bind with no other station bound. other: the distance to the port
+    // bound to otherKey (no entry when null); currentKey: the current port the host measured for a rebind.
     private static PortBindFacts Good(string key = FakePort.QuarryPort, double? other = null,
-        CurrentPortState current = CurrentPortState.Empty) =>
-        new(key, true, PortWriters.Isolated, 12.5, other, current);
+        CurrentPortState current = CurrentPortState.Empty, string otherKey = FakePort.FoundryPort,
+        string currentKey = FakePort.QuarryPort) =>
+        new(key, true, PortWriters.Isolated, 12.5,
+            other is null ? null : new Dictionary<string, double?> { [otherKey] = other }, currentKey, current);
+
+    private static PortBindFacts WithOther(PortBindFacts facts, double? meters, string otherKey = FakePort.FoundryPort) =>
+        facts with { OtherPortDistances = new Dictionary<string, double?> { [otherKey] = meters } };
 
     private static void Unchanged(LedgerSessionState session, LedgerSnapshot before, LedgerCommandResult result,
         LedgerCommandRefusal expected)
@@ -132,7 +138,7 @@ public sealed class ExchangeSetupTests
     public void ASecondStationBindsAtLeastTwoKilometresFromTheFirst(double separation)
     {
         var session = Active(Exchange(new PortBinding("quarry", FakePort.QuarryPort, 1)));
-        var result = session.BindPort(Context(session), "foundry", FakePort.FoundryPort, Good(FakePort.FoundryPort, separation));
+        var result = session.BindPort(Context(session), "foundry", FakePort.FoundryPort, Good(FakePort.FoundryPort, separation, otherKey: FakePort.QuarryPort));
         Assert.True(result.Accepted, result.Error);
         Assert.Equal(new PortBinding("foundry", FakePort.FoundryPort, 4), session.Capture().Ledger!.Exchange!.Ports[1]);
     }
@@ -197,6 +203,10 @@ public sealed class ExchangeSetupTests
         { "player-infinite", LedgerCommandRefusal.PortFactsUnknown },
         { "other-nan", LedgerCommandRefusal.PortFactsUnknown },
         { "other-negative", LedgerCommandRefusal.PortFactsUnknown },
+        { "rebind-other-current-key", LedgerCommandRefusal.PortFactsUnknown },
+        { "rebind-no-current-key", LedgerCommandRefusal.PortFactsUnknown },
+        { "other-entry-null", LedgerCommandRefusal.OtherPortMissing },
+        { "other-entry-for-another-key", LedgerCommandRefusal.OtherPortMissing },
         { "writers-undefined", LedgerCommandRefusal.PortFactsUnknown },
         { "current-undefined", LedgerCommandRefusal.PortFactsUnknown },
         { "unknown-station", LedgerCommandRefusal.DomainRejected },
@@ -214,32 +224,37 @@ public sealed class ExchangeSetupTests
         var quarry = FakePort.QuarryPort;
         var exchange = name == "no-exchange" ? null : Exchange(new PortBinding("foundry", FakePort.FoundryPort, 2));
         var session = Active(exchange);
-        var station = name switch { "unknown-station" => "nowhere", "rebind-occupied" or "rebind-unknown" => "foundry", _ => "quarry" };
+        var rebind = name.StartsWith("rebind-", StringComparison.Ordinal);
+        var station = name switch { "unknown-station" => "nowhere", _ when rebind => "foundry", _ => "quarry" };
         var key = name switch
         {
             "own-key" => FakePort.FoundryPort, "other-station-key" => FakePort.FoundryPort, "empty-key" => "",
             "key-with-space" => "port quarry", "key-too-long" => new string('k', StationExchange.MaxKeyLength + 1),
-            "rebind-occupied" or "rebind-unknown" => NewKey, _ => quarry
+            _ when rebind => NewKey, _ => quarry
         };
         if (name == "own-key") station = "foundry";
-        var facts = Good(key, 5_000) switch
+        var facts = (rebind ? Good(key, currentKey: FakePort.FoundryPort) : Good(key, 5_000)) switch
         {
             var f when name == "not-static" => f with { IsStatic = false },
             var f when name == "shared" => f with { Writers = PortWriters.Shared },
             var f when name == "isolation-unknown" => f with { Writers = PortWriters.Unknown },
             var f when name == "too-far" => f with { PlayerDistanceMeters = 50.000001 },
             var f when name == "far-away" => f with { PlayerDistanceMeters = 1e9 },
-            var f when name == "too-close" => f with { OtherPortDistanceMeters = 1_999.999 },
-            var f when name == "same-place" => f with { OtherPortDistanceMeters = 0 },
-            var f when name == "other-missing" => f with { OtherPortDistanceMeters = null },
-            var f when name == "rebind-occupied" => f with { CurrentPort = CurrentPortState.Occupied, OtherPortDistanceMeters = null },
-            var f when name == "rebind-unknown" => f with { CurrentPort = CurrentPortState.Unknown, OtherPortDistanceMeters = null },
+            var f when name == "too-close" => WithOther(f, 1_999.999),
+            var f when name == "same-place" => WithOther(f, 0),
+            var f when name == "other-missing" => f with { OtherPortDistances = null },
+            var f when name == "other-entry-null" => WithOther(f, null),
+            var f when name == "other-entry-for-another-key" => WithOther(f, 5_000, NewKey),
+            var f when name == "rebind-occupied" => f with { CurrentPort = CurrentPortState.Occupied },
+            var f when name == "rebind-unknown" => f with { CurrentPort = CurrentPortState.Unknown },
+            var f when name == "rebind-other-current-key" => f with { CurrentPortKey = FakePort.QuarryPort },
+            var f when name == "rebind-no-current-key" => f with { CurrentPortKey = null },
             var f when name == "facts-for-another-port" => f with { PortKey = NewKey },
             var f when name == "player-nan" => f with { PlayerDistanceMeters = double.NaN },
             var f when name == "player-negative" => f with { PlayerDistanceMeters = -0.5 },
             var f when name == "player-infinite" => f with { PlayerDistanceMeters = double.PositiveInfinity },
-            var f when name == "other-nan" => f with { OtherPortDistanceMeters = double.NaN },
-            var f when name == "other-negative" => f with { OtherPortDistanceMeters = -1 },
+            var f when name == "other-nan" => WithOther(f, double.NaN),
+            var f when name == "other-negative" => WithOther(f, -1),
             var f when name == "writers-undefined" => f with { Writers = (PortWriters)42 },
             var f when name == "current-undefined" => f with { CurrentPort = (CurrentPortState)42 },
             var f => f
@@ -258,6 +273,57 @@ public sealed class ExchangeSetupTests
         Unchanged(session, before, session.BindPort(Context(session), "quarry", NewKey, Good(NewKey, null, CurrentPortState.Occupied)),
             LedgerCommandRefusal.PortNotEmpty);
         Assert.True(session.BindPort(Context(session), "quarry", NewKey, Good(NewKey, null, CurrentPortState.Empty)).Accepted);
+    }
+
+    [Fact]
+    public void WithThreeStationsEveryOtherBoundPortMustBeFoundAndTwoKilometresAway()
+    {
+        var fixture = FrontierState.Fixture();
+        var state = fixture with { Stations = [.. fixture.Stations, fixture.Stations[0] with { Id = "depot", Name = "Depot Exchange" }] };
+        var exchange = Exchange(new PortBinding("quarry", FakePort.QuarryPort, 1), new PortBinding("foundry", FakePort.FoundryPort, 2));
+        var session = Session(WorldLedger.Create(3, state, exchange: exchange));
+        var before = session.Capture();
+        PortBindFacts Facts(double? toQuarry, double? toFoundry) => new("port-depot", true, PortWriters.Isolated, 10,
+            new Dictionary<string, double?> { [FakePort.QuarryPort] = toQuarry, [FakePort.FoundryPort] = toFoundry }, null,
+            CurrentPortState.Unknown);
+        // One port found far away does not cover another that is missing or too close.
+        Unchanged(session, before, session.BindPort(Context(session), "depot", "port-depot", Facts(9_000, null)),
+            LedgerCommandRefusal.OtherPortMissing);
+        Unchanged(session, before, session.BindPort(Context(session), "depot", "port-depot", Facts(9_000, 1_500)),
+            LedgerCommandRefusal.PortTooClose);
+        Unchanged(session, before, session.BindPort(Context(session), "depot", "port-depot", Facts(1_500, 9_000)),
+            LedgerCommandRefusal.PortTooClose);
+        var bound = session.BindPort(Context(session), "depot", "port-depot", Facts(2_000, 9_000));
+        Assert.True(bound.Accepted, bound.Error);
+        Assert.Equal(new PortBinding("depot", "port-depot", 4), session.Capture().Ledger!.Exchange!.Ports[2]);
+    }
+
+    [Fact]
+    public void ExchangeCommandsAreRefusedWhileAStationTradesNativeEffectRuns()
+    {
+        var session = Active(Exchange(new PortBinding("quarry", FakePort.QuarryPort, 1)));
+        var revision = session.Capture().Revision;
+        var inside = new List<LedgerCommandResult>();
+        var port = new FakePort();
+        // An engine callback during the trade's port reads reaches the Exchange commands re-entrantly (same thread).
+        port.OnObserve = _ =>
+        {
+            var context = Context(session, revision);
+            inside.Add(session.BindPort(context, "foundry", FakePort.FoundryPort,
+                Good(FakePort.FoundryPort, 5_000, otherKey: FakePort.QuarryPort)));
+            inside.Add(session.SetExchangePaused(context, true));
+            inside.Add(session.SetUpExchange(context, Item));
+        };
+        var order = new StationOrder(StationExchange.NewOrderId(revision, 0x5eed), "quarry", TradeSide.Buy, 5, 500m,
+            FakePort.QuarryPort, Item, 0, revision);
+        var trade = session.ApplyStationTrade(Context(session), order, new(FakePort.QuarryPort, 10), port);
+        Assert.True(trade.Accepted, trade.Error);
+        Assert.Equal(6, inside.Count); // two reads, three commands each
+        Assert.All(inside, r => Assert.Equal(LedgerCommandRefusal.NativeEffectInProgress, r.Refusal));
+        var ledger = session.Capture().Ledger!;
+        Assert.Equal(revision + 1, ledger.Revision);
+        Assert.False(ledger.Exchange!.Paused);
+        Assert.Equal([new PortBinding("quarry", FakePort.QuarryPort, 1)], ledger.Exchange.Ports);
     }
 
     // ---- The gate: quarantine, untested build, stale revision, authority ------------------------------------------
