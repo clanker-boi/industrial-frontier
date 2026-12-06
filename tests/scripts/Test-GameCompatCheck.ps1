@@ -6,7 +6,7 @@
 #      MissingMember (exit 1, JSON report) against v2. No game DLL or real stub is used.
 #   2. -SkipIfNoGame prints SKIP and exits 0 when there is no game build, and the check fails without it.
 #   3. Game-dependent: only when an SE2 installation is found (never on hosted runners), builds the Player and Dev
-#      plugins against it and requires PASS. Otherwise prints SKIP.
+#      plugins and the Dev LedgerDriver against it and requires PASS. Otherwise prints SKIP.
 param([string]$DotNet = 'dotnet')
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -156,8 +156,9 @@ if ($null -eq $installed) {
     Write-Host 'SKIP: no SE2 installation on this machine; the Player/Dev check against the installed game did not run.'
 } else {
     $real = Invoke-Check @('-GameDir', $installed.Game2Dir)
-    AssertTrue ($real.Code -eq 0) "The Player and Dev plugins do not match the installed game (exit $($real.Code)):`n$($real.Text)"
-    Write-Host "Installed game (Steam build $($installed.SteamBuildId)): Player and Dev plugins PASS."
+    AssertTrue ($real.Code -eq 0) "The Player and Dev plugins and the Dev LedgerDriver do not match the installed game (exit $($real.Code)):`n$($real.Text)"
+    AssertTrue ($real.Text.Contains('Plugin Dev/IndustrialFrontier.SE2.LedgerDriver.dll') -and $real.Text.Contains('IndustrialFrontier.SE2.Plugin (first-party, beside the DLL)')) "The Dev LedgerDriver must be checked, with the plugin beside it as first-party:`n$($real.Text)"
+    Write-Host "Installed game (Steam build $($installed.SteamBuildId)): Player and Dev plugins and the Dev LedgerDriver PASS."
 }
 
 # ---- Documentation and wiring ----------------------------------------------------------------------------------

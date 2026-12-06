@@ -35,7 +35,7 @@ public sealed class EconomyTickHostTests : IDisposable
 
     public void Dispose()
     {
-        LedgerSessionComponent.ContractPeriodicSource = null;
+        ContractTestDefaults.RestorePeriodicSource();
         VRageCore.HasValue = false;
         LedgerRuntime.Disable();
     }

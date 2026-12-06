@@ -473,6 +473,61 @@ public static class SyntheticAssemblies
         return Save(assembly);
     }
 
+    public const string SiblingName = "Fixture.Sibling";
+    public const string DriverName = "Fixture.Driver";
+
+    /// <summary>
+    /// A first-party pair, as the Dev LedgerDriver and the plugin: Fixture.Sibling declares
+    /// <c>SiblingThing : Game2.Fixture.ThingImpl</c>; Fixture.Driver's <c>DriverUser.Make()</c> creates a
+    /// <c>Holder&lt;SiblingThing&gt;</c> and <c>DriverUser.Use()</c> calls <c>new Widget().X()</c>. Both are compiled against
+    /// <paramref name="compiledAgainst"/>. The sibling is written beside the driver only when <paramref name="withSibling"/>.
+    /// With <paramref name="directInterface"/>, SiblingThing instead derives from object and implements IThing itself.
+    /// </summary>
+    public static void WriteFirstPartyDriver(string dir, GameShape compiledAgainst, bool withSibling = true, bool directInterface = false)
+    {
+        Directory.CreateDirectory(dir);
+        var context = new AssemblyLoadContext("compat-first-party-fixture", isCollectible: true);
+        try
+        {
+            using var gameStream = new MemoryStream(EmitGame(compiledAgainst));
+            var game = context.LoadFromStream(gameStream);
+
+            var siblingAssembly = new PersistedAssemblyBuilder(new AssemblyName(SiblingName) { Version = new Version(1, 0, 0, 0) }, typeof(object).Assembly);
+            var siblingType = siblingAssembly.DefineDynamicModule(SiblingName)
+                .DefineType(SiblingName + ".SiblingThing", TypeAttributes.Public | TypeAttributes.Class,
+                    directInterface ? typeof(object) : game.GetType(Ns + ".ThingImpl", throwOnError: true)!);
+            siblingType.DefineDefaultConstructor(MethodAttributes.Public);
+            if (directInterface)
+            {
+                var thing = game.GetType(Ns + ".IThing", throwOnError: true)!;
+                siblingType.AddInterfaceImplementation(thing);
+                foreach (var member in thing.GetMethods())
+                    Ret(siblingType.DefineMethod(member.Name, MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.Final | MethodAttributes.NewSlot | MethodAttributes.HideBySig,
+                        member.ReturnType, member.GetParameters().Select(p => p.ParameterType).ToArray()));
+            }
+            siblingType.CreateType();
+            var siblingBytes = Save(siblingAssembly);
+            if (withSibling) File.WriteAllBytes(Path.Combine(dir, SiblingName + ".dll"), siblingBytes);
+            using var siblingStream = new MemoryStream(siblingBytes);
+            var sibling = context.LoadFromStream(siblingStream).GetType(SiblingName + ".SiblingThing", throwOnError: true)!;
+
+            var driverAssembly = new PersistedAssemblyBuilder(new AssemblyName(DriverName) { Version = new Version(1, 0, 0, 0) }, typeof(object).Assembly);
+            var user = driverAssembly.DefineDynamicModule(DriverName)
+                .DefineType(DriverName + ".DriverUser", TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed | TypeAttributes.Class);
+            var make = user.DefineMethod("Make", MethodAttributes.Public | MethodAttributes.Static, typeof(object), Type.EmptyTypes).GetILGenerator();
+            make.Emit(OpCodes.Newobj, game.GetType(Ns + ".Holder`1", throwOnError: true)!.MakeGenericType(sibling).GetConstructor(Type.EmptyTypes)!);
+            make.Emit(OpCodes.Ret);
+            var widget = game.GetType(Ns + ".Widget", throwOnError: true)!;
+            var use = user.DefineMethod("Use", MethodAttributes.Public | MethodAttributes.Static, typeof(void), Type.EmptyTypes).GetILGenerator();
+            use.Emit(OpCodes.Newobj, widget.GetConstructor(Type.EmptyTypes)!);
+            use.Emit(OpCodes.Callvirt, widget.GetMethod("X")!);
+            use.Emit(OpCodes.Ret);
+            user.CreateType();
+            File.WriteAllBytes(Path.Combine(dir, DriverName + ".dll"), Save(driverAssembly));
+        }
+        finally { context.Unload(); }
+    }
+
     private static void Ret(MethodBuilder method) => method.GetILGenerator().Emit(OpCodes.Ret);
 
     private static byte[] Save(PersistedAssemblyBuilder assembly)

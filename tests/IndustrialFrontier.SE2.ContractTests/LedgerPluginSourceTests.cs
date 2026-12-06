@@ -19,6 +19,10 @@ using Xunit;
 
 namespace IndustrialFrontier.SE2.ContractTests;
 
+/// <summary>Every test class that writes, or asserts on, process-wide static state belongs here: the engine
+/// double (<c>Singleton&lt;VRageCore&gt;.Instance</c>, <c>VRageCore.HasValue</c>) and the <c>LedgerRuntime</c> /
+/// <c>LedgerEnable</c> statics (LifecyclePlugin sets the LedgerRuntime report sink in its constructor). The
+/// collection runs on its own, so these classes cannot race each other even if a runner turns parallelism on.</summary>
 [CollectionDefinition("Isolated ledger runtime", DisableParallelization = true)]
 public sealed class IsolatedLedgerRuntimeCollection { }
 

@@ -13,6 +13,7 @@ using Xunit;
 
 namespace IndustrialFrontier.SE2.ContractTests;
 
+[Collection("Isolated ledger runtime")]
 public sealed class LifecycleTests
 {
     private readonly List<string> messages = [];
