@@ -30,7 +30,9 @@ param(
     # reloads it with the Player plugin alone, and verifies the payload bytes with the Dev pair. Needs -PlayerBuildDir.
     # PanelVisual opens the mod panel, visits each tab and wheel-scrolls Diagnostics, with a frame-history GIF, a still and
     # the layout at each point; read-only, never in the default set, and it needs -FrameHistoryGif.
-    [ValidateSet('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad', 'Rollback', 'DebugPanel', 'UiProbe', 'LedgerPanel', 'Performance', 'Mutation', 'PhysicalRoundtrip', 'Untouched', 'NeverInitialized', 'Withheld', 'LateDeclare', 'PlayerFresh', 'EnableFlow', 'V1Load', 'CompatPause', 'V2InV1', 'PlayerLateDeclare', 'PanelVisual', 'Spikes')][string[]]$LedgerCase = @('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'),
+    # PanelInput checks the open panel turns the HUD toolbar input context off (it takes the mouse wheel) and back on
+    # when it closes, and that the hotkey's toggle path closes it; read-only, never in the default set.
+    [ValidateSet('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad', 'Rollback', 'DebugPanel', 'UiProbe', 'LedgerPanel', 'Performance', 'Mutation', 'PhysicalRoundtrip', 'Untouched', 'NeverInitialized', 'Withheld', 'LateDeclare', 'PlayerFresh', 'EnableFlow', 'V1Load', 'CompatPause', 'V2InV1', 'PlayerLateDeclare', 'PanelVisual', 'PanelInput', 'Spikes')][string[]]$LedgerCase = @('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'),
     [switch]$LedgerDebug,
     [string]$PlayerBuildDir,
     # R00.5 phase 6 V1Load/V2InV1: import a ledger save written by another build; V2InV1 also loads the older (v1) build named here.
@@ -1118,6 +1120,22 @@ if ($Mode -eq 'Ledger') {
                 $case['findings'] = $verdict.findings
                 foreach ($finding in @($verdict.findings)) { Write-Host "PanelVisual finding: $finding" }
                 if ($verdict.status -ne 'passed') { $case.failure = 'visual probe: ' + ($verdict.failures -join ', ') }
+            }
+        }
+        if ($LedgerCase -contains 'PanelInput') {
+            # Input routing of the open panel (owner check: the wheel changed the toolbar): read-only, no command, no save.
+            Invoke-SE2LedgerCase 'PanelInput' {
+                param($case)
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case.runId = $runId
+                $probe = New-SE2LedgerProbe -RunId $runId -Ui Input
+                $read = Invoke-SE2LedgerLaunch 'panel-input' $probe '-startContent:EmptyWorld' '"phase":"input(Done|Failed)"' @{
+                    EnableLedgerDebug = $true; EnableLedgerPanel = $true; CloseCapSeconds = 180; LaunchTimeoutSeconds = 300 }
+                $verdict = Test-SE2LedgerPanelInput -Events $read.Events -RunId $runId -Check $read.Check
+                $read.Check['input'] = $verdict
+                $case.launches += $read.Check
+                $case['toolbar'] = $verdict.toolbar
+                if ($verdict.status -ne 'passed') { $case.failure = 'input probe: ' + ($verdict.failures -join ', ') }
             }
         }
         if ($LedgerCase -contains 'Performance') {

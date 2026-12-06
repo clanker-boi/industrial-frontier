@@ -19,6 +19,8 @@
     <GameAssembly Include="Game2.Client;VRage.Physics;VRage.Game" />
     <!-- EDGE-017 (i) UI probe only: the public Debug Menu screen, render screenshot and Avalonia automation API. -->
     <GameAssembly Include="VRage.UI;VRage.UI.Shared;VRage.Render;Avalonia.Base;Avalonia.Controls" />
+    <!-- PanelInput probe only: InputContext.IsActive and the input-thread callback the panel hotkey uses. -->
+    <GameAssembly Include="VRage.Input" />
     <Reference Include="@(GameAssembly)">
       <HintPath>$(Game2Dir)/%(Identity).dll</HintPath>
       <Private>false</Private>

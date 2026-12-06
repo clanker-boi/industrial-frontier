@@ -47,7 +47,7 @@ function Copy-SE2LedgerSmokeBuild {
 # ledger-probe.json for LedgerDriverConfig. Explicit 'D' strings keep PS5.1 and PS7 JSON identical.
 function New-SE2LedgerProbe {
     param([string]$RunId, [int]$Steps = 0, [switch]$Fill, [switch]$Initialize, [string]$SaveName, [string]$Plant,
-        [ValidateSet('Absent', 'Exercise')][string]$Panel, [ValidateSet('Probe', 'Panel', 'PanelAbsent', 'Visual')][string]$Ui, [switch]$Perf,
+        [ValidateSet('Absent', 'Exercise')][string]$Panel, [ValidateSet('Probe', 'Panel', 'PanelAbsent', 'Visual', 'Input')][string]$Ui, [switch]$Perf,
         [Collections.IDictionary]$Fixture, [ValidateSet('Withhold', 'OnSavedEntry', 'EnableFlow')][string]$Declare, [switch]$FrameHistory,
         [ValidateSet('Survey', 'Verify')][string]$Spike)
     Assert-SE2SaveCondition ($Steps -ge 0 -and $Steps -le 256) 'ledger steps'
@@ -67,7 +67,7 @@ function New-SE2LedgerProbe {
     }
     if ($Ui) {
         # Only the mod panel exercise saves, after the UI has closed. Visual (PanelVisual) only records frame-history GIFs.
-        Assert-SE2SaveCondition (($Ui -cin 'Probe', 'Panel', 'PanelAbsent', 'Visual') -and $Steps -eq 0 -and -not $Fill -and -not $Initialize -and
+        Assert-SE2SaveCondition (($Ui -cin 'Probe', 'Panel', 'PanelAbsent', 'Visual', 'Input') -and $Steps -eq 0 -and -not $Fill -and -not $Initialize -and
             ([bool]$SaveName -eq ($Ui -ceq 'Panel')) -and -not $Plant -and -not $Panel -and ($Ui -cne 'Visual' -or $FrameHistory)) 'ledger ui probe'
         $probe['Ui'] = $Ui
     }
@@ -874,4 +874,56 @@ function Get-SE2WithheldVerdict {
     else { $outcome = 'Unexpected'; $failures.Add('unexpectedReload') }
     $status = $(if ($failures.Count) { 'failed' } elseif ($blocked) { 'blocked' } else { 'passed' })
     return [pscustomobject]@{ status = $status; outcome = $outcome; failures = @($failures) }
+}
+
+# PanelInput verdict. passed means: the HUD toolbar input context (it takes the mouse wheel) was active before the panel
+# opened, inactive while it was open and active again after it closed; while open the panel's own input context was
+# active and the hotkey's input-thread callback kept running; the hotkey's toggle path closed and disposed the panel;
+# and the launch was read-only. It does not prove what a physical wheel or key press does in a visible window.
+function Test-SE2LedgerPanelInput {
+    param([object[]]$Events, [string]$RunId, $Check)
+    $failures = New-Object 'Collections.Generic.List[string]'
+    foreach ($reason in @(Get-SE2LedgerLaunchFailures -Check $Check -Events $Events -RunId $RunId)) { $failures.Add($reason) }
+    function Select-SE2InputPhase([string]$Phase) { @(@($Events) | Where-Object { $_.phase -ceq $Phase }) }
+    $plugins = @(Select-SE2InputPhase 'pluginLoaded')
+    $init = @(Select-SE2InputPhase 'ledgerInit')
+    foreach ($failed in @(Select-SE2InputPhase 'inputFailed')) { $failures.Add("$(Get-SE2EventValue $failed 'stage'):$($failed.errorType)") }
+    if ($plugins.Count -ne 1 -or -not (Test-SE2True $plugins[0].ledgerEnabled) -or $plugins[0].ui -cne 'Input' -or
+        $init.Count -ne 1 -or $init[0].status -cne 'Missing') { $failures.Add('inputFixture') }
+    $toolbar = @(Select-SE2InputPhase 'inputToolbar')
+    $expected = @(@('before', $true), @('open', $false), @('closed', $true))
+    $toolbarOk = $toolbar.Count -eq 3
+    for ($i = 0; $toolbarOk -and $i -lt 3; $i++) {
+        $item = $toolbar[$i]
+        $active = Get-SE2EventValue $item 'toolbarActive'
+        $toolbarOk = $null -eq $item.errorType -and (Get-SE2EventValue $item 'when') -ceq $expected[$i][0] -and
+            $active -is [bool] -and $active -eq $expected[$i][1] -and (Get-SE2EventValue $item 'toolbarScreens') -eq 1 -and
+            (Get-SE2EventValue $item 'toolbarLayer') -ceq 'Toolbar' -and ($expected[$i][1] -or (Get-SE2EventValue $item 'matchedReads') -ge 2)
+    }
+    if (-not $toolbarOk) { $failures.Add('inputToolbar') }
+    $toggle = @(Select-SE2InputPhase 'inputPanelToggle')
+    $states = @(Select-SE2InputPhase 'inputPanelState')
+    if ($toggle.Count -ne 1 -or -not (Test-SE2True $toggle[0].accepted) -or $states.Count -ne 2 -or $states[0].state -cne 'Open' -or
+        $states[1].state -cne 'Closed' -or -not (Test-SE2True $states[1].disposed) -or $states[1].panelCreations -ne 1) { $failures.Add('inputPanelStates') }
+    $hotkey = @(Select-SE2InputPhase 'inputHotkeyClose')
+    if ($hotkey.Count -ne 1 -or $null -ne $hotkey[0].errorType -or (Get-SE2EventValue $hotkey[0] 'route') -cne 'hotkeyToggle' -or
+        -not (Test-SE2True (Get-SE2EventValue $hotkey[0] 'accepted')) -or -not (Test-SE2True (Get-SE2EventValue $hotkey[0] 'panelContextActive')) -or
+        -not (Test-SE2True (Get-SE2EventValue $hotkey[0] 'probeInputHooked')) -or -not ((Get-SE2EventValue $hotkey[0] 'inputCallbacksWhileOpen') -gt 0)) { $failures.Add('inputHotkeyClose') }
+    $done = @(Select-SE2InputPhase 'inputDone')
+    $disposed = @(Select-SE2InputPhase 'inputDisposed')
+    if ($done.Count -ne 1 -or $disposed.Count -ne 1 -or -not (Test-SE2True (Get-SE2EventValue $disposed[0] 'finished')) -or
+        (Get-SE2EventValue $done[0] 'mode') -cne 'Uninitialized' -or (Get-SE2EventValue $done[0] 'revision') -ne -1) { $failures.Add('inputLifecycle') }
+    # Read-only: no ledger command, UI press or save in this launch.
+    if (@(Select-SE2InputPhase 'uiInvoke').Count -or @(Select-SE2InputPhase 'commandApplied').Count -or @(Select-SE2InputPhase 'commandRefused').Count -or
+        @(Select-SE2InputPhase 'saveRequested').Count) { $failures.Add('inputNotReadOnly') }
+    $order = @(@($Events) | Where-Object { $_.phase -cin 'inputToolbar', 'inputPanelToggle', 'inputPanelState', 'inputHotkeyClose', 'inputDone', 'inputDisposed' } |
+        ForEach-Object { $_.phase }) -join ','
+    $expectedOrder = 'inputToolbar,inputPanelToggle,inputPanelState,inputToolbar,inputHotkeyClose,inputPanelState,inputToolbar,inputDone,inputDisposed'
+    if ($order -cne $expectedOrder) { $failures.Add('inputOrder') }
+    return [pscustomobject]@{ status = $(if ($failures.Count) { 'failed' } else { 'passed' }); failures = @($failures)
+        toolbar = @($toolbar | ForEach-Object { [ordered]@{ when = (Get-SE2EventValue $_ 'when'); active = (Get-SE2EventValue $_ 'toolbarActive')
+            layer = (Get-SE2EventValue $_ 'toolbarLayer'); waitedTicks = (Get-SE2EventValue $_ 'waitedTicks'); errorType = $_.errorType } })
+        hotkey = $(if ($hotkey.Count) { [ordered]@{ accepted = (Get-SE2EventValue $hotkey[0] 'accepted'); panelContextActive = (Get-SE2EventValue $hotkey[0] 'panelContextActive')
+            inputCallbacksWhileOpen = (Get-SE2EventValue $hotkey[0] 'inputCallbacksWhileOpen') } } else { $null })
+        focusOwnedSamples = $Check.focusOwnedSamples; focusSamples = $Check.focusSamples }
 }

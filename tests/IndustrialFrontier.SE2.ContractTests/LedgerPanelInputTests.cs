@@ -46,3 +46,22 @@ public sealed class LedgerPanelInputTests
         Assert.DoesNotMatch(@"AllowsInputBelowUI\s*=\s*true", Screen);
     }
 }
+
+/// <summary>The PanelInput probe (Ui "Input") runs only in a fresh EmptyWorld with both panel flags and no save.</summary>
+public sealed class LedgerPanelInputConfigTests
+{
+    [Fact]
+    public void InputProbeNeedsBothPanelFlagsAndNoSave()
+    {
+        string[] empty = ["-allowMultiple", "-hiddenWindow", "-startContent:EmptyWorld", "-appData:" + Path.Combine(Path.GetTempPath(), "appdata")];
+        var own = "IF-R00-" + Guid.NewGuid().ToString("N");
+        Assert.Equal("Input", IndustrialFrontier.SE2.LedgerDriver.LedgerDriverConfig.UiInput);
+        Assert.True(IndustrialFrontier.SE2.LedgerDriver.LedgerDriverConfig.IsValidUi(empty, "Input", "1", 0, false, false, null, null, null, "1"));
+        Assert.False(IndustrialFrontier.SE2.LedgerDriver.LedgerDriverConfig.IsValidUi(empty, "Input", "1", 0, false, false, null, null, null, null));
+        Assert.False(IndustrialFrontier.SE2.LedgerDriver.LedgerDriverConfig.IsValidUi(empty, "Input", null, 0, false, false, null, null, null, "1"));
+        Assert.False(IndustrialFrontier.SE2.LedgerDriver.LedgerDriverConfig.IsValidUi(empty, "Input", "1", 0, false, false, own, null, null, "1"));
+        Assert.False(IndustrialFrontier.SE2.LedgerDriver.LedgerDriverConfig.IsValidUi(empty, "Input", "1", 1, false, true, null, null, null, "1"));
+        Assert.False(IndustrialFrontier.SE2.LedgerDriver.LedgerDriverConfig.IsValidUi(["-start:" + own], "Input", "1", 0, false, false, null, null, null, "1"));
+        Assert.True(IndustrialFrontier.SE2.LedgerDriver.LedgerDriverConfig.IsValidFrameHistory("Input", false));
+    }
+}

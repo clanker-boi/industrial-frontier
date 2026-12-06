@@ -569,6 +569,8 @@ internal static class LedgerUiProbes
     public static ILedgerUiProbe? Create(LedgerDriverConfig cfg, LedgerSessionState state, Session? server) => Factory(cfg, state);
 #else
     public static ILedgerUiProbe? Create(LedgerDriverConfig cfg, LedgerSessionState state, Session? server) =>
-        cfg.Ui == LedgerDriverConfig.UiVisual ? new LedgerVisualProbe(cfg, state) : new LedgerUiProbe(cfg, state, server);
+        cfg.Ui == LedgerDriverConfig.UiVisual ? new LedgerVisualProbe(cfg, state)
+        : cfg.Ui == LedgerDriverConfig.UiInput ? new LedgerInputProbe(cfg, state)
+        : new LedgerUiProbe(cfg, state, server);
 #endif
 }
