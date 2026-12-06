@@ -215,6 +215,32 @@ StationOrder   = { OrderId, StationId, Side, Units, LimitTotal, PortKey,
   ledger side (profiles, receipts, ring, clock) does not depend on how a
   port is found.
 
+## Amendment 1: binding and rebinding (R01 N1a)
+
+December 5, 2026. Implements the bind-time half of decisions 1 and 6 in
+`LedgerSessionState.BindPort` (`src/IndustrialFrontier.SE2/LedgerSessionState.Exchange.cs`),
+with the host's measurements passed in as `PortBindFacts`. The ledger stores
+none of them.
+
+- **Rebinding is allowed when the station's current port is empty OR
+  missing** (no item stacks, or the container can no longer be found).
+  Otherwise the rebind is refused (`PortNotEmpty`), including when the host
+  cannot tell. The new binding replaces the old one and records the new
+  `BoundAtRevision`.
+- A bind or rebind is refused unless the port's grid is static, its
+  isolation verdict is `Isolated` (`Shared` and `Unknown` refuse), the player
+  is within 50 m, and, when another station is bound, the port is at least
+  2 km from that station's port. No other station bound: no separation check.
+  Another station bound but its port missing: refused (`OtherPortMissing`),
+  because the separation cannot be measured. A key that is already a binding
+  is refused. Binding is allowed while the Exchange is paused.
+- **Codec rule (deferred from E3).** A station receipt published at or after
+  its station's `BoundAtRevision` must name that binding's `PortKey`; a receipt
+  from before a rebind keeps the key it was made under, which the ledger no
+  longer holds, so only its station is checked. Every station with a receipt
+  must be bound. Decoding a tampered key is Corrupt. The frozen goldens
+  already satisfy the rule and are unchanged.
+
 ## Not decided here
 
 - The resolution receipt for "Acknowledge and resume" (decision 5).

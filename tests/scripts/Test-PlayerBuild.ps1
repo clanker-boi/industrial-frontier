@@ -243,7 +243,14 @@ try {
             @('IndustrialFrontier.SE2.PortVerification', 'NothingMoved'),
             @('IndustrialFrontier.SE2.LedgerCommandAuthority', 'CheckCaller'),
             @('IndustrialFrontier.SE2.LedgerCommandRefusal', 'ExchangePaused'),
-            @('IndustrialFrontier.SE2.LedgerCommandRefusal', 'StationUncertain'))) {
+            @('IndustrialFrontier.SE2.LedgerCommandRefusal', 'StationUncertain'),
+            # R01 N1a: Exchange setup, port binding and pause ship in Player, engine-free, with the bind refusals.
+            @('IndustrialFrontier.SE2.LedgerSessionState', 'SetUpExchange'),
+            @('IndustrialFrontier.SE2.LedgerSessionState', 'BindPort'),
+            @('IndustrialFrontier.SE2.LedgerSessionState', 'SetExchangePaused'),
+            @('IndustrialFrontier.SE2.LedgerCommandRefusal', 'PortNotIsolated'),
+            @('IndustrialFrontier.SE2.LedgerCommandRefusal', 'PortTooClose'),
+            @('IndustrialFrontier.SE2.LedgerCommandRefusal', 'PortNotEmpty'))) {
         AssertTrue (Has $p $required[0] $required[1]) "Player lost a required player member: $($required -join '::')"
     }
     AssertTrue (@($p.assemblyReferences) -contains 'IndustrialFrontier.Core') 'Player references Core (the 4 MiB codec cap lives there).'

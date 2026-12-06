@@ -1,0 +1,151 @@
+using IndustrialFrontier.Core;
+
+namespace IndustrialFrontier.SE2;
+
+// R01 N1a: the engine-free Exchange commands (ADR-010 decisions 1, 6 and 9). PLAYER BUILD: listed in PluginSources.props
+// for both configurations. Nothing here names a native API: the host measures the port and passes PortBindFacts. The
+// plugin wiring (bind flow, retail fact source) is later N1 work.
+
+/// <summary>What the host knows about a station's CURRENT port when it asks to rebind (ADR-010 amendment, N1a).</summary>
+public enum CurrentPortState
+{
+    /// <summary>The host could not tell. Refuses a rebind.</summary>
+    Unknown,
+    /// <summary>The bound container exists and holds no item stacks at all.</summary>
+    Empty,
+    /// <summary>The bound container can no longer be found (destroyed, ground down, or its grid gone).</summary>
+    Missing,
+    /// <summary>The bound container exists and holds at least one item stack.</summary>
+    Occupied
+}
+
+/// <summary>
+/// The host's facts about one candidate port, measured on the server scene in the bind's continuation. The ledger
+/// stores none of them; they are used once and dropped (ADR-010 decision 6).
+/// - PortKey binds the facts to the port they describe.
+/// - IsStatic: the container's grid is static (spike S1: bind on static grids only).
+/// - Writers: the isolation verdict (port eligibility rule (a)); only Isolated may bind.
+/// - PlayerDistanceMeters: from the player's character, or the grid they control, to the port block.
+/// - OtherPortDistanceMeters: to the nearest port bound to ANOTHER station; null when the host could not measure it
+///   (no other station is bound, or the other station's port is missing). The ledger decides which: it knows whether
+///   another station is bound.
+/// - CurrentPort: the state of this station's current port, read only for a rebind.
+/// </summary>
+public sealed record PortBindFacts(string PortKey, bool IsStatic, PortWriters Writers, double PlayerDistanceMeters,
+    double? OtherPortDistanceMeters, CurrentPortState CurrentPort)
+{
+    /// <summary>The player must be within this distance of the port to bind it, as for a trade.</summary>
+    public const double MaxBindDistanceMeters = StationPresence.MaxTradeDistanceMeters;
+    /// <summary>Two stations' ports must be at least this far apart, so the loop needs a haul.</summary>
+    public const double MinPortSeparationMeters = 2_000;
+}
+
+public sealed partial class LedgerSessionState
+{
+    /// <summary>
+    /// Sets up the Frontier Exchange in an Active, enabled world: one commodity, no bindings, the default clock, not
+    /// paused, at the next revision. Refuses (publishing nothing) when an Exchange already exists or the item ID is not
+    /// a definition GUID in canonical lower-case form. The usual gate applies first: lifecycle, caller, environment,
+    /// untested build, revision and quarantine.
+    /// </summary>
+    public LedgerCommandResult SetUpExchange(LedgerCommandContext context, string itemDefinitionId) =>
+        ExecuteLedger(context, ledger =>
+        {
+            if (ledger.Exchange is not null) return Refusal(LedgerCommandRefusal.ExchangeAlreadySetUp);
+            // Canonical lower-case "D" form only: every order and receipt must name the item with the same exact string.
+            if (!Guid.TryParseExact(itemDefinitionId, "D", out var item) || item == Guid.Empty ||
+                !string.Equals(item.ToString("D"), itemDefinitionId, StringComparison.Ordinal))
+                return Refusal(LedgerCommandRefusal.DomainRejected, "An item definition ID is required.");
+            return Next(ledger with { Exchange = WorldExchange.Create(itemDefinitionId) });
+        });
+
+    /// <summary>
+    /// "Disable for new actions" (DESIGN 6.3): trades and ticks stop while Paused; the board and receipts stay
+    /// readable, and binding stays allowed. Setting the value it already has is accepted and publishes nothing.
+    /// </summary>
+    public LedgerCommandResult SetExchangePaused(LedgerCommandContext context, bool paused) =>
+        ExecuteLedger(context, ledger =>
+        {
+            if (ledger.Exchange is not { } exchange) return Refusal(LedgerCommandRefusal.ExchangeNotSetUp);
+            return exchange.Paused == paused ? (LedgerCommandRefusal.None, null, null) : Next(ledger with { Exchange = exchange with { Paused = paused } });
+        });
+
+    /// <summary>
+    /// Binds a station to a port container (ADR-010 decisions 1 and 6), or rebinds it, at the next revision; the binding
+    /// records that revision as BoundAtRevision. Refuses, publishing nothing, when: no Exchange; an unknown station or
+    /// an invalid key; the key is already a binding; the facts are missing, name another port or hold an invalid value;
+    /// the grid is not static; the port is not Isolated (Unknown refuses too); the player is over 50 m away; another
+    /// station is bound and its port is missing, or this port is under 2 km from it; or, for a rebind, the current port
+    /// is neither empty nor missing. No other station bound: the separation does not apply.
+    /// </summary>
+    public LedgerCommandResult BindPort(LedgerCommandContext context, string stationId, string portKey, PortBindFacts? facts) =>
+        ExecuteLedger(context, ledger =>
+        {
+            if (ledger.Exchange is not { } exchange) return Refusal(LedgerCommandRefusal.ExchangeNotSetUp);
+            if (!ledger.State.Stations.Any(s => string.Equals(s.Id, stationId, StringComparison.Ordinal)))
+                return Refusal(LedgerCommandRefusal.DomainRejected, "Unknown station.");
+            if (!IsPortKey(portKey)) return Refusal(LedgerCommandRefusal.DomainRejected, "A port key is required.");
+            if (exchange.Ports.Any(p => string.Equals(p.PortKey, portKey, StringComparison.Ordinal)))
+                return Refusal(LedgerCommandRefusal.PortAlreadyBound);
+            if (facts is null || !string.Equals(facts.PortKey, portKey, StringComparison.Ordinal) || !Enum.IsDefined(facts.Writers) ||
+                !Enum.IsDefined(facts.CurrentPort) || !Distance(facts.PlayerDistanceMeters) ||
+                (facts.OtherPortDistanceMeters is { } measured && !Distance(measured)))
+                return Refusal(LedgerCommandRefusal.PortFactsUnknown);
+            if (!facts.IsStatic) return Refusal(LedgerCommandRefusal.PortNotStatic);
+            if (facts.Writers != PortWriters.Isolated) return Refusal(LedgerCommandRefusal.PortNotIsolated);
+            if (facts.PlayerDistanceMeters > PortBindFacts.MaxBindDistanceMeters) return Refusal(LedgerCommandRefusal.PortTooFar);
+            var current = exchange.Ports.FirstOrDefault(p => string.Equals(p.StationId, stationId, StringComparison.Ordinal));
+            if (exchange.Ports.Any(p => !ReferenceEquals(p, current)))
+            {
+                if (facts.OtherPortDistanceMeters is not { } separation) return Refusal(LedgerCommandRefusal.OtherPortMissing);
+                if (separation < PortBindFacts.MinPortSeparationMeters) return Refusal(LedgerCommandRefusal.PortTooClose);
+            }
+            if (current is not null && facts.CurrentPort is not (CurrentPortState.Empty or CurrentPortState.Missing))
+                return Refusal(LedgerCommandRefusal.PortNotEmpty);
+            if (ledger.Revision == long.MaxValue) return Refusal(LedgerCommandRefusal.RevisionExhausted);
+            var binding = new PortBinding(stationId, portKey, ledger.Revision + 1);
+            var ports = current is null
+                ? [.. exchange.Ports, binding]
+                : exchange.Ports.Select(p => ReferenceEquals(p, current) ? binding : p).ToArray();
+            return Next(ledger with { Exchange = exchange with { Ports = ports } });
+        });
+
+    // One Exchange command under the writer lock: the usual gate (Active required, revision checked), then the command's
+    // own checks against the current ledger. It returns a refusal, or the next ledger (Revision not yet raised), or
+    // neither for an accepted no-op. The candidate is validated before the trial encode, so a model bug refuses instead of
+    // throwing; a refusal at any step leaves the published snapshot unchanged.
+    private LedgerCommandResult ExecuteLedger(LedgerCommandContext context,
+        Func<WorldLedger, (LedgerCommandRefusal Refusal, string? Error, WorldLedger? Next)> command)
+    {
+        lock (writer)
+        {
+            var snapshot = current;
+            var refusal = Gate(snapshot, LedgerSessionMode.Active, context);
+            if (refusal != LedgerCommandRefusal.None) return Refuse(refusal, snapshot);
+            var ledger = snapshot!.Ledger!;
+            var (commandRefusal, error, next) = command(ledger);
+            if (commandRefusal != LedgerCommandRefusal.None) return Refuse(commandRefusal, snapshot, error);
+            if (next is null) return new(LedgerCommandRefusal.None, null, snapshot, null);
+            if (ledger.Revision == long.MaxValue) return Refuse(LedgerCommandRefusal.RevisionExhausted, snapshot);
+            next = next with { Revision = ledger.Revision + 1 };
+            try { WorldLedgerCodec.Validate(next); }
+            catch (Exception ex) when (ex is InvalidDataException or ArgumentException)
+            {
+                return Refuse(LedgerCommandRefusal.DomainRejected, snapshot, ex.Message);
+            }
+            return Publish(snapshot, next, null);
+        }
+    }
+
+    private static (LedgerCommandRefusal, string?, WorldLedger?) Refusal(LedgerCommandRefusal refusal, string? error = null) =>
+        (refusal, error, null);
+
+    private static (LedgerCommandRefusal, string?, WorldLedger?) Next(WorldLedger next) => (LedgerCommandRefusal.None, null, next);
+
+    private static bool Distance(double meters) => double.IsFinite(meters) && meters >= 0;
+
+    // The ledger's opaque key rule (Core StationExchange.IsKey): 1..256 chars, no control or white space. PortKey.cs is
+    // the host's format for container ports; the ledger accepts any key so a native station could fill it (ADR-010).
+    private static bool IsPortKey(string? key) => key is { Length: > 0 and <= StationExchange.MaxKeyLength } &&
+        !key.Any(char.IsControl) && !key.Any(char.IsWhiteSpace);
+}
