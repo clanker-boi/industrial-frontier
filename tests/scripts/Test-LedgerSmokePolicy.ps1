@@ -179,6 +179,12 @@ foreach ($bad in @({ New-SE2LedgerProbe -RunId $run -Spike Survey }, { New-SE2Le
     try { $null = & $bad } catch { $caught = $true }
     Assert-True $caught ('Bad spike probe accepted: ' + $bad)
 }
+foreach ($bad in @({ New-SE2LedgerProbe -RunId $run -Spike AnchorSurvey }, { New-SE2LedgerProbe -RunId $run -SaveName ('IF-R00-' + $run) -Spike AnchorVerify })) {
+    $caught = $false
+    try { $null = & $bad } catch { $caught = $true }
+    Assert-True $caught ('Bad anchor probe accepted: ' + $bad)
+}
+Assert-True ((New-SE2LedgerProbe -RunId $run -SaveName ('IF-R00-' + $run) -Spike AnchorSurvey).Spike -ceq 'AnchorSurvey') 'Anchor survey probe shape.'
 Write-Host 'PASS: spike probes run alone; only the survey saves its own run.'
 
 # ---- Launcher wiring (source checks) ----
@@ -199,8 +205,8 @@ $enters = @([regex]::Matches($launcher, 'Enter-SE2LedgerRun (\S.*)') | ForEach-O
 # Both mod panel probe variants use a fresh folder, as do the existing launcher sites.
 # The only re-entries are (f) and the opt-in spike's NeverInitialized and Withheld cases reloading their own
 # seed save in place. Eight of the fresh folders belong to the opt-in spike cases, six to phase 4's PlayerFresh and EnableFlow,
-# and eight to phase 6's V1Load (3), V2InV1 (1) and CompatPause (4), four to PlayerLateDeclare, one to PanelVisual, one to PanelInput, and two to R01 W1's Spikes (survey run, copied-save run).
-Assert-True (@($enters | Where-Object { $_ -ceq "([Guid]::NewGuid().ToString('N'))" }).Count -eq 45 -and
+# and eight to phase 6's V1Load (3), V2InV1 (1) and CompatPause (4), four to PlayerLateDeclare, one to PanelVisual, one to PanelInput, two to R01 W1's Spikes and two to S8's AnchoredPort (survey run, copied-save run each).
+Assert-True (@($enters | Where-Object { $_ -ceq "([Guid]::NewGuid().ToString('N'))" }).Count -eq 47 -and
     (@($enters | Where-Object { $_ -cne "([Guid]::NewGuid().ToString('N'))" }) -join ';') -ceq '$seedRun -Reenter;$seed.run -Reenter;$seed.run -Reenter') 'Every ledger case must use a fresh run folder (the suite folder already exists).'
 # R00.5 phase 6 retail cases: the pause must be proven by UntestedGameBuild refusals and unchanged bytes, the opt-in only
 # through the run's own isolated settings.json, and a v2 save must read as FutureVersion in the older (v1) build.

@@ -49,6 +49,36 @@ public sealed class LedgerSpikeGuardTests
     }
 
     [Fact]
+    public void AnchorSpikeFollowsTheSurveyAndVerifyRules()
+    {
+        var run = Guid.NewGuid();
+        var own = "-start:IF-R00-" + run.ToString("N");
+        bool Valid(string start, string spike, int steps = 0) =>
+            LedgerDriverConfig.IsValidSpike(["-hiddenWindow", start], spike, run, steps, false, false, null, null, null, false, false, null);
+        Assert.True(Valid(LedgerDriverConfig.FixtureContentStart, LedgerDriverConfig.SpikeAnchorSurvey));
+        Assert.True(Valid(own, LedgerDriverConfig.SpikeAnchorVerify));
+        Assert.False(Valid(own, LedgerDriverConfig.SpikeAnchorSurvey));
+        Assert.False(Valid(LedgerDriverConfig.FixtureContentStart, LedgerDriverConfig.SpikeAnchorVerify));
+        Assert.False(Valid("-startContent:EmptyWorld", LedgerDriverConfig.SpikeAnchorSurvey));
+        Assert.False(Valid(LedgerDriverConfig.FixtureContentStart, LedgerDriverConfig.SpikeAnchorSurvey, steps: 1));
+        Assert.False(Valid(LedgerDriverConfig.FixtureContentStart, "anchorSurvey"));
+        Assert.True(LedgerDriverConfig.IsAnchorSpike(LedgerDriverConfig.SpikeAnchorVerify));
+        Assert.False(LedgerDriverConfig.IsAnchorSpike(LedgerDriverConfig.SpikeSurvey));
+    }
+
+    [Fact]
+    public void AnchorProbeOnlySpawnsAndNeverChangesTheWorldSupportOverride()
+    {
+        var driver = Path.Combine(Repo(), "src", "IndustrialFrontier.SE2.LedgerDriver");
+        var probe = File.ReadAllText(Path.Combine(driver, "LedgerAnchorProbe.Dev.cs"));
+        Assert.DoesNotMatch(new Regex(@"HarmonyLib|System\.Reflection|BindingFlags|GetField\(|GetMethod\(|Activator\.|SaveGame|Steam|HttpClient|Socket"), probe);
+        // The world-wide support override is read, never written; no motion override, no block grafting, no direct builder.
+        Assert.DoesNotMatch(new Regex(@"GridsNeedSupport\s*=[^=>]|SetGridMotion\(|AddBlockToGrid\(|new GridBuilder\("), probe);
+        Assert.Equal(["LedgerSpikeNative.SpawnOrientedPort("], Regex.Matches(probe, @"LedgerSpikeNative\.\w+\(").Select(m => m.Value).Distinct().ToArray());
+        Assert.Matches(new Regex(@"if \(Survey\) Step\(""spawn"""), probe);
+    }
+
+    [Fact]
     public void SpikeFieldParsesStrictly()
     {
         var run = Guid.NewGuid();

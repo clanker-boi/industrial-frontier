@@ -553,7 +553,9 @@ internal static class LedgerSpikeProbes
     public static ILedgerUiProbe? Create(LedgerDriverConfig cfg, Session? server, Action done) => Factory(cfg, done);
 #else
     public static ILedgerUiProbe? Create(LedgerDriverConfig cfg, Session? server, Action done) =>
-        server is null ? null : new LedgerSpikeProbe(cfg, server, done);
+        server is null ? null
+            : LedgerDriverConfig.IsAnchorSpike(cfg.Spike) ? new LedgerAnchorProbe(cfg, server, done)
+            : new LedgerSpikeProbe(cfg, server, done);
 #endif
 }
 

@@ -40,4 +40,20 @@ internal static class LedgerSpikeNative
         builder.AddBlock(Vector3I.Zero, IntegerOrientation.Identity, cargoBlock);
         return builder.BuildOne();
     }
+
+    /// <summary>
+    /// S8 follow-up: the same one-block static port, named and rotated so its up axis matches the local up (the
+    /// character's), placed by the caller at or into the terrain. No placement override, no world setting changed.
+    /// </summary>
+    public static Entity SpawnOrientedPort(Session server, PrefabDefinition gridPrefab, PrefabDefinition cargoBlock, Vector3D position,
+        Vector3 forward, Vector3 up, string debugName)
+    {
+        var builder = new GridBuilder(server, gridPrefab.Get());
+        builder.SetDebugName(debugName);
+        builder.SetPosition(position);
+        builder.SetRotation(forward, up);
+        builder.SetMotionType(BodyArgs.Motion.Static);
+        builder.AddBlock(Vector3I.Zero, IntegerOrientation.Identity, cargoBlock);
+        return builder.BuildOne();
+    }
 }

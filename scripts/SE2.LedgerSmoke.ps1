@@ -49,7 +49,7 @@ function New-SE2LedgerProbe {
     param([string]$RunId, [int]$Steps = 0, [switch]$Fill, [switch]$Initialize, [string]$SaveName, [string]$Plant,
         [ValidateSet('Absent', 'Exercise')][string]$Panel, [ValidateSet('Probe', 'Panel', 'PanelAbsent', 'Visual', 'Input')][string]$Ui, [switch]$Perf,
         [Collections.IDictionary]$Fixture, [ValidateSet('Withhold', 'OnSavedEntry', 'EnableFlow')][string]$Declare, [switch]$FrameHistory,
-        [ValidateSet('Survey', 'Verify')][string]$Spike)
+        [ValidateSet('Survey', 'Verify', 'AnchorSurvey', 'AnchorVerify')][string]$Spike)
     Assert-SE2SaveCondition ($Steps -ge 0 -and $Steps -le 256) 'ledger steps'
     $probe = [ordered]@{ RunId = [Guid]::ParseExact($RunId, 'N').ToString('D'); Steps = $Steps
         Fill = [bool]$Fill; Initialize = [bool]$Initialize }
@@ -92,7 +92,7 @@ function New-SE2LedgerProbe {
         # R01 W1 spike window (docs/integration/R01-SPIKES.md): runs alone. Survey writes in a fresh fixture world and
         # saves its own run; Verify only reads that save and never saves.
         Assert-SE2SaveCondition ($Steps -eq 0 -and -not ($Fill -or $Initialize -or $Plant -or $Panel -or $Ui -or $Perf -or $Fixture -or $Declare) -and
-            ([bool]$SaveName -eq ($Spike -ceq 'Survey'))) 'ledger spike'
+            ([bool]$SaveName -eq ($Spike -cin 'Survey', 'AnchorSurvey'))) 'ledger spike'
         $probe['Spike'] = $Spike
     }
     # Opt-in (-FrameHistoryGif): the driver records the renderer's frame history from world load and dumps GIFs on request.
