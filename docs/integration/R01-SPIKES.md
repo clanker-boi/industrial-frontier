@@ -251,9 +251,14 @@ One hidden batch on 2026-12-06, retail Steam build 26536832, source `20df6ef`:
 `-Mode Ledger -LedgerCase AnchoredPort`. The three launches (survey, reload,
 copy) each exited 0 with a clean engine shutdown, 0 logged warnings or errors,
 0 focus samples on an owned process, no forced stop and no step error; the
-foreground lock was refused (error 5) on every launch, as expected. The
-harness "passed" means a clean batch, not a passing spike. Raw logs,
-observations and saves stay local.
+foreground lock was refused (error 5) on every launch, as expected. Raw
+logs, observations and saves stay local.
+
+**Read this before the harness output:** the harness line
+`Ledger case AnchoredPort: passed` (and `status: passed` in its summary)
+means only that the probe ran: three clean launches, `spikeDone` reached,
+the save written, no focus violation. It says nothing about anchoring. The
+spike verdict is the table below, and it is a **Fail**.
 
 The character settled after 16 s (3 still ticks). `GridsNeedSupport` read
 `true` (override present, untouched). All four grids spawned static, exactly
@@ -272,3 +277,41 @@ character's up, measured from its origin: `Sink025` -0.75 to +0.5 m,
 | Spike | Verdict | R01 fallback now applies |
 | --- | --- | --- |
 | S8 anchored | **Fail**. Intersecting voxels does not anchor a one-block Cargo150 static grid: every sunk variant was converted to dynamic within 20 s, and once dynamic the buried ones fell through the terrain. The floating control was removed rather than converted, so the converter's exact criterion is still unknown (it is not plain voxel overlap of this block) | **Yes**: no spawned ports. Bind to existing static station containers found by S1. Next lead, needs new reviewed source and a new window: `GridBuilder.AddBlockToGrid` onto an existing static station grid, and a static read of which block or grid property the anchor test accepts |
+
+**Default plan for R01 (unchanged by this spike): bind ports to existing
+static station containers found by S1** (grid plus block cell, static grids
+only, re-verified on load). Spawned ports stay out of the plan unless a later,
+separately reviewed probe passes.
+
+### Why it failed (static read after the run)
+
+Signatures and behaviour only; no game code is copied here.
+
+- The converter is part of the server grid composite, so every grid built
+  from the grid prefab carries it, world station grids included.
+- It tests a grid only when the grid is added to the scene, and again only
+  when its anchoring voxel is removed or edited, or a removed block lies near
+  the anchor point. It is **not periodic**: one test per grid, about
+  5 + (hash % 5) s after it appears (hash % 30 under sync loading), plus a 5 s
+  wait for the voxel physics near it to be generated. The local log shows
+  exactly four "no supporting voxel" results 16, 18, 20 and 22 s after spawn.
+- The test applies only while the grid is static and the world-wide
+  `GridsNeedSupport` is true (default), and only to grids with 1 to
+  `MaxBlocksToTest` (100000) blocks. There is **no exemption** for being a
+  station, being connected to a station, or a minimum block count; above
+  100000 blocks a grid is simply not tested.
+- The criterion is a collider overlap query of the grid's own collider, at its
+  world transform, against the voxel layer. Any voxel hit anchors it; none
+  turns it dynamic (`SetGridMotion(isStatic: false)`). Other grids it is
+  connected to do not count.
+- Voxel physics is a triangle surface per chunk; a chunk that is completely
+  full or empty gets no collider. A block **fully below the surface overlaps
+  nothing**, which is why the buried ports failed the test and, once dynamic,
+  fell through the inside of the terrain. `Sink025` was hovering about 0.37 m
+  above the ground at its spot (the terrain sloped away from the character),
+  so it touched nothing either; it dropped onto the surface once dynamic.
+- `Float30` also failed its test (the fourth result, 22 s) and turned dynamic
+  after the 20 s sample. It then fell 30 m. It most likely broke up on impact,
+  which removes the one-block grid from the scene (the session log has
+  metal-block destruction sounds). Not proven, because no sample caught it
+  dynamic.
