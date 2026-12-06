@@ -56,6 +56,8 @@
     <Compile Include="$(IFSharedDir)ExchangeBindHost.cs" Link="Shared/ExchangeBindHost.cs" />
     <Compile Include="$(IFSharedDir)ExchangeBindModel.cs" Link="Shared/ExchangeBindModel.cs" />
     <Compile Include="$(IFSharedDir)ExactTransferArithmetic.cs" Link="Shared/ExactTransferArithmetic.cs" />
+    <!-- R01 N1c: the retail port provider's engine-free decisions (key resolution, isolation, capacity, survey). -->
+    <Compile Include="$(IFSharedDir)ExchangePortAdapter.cs" Link="Shared/ExchangePortAdapter.cs" />
     <!-- R01 N2a: the server-owned economy tick (scheduler, periodic and lazy drivers), engine-free. The retail host and
          the 2 s timer source are EconomyTickHost.cs; LedgerSessionComponent runs one scheduler per ledger session. -->
     <Compile Include="$(IFSharedDir)EconomyScheduler.cs" Link="Shared/EconomyScheduler.cs" />
@@ -82,6 +84,9 @@
     <Compile Include="$(IFPluginDir)LedgerSessionComponent.Dev.cs" />
     <Compile Include="$(IFPluginDir)LifecyclePlugin.Dev.cs" />
     <Compile Include="$(IFPluginDir)LifecyclePlugin.LedgerPanel.Dev.cs" />
+    <!-- R01 N1c: the retail port provider and its one native reader, selected by LifecyclePlugin.LedgerPanel.Dev.cs.
+         Dev only until the W2 window, so the Player DLL, its compatibility check and the release stubs are unchanged. -->
+    <Compile Include="$(IFPluginDir)ExchangePortNative.Dev.cs" />
     <Compile Include="$(IFPluginDir)StorageInspector.Dev.cs" />
     <Compile Include="$(IFPluginDir)StorageSnapshot.Dev.cs" />
     <!-- ADR-008 fixture mutation: the Dev-only physical-write path. Never in Player. -->

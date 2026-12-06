@@ -1427,9 +1427,10 @@ public sealed class StationTradeTests
             Assert.DoesNotContain(file, devGroup);
         }
 
-        // R01 capture-thread gate: the only production caller is the N1d ExchangeHost, which production never builds (its
-        // provider is unavailable until N1c, and N1c keeps it so in Player until W2 measures capture). No retail adapter
-        // implements the seam yet; the host's own MissingPort only refuses.
+        // R01 capture-thread gate: the only production caller is the N1d ExchangeHost, which the Player build never builds
+        // (its provider stays unavailable until W2 measures capture; only the Dev build selects the retail provider). The
+        // one retail adapter is N1c's ExchangePorts.BoundPort (engine-free, re-observes before its one move); the host's
+        // own MissingPort only refuses.
         var production = new[] { "IndustrialFrontier.SE2", "IndustrialFrontier.SE2.Plugin", "IndustrialFrontier.SE2.LedgerDriver", "IndustrialFrontier.Core" }
             .SelectMany(d => Directory.EnumerateFiles(Path.Combine(root, "src", d), "*.cs", SearchOption.AllDirectories))
             .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}") &&
@@ -1437,7 +1438,11 @@ public sealed class StationTradeTests
             .ToArray();
         var host = Path.Combine(root, "src", "IndustrialFrontier.SE2.Plugin", "ExchangeHost.cs");
         Assert.Equal([host], production.Where(f => File.ReadAllText(f).Contains(".ApplyStationTrade(", StringComparison.Ordinal)));
-        Assert.Equal([host], production.Where(f => Regex.IsMatch(File.ReadAllText(f), @":\s*IPortInventory\b")));
+        var adapter = Path.Combine(root, "src", "IndustrialFrontier.SE2", "ExchangePortAdapter.cs");
+        Assert.Equal(new[] { host, adapter }.Order(StringComparer.Ordinal),
+            production.Where(f => Regex.IsMatch(File.ReadAllText(f), @":\s*IPortInventory\b")).Order(StringComparer.Ordinal));
+        Assert.Single(Regex.Matches(File.ReadAllText(adapter), @":\s*IPortInventory\b"));
+        Assert.Contains("internal sealed class BoundPort(IExchangePortWorld world, string boundKey) : IPortInventory", File.ReadAllText(adapter));
         var hostSource = File.ReadAllText(host);
         Assert.Single(Regex.Matches(hostSource, @":\s*IPortInventory\b"));
         Assert.Contains("private sealed class MissingPort : IPortInventory", hostSource);

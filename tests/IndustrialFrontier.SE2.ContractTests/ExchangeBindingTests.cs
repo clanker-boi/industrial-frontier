@@ -385,7 +385,9 @@ public sealed class ExchangeBindingTests
             source.Replace("\r\n", "\n"));
         var lifecycle = File.ReadAllText(Path.Combine(Repo(), "src", "IndustrialFrontier.SE2.Plugin", "LifecyclePlugin.LedgerPanel.cs"));
         Assert.Contains("new LedgerPanel(Log, PlayerDiagnostics.Settings.Hotkey, exchangeHost, exchangeHost)", lifecycle);
-        Assert.Contains("ExchangeHost.ForProvider(ExchangeHost.ProductionProvider, Log)", lifecycle);
+        // Player: the production (unavailable) provider; Dev may swap in the retail one (ExchangeHostTests pins how).
+        Assert.Contains("var provider = ExchangeHost.ProductionProvider;", lifecycle);
+        Assert.Contains("ExchangeHost.ForProvider(provider, Log)", lifecycle);
     }
 
     private static string Repo()

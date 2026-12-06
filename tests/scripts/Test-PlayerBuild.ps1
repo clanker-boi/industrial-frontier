@@ -140,9 +140,9 @@ $doubles = @('FakeGame.cs', 'FakeLedgerDebugApi.cs', 'FakeMarkerNative.cs', 'Fak
 $doublesPlayer = Get-Evaluation $doublesProject 'Player'
 $doublesDev = Get-Evaluation $doublesProject 'Dev'
 $expectedPlayer = @($playerSources | Where-Object { $uiOnly -notcontains $_ }) + $doubles
-$expectedDev = @($devSources | Where-Object { $uiOnly -notcontains $_ -and $_ -ne (Join-Path $pluginDir 'LifecyclePlugin.LedgerPanel.Dev.cs') }) + $doubles
+$expectedDev = @($devSources | Where-Object { $uiOnly -notcontains $_ -and $_ -ne (Join-Path $pluginDir 'LifecyclePlugin.LedgerPanel.Dev.cs') -and $_ -ne (Join-Path $pluginDir 'ExchangePortNative.Dev.cs') }) + $doubles
 AssertTrue (Same (CompilePaths $doublesPlayer) @($expectedPlayer | Sort-Object -Unique)) 'The Player doubles compile is the real Player list minus only the panel UI files.'
-AssertTrue (Same (CompilePaths $doublesDev) @($expectedDev | Sort-Object -Unique)) 'The Dev doubles compile is the real Dev list minus only the panel UI files.'
+AssertTrue (Same (CompilePaths $doublesDev) @($expectedDev | Sort-Object -Unique)) 'The Dev doubles compile is the real Dev list minus only the panel UI files and the Dev port reader.'
 AssertTrue (@(Items $doublesPlayer 'InternalsVisibleTo').Count -eq 0 -and (Same (Flavor $doublesPlayer) @('player'))) 'The doubles inherit the Player friend and flavor rules.'
 AssertTrue ($doublesPlayer.Properties.AssemblyName -ceq $player.Properties.AssemblyName -and
     $doublesDev.Properties.AssemblyName -ceq $dev.Properties.AssemblyName) 'The doubles carry the plugin assembly name for the identity check.'

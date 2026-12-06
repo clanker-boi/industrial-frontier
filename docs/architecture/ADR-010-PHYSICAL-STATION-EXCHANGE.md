@@ -393,6 +393,48 @@ REF 20261206-0343-r01-trading-in-game-ok-with-my-4-recomme,
   state that only the opted-in, in-development Exchange uses, so a player who
   has not opted in never writes it.
 
+## Amendment 5: no stack limit (R01 N1c)
+
+December 6, 2026. Spike W1b L measured that SE2 cargo containers report no
+stack-count limit (`MaxStacks` is null) and that a stackable item has no
+per-definition stack maximum. So the "free stack slots" rule of decision 4
+could never pass: every buy refused `StackLimitUnknown`.
+
+- `PortObservation` gains `NoStackLimit`, the adapter's positive fact that
+  the container has no stack-slot limit and the item no per-stack maximum.
+  Then `SlotLimit` and `MaxStackAmount` are both null, and only mass limits
+  a buy (Cargo150: 16,800 kg).
+- A null stack fact without `NoStackLimit` is still unknown and refuses. A
+  known slot or stack limit next to `NoStackLimit` is an invalid read.
+- Verification treats a change of `NoStackLimit` as a capacity change, and
+  a clean no-op requires it unchanged.
+- The retail adapter sets it only when the container reads `MaxStacks` null
+  and the item is stackable. `allowPartial: false` is still not relied on
+  for atomicity: the exact mass preflight and the exact delta verification
+  stand.
+
+## Amendment 6: any physical link is shared (R01 N1c)
+
+December 6, 2026. Decision 2 (isolation) is read as physical. The
+reachable-inventory walk skips disabled, unbuilt and damaged parts, so it
+alone could call a linked port isolated.
+
+- The adapter reports Shared when the container's conveyor nodes connect,
+  by any built edge or any cross-grid link, to a node another block owns,
+  whether or not that part is enabled. It reports Unknown when that cannot
+  be read.
+- Isolated still needs nothing reachable and the settle window passed.
+- A truncated survey is no survey that refresh, never a partial list.
+- Known limits, all safe: these refuse rather than trade.
+  - A dynamic grid reads Unknown only until it moves about 0.5 m or
+    merges. Then the port reads Missing and can be rebound.
+  - A dynamic grid that never moves stays Unknown: no trade, no rebind.
+  - Any link to another grid with nothing reachable reads Unknown, so a
+    station with a docked ship cannot bind.
+  - More than 512 grids truncates every resolve, so nothing trades.
+- The retail reader stays in the Dev build until W2 verifies these in
+  game (R01.md, the N1c W2 list).
+
 ## Not decided here
 
 - Whether S7 or S8 replaces or supplements binding (decision 1).

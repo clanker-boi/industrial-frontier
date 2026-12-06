@@ -11,6 +11,10 @@ public sealed partial class LifecyclePlugin
     // The PanelInput probe closes the panel through the hotkey's toggle path (a hidden window gets no key presses).
     internal static bool TryToggleLedgerPanelAsHotkey() => Volatile.Read(ref activePanel)?.ToggleAsHotkey() == true;
 
+    // R01 N1c: the Dev build (hidden W2 runs) uses the retail port provider; the Player build keeps the unavailable one
+    // until W2 measures Player port trades on the server scene. IFExchangeTrading (default off) still gates the host.
+    partial void SelectDevExchangeProvider(ref IExchangePortProvider provider) => provider = RetailExchangePortProvider.Instance;
+
     partial void PanelCreated(LedgerPanel panel) => Volatile.Write(ref activePanel, panel);
 
     partial void PanelDisposed(LedgerPanel panel) => Interlocked.CompareExchange(ref activePanel, null, panel);
