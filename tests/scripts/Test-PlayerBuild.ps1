@@ -251,6 +251,9 @@ try {
             @('IndustrialFrontier.SE2.LedgerCommandRefusal', 'PortNotIsolated'),
             @('IndustrialFrontier.SE2.LedgerCommandRefusal', 'PortTooClose'),
             @('IndustrialFrontier.SE2.LedgerCommandRefusal', 'PortNotEmpty'),
+            # R01 N1e: "Acknowledge and resume" ships in Player, engine-free, with its distinct refusal.
+            @('IndustrialFrontier.SE2.LedgerSessionState', 'AcknowledgeUncertain'),
+            @('IndustrialFrontier.SE2.LedgerCommandRefusal', 'StationNotQuarantined'),
             # R01 N1b: the port key codec ships in Player.
             @('IndustrialFrontier.SE2.PortKey', 'TryFormat'),
             @('IndustrialFrontier.SE2.PortKey', 'TryParse'))) {

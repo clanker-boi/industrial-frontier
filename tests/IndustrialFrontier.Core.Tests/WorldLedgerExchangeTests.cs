@@ -41,6 +41,32 @@ public sealed class WorldLedgerExchangeTests(ITestOutputHelper output)
         return WorldLedger.Create(7, buy.State, exchange: exchange);
     }
 
+    // R01 N1e: the deterministic ledger frozen in world-ledger-v3-acknowledged.json. The same two orders, but the quarry
+    // buy's effect went Uncertain at revision 7 (the account and station did not move), and the host acknowledged it at
+    // revision 8, so the ledger is Active again.
+    private static WorldLedger AcknowledgedLedger()
+    {
+        var exchanged = ExchangeLedger();
+        var receipts = exchanged.Exchange!.Receipts!;
+        var witness = StationExchange.Uncertain(receipts[1]);
+        var quarantined = exchanged with
+        {
+            // The buy is undone: an Uncertain receipt moves neither the account nor the station.
+            State = exchanged.State with
+            {
+                Credits = exchanged.State.Credits + receipts[1].Total,
+                Stations = [.. exchanged.State.Stations.Select(s => s.Id == "quarry"
+                    ? s with { Stock = s.Stock + receipts[1].Order.Units, Credits = s.Credits - receipts[1].Total } : s)]
+            },
+            Mode = WorldLedgerMode.Quarantined,
+            Exchange = exchanged.Exchange with { Receipts = [receipts[0], witness] }
+        };
+        var acknowledged = StationExchange.Acknowledge(quarantined.Exchange!.Receipts, "quarry", BuyId, quarantined.Mode,
+            quarantined.Revision, quarantined.State.Tick);
+        Assert.Equal(StationAcknowledgement.Resolved, acknowledged.Kind);
+        return WorldLedger.Create(8, quarantined.State, exchange: quarantined.Exchange with { Receipts = acknowledged.Journal });
+    }
+
     [Fact]
     public void FrozenExchangeGoldenRoundTripsByteForByte()
     {
@@ -249,6 +275,165 @@ public sealed class WorldLedgerExchangeTests(ITestOutputHelper output)
         Assert.Equal(FixtureOutcome.Uncertain, decoded.Ledger!.Exchange!.Receipts![1].Outcome);
         Assert.Null(decoded.Ledger.Exchange.Receipts[1].AfterUnits);
         Assert.Equal(bytes, WorldLedgerCodec.Encode(decoded.Ledger));
+    }
+
+    // ---- R01 N1e: the optional StationReceipt.Resolution member (ADR-010 amendment 3), no version bump ----------
+
+    [Fact]
+    public void FrozenAcknowledgedGoldenRoundTripsByteForByte()
+    {
+        var golden = Golden("world-ledger-v3-acknowledged.json");
+        Assert.Equal(golden, WorldLedgerCodec.Encode(AcknowledgedLedger()));
+        var decoded = WorldLedgerCodec.Decode(golden);
+        Assert.Equal(WorldLedgerDecodeStatus.Valid, decoded.Status);
+        Assert.Equal(golden, WorldLedgerCodec.Encode(decoded.Ledger!));
+        Assert.Equal(WorldLedgerMode.Active, decoded.Ledger!.Mode);
+        var receipts = decoded.Ledger.Exchange!.Receipts!;
+        Assert.Null(receipts[0].Resolution);
+        Assert.Equal((FixtureOutcome.Uncertain, (long?)null), (receipts[1].Outcome, receipts[1].AfterUnits));
+        Assert.Equal(new StationResolution(8, 0, StationExchange.HostAccountId), receipts[1].Resolution);
+        // Still version 3, and the member is the receipt's last, after AccountId; an unresolved receipt has none.
+        var text = Encoding.UTF8.GetString(golden);
+        Assert.StartsWith("""{"Kind":"industrial-frontier-world","Version":3,""", text);
+        Assert.EndsWith("""
+                        "Revision":7,"AccountId":"host","Resolution":{"Revision":8,"Tick":0,"AccountId":"host"}}]}}
+                        """, text);
+        Assert.Equal(1, text.Split("\"Resolution\"").Length - 1);
+    }
+
+    [Fact]
+    public void EveryFrozenGoldenIsUnchangedByTheOptionalMember()
+    {
+        // A receipt without a resolution encodes exactly as before N1e, so no frozen golden carries the member and each
+        // still decodes and re-encodes byte for byte (the canonical-bytes rule for v1, v2 and v3 alike).
+        foreach (var version in new[] { 1, 2, 3 })
+        foreach (var name in new[] { "active", "pending", "fixture-receipts", "exchange" })
+        {
+            var path = Path.Combine(AppContext.BaseDirectory, "Golden", $"world-ledger-v{version}-{name}.json");
+            if (!File.Exists(path)) continue;
+            var golden = File.ReadAllBytes(path);
+            Assert.DoesNotContain("Resolution", Encoding.UTF8.GetString(golden));
+            var decoded = WorldLedgerCodec.Decode(golden);
+            Assert.Equal(WorldLedgerDecodeStatus.Valid, decoded.Status);
+            if (version == WorldLedgerCodec.Version) Assert.Equal(golden, WorldLedgerCodec.Encode(decoded.Ledger!));
+        }
+        // Clearing the resolution gives exactly the receipt an encoder from before N1e wrote: the member is all that differs.
+        var ledger = AcknowledgedLedger();
+        var cleared = Text(ledger with
+        {
+            Exchange = ledger.Exchange! with { Receipts = [.. ledger.Exchange.Receipts!.Select(r => r with { Resolution = null })] }
+        });
+        Assert.Equal(Text(ledger).Replace(""","Resolution":{"Revision":8,"Tick":0,"AccountId":"host"}""", ""), cleared);
+    }
+
+    // The receipt members a v3 reader from before N1e knew, frozen from StationExchange.cs at fc7aa3f, read with that
+    // codec's strict rules (unmapped members disallowed, constructor parameters required).
+    private sealed record PreN1eStationReceipt(StationOrder Order, FixtureOutcome Outcome, long BeforeUnits, long? AfterUnits,
+        decimal Total, long Tick, long Revision, string AccountId);
+
+    private static readonly JsonSerializerOptions PreN1eOptions = new()
+    {
+        RespectRequiredConstructorParameters = true,
+        UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow,
+        Converters =
+        {
+            new System.Text.Json.Serialization.JsonStringEnumConverter<TradeSide>(allowIntegerValues: false),
+            new System.Text.Json.Serialization.JsonStringEnumConverter<FixtureOutcome>(allowIntegerValues: false)
+        }
+    };
+
+    [Fact]
+    public void OlderReadersClassifyAResolvedPayloadSafely()
+    {
+        var golden = Golden("world-ledger-v3-acknowledged.json");
+        // 1. Every released reader (v0.1.x, schema v2) checks Kind and then Version > 2 before the body: FutureVersion,
+        //    held read-only and saved unchanged ("Please update the mod"), never Corrupt.
+        using (var document = JsonDocument.Parse(golden))
+        {
+            using var members = document.RootElement.EnumerateObject();
+            Assert.True(members.MoveNext());
+            Assert.Equal(("Kind", WorldLedgerCodec.Kind), (members.Current.Name, members.Current.Value.GetString()));
+            Assert.True(members.MoveNext());
+            Assert.Equal("Version", members.Current.Name);
+            Assert.True(members.Current.Value.TryGetInt32(out var version) && version > 2);
+        }
+        // 2. An unreleased v3 reader from before N1e reads every receipt WITHOUT a resolution, and refuses (Corrupt) the
+        //    one that carries it: its session holds such a world read-only and captures the bytes unchanged.
+        var receipts = JsonNode.Parse(golden)!["Exchange"]!["Receipts"]!.AsArray();
+        Assert.NotNull(receipts[0].Deserialize<PreN1eStationReceipt>(PreN1eOptions));
+        Assert.Throws<JsonException>(() => receipts[1].Deserialize<PreN1eStationReceipt>(PreN1eOptions));
+        var withoutResolution = receipts[1]!.DeepClone().AsObject();
+        withoutResolution.Remove("Resolution");
+        Assert.NotNull(withoutResolution.Deserialize<PreN1eStationReceipt>(PreN1eOptions));
+        // The current codec keeps that same strict rule for any member it does not know, inside a receipt or a resolution.
+        var text = Encoding.UTF8.GetString(golden);
+        Assert.Equal(WorldLedgerDecodeStatus.Corrupt, Status(text.Replace("\"Resolution\"", "\"Resolution2\"")));
+        Assert.Equal(WorldLedgerDecodeStatus.Corrupt, Status(text.Replace("\"Tick\":0,\"AccountId\":\"host\"}}", "\"Tick\":0,\"AccountId\":\"host\",\"Extra\":0}}")));
+    }
+
+    public static TheoryData<string, string> BadResolutions() => new()
+    {
+        { "explicit null", "\"AccountId\":\"host\"},{|\"AccountId\":\"host\",\"Resolution\":null},{" },
+        { "on an Applied receipt", "\"AccountId\":\"host\"},{|\"AccountId\":\"host\",\"Resolution\":{\"Revision\":8,\"Tick\":0,\"AccountId\":\"host\"}},{" },
+        { "at the receipt's revision", "\"Resolution\":{\"Revision\":8|\"Resolution\":{\"Revision\":7" },
+        { "after the ledger", "\"Resolution\":{\"Revision\":8|\"Resolution\":{\"Revision\":9" },
+        { "a future tick", "\"Tick\":0,\"AccountId\":\"host\"}}|\"Tick\":1,\"AccountId\":\"host\"}}" },
+        { "a negative tick", "\"Tick\":0,\"AccountId\":\"host\"}}|\"Tick\":-1,\"AccountId\":\"host\"}}" },
+        { "no account", "\"Tick\":0,\"AccountId\":\"host\"}}|\"Tick\":0,\"AccountId\":\"\"}}" },
+        { "a null account", "\"Tick\":0,\"AccountId\":\"host\"}}|\"Tick\":0,\"AccountId\":null}}" },
+        { "missing tick", "\"Revision\":8,\"Tick\":0,|\"Revision\":8," },
+        { "missing revision", "{\"Revision\":8,\"Tick\":0,|{\"Tick\":0," },
+        { "an empty resolution", "{\"Revision\":8,\"Tick\":0,\"AccountId\":\"host\"}|{}" },
+        { "a string revision", "\"Resolution\":{\"Revision\":8|\"Resolution\":{\"Revision\":\"8\"" },
+        { "non-canonical spacing", "\"Resolution\":{|\"Resolution\": {" },
+        { "members out of order", "{\"Revision\":8,\"Tick\":0,|{\"Tick\":0,\"Revision\":8," },
+    };
+
+    [Theory]
+    [MemberData(nameof(BadResolutions))]
+    public void InvalidResolutionsAreCorrupt(string why, string edit)
+    {
+        var json = Encoding.UTF8.GetString(Golden("world-ledger-v3-acknowledged.json"));
+        var parts = edit.Split('|');
+        Assert.True(json.Contains(parts[0], StringComparison.Ordinal), why);
+        var index = json.IndexOf(parts[0], StringComparison.Ordinal);
+        var edited = json[..index] + parts[1] + json[(index + parts[0].Length)..];
+        Assert.NotEqual(json, edited);
+        Assert.True(WorldLedgerDecodeStatus.Corrupt == Status(edited), why);
+    }
+
+    [Fact]
+    public void AFullRingOfResolvedUncertainReceiptsWithMaximumKeysEncodesUnderTheCap()
+    {
+        // The widest N1e case: every one of the 1,024 receipts is an acknowledged Uncertain receipt with 256-character
+        // port and account keys, on the largest ledger the codec tests know. Receipts take every other revision so each
+        // acknowledgement has a revision of its own after its receipt.
+        var key = new string('k', StationExchange.MaxKeyLength);
+        const decimal money = 999_999_999_999.99m;
+        var largest = WorldLedgerCodecTests.MaxPendingLedger();
+        var station = largest.State.Stations[0].Id;
+        var receipts = Enumerable.Range(0, StationExchange.MaxReceipts).Select(i =>
+        {
+            var revision = long.MaxValue - 2 - 2L * StationExchange.MaxReceipts + 2L * i;
+            var order = new StationOrder(StationExchange.NewOrderId(revision, ulong.MaxValue - (ulong)i), station, TradeSide.Buy,
+                FrontierMarket.MaxUnitsPerTrade, money, key, Item, FrontierMarket.MaxQuantity - FrontierMarket.MaxUnitsPerTrade,
+                revision);
+            return new StationReceipt(order, FixtureOutcome.Uncertain, order.ExpectedBeforeUnits, null, money, long.MaxValue,
+                revision + 1, key, new(revision + 2, long.MaxValue, key));
+        }).ToArray();
+        var exchange = WorldExchange.Create(Item) with
+        {
+            Ports = largest.State.Stations.Select((s, i) => new PortBinding(s.Id, $"{i:D2}" + key[2..], long.MaxValue)).ToArray(),
+            Receipts = receipts
+        };
+        var ledger = largest with { Exchange = exchange };
+        var bytes = WorldLedgerCodec.Encode(ledger);
+        // Measured 3,450,782 bytes (cap 4,194,304).
+        output.WriteLine($"Full ring of resolved Uncertain receipts: payload {bytes.Length} of {WorldLedgerCodec.MaxPayloadBytes}.");
+        Assert.True(bytes.Length <= WorldLedgerCodec.MaxPayloadBytes);
+        var decoded = WorldLedgerCodec.Decode(bytes);
+        Assert.Equal(WorldLedgerDecodeStatus.Valid, decoded.Status);
+        Assert.Equal(bytes, WorldLedgerCodec.Encode(decoded.Ledger!));
     }
 
     [Fact]
