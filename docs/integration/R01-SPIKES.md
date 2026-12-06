@@ -397,9 +397,9 @@ cell, but a Cargo150 spans cells -2..+3 around it (the same
 `-2,-2,-2..3,3,3` the A ports report). `GridBuilder.AddBlockToGrid` does not
 check overlap, so an overlapping add can crash the server thread. The fix
 has three parts:
-- The block's extent is measured on an A port, which has one block at
-  cell 0 with the same orientation. If no port is readable, it falls back
-  to -2..+3.
+- The block's extent is the union of -2..+3 and the box measured on an A
+  port, which has one block at cell 0 with the same orientation. A bad or
+  empty measurement can only widen the box.
 - The block's lowest X cell is placed at the station's highest X cell + 1,
   so it touches the station's +X face.
 - Before the add, a read-only check of every station block skips B with

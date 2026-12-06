@@ -326,8 +326,8 @@ internal sealed class LedgerAnchorProbe(LedgerDriverConfig cfg, Session server, 
 
             // B: attach one block face to face beyond the station's +X extent, where no block of the grid can be.
             // AddBlockToGrid does not check overlap: an overlapping add crashed the server thread in the block octree
-            // (batch 2). The block's extent around its placement cell is measured on an A port (placed at cell 0 with
-            // the same Identity orientation), else taken as -2..+3 (batch 2's log). The block's lowest X cell is
+            // (batch 2). The block's extent around its placement cell is the union of -2..+3 (batch 2's log) and the
+            // box measured on an A port (placed at cell 0 with the same Identity orientation). The block's lowest X cell is
             // OwnMaxX + 1, touching the station's +X face, and a read-only check of every block of the station skips
             // B if any of them shares a cell with the box the block would occupy.
             var attach = new Dictionary<string, object?>();
@@ -341,7 +341,12 @@ internal sealed class LedgerAnchorProbe(LedgerDriverConfig cfg, Session server, 
                 if (before.OursFound) { attach["attached"] = false; attach["skipped"] = "B skipped: a probe block is already on the station"; return; }
                 var extent = MeasuredExtent(measuredPort);
                 attach["extentSource"] = extent is null ? "default" : "measured";
-                var (lo, hi) = extent ?? (new Vector3I(PortCellMin), new Vector3I(PortCellMin + PortCells - 1));
+                // The union of the measured and default boxes: a bad or empty measurement can only widen the check.
+                var defaultLo = new Vector3I(PortCellMin);
+                var defaultHi = new Vector3I(PortCellMin + PortCells - 1);
+                var (lo, hi) = extent is { } m
+                    ? (Vector3I.Min(m.Lo, defaultLo), Vector3I.Max(m.Hi, defaultHi))
+                    : (defaultLo, defaultHi);
                 attach["extent"] = $"{lo.X},{lo.Y},{lo.Z}..{hi.X},{hi.Y},{hi.Z}";
                 var cell = new Vector3I(before.OwnMaxX + 1 - lo.X, before.FrontMinY - lo.Y, before.FrontMinZ - lo.Z);
                 attach["cell"] = $"{cell.X},{cell.Y},{cell.Z}";
