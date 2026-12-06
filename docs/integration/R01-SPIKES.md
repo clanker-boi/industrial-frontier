@@ -201,3 +201,39 @@ and saves stay local.
 Fixed after the run (no rerun): the S8 inspect and verify events wrote their
 step name into the `phase` field, so they were logged as `inspect` and
 `verify`. They now use a `step` field. The data was complete either way.
+
+## S8 follow-up: an anchored port (AnchoredPort case)
+
+Static reading, signatures only:
+
+| Fact | Where |
+| --- | --- |
+| No per-grid station, anchor or "convert to station" call is public. The motion type at spawn (`GridBuilder.SetMotionType(BodyArgs.Motion.Static)`) is the only switch | `GridBuilder`, `BodyArgs.Motion` |
+| `ConvertGridToDynamicWhenNotAnchoredComponent` tests static grids only while `_overrides?.GridsNeedSupport ?? true` | Game2 simulation |
+| `StaticGridsOverridesComponent : Component`, `public bool GridsNeedSupport { get; set; } = true`, marked for removal (SE2-19420). It is a **world-wide** session component, so the probe only reads and reports it and never sets it | Game2 simulation |
+| The anchor test is a collider query against voxels (`AnchorLayers` Voxels), up to `MaxBlocksToTest` 100000 blocks | content definition |
+| `GridBuilder.SetRotation(Vector3 forward, Vector3 up)` orients the grid at spawn; static `GridBuilder.AddBlockToGrid(Entity, Vector3I, IntegerOrientation, EntityObjectBuilder)` grafts a block onto an existing grid with no overlap check. That makes it a lead for building onto an existing static station grid, and it is not used here | `GridBuilder` |
+
+So the only patch-free way to a static port is to spawn the grid so that its
+block intersects voxels. The probe (Dev-only `LedgerAnchorProbe`, spikes
+`AnchorSurvey` and `AnchorVerify`) spawns four one-block Cargo150 static grids
+named `IF-S8-*`, each 8 m from the character horizontally, oriented to the
+character's up:
+
+| Variant | Offset along up | Direction | Role |
+| --- | --- | --- | --- |
+| `Sink025` | -0.25 m | forward | barely touching |
+| `Sink100` | -1.0 m | back | half buried |
+| `Sink200` | -2.0 m | right | buried |
+| `Float30` | +30 m | left | control: must turn dynamic, as in W1 |
+
+It samples motion, position, distance from spawn, block cells and world
+bounds, and inventory at ticks 1, 2, 4, 8, 12, 16 and 20 of the survey, and at
+ticks 1, 2, 4, 5, 8, 10 and 12 after reload and after copy, plus the window end (`spikeAnchorSpawn`, `spikeAnchorSample`,
+`spikeDone`). It changes no inventory and no world setting. Launches: survey on
+`SurvivalNOFTUE` with a save, reload, copy (`-LedgerCase AnchoredPort`).
+
+Pass signal: at least one sunk variant is static and within 0.1 m of its spawn
+point in every sample, after reload and after copy, while the control turns
+dynamic (proving the converter ran). If the control stays static, the result
+is inconclusive, not a pass.

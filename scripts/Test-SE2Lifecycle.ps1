@@ -33,7 +33,7 @@ param(
     # the layout at each point; read-only, never in the default set, and it needs -FrameHistoryGif.
     # PanelInput checks the open panel turns the HUD toolbar input context off (it takes the mouse wheel) and back on
     # when it closes, and that the hotkey's toggle path closes it; read-only, never in the default set.
-    [ValidateSet('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad', 'Rollback', 'DebugPanel', 'UiProbe', 'LedgerPanel', 'Performance', 'Mutation', 'PhysicalRoundtrip', 'Untouched', 'NeverInitialized', 'Withheld', 'LateDeclare', 'PlayerFresh', 'EnableFlow', 'V1Load', 'CompatPause', 'V2InV1', 'PlayerLateDeclare', 'PanelVisual', 'PanelInput', 'Spikes')][string[]]$LedgerCase = @('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'),
+    [ValidateSet('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad', 'Rollback', 'DebugPanel', 'UiProbe', 'LedgerPanel', 'Performance', 'Mutation', 'PhysicalRoundtrip', 'Untouched', 'NeverInitialized', 'Withheld', 'LateDeclare', 'PlayerFresh', 'EnableFlow', 'V1Load', 'CompatPause', 'V2InV1', 'PlayerLateDeclare', 'PanelVisual', 'PanelInput', 'Spikes', 'AnchoredPort')][string[]]$LedgerCase = @('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'),
     [switch]$LedgerDebug,
     [string]$PlayerBuildDir,
     # R00.5 phase 6 V1Load/V2InV1: import a ledger save written by another build; V2InV1 also loads the older (v1) build named here.
@@ -1010,6 +1010,45 @@ if ($Mode -eq 'Ledger') {
                 $copied = 'IF-R00-' + $runId
                 $case['copy'] = @(Copy-SE2LedgerSave -Source (Join-Path $surveyRoot 'saves/survey') -Destination (Get-SE2LedgerSaveDir $copied))
                 $copy = @(Invoke-SE2SpikeLaunch 'copy' (New-SE2LedgerProbe -RunId $runId -Spike Verify) ('-start:' + $copied) `
+                    '"phase":"(spikeDone|spikeFailed|ledgerFailed)"' 240)
+                if ($copy.Count) { $case.failure = 'copy: ' + ($copy -join ', ') }
+            }
+        }
+        if ($LedgerCase -contains 'AnchoredPort') {
+            Invoke-SE2LedgerCase 'AnchoredPort' {
+                param($case)
+                # R01 S8 follow-up (docs/integration/R01-SPIKES.md): spawn one-block static ports INTO the terrain beside the
+                # character (plus one floating control) in a fresh SurvivalNOFTUE world, save, reload, and load a copy in a new
+                # run folder. Facts only; which ports stay static is read from the observation files. Same launch gate as Spikes.
+                function Invoke-SE2AnchorLaunch([string]$Label, $Probe, [string]$Start, [string]$Close, [int]$Cap) {
+                    $read = Invoke-SE2LedgerLaunch $Label $Probe $Start $Close @{ MinWorldSeconds = 60; CloseCapSeconds = $Cap; LaunchTimeoutSeconds = $Cap + 200 }
+                    $gate = @(Get-SE2LedgerLaunchFailures -Check $read.Check -Events $read.Events -RunId $runId | Where-Object { $_ -cne 'loggedWarningsOrErrors' })
+                    $phases = @($read.Events | ForEach-Object { [string](Get-SE2EventValue $_ 'phase') })
+                    if ($phases -cnotcontains 'spikeDone') { $gate += 'noSpikeDone' }
+                    if ($Probe.Contains('SaveName') -and -not $read.Check.saveContainerOnDisk) { $gate += 'noSave' }
+                    $read.Check['failures'] = @($gate)
+                    $read.Check['spikePhases'] = @($phases | Where-Object { $_ -clike 'spike*' })
+                    $read.Check['spikeStepErrors'] = @($phases | Where-Object { $_ -ceq 'spikeStepError' }).Count
+                    $case.launches += $read.Check
+                    # Callers wrap the call in @(): an empty or one-item result unrolls (StrictMode has no .Count on $null).
+                    return @($gate)
+                }
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case.runId = $runId
+                $save = 'IF-R00-' + $runId
+                $survey = @(Invoke-SE2AnchorLaunch 'survey' (New-SE2LedgerProbe -RunId $runId -SaveName $save -Spike AnchorSurvey) `
+                    '-startContent:SurvivalNOFTUE' '"phase":"(save(Completed|Failed)|spikeFailed|ledgerFailed)"' 300)
+                if ($survey.Count) { $case.failure = 'survey: ' + ($survey -join ', '); return }
+                $case['saveCopy'] = Copy-SE2LedgerSave -Source (Get-SE2LedgerSaveDir $save) -Destination (Join-Path $root 'saves/survey')
+                $surveyRoot = $root
+                $reload = @(Invoke-SE2AnchorLaunch 'reload' (New-SE2LedgerProbe -RunId $runId -Spike AnchorVerify) ('-start:' + $save) `
+                    '"phase":"(spikeDone|spikeFailed|ledgerFailed)"' 240)
+                if ($reload.Count) { $case.failure = 'reload: ' + ($reload -join ', '); return }
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case['copyRunId'] = $runId
+                $copied = 'IF-R00-' + $runId
+                $case['copy'] = @(Copy-SE2LedgerSave -Source (Join-Path $surveyRoot 'saves/survey') -Destination (Get-SE2LedgerSaveDir $copied))
+                $copy = @(Invoke-SE2AnchorLaunch 'copy' (New-SE2LedgerProbe -RunId $runId -Spike AnchorVerify) ('-start:' + $copied) `
                     '"phase":"(spikeDone|spikeFailed|ledgerFailed)"' 240)
                 if ($copy.Count) { $case.failure = 'copy: ' + ($copy -join ', ') }
             }
