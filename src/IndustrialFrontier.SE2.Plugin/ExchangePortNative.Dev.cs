@@ -7,22 +7,26 @@ using Keen.Game2.Simulation.WorldObjects.CubeGrids;
 using Keen.Game2.Simulation.WorldObjects.CubeGrids.Physicss;
 using Keen.Game2.Simulation.WorldObjects.CubeGrids.ResourceDistribution.Conveyors;
 using Keen.Game2.Simulation.WorldObjects.Items;
+using Keen.VRage.Core;
 using Keen.VRage.Core.Game.Components;
 using Keen.VRage.Core.Game.GameSystems.GameTimes;
 using Keen.VRage.Core.Game.Systems;
+using Keen.VRage.DCS.Accessors;
 using Keen.VRage.DCS.Components;
 using Keen.VRage.Library.Definitions;
 using Keen.VRage.Library.Mathematics;
+using Keen.VRage.Library.Memory;
 using Keen.VRage.Library.Utils;
 using Keen.VRage.Physics.Data;
 
 namespace IndustrialFrontier.SE2.Plugin;
 
-// R01 N1c: the retail Exchange port provider and the ONE file that reads the game for it. PLAYER BUILD: listed in
-// PluginSources.props for both configurations, but production does NOT use it: ExchangeHost.ProductionProvider stays
-// UnavailableExchangePortProvider until the W2 integration window measures Player port trades on the server scene. Only
-// the Dev build selects it (LifecyclePlugin.LedgerPanel.Dev.cs), and the host still refuses every read and submission
-// while IFExchangeTrading is off (its default). Every decision is in ExchangePortAdapter.cs (engine-free, contract
+// R01 N1c: the retail Exchange port provider and the ONE file that reads the game for it. DEV BUILD ONLY (PluginSources.props
+// Dev group) until the W2 integration window measures port trades on the server scene: the Player DLL does not contain
+// it, ExchangeHost.ProductionProvider stays UnavailableExchangePortProvider, and the Player references and release stubs
+// are unchanged (the VRage.Physics reference this file needs is a Dev-only DevGameAssembly). The Dev build selects it in
+// LifecyclePlugin.LedgerPanel.Dev.cs, and the host still refuses every read and submission while IFExchangeTrading is
+// off (its default). Every decision is in ExchangePortAdapter.cs (engine-free, contract
 // tested); this file only reads facts and makes the two writes, AddItemByDef(allowPartial: false) and an exact
 // RemoveItemByDef, each called only from ExchangePorts.BoundPort.Apply after a fresh identical read. Facts and signatures
 // from docs/integration/R01-SPIKES.md (W1b results, build 26536832). No patching, no reflection. The contract-test
@@ -63,6 +67,9 @@ internal sealed class ExchangePortNative(Session server, SessionAgeClock clock) 
     // Bounds the character walk; only characters owned by LocalIdentity count toward "exactly one".
     private const int MaxCharacters = 4096;
 
+    // Bounds the walk over one container's own conveyor nodes (a block has a handful); past it the answer is unknown.
+    private const int MaxOwnNodes = 256;
+
     public bool OnServerScene() => !server.IsUnloading && server.Scene.IsCurrentThreadDCS();
 
     // Wall clock and game time (IGameTime.FrameTime: pauses with the game); null when the game time is unavailable.
@@ -88,30 +95,80 @@ internal sealed class ExchangePortNative(Session server, SessionAgeClock clock) 
     {
         var slots = new List<PortSlot>();
         int grids = 0, blocks = 0;
-        var truncated = false;
+        var cellRadius = radiusMeters / CubeGridComponent.CELL_SIZE + 1.0;
         foreach (Entity gridEntity in server.GetEntitiesOfType<CubeGridComponent>())
         {
             if (++grids > maxGrids) return new PortScan(slots, true);
-            if (Position(gridEntity) is not { } position || gridEntity.TryGet<CubeGridComponent>() is not { } grid) continue;
+            if (Transform(gridEntity) is not { } transform || gridEntity.TryGet<CubeGridComponent>() is not { } grid) continue;
+            var position = new PortPoint(transform.Position.X, transform.Position.Y, transform.Position.Z);
             // A grid can hold a block within the radius only if its origin is within the radius plus the grid's own extent
             // (the farthest corner of its cell boundary, any rotation) plus one block's margin.
-            var box = grid.CubeBlockStorage.Boundary;
-            var reach = Math.Max(Corner(box.Min), Corner(box.Max)) * CubeGridComponent.CELL_SIZE + 2.0;
+            var storage = grid.CubeBlockStorage;
+            var bounds = storage.Boundary;
+            var reach = Math.Max(Corner(bounds.Min), Corner(bounds.Max)) * CubeGridComponent.CELL_SIZE + 2.0;
             if (position.DistanceTo(center) > radiusMeters + reach) continue;
-            var found = new List<CubeBlockComponent>();
-            // No verified early-stop overload exists, so the visitor only stops capturing at the limit.
-            grid.VisitAllBlocksWithComponent<CubeBlockComponent>(block =>
+            // Query only the grid cells of the sphere's bounding cube, in grid space (the inverse of GetWorldTransform's
+            // position + orientation * cell * CELL_SIZE), so a large base far from the player costs nothing and the work
+            // is the octree query over the blocks near the player, not a walk of every block on the grid.
+            var offset = new Vector3((float)(center.X - position.X), (float)(center.Y - position.Y), (float)(center.Z - position.Z));
+            var local = Quaternion.Inverse(transform.Orientation) * offset;
+            double cx = local.X / CubeGridComponent.CELL_SIZE, cy = local.Y / CubeGridComponent.CELL_SIZE, cz = local.Z / CubeGridComponent.CELL_SIZE;
+            if (!double.IsFinite(cx) || !double.IsFinite(cy) || !double.IsFinite(cz)) continue;
+            var query = new BoundingBoxI(
+                new Vector3I(Cell(cx - cellRadius, floor: true), Cell(cy - cellRadius, floor: true), Cell(cz - cellRadius, floor: true)),
+                new Vector3I(Cell(cx + cellRadius, floor: false), Cell(cy + cellRadius, floor: false), Cell(cz + cellRadius, floor: false)));
+            CubeBlockComponent[] near;
+            using (var buffer = default(Buffer<CubeBlockComponent>))
             {
-                if (++blocks > maxBlocks) { truncated = true; return; }
-                if (blockDefinitions.Contains(block.Definition.Guid)) found.Add(block);
-            }, includeSubgrids: false);
-            // Only a block found again at its own key cell (AABB.Min) can be resolved later by SlotsAtCell, so list only those.
-            foreach (var block in found)
-                if (ReferenceEquals(grid.CubeBlockStorage.TryGetCubeBlock(block.AABB.Min), block))
-                    AddSlots(slots, gridEntity, grid, position, block);
-            if (truncated) return new PortScan(slots, true);
+                storage.GetCubeBlocks(query, buffer);
+                near = buffer.ToArray();
+            }
+            var seen = new HashSet<CubeBlockComponent>(ReferenceEqualityComparer.Instance);
+            foreach (var block in near)
+            {
+                if (block is null || !seen.Add(block)) continue;
+                if (++blocks > maxBlocks) return new PortScan(slots, true);
+                if (!blockDefinitions.Contains(block.Definition.Guid)) continue;
+                // Only a block found again at its own key cell (AABB.Min) can be resolved later by SlotsAtCell.
+                if (ReferenceEquals(storage.TryGetCubeBlock(block.AABB.Min), block)) AddSlots(slots, gridEntity, grid, position, block);
+            }
         }
         return new PortScan(slots, false);
+    }
+
+    public bool? PhysicallyLinked(object handle)
+    {
+        var inventory = Inventory(handle);
+        var conveyor = inventory.ConveyorSystem;
+        if (conveyor is null || !conveyor.IsInventoryRegistered(inventory)) return null;
+        var graph = conveyor.ConveyorGraph;
+        var start = graph.GetNodeByInventory(inventory);
+        DEntity own = graph.GetNode(start).Owner;
+        // Breadth-first over the container's own nodes only: the first node with another owner, or any cross-grid link,
+        // ends the walk. Edges count by Multiplicity (built), never by IsEnabledMultiplicity or the nodes' IsEnabled, so
+        // an unbuilt, damaged or switched-off part still counts as a physical link.
+        var visited = new HashSet<int> { start };
+        var pending = new Queue<int>();
+        pending.Enqueue(start);
+        while (pending.Count > 0)
+        {
+            var node = graph.GetNode(pending.Dequeue());
+            if (node.LinkDecoration.HasValue) return true;
+            foreach (var (other, edge) in node.Edges)
+            {
+                if (edge.Multiplicity <= 0) continue;
+                if (!graph.GetNode(other).Owner.Equals(own)) return true;
+                if (visited.Add(other))
+                {
+                    if (visited.Count > MaxOwnNodes) return null;
+                    pending.Enqueue(other);
+                }
+            }
+        }
+        // Belt and braces: the graph's own link list, for any of the container's nodes.
+        foreach (var (localNode, _, _) in graph.Links)
+            if (visited.Contains(localNode)) return true;
+        return false;
     }
 
     public PortPoint? LocalPlayerPosition()
@@ -194,6 +251,19 @@ internal sealed class ExchangePortNative(Session server, SessionAgeClock clock) 
     private static readonly bool[] Directions = [true, false];
 
     private static double Corner(Vector3I cell) => Math.Sqrt((double)cell.X * cell.X + (double)cell.Y * cell.Y + (double)cell.Z * cell.Z);
+
+    private static int Cell(double value, bool floor)
+    {
+        var rounded = floor ? Math.Floor(value) : Math.Ceiling(value);
+        return (int)Math.Clamp(rounded, int.MinValue / 2, int.MaxValue / 2);
+    }
+
+    private static WorldTransform? Transform(Entity entity)
+    {
+        foreach (var component in entity.Components)
+            if (component is WorldTransformComponent transform) return transform.WorldTransform;
+        return null;
+    }
 
     private static PortPoint? Position(Entity entity)
     {

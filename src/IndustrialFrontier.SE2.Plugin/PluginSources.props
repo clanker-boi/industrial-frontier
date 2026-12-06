@@ -22,9 +22,6 @@
          production provider stays unavailable until N1c, so the Player panel stays read-only. -->
     <Compile Include="$(IFPluginDir)ExchangeHost.cs" />
     <Compile Include="$(IFPluginDir)ExchangePortProvider.cs" />
-    <!-- R01 N1c: the retail port provider and its one native adapter. Compiled in both, selected only by the Dev build
-         (LifecyclePlugin.LedgerPanel.Dev.cs) until the W2 window; the Player production provider stays unavailable. -->
-    <Compile Include="$(IFPluginDir)ExchangePortNative.cs" />
     <Compile Include="$(IFPluginDir)IndustrialFrontierLedgerObjectBuilder.cs" />
     <Compile Include="$(IFPluginDir)LedgerEnable.cs" />
     <Compile Include="$(IFPluginDir)LedgerHostCommands.cs" />
@@ -87,6 +84,9 @@
     <Compile Include="$(IFPluginDir)LedgerSessionComponent.Dev.cs" />
     <Compile Include="$(IFPluginDir)LifecyclePlugin.Dev.cs" />
     <Compile Include="$(IFPluginDir)LifecyclePlugin.LedgerPanel.Dev.cs" />
+    <!-- R01 N1c: the retail port provider and its one native reader, selected by LifecyclePlugin.LedgerPanel.Dev.cs.
+         Dev only until the W2 window, so the Player DLL, its compatibility check and the release stubs are unchanged. -->
+    <Compile Include="$(IFPluginDir)ExchangePortNative.Dev.cs" />
     <Compile Include="$(IFPluginDir)StorageInspector.Dev.cs" />
     <Compile Include="$(IFPluginDir)StorageSnapshot.Dev.cs" />
     <!-- ADR-008 fixture mutation: the Dev-only physical-write path. Never in Player. -->

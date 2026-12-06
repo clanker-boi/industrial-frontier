@@ -6,7 +6,7 @@ namespace IndustrialFrontier.SE2;
 // both configurations. Every decision the provider makes lives here, behind IExchangePortWorld, so the contract tests
 // drive it with fakes: key resolution (exactly one match, never a cached handle), the isolation verdict (reachable
 // inventories, the post-load settle window, unknown refuses), the mass-only capacity facts, the Apply-time re-check, the
-// presence distance and the bind survey. The plugin's ExchangePortNative.cs is the ONE file that reads the game for it.
+// presence distance and the bind survey. The plugin's ExchangePortNative.Dev.cs is the ONE file that reads the game for it.
 // Facts from docs/integration/R01-SPIKES.md, "W1b results" (retail build 26536832).
 
 /// <summary>A world position in metres.</summary>
@@ -91,6 +91,14 @@ public interface IExchangePortWorld
     /// (a cross-grid link that may be latent, W1b I c). Zero means none reachable (W1b I a: the count excludes the start).
     /// </summary>
     int? ReachableInventories(object handle, int cap);
+
+    /// <summary>
+    /// D2's physical test: true when the container's conveyor nodes connect, by any built edge or cross-grid link, to a
+    /// node owned by another block, whether or not that part is enabled (an unbuilt, damaged or switched-off sorter or
+    /// conveyor still counts; the reachability walk skips those). False when none does. Null when unknown: no conveyor
+    /// system, the inventory not registered, or the walk failed or hit its bound.
+    /// </summary>
+    bool? PhysicallyLinked(object handle);
 
     /// <summary>The engine's IsLootGenerated flag, or null.</summary>
     bool? IsLootGenerated(object handle);
@@ -208,9 +216,11 @@ public static class ExchangePorts
     }
 
     /// <summary>
-    /// The isolation verdict (D2, W1b I): Shared when the conveyor graph reaches any other inventory; Isolated only when it
-    /// reaches none AND the session is past the settle window; Unknown otherwise (no conveyor system, unregistered,
-    /// a failed walk, or "none" too soon after a load). HasConnectedSystems is never consulted: it misses same-grid links.
+    /// The isolation verdict (D2, W1b I): Shared when the conveyor graph reaches any other inventory, or when the container
+    /// is physically linked to any other block's conveyor node (lead decision: under D2 any physical link refuses, enabled
+    /// or not); Isolated only when neither holds AND the session is past the settle window; Unknown otherwise (no conveyor
+    /// system, unregistered, a failed walk, or "none" too soon after a load). The connected-systems flag never makes a port
+    /// isolated (it misses same-grid links); the native reader uses it only to demote "none reachable" to unknown.
     /// </summary>
     public static PortWriters Isolation(IExchangePortWorld world, object handle)
     {
@@ -219,6 +229,11 @@ public static class ExchangePorts
         catch (Exception ex) when (ex is not OutOfMemoryException) { reach = null; }
         if (reach is null or < 0) return PortWriters.Unknown;
         if (reach > 0) return PortWriters.Shared;
+        bool? linked;
+        try { linked = world.PhysicallyLinked(handle); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { linked = null; }
+        if (linked is null) return PortWriters.Unknown;
+        if (linked == true) return PortWriters.Shared;
         return Settled(world) ? PortWriters.Isolated : PortWriters.Unknown;
     }
 
@@ -268,7 +283,8 @@ public static class ExchangePorts
     /// The bind survey (D1, D2, D4): every cargo-family container whose block is within 50 m of the local player (at most
     /// MaxCandidates, nearest first), with its facts, and the state of each bound port. Bound ports are resolved by key, not
     /// from the nearby scan, so a port elsewhere is found or reported Missing (Resolution.Missing) or Unknown.
-    /// Null when the player position cannot be read or the scan failed.
+    /// Null when the player position cannot be read, or the nearby scan failed or was truncated (a partial list could
+    /// hide a duplicate key or the container the player is looking for; the survey is unavailable this refresh).
     /// </summary>
     public static PortBindSurvey? SurveyBindCandidates(IExchangePortWorld world, WorldExchange exchange)
     {
@@ -277,7 +293,7 @@ public static class ExchangePorts
         if (!world.OnServerScene()) return null;
         if (world.LocalPlayerPosition() is not { IsFinite: true } player) return null;
         var scan = world.SlotsNear(player, PortBindSurvey.MaxCandidateDistanceMeters, CargoSet, MaxGrids, MaxBlocks);
-        if (scan?.Slots is null) return null;
+        if (scan?.Slots is null || scan.Truncated) return null;
 
         // Each bound port once: its state (D4) and its position (the 2 km separation).
         var states = new Dictionary<string, CurrentPortState>(StringComparer.Ordinal);

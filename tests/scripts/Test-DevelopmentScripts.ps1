@@ -41,7 +41,7 @@ foreach ($name in Get-SE2AssemblyNames) {
     Copy-Item -LiteralPath $assembly -Destination (Join-Path $game2 ($name + '.dll'))
 }
 'Synthetic unmanaged DLL placeholder' | Set-Content -LiteralPath (Join-Path $game2 'VRage.Fixture.Native.dll')
-Assert-True (@(Get-SE2ManagedAssemblies -Game2Dir $game2).Count -eq 13) 'API indexing must include managed game assemblies only.'
+Assert-True (@(Get-SE2ManagedAssemblies -Game2Dir $game2).Count -eq 12) 'API indexing must include managed game assemblies only.'
 '{"runtimeOptions":{"tfm":"net9.0","framework":{"name":"Microsoft.NETCore.App","version":"9.0.0"}}}' |
     Set-Content -LiteralPath (Join-Path $game2 'SpaceEngineers2.runtimeconfig.json')
 
@@ -52,7 +52,7 @@ Assert-True ((Resolve-SE2Installation -Game2Dir $game).Game2Dir -eq $game2) 'Roo
 Assert-True ((Resolve-SE2Installation -Game2Dir ($game2 + [IO.Path]::DirectorySeparatorChar)).Game2Dir -eq $game2) 'Trailing separator failed.'
 Assert-Throws { Resolve-SE2Installation -Game2Dir $fixture } 'steamapps/common'
 $report = Get-SE2BuildInfo -Installation $found
-Assert-True ($report.assemblies.Count -eq 15) 'Expected all game and UI assembly metadata records.'
+Assert-True ($report.assemblies.Count -eq 14) 'Expected all game and UI assembly metadata records.'
 Assert-True ($report.runtime.tfm -eq 'net9.0') 'Expected installed runtime TFM.'
 $json = $report | ConvertTo-Json -Depth 12
 Assert-True (-not $json.Contains($fixture) -and -not $json.Contains($fixture.Replace('\', '\\'))) 'Report leaked local paths.'

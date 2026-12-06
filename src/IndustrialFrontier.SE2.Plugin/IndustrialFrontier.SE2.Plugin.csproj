@@ -24,10 +24,20 @@
   <ItemGroup>
     <ProjectReference Include="../IndustrialFrontier.Core/IndustrialFrontier.Core.csproj" />
     <GameAssembly Include="VRage.Library;VRage.Core;VRage.DCS;VRage.Core.Game;VRage.Game;VRage.Multiplayer;Game2.Simulation;Game2.Game;Game2.Client" />
-    <!-- R01 N1c: the static-grid fact (GridPhysicsComponent.GridMotionType, BodyArgs.Motion) is declared in VRage.Physics. -->
-    <GameAssembly Include="VRage.Physics" />
     <GameAssembly Include="VRage.UI;VRage.UI.Shared;VRage.Input;Avalonia.Base;Avalonia.Controls" />
     <Reference Include="@(GameAssembly)">
+      <HintPath>$(Game2Dir)/%(Identity).dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+  <!--
+    R01 N1c, Dev only: the retail port reader (ExchangePortNative.Dev.cs) reads the static-grid fact
+    (GridPhysicsComponent.GridMotionType, BodyArgs.Motion), declared in VRage.Physics. A separate item type, so the
+    Player references, the GameAssembly reference-stub list (scripts/SE2.RefStubs.ps1) and the release are unchanged.
+  -->
+  <ItemGroup Condition="'$(Configuration)' == 'Dev'">
+    <DevGameAssembly Include="VRage.Physics" />
+    <Reference Include="@(DevGameAssembly)">
       <HintPath>$(Game2Dir)/%(Identity).dll</HintPath>
       <Private>false</Private>
     </Reference>

@@ -83,7 +83,7 @@ function Resolve-SE2Installation {
 
 function Get-SE2AssemblyNames {
     return @('VRage.Library', 'VRage.Core', 'VRage.DCS', 'VRage.Core.Game',
-        'VRage.Game', 'VRage.Multiplayer', 'VRage.Physics', 'Game2.Simulation', 'Game2.Game', 'Game2.Client',
+        'VRage.Game', 'VRage.Multiplayer', 'Game2.Simulation', 'Game2.Game', 'Game2.Client',
         'VRage.UI', 'VRage.UI.Shared', 'VRage.Input', 'Avalonia.Base', 'Avalonia.Controls')
 }
 

@@ -31,12 +31,16 @@ AssertTrue ($names.Count -ge 10) 'The plugin references the game assemblies.'
 $project = Join-Path $repo 'src/IndustrialFrontier.SE2.Plugin/IndustrialFrontier.SE2.Plugin.csproj'
 $fakeGame = 'Z:/if-no-game/Game2'
 foreach ($configuration in @('Player', 'Dev')) {
-    $text = Invoke-DotNetText @('msbuild', $project, '-nologo', "-p:Configuration=$configuration", "-p:Game2Dir=$fakeGame", '-getItem:GameAssembly', '-getItem:Reference')
+    $text = Invoke-DotNetText @('msbuild', $project, '-nologo', "-p:Configuration=$configuration", "-p:Game2Dir=$fakeGame", '-getItem:GameAssembly', '-getItem:DevGameAssembly', '-getItem:Reference')
     $evaluation = $text.Substring($text.IndexOf('{')) | ConvertFrom-Json
     $gameItems = @($evaluation.Items.GameAssembly | ForEach-Object { $_.Identity })
     AssertTrue (Same $gameItems $names) "$configuration GameAssembly items ($($gameItems -join ', ')) differ from the stub list ($($names -join ', '))."
+    # R01 N1c: Dev alone may add DevGameAssembly references (the Dev-only port reader); the release (Player) never does.
+    $devExtra = @($evaluation.Items.DevGameAssembly | Where-Object { $_ } | ForEach-Object { $_.Identity })
+    if ($configuration -eq 'Player') { AssertTrue ($devExtra.Count -eq 0) "Player has Dev-only game references: $($devExtra -join ', ')" }
+    else { AssertTrue (Same $devExtra @('VRage.Physics')) "Dev-only game references are exactly VRage.Physics, not: $($devExtra -join ', ')" }
     $fromGame = @($evaluation.Items.Reference | Where-Object { ([string]$_.HintPath).Replace('\', '/') -like "$fakeGame/*" })
-    AssertTrue (Same @($fromGame | ForEach-Object { $_.Identity }) $names) "$configuration resolves game references outside the stub list: $(@($fromGame | ForEach-Object { $_.Identity }) -join ', ')"
+    AssertTrue (Same @($fromGame | ForEach-Object { $_.Identity }) (@($names) + $devExtra)) "$configuration resolves game references outside the stub list: $(@($fromGame | ForEach-Object { $_.Identity }) -join ', ')"
     foreach ($ref in $fromGame) {
         AssertTrue (([string]$ref.HintPath).Replace('\', '/') -ceq "$fakeGame/$($ref.Identity).dll") "Reference $($ref.Identity) must resolve as Game2Dir/<name>.dll."
         AssertTrue ([string]$ref.Private -ceq 'false') "Game reference $($ref.Identity) must be Private=false (never copied to the output)."

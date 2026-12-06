@@ -155,6 +155,28 @@ public sealed class ExchangePortAdapterTests
     }
 
     [Fact]
+    public void AnyPhysicalLinkIsSharedEvenWhenNothingIsReachable()
+    {
+        // D2 (lead decision): a disabled, unbuilt or damaged part reaches nothing, but it is still a physical link.
+        var world = new FakePortWorld();
+        var port = world.AddContainer(Grid);
+        port.Linked = true;
+        Assert.Equal(PortWriters.Shared, ExchangePorts.Isolation(world, port.Handle));
+        port.Linked = null;
+        Assert.Equal(PortWriters.Unknown, ExchangePorts.Isolation(world, port.Handle));
+        port.Linked = false;
+        port.ThrowOnLinked = true;
+        Assert.Equal(PortWriters.Unknown, ExchangePorts.Isolation(world, port.Handle));
+        port.ThrowOnLinked = false;
+        Assert.Equal(PortWriters.Isolated, ExchangePorts.Isolation(world, port.Handle));
+        // A buy into a physically linked port refuses, and so does Apply after a link appears.
+        port.Linked = true;
+        Assert.Equal(PortRefusal.NotIsolated, PortPreflight.Check(Port(world).Observe(Key, Ore).Observation, Buy(1), 0).Refusal);
+        AssertNoEffect((w, c) => c.Linked = true);
+        AssertNoEffect((w, c) => c.Linked = null);
+    }
+
+    [Fact]
     public void NothingReachableSoonAfterALoadIsUnknownNeverIsolated()
     {
         var world = new FakePortWorld();
@@ -561,6 +583,11 @@ public sealed class ExchangePortAdapterTests
         world.Player = null;
         Assert.Null(ExchangePorts.SurveyBindCandidates(world, Exchange()));
         world.Player = new PortPoint(0, 0, 0);
+        // A truncated nearby scan is no survey this refresh, never a partial list.
+        world.TruncateNearScan = true;
+        Assert.Null(ExchangePorts.SurveyBindCandidates(world, Exchange()));
+        world.TruncateNearScan = false;
+        Assert.NotNull(ExchangePorts.SurveyBindCandidates(world, Exchange()));
         world.NearScanNull = true;
         Assert.Null(ExchangePorts.SurveyBindCandidates(world, Exchange()));
         world.NearScanNull = false;
@@ -634,14 +661,24 @@ public sealed class ExchangePortAdapterTests
     {
         var root = Repo();
         var files = SourceFiles(root, "IndustrialFrontier.SE2", "IndustrialFrontier.SE2.Plugin", "IndustrialFrontier.Core");
-        var native = new Regex(@"\b(IterateReachableInventories|IsInventoryRegistered|TryGetCubeBlock|CanFitInventoryFilter|GridMotionType|GridPhysicsComponent|BodyArgs|Keen\.VRage\.Physics)\b|GetEntitiesOfType<CharacterComponent>");
+        var native = new Regex(@"\b(IterateReachableInventories|IsInventoryRegistered|TryGetCubeBlock|GetCubeBlocks|CanFitInventoryFilter|GridMotionType|GridPhysicsComponent|BodyArgs|Keen\.VRage\.Physics|ConveyorGraph|GetNodeByInventory|LinkDecoration|Multiplicity|HasConnectedSystems)\b|GetEntitiesOfType<CharacterComponent>");
         var naming = files.Where(f => native.IsMatch(File.ReadAllText(f))).Select(f => Path.GetFileName(f)).Order().ToArray();
-        Assert.Equal(["ExchangePortNative.cs"], naming);
+        Assert.Equal(["ExchangePortNative.Dev.cs"], naming);
+        // D2's physical test ignores the enabled flags: it follows built edges (Multiplicity) and links only.
+        var reader = File.ReadAllText(files.Single(f => f.EndsWith("ExchangePortNative.Dev.cs")));
+        var linked = reader[reader.IndexOf("public bool? PhysicallyLinked(object handle)", StringComparison.Ordinal)..];
+        linked = linked[..linked.IndexOf("\n    }", StringComparison.Ordinal)];
+        Assert.Contains("edge.Multiplicity <= 0", linked);
+        Assert.Contains("node.LinkDecoration.HasValue", linked);
+        Assert.DoesNotMatch(new Regex(@"IsEnabledMultiplicity\s*[<>=!]|\.IsEnabled\b"), linked);
+        // The survey queries only the cells near the player, never a walk of every block.
+        Assert.DoesNotContain("VisitAllBlocksWithComponent", reader);
+        Assert.Contains("storage.GetCubeBlocks(query, buffer)", reader);
 
         // The decisions file is engine-free: no game namespace, no patching, no reflection, no file or save access.
         var adapter = File.ReadAllText(files.Single(f => f.EndsWith("ExchangePortAdapter.cs")));
         Assert.DoesNotMatch(new Regex(@"\bKeen\.|HarmonyLib|System\.Reflection|BindingFlags|SaveGame|System\.IO|File\."), adapter);
-        var nativeSource = File.ReadAllText(files.Single(f => f.EndsWith("ExchangePortNative.cs")));
+        var nativeSource = File.ReadAllText(files.Single(f => f.EndsWith("ExchangePortNative.Dev.cs")));
         Assert.DoesNotMatch(new Regex(@"HarmonyLib|System\.Reflection|BindingFlags|SaveGame|Steam|GetWritePtr|SetItemMetadata|TransferBy"), nativeSource);
         // The writes happen only in BoundPort.Apply, after the fresh identical read.
         Assert.Equal(2, Regex.Matches(adapter, @"world\.(Add|Remove)\(").Count);
@@ -660,9 +697,16 @@ public sealed class ExchangePortAdapterTests
         var sources = File.ReadAllText(Path.Combine(root, "src", "IndustrialFrontier.SE2.Plugin", "PluginSources.props"));
         var devGroup = sources.IndexOf("<ItemGroup Condition=\"'$(Configuration)' == 'Dev'\">", StringComparison.Ordinal);
         Assert.True(devGroup > 0);
-        // Both new files are in the shared (Player and Dev) list, so the Player DLL compiles them (unwired).
-        Assert.Contains("ExchangePortNative.cs", sources[..devGroup]);
+        // The engine-free decisions are shared; the native reader (and its VRage.Physics reference) is Dev only until W2, so
+        // the Player DLL, its compatibility check and the release reference stubs are unchanged.
         Assert.Contains("ExchangePortAdapter.cs", sources[..devGroup]);
+        Assert.DoesNotContain("ExchangePortNative", sources[..devGroup]);
+        Assert.Contains("<Compile Include=\"$(IFPluginDir)ExchangePortNative.Dev.cs\" />", sources[devGroup..]);
+        var project = File.ReadAllText(Path.Combine(root, "src", "IndustrialFrontier.SE2.Plugin", "IndustrialFrontier.SE2.Plugin.csproj"));
+        Assert.DoesNotMatch(new Regex(@"<GameAssembly Include=""[^""]*VRage\.Physics"), project);
+        Assert.Contains("<DevGameAssembly Include=\"VRage.Physics\" />", project);
+        var devItems = project.IndexOf("<ItemGroup Condition=\"'$(Configuration)' == 'Dev'\">", StringComparison.Ordinal);
+        Assert.True(devItems > 0 && devItems < project.IndexOf("<DevGameAssembly", StringComparison.Ordinal));
     }
 
     // ---- helpers -------------------------------------------------------------------------------------------------
@@ -730,6 +774,8 @@ internal sealed class FakeContainer
     public bool ContentsNull { get; set; }
     public bool ThrowOnContents { get; set; }
     public bool ThrowOnReach { get; set; }
+    public bool? Linked { get; set; } = false;
+    public bool ThrowOnLinked { get; set; }
     public bool ThrowOnName { get; set; }
     public bool ThrowOnLoot { get; set; }
 
@@ -751,6 +797,7 @@ internal sealed class FakePortWorld : IExchangePortWorld
     public PortItemDefinition? Item { get; set; } = IronOre;
     public bool TruncateCellScan { get; set; }
     public bool NearScanNull { get; set; }
+    public bool TruncateNearScan { get; set; }
     public bool ThrowOnWrite { get; set; }
     public decimal? ReportOverride { get; set; }
     public int CellScans { get; private set; }
@@ -786,7 +833,7 @@ internal sealed class FakePortWorld : IExchangePortWorld
         LastRadius = radiusMeters;
         LastBlockSet = blockDefinitions;
         if (NearScanNull) return null!;
-        return new PortScan(Containers.Where(c => blockDefinitions.Contains(c.Block)).Select(c => c.ToSlot()).ToArray(), false);
+        return new PortScan(Containers.Where(c => blockDefinitions.Contains(c.Block)).Select(c => c.ToSlot()).ToArray(), TruncateNearScan);
     }
 
     public PortPoint? LocalPlayerPosition() => Player;
@@ -804,6 +851,12 @@ internal sealed class FakePortWorld : IExchangePortWorld
         c.LastReachCap = cap;
         if (c.ThrowOnReach) throw new InvalidOperationException("reach");
         return c.Reach is { } r ? Math.Min(r, cap) : null;
+    }
+
+    public bool? PhysicallyLinked(object handle)
+    {
+        var c = Find(handle);
+        return c.ThrowOnLinked ? throw new InvalidOperationException("linked") : c.Linked;
     }
 
     public bool? IsLootGenerated(object handle) => Find(handle) is { ThrowOnLoot: true } ? throw new InvalidOperationException("loot") : Find(handle).Loot;
