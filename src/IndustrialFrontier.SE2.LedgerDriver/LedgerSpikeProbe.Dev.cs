@@ -491,7 +491,7 @@ internal sealed class LedgerSpikeProbe(LedgerDriverConfig cfg, Session server, A
     private void RunS8Inspect()
     {
         var detail = DescribePort(spawnedPort);
-        detail["phase"] = "inspect";
+        detail["step"] = "inspect";
         detail["requestedPosition"] = Text(portPosition);
         if (detail["positionErrorMeters"] is null && portPosition is { } p && Position(spawnedPort) is { } actual)
             detail["positionErrorMeters"] = Distance(p, actual);
@@ -512,7 +512,7 @@ internal sealed class LedgerSpikeProbe(LedgerDriverConfig cfg, Session server, A
             found ??= gridEntity;
         }
         var detail = DescribePort(found);
-        detail["phase"] = "verify";
+        detail["step"] = "verify";
         detail["debugNameMatches"] = candidates;
         cfg.WriteEvent("spikeS8Verify", null, detail);
     }

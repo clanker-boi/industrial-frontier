@@ -1,7 +1,7 @@
 # R01 W1 spike window: S1 to S5, S7 and S8
 
-Status: **static part done, probes written, hidden run pending.** The run
-results are recorded under "Results" after the batch. Spike S6 (PERF-002) is
+Status: **done.** The static part, the probes and one hidden batch (three
+launches, all clean) are complete. Verdicts are under "Results". Spike S6 (PERF-002) is
 not in W1. It runs in W3 with the full journal.
 
 Rules for this note: signatures only, no method bodies, no game paths and no
@@ -180,14 +180,24 @@ and the grid and its 3 plates still there after reload and after copy.
 
 ## Results
 
-Pending: SE2 launches are paused until the harness focus fix lands.
+One hidden batch on 2026-12-06, retail Steam build 26536832, source
+`1e881d3`: `-Mode Ledger -LedgerCase Spikes`. The three launches (survey,
+reload, copy) each exited 0 with a clean engine shutdown, 0 logged warnings or
+errors, 0 focus samples on an owned process, no forced stop and no step error.
+The foreground lock was refused (error 5) on every launch, as expected when the
+terminal is not in front; the focus monitor stayed on. Raw logs, observations
+and saves stay local.
 
-| Spike | Verdict | Evidence | R01 fallback |
+| Spike | Verdict | Evidence (survey, then reload and copy) | R01 fallback now applies |
 | --- | --- | --- | --- |
-| S1 | pending | | |
-| S2 | pending | | |
-| S3 | pending | | |
-| S4 | pending | | |
-| S5 | pending | | |
-| S7 | pending | | |
-| S8 | pending | | |
+| S1 | **Fallback** (its parts proven) | 34 containers within 200 m. After reload and after copy, all 34 key tuples and their block and grid names are identical, while all 34 runtime block handles change. The GUID in the key is the block definition: three different 1 m crates share it. Discovery on the server scene works, but nothing is within 25 m of the spawn: the nearest container is 62.5 m away, and the EDGE-003 crate is 6.9 km away (FTUE Mining Outpost A). 50 of the 76 grids are static | **Yes**: bind by grid plus block cell, on static grids only, re-verified on load. Discovery radius is a design input (25 m finds nothing at the SurvivalNOFTUE spawn) |
+| S2 | **Pass** for every case run; conveyor case not exercised | Exact delta in all 8 operations: zero-stack deposit (new stack), several stacks, over-mass 100 plates (reported 0, nothing changed), over-withdraw 5 of 1 (removed and reported exactly 1), 1.5 ore, a 0.000001 ore withdraw (exact), a 0.0000001 ore deposit (reported 0, nothing changed), and 3 plates into the empty S8 port (new stack). Capacity is mass only. The crate is registered in a conveyor system with no connected systems. One change signal, 118 ms after the operations, on the server scene thread; no change we did not make | **Partly**: widen `FixturePreflight` to zero and several stacks, the mass limit and the 1e-6 ore quantum (so ore is allowed for Q2). Over-withdraw is clamped, not refused, so preflight must check the count first. **Require an isolated port** (`HasConnectedSystems` false): a connected container was not tested |
+| S3 | **Pass** (pause from code only) | `FrameTime` advanced 2,000 ms per 2,000 ms of wall time once the world ran; every sample was on the server scene thread; the 2 s continuation stayed regular (15 ms queue latency). Reload and copy start at 688,814,122 ms, above the last survey sample of 688,809,106 ms (the save was about 5 s later). `IsPaused` was false throughout. A hidden run cannot pause, so "pauses with the game" is the code reading. During world streaming `FrameTime` barely moved (about 34 ms in 10 s) | No |
+| S4 | **Pass**, with one caveat | The character position is read on the server scene, and perception agrees to 0 m. The spawned grid's position equals the requested one (0 m). It is the same after reload and copy. Caveat: block entities carry no world transform, so the block position has one source only, `CubeGridComponent.GetWorldTransform(cell)`, and the two character sources read the same entity | No. The connector fallback stays in reserve |
+| S5 | **Pass** at list level | A marker built from `GPSMarkersConfiguration` (player-made type, icon, colour) was added to `BlockMarkersClientSessionComponent.Markers` on the client scene, was still there 10 s later, and was removed cleanly; no warning or error logged. Not proven: that it is drawn on screen (hidden window) | No. Confirm it is drawn in the first visible playtest; the panel distance and bearing stays the fallback |
+| S7 | **Lead: usable native balance** | One `TraderComponent` (Verdure trading station definition). The player identity's `PlayerCreditsData` went from 0 to exactly 7 through public `ModifyCredits`, and read 7 after reload and after copy. The trader's own trade path is a client network story and was not used | Not "ignore": the native balance is a candidate payout or display target. That is a design choice for R01, not a W1 result |
+| S8 | **Partial** | `GridBuilder` plus `IEntitySpawner` spawned a one-block Cargo150 grid without patching: static, exactly where requested, inventory mass limit 16,800, and the 3-plate deposit was exact. The grid and its 3 plates survived reload and copy. **But** after reload it was dynamic and 18 m from where it was spawned. The game's `ConvertGridToDynamicWhenNotAnchoredComponent` converts a small static grid that has no voxel anchor, and this one floated 60 m out from the character | Spawning works; a floating port does not stay static. Next: spawn it touching terrain so it anchors, a one-launch follow-up probe with new reviewed source. Until then, use existing static station containers found by S1 |
+
+Fixed after the run (no rerun): the S8 inspect and verify events wrote their
+step name into the `phase` field, so they were logged as `inspect` and
+`verify`. They now use a `step` field. The data was complete either way.
