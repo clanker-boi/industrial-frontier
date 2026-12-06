@@ -44,6 +44,7 @@ internal sealed class LedgerVisualProbe(LedgerDriverConfig cfg, LedgerSessionSta
     internal static readonly (string Point, string Tab, bool Scroll)[] Points =
     [
         ("ledger", "Ledger", false),
+        ("exchange", "Exchange", false),
         ("diagnostics", "Diagnostics", false),
         ("diagnostics-scrolled", "Diagnostics", true),
         ("settings", "Settings", false)
@@ -481,6 +482,15 @@ internal sealed class LedgerVisualProbe(LedgerDriverConfig cfg, LedgerSessionSta
                     metrics["inViewport"] = inScroller.Y >= -0.5 && inScroller.Y + b.Bounds.Height <= scroller!.Viewport.Height + 0.5;
                 return metrics;
             }).ToArray();
+        // Exchange tab (R01 N2b): its read-only reason and whether the order editor is shown.
+        if (screen.GetLogicalDescendants().OfType<TextBlock>().FirstOrDefault(t => t.Name == "IfPanelExchangeAccess") is { } access)
+            result["exchange"] = new Dictionary<string, object?>
+            {
+                ["accessVisible"] = access.IsEffectivelyVisible,
+                ["accessText"] = access.Text,
+                ["previewVisible"] = screen.GetLogicalDescendants().OfType<Button>().Any(b => b.IsEffectivelyVisible && b.Name is { } n && n.Contains("Exchange") && n.Contains("Preview")),
+                ["editorFields"] = screen.GetLogicalDescendants().OfType<Control>().Where(c => c.Name is { } n && n.StartsWith("IfPanelExchange") && c.IsEffectivelyVisible).Select(c => c.Name).ToArray()
+            };
         // The bug-report note (Diagnostics): its own size, its watermark's and the body text's, to compare.
         if (screen.GetLogicalDescendants().OfType<TextBox>().FirstOrDefault(t => t.Name == LedgerPanelView.NoteName) is { IsEffectivelyVisible: true } note)
         {

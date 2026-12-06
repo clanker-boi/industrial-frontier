@@ -7,5 +7,9 @@
   <Folder Name="/tests/">
     <Project Path="tests/IndustrialFrontier.Core.Tests/IndustrialFrontier.Core.Tests.csproj" />
     <Project Path="tests/IndustrialFrontier.SE2.ContractTests/IndustrialFrontier.SE2.ContractTests.csproj" />
+    <Project Path="tests/IndustrialFrontier.CompatCheck.Tests/IndustrialFrontier.CompatCheck.Tests.csproj" />
+  </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/IndustrialFrontier.CompatCheck/IndustrialFrontier.CompatCheck.csproj" />
   </Folder>
 </Solution>

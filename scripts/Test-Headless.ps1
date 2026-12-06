@@ -16,6 +16,9 @@ try {
         '--logger', 'trx;LogFileName=core.trx', '--results-directory', 'TestResults')
     Invoke-DotNet -Arguments @('test', 'tests/IndustrialFrontier.SE2.ContractTests', '-c', 'Release', '--no-build', '--no-restore',
         '--logger', 'trx;LogFileName=se2-contract.trx', '--results-directory', 'TestResults')
+    # Offline game-compatibility checker, against synthetic assemblies only (docs/integration/GAME-COMPAT.md).
+    Invoke-DotNet -Arguments @('test', 'tests/IndustrialFrontier.CompatCheck.Tests', '-c', 'Release', '--no-build', '--no-restore',
+        '--logger', 'trx;LogFileName=compat-check.trx', '--results-directory', 'TestResults')
     foreach ($mode in @('--demo','--frontier-demo','--claims-demo','--exchange-demo')) {
         Invoke-DotNet -Arguments @('run', '--project', 'src/IndustrialFrontier.Workbench', '-c', 'Release', '--no-build', '--no-restore', '--', $mode)
     }

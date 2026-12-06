@@ -590,6 +590,22 @@ public sealed class PlayerSettingsTests
         }
     }
 
+    [Theory]
+    [InlineData("true", true)]
+    [InlineData("false", false)]
+    [InlineData("\"true\"", false)]
+    [InlineData("1", false)]
+    [InlineData("null", false)]
+    public void ExchangeTradingRequiresLiteralTrueAndSurvivesOtherSettingsEdits(string value, bool expected)
+    {
+        var files = new FakeDiagnosticsFileSystem();
+        files.Seed(paths.Settings, "{\"IFExchangeTrading\":" + value + "}");
+        Assert.False(PlayerSettings.Defaults.IFExchangeTrading);
+        Assert.Equal(expected, PlayerSettings.LoadForLaunch(files, paths).IFExchangeTrading);
+        Assert.True(PlayerSettings.SaveCompatibility(files, paths, new CompatibilitySettings(true)));
+        Assert.Equal(expected, PlayerSettings.LoadForLaunch(files, paths).IFExchangeTrading);
+    }
+
     [Fact]
     public void SavingOneSectionIsAtomicAndKeepsTheOthers()
     {

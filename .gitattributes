@@ -1,1 +1,3 @@
 packaging/player/* text eol=crlf
+# LICENSE ships in the player zip as LICENSE.txt: CRLF on every checkout, so Windows and Linux build the same zip.
+LICENSE text eol=crlf

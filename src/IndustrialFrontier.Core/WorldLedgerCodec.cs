@@ -29,6 +29,10 @@ public sealed record WorldLedgerMigration(int FromVersion, Func<JsonObject, Json
 ///   changing only the version, exactly like v1 to v2, and keeps its stored bytes until a command publishes.
 ///   No v1 or v2 payload may carry an Exchange member: that is Corrupt, not a silent upgrade. Every v2 reader
 ///   checks the version before the body, so it reports any v3 payload as FutureVersion ("update the mod").
+///   R01 N1e (ADR-010 amendment 3) added the optional StationReceipt.Resolution member WITHOUT a version bump, as
+///   ADR-008 did for FixtureReceipts: a payload without one is byte-identical to before, so every frozen v3 golden
+///   still round-trips. A v3 reader from before N1e (never released) disallows unmapped members, so it reports a
+///   payload that carries a resolution as Corrupt: read-only and captured unchanged, never silently dropped.
 /// Future versions must keep Kind and Version as the first two members with these names and types, so any
 /// older reader can still classify them as FutureVersion before it looks at the body.
 /// </summary>

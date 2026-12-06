@@ -16,6 +16,10 @@
 #      creates a --draft --verify-tag release, and never in -WhatIf.
 #   5. release-verify.yml and ci.yml: triggers, pinned actions, no secrets or release writes, the -Release package
 #      check and the sourceCommit check, with negative self-tests; ci.yml runs on v* tags.
+#   6. Reproducible zip: the package zip is byte-identical across builds of the same inputs at different simulated
+#      clock times (file times re-stamped, files created in another order), entries in ordinal order, stored, at the
+#      source commit's time, no attributes; the zip writer and the build-info JSON writer give golden bytes, so
+#      PowerShell 5.1 and 7 on Windows and Linux all agree; LICENSE is pinned to CRLF.
 param([string]$DotNet = 'dotnet')
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -23,6 +27,41 @@ $repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
 . (Join-Path $repo 'scripts/SE2.ReleaseBuild.ps1')
 function AssertTrue([bool]$ok, [string]$why) { if (-not $ok) { throw "FAIL: $why" } }
 function Read-Text([string]$Path) { return [IO.File]::ReadAllText($Path) }
+function Set-FileTimes([string]$Path, [DateTime]$Utc) {
+    [IO.File]::SetCreationTimeUtc($Path, $Utc); [IO.File]::SetLastWriteTimeUtc($Path, $Utc); [IO.File]::SetLastAccessTimeUtc($Path, $Utc)
+}
+# The central directory records of a zip, read from its bytes (end of central directory without a comment).
+function Read-ZipCentralDirectory([string]$Path) {
+    $bytes = [IO.File]::ReadAllBytes($Path)
+    $end = $bytes.Length - 22
+    AssertTrue ($end -ge 0 -and [BitConverter]::ToUInt32($bytes, $end) -eq 0x06054b50) "$Path must end with an end-of-central-directory record and no comment."
+    $count = [BitConverter]::ToUInt16($bytes, $end + 10)
+    $at = [int][BitConverter]::ToUInt32($bytes, $end + 16)
+    $records = @()
+    for ($i = 0; $i -lt $count; $i++) {
+        AssertTrue ([BitConverter]::ToUInt32($bytes, $at) -eq 0x02014b50) "$Path central directory record $i has a bad signature."
+        $nameLength = [BitConverter]::ToUInt16($bytes, $at + 28); $extraLength = [BitConverter]::ToUInt16($bytes, $at + 30); $commentLength = [BitConverter]::ToUInt16($bytes, $at + 32)
+        $records += [pscustomobject]@{
+            Name = [Text.Encoding]::ASCII.GetString($bytes, $at + 46, $nameLength)
+            MadeBy = [BitConverter]::ToUInt16($bytes, $at + 4); Needed = [BitConverter]::ToUInt16($bytes, $at + 6)
+            Flags = [BitConverter]::ToUInt16($bytes, $at + 8); Method = [BitConverter]::ToUInt16($bytes, $at + 10)
+            Time = [BitConverter]::ToUInt16($bytes, $at + 12); Date = [BitConverter]::ToUInt16($bytes, $at + 14)
+            CompressedSize = [BitConverter]::ToUInt32($bytes, $at + 20); Size = [BitConverter]::ToUInt32($bytes, $at + 24)
+            ExtraLength = $extraLength; CommentLength = $commentLength
+            InternalAttributes = [BitConverter]::ToUInt16($bytes, $at + 36); ExternalAttributes = [BitConverter]::ToUInt32($bytes, $at + 38)
+        }
+        $at += 46 + $nameLength + $extraLength + $commentLength
+    }
+    return $records
+}
+function Assert-ReproducibleRecord($Record, $Dos) {
+    $n = $Record.Name
+    AssertTrue ($Record.MadeBy -eq 20 -and $Record.Needed -eq 10 -and $Record.Flags -eq 0) "Zip entry $n must record version made by 20, needed 10 and flags 0; got $($Record.MadeBy), $($Record.Needed), $($Record.Flags)."
+    AssertTrue ($Record.Method -eq 0 -and $Record.CompressedSize -eq $Record.Size) "Zip entry $n must be stored (method 0, no compression); got method $($Record.Method)."
+    AssertTrue ($Record.Time -eq $Dos.Time -and $Record.Date -eq $Dos.Date) "Zip entry $n must carry the source commit time (DOS $($Dos.Date)/$($Dos.Time)); got $($Record.Date)/$($Record.Time)."
+    AssertTrue ($Record.InternalAttributes -eq 0 -and $Record.ExternalAttributes -eq 0) "Zip entry $n must have no attributes; got internal $($Record.InternalAttributes), external $($Record.ExternalAttributes)."
+    AssertTrue ($Record.ExtraLength -eq 0 -and $Record.CommentLength -eq 0) "Zip entry $n must have no extra field and no comment."
+}
 $player = Join-Path $repo 'packaging/player'
 
 # ---- 1. Player docs and launcher files ---------------------------------------------------------------------------
@@ -185,8 +224,9 @@ try {
     $out = Join-Path $work 'out'
     New-Item -ItemType Directory -Path $out | Out-Null
     $checks = [ordered]@{ packagePolicy = 'passed'; retailCompile = 'passed'; playerSmoke = 'not-run' }
+    $epoch = Get-IFSourceDateEpoch $repo 'HEAD'
     $result = New-IFPlayerReleasePackage -RepositoryRoot $repo -BuildDir $build -TemplateDir $player -StageDir (Join-Path $work 'stage') -OutDir $out `
-        -ModVersion '0.1.0' -Tag 'v0.1.0' -SourceCommit ('a' * 40) -SteamBuildId '26536832' -GameVersion '4.0.0.3169' -Checks $checks
+        -ModVersion '0.1.0' -Tag 'v0.1.0' -SourceCommit ('a' * 40) -SteamBuildId '26536832' -GameVersion '4.0.0.3169' -Checks $checks -SourceDateEpoch $epoch
     AssertTrue ($result.ZipName -ceq 'IndustrialFrontier-0.1.0-se2-4.0.0.3169.zip') "Zip name: $($result.ZipName)"
     Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
     $zip = [IO.Compression.ZipFile]::OpenRead($result.Zip)
@@ -194,6 +234,51 @@ try {
     $layout = @('IndustrialFrontier.Core.dll', 'IndustrialFrontier.SE2.Plugin.dll', 'LICENSE.txt', 'Launch-IndustrialFrontier.ps1', 'NOTICE.txt', 'README.txt', 'SHA256SUMS.txt', 'build-info.json', 'launch.cmd') | Sort-Object
     AssertTrue (($entries -join ',') -ceq ($layout -join ',')) "The zip must hold exactly the plan's package: $($layout -join ', '); got $($entries -join ', ')."
     AssertTrue ((Read-Text $result.Checksum).Trim() -ceq "$(Get-IFSha256 $result.Zip)  $($result.ZipName)") 'The .sha256 file must name the zip and its hash.'
+
+    # Reproducible zip (section 6 has the writer's golden bytes): the fixed layout, read back field by field.
+    $ordinal = [string[]]@($layout)
+    [Array]::Sort($ordinal, [StringComparer]::Ordinal)
+    $records = @(Read-ZipCentralDirectory $result.Zip)
+    AssertTrue ((@($records | ForEach-Object { $_.Name }) -join ',') -ceq ($ordinal -join ',')) "Zip entries must be in ordinal order: $($ordinal -join ', '); got $(@($records | ForEach-Object { $_.Name }) -join ', ')."
+    $dos = ConvertTo-IFDosDateTime $epoch
+    foreach ($record in $records) { Assert-ReproducibleRecord $record $dos }
+    $stageInfo = [IO.File]::ReadAllText((Join-Path $work 'stage/build-info.json')) | ConvertFrom-Json
+    $listed = @($stageInfo.files | ForEach-Object { $_.name })
+    $sorted = [string[]]@($listed); [Array]::Sort($sorted, [StringComparer]::Ordinal)
+    AssertTrue (($listed -join ',') -ceq ($sorted -join ',')) "build-info.json files must be in ordinal order; got $($listed -join ', ')."
+    $sumNames = @([IO.File]::ReadAllLines((Join-Path $work 'stage/SHA256SUMS.txt')) | Where-Object { $_ } | ForEach-Object { $_.Substring(66) })
+    $sorted = [string[]]@($sumNames); [Array]::Sort($sorted, [StringComparer]::Ordinal)
+    AssertTrue (($sumNames -join ',') -ceq ($sorted -join ',')) "SHA256SUMS.txt must be in ordinal order; got $($sumNames -join ', ')."
+
+    # The same inputs at another simulated clock time: copies of the build output and the template re-stamped years
+    # apart (Copy-Item keeps file times, so they reach the stage), a fresh stage and out folder. Same bytes.
+    $build2 = Join-Path $work 'Player-2'
+    $template2 = Join-Path $work 'template-2'
+    New-Item -ItemType Directory -Path $build2, $template2 | Out-Null
+    foreach ($dll in @('IndustrialFrontier.SE2.Plugin.dll', 'IndustrialFrontier.Core.dll')) { Copy-Item -LiteralPath (Join-Path $build $dll) -Destination $build2 }
+    foreach ($file in @(Get-ChildItem -LiteralPath $player -File | Sort-Object Name -Descending)) { Copy-Item -LiteralPath $file.FullName -Destination $template2 }
+    $later = New-Object DateTime(2038, 6, 15, 13, 47, 31, ([DateTimeKind]::Utc))
+    foreach ($file in @(Get-ChildItem -LiteralPath $build2, $template2 -File)) { Set-FileTimes $file.FullName $later }
+    $out2 = Join-Path $work 'out-2'
+    New-Item -ItemType Directory -Path $out2 | Out-Null
+    $again = New-IFPlayerReleasePackage -RepositoryRoot $repo -BuildDir $build2 -TemplateDir $template2 -StageDir (Join-Path $work 'stage-2') -OutDir $out2 `
+        -ModVersion '0.1.0' -Tag 'v0.1.0' -SourceCommit ('a' * 40) -SteamBuildId '26536832' -GameVersion '4.0.0.3169' -Checks $checks -SourceDateEpoch $epoch
+    AssertTrue ((Get-IFSha256 $again.Zip) -ceq (Get-IFSha256 $result.Zip)) 'Packaging the same inputs at another clock time must give a byte-identical zip.'
+    AssertTrue ((Read-Text $again.Checksum) -ceq (Read-Text $result.Checksum)) 'Packaging the same inputs at another clock time must give the same .sha256 file.'
+    # The writer itself on the stage, every file re-stamped to 1999 and created in reverse order: still the same bytes.
+    $restaged = Join-Path $work 'restaged'
+    New-Item -ItemType Directory -Path $restaged | Out-Null
+    $earlier = New-Object DateTime(1999, 12, 31, 23, 59, 59, ([DateTimeKind]::Utc))
+    foreach ($file in @(Get-ChildItem -LiteralPath (Join-Path $work 'stage') -File | Sort-Object Name -Descending)) {
+        Copy-Item -LiteralPath $file.FullName -Destination $restaged
+        Set-FileTimes (Join-Path $restaged $file.Name) $earlier
+    }
+    $rezip = Join-Path $work 'restaged.zip'
+    Write-IFReproducibleZip -SourceDir $restaged -Path $rezip -SourceDateEpoch $epoch
+    AssertTrue ((Get-IFSha256 $rezip) -ceq (Get-IFSha256 $result.Zip)) 'Re-zipping the stage with other file times and creation order must give a byte-identical zip.'
+    $shifted = Join-Path $work 'shifted.zip'
+    Write-IFReproducibleZip -SourceDir $restaged -Path $shifted -SourceDateEpoch ($epoch + 3600)
+    AssertTrue ((Get-IFSha256 $shifted) -cne (Get-IFSha256 $result.Zip)) 'The entry time must come from -SourceDateEpoch (another epoch must change the zip).'
     $packageTest = Join-Path $repo 'tests/scripts/Test-PlayerPackage.ps1'
     & $packageTest -Package $result.Zip -DotNet $DotNet -Tool $tool
     $ready = @(Get-IFReleaseReadinessViolations (Get-IFAssemblyDump $DotNet $tool (Join-Path $build 'IndustrialFrontier.SE2.Plugin.dll'))).Count -eq 0
@@ -206,7 +291,7 @@ try {
     $dryOut = Join-Path $work 'dry-out'
     New-Item -ItemType Directory -Path $dryOut | Out-Null
     $dry = New-IFPlayerReleasePackage -RepositoryRoot $repo -BuildDir $build -TemplateDir $player -StageDir (Join-Path $work 'dry-stage') -OutDir $dryOut `
-        -ModVersion '0.1.0' -Tag 'v0.1.0' -SourceCommit ('a' * 40) -SteamBuildId '26536832' -GameVersion '4.0.0.3169' -Checks $checks -DryRun
+        -ModVersion '0.1.0' -Tag 'v0.1.0' -SourceCommit ('a' * 40) -SteamBuildId '26536832' -GameVersion '4.0.0.3169' -Checks $checks -SourceDateEpoch $epoch -DryRun
     AssertTrue ((Read-Text (Join-Path $work 'dry-stage/build-info.json')) -match '"dryRun":\s*true') 'A dry-run package must record dryRun: true in build-info.json.'
     AssertTrue ((Read-Text (Join-Path $work 'stage/build-info.json')) -notmatch 'dryRun') 'A release package must not mention dryRun.'
     & $packageTest -Package $dry.Zip -DotNet $DotNet -Tool $tool
@@ -218,11 +303,11 @@ try {
     New-Item -ItemType Directory -Path $partial | Out-Null
     Copy-Item -LiteralPath (Join-Path $player 'launch.cmd') -Destination $partial
     $failure = $null
-    try { New-IFPlayerReleasePackage -RepositoryRoot $repo -BuildDir $build -TemplateDir $partial -StageDir (Join-Path $work 'stage2') -OutDir $out -ModVersion '0.1.0' -Tag 'v0.1.0' -SourceCommit ('a' * 40) -SteamBuildId '26536832' -GameVersion '4.0.0.3169' -Checks $checks | Out-Null }
+    try { New-IFPlayerReleasePackage -RepositoryRoot $repo -BuildDir $build -TemplateDir $partial -StageDir (Join-Path $work 'stage2') -OutDir $out -ModVersion '0.1.0' -Tag 'v0.1.0' -SourceCommit ('a' * 40) -SteamBuildId '26536832' -GameVersion '4.0.0.3169' -Checks $checks -SourceDateEpoch $epoch | Out-Null }
     catch { $failure = $_.Exception.Message }
     AssertTrue ($null -ne $failure -and $failure.Contains('needs README.txt')) "Packaging without README.txt must fail. Got: $failure"
     $state = if ($ready) { 'passes (marker present)' } else { 'refused: no phase 4 readiness marker' }
-    Write-Host "PASS: zip layout (exactly the plan's 9 files, checksum, Test-PlayerPackage passes; -Release $state; a dry-run zip never passes -Release; a missing README fails)."
+    Write-Host "PASS: zip layout (exactly the plan's 9 files, checksum, Test-PlayerPackage passes; -Release $state; a dry-run zip never passes -Release; a missing README fails) and reproducibility (ordinal, stored, commit time, no attributes; byte-identical at another simulated clock time)."
 } finally {
     if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
 }
@@ -232,7 +317,7 @@ $buildScript = Read-Text (Join-Path $repo 'scripts/Build-IFRelease.ps1')
 $publishPath = Join-Path $repo 'scripts/Publish-IFRelease.ps1'
 $publish = Read-Text $publishPath
 foreach ($pair in @(@('Build-IFRelease.ps1', $buildScript), @('Publish-IFRelease.ps1', $publish))) {
-    foreach ($needle in @("'SE2.ReleaseBuild.ps1'", 'Invoke-IFPlayerReleaseBuild ', 'Get-IFPluginReleaseMetadataProblems ', 'Get-IFReleaseReadinessViolations ', 'New-IFPlayerReleasePackage ', 'Test-PlayerPackage.ps1')) {
+    foreach ($needle in @("'SE2.ReleaseBuild.ps1'", 'Invoke-IFPlayerReleaseBuild ', 'Get-IFPluginReleaseMetadataProblems ', 'Get-IFReleaseReadinessViolations ', 'New-IFPlayerReleasePackage ', 'Test-PlayerPackage.ps1', '-SourceDateEpoch (Get-IFSourceDateEpoch ')) {
         AssertTrue ($pair[1].Contains($needle)) "$($pair[0]) must use the shared release step '$needle'."
     }
 }
@@ -386,3 +471,95 @@ $ci = Read-Text (Join-Path $repo '.github/workflows/ci.yml')
 AssertTrue ($ci -match "(?m)^  push:\s*\r?\n    branches: \[[^\]]*\]\s*\r?\n(\s*#.*\r?\n)*    tags: \['v\*'\]") "ci.yml must also run on push of v* tags."
 AssertTrue (([regex]::Matches($ci, '(?m)^\s*\./tests/scripts/Test-ReleaseTooling\.ps1\s*$')).Count -eq 2) 'ci.yml must run Test-ReleaseTooling.ps1 on PowerShell 7 and 5.1.'
 Write-Host 'PASS: release-verify.yml (release/dispatch only, pinned, no secrets or release writes, checksum, -Release package check, sourceCommit; read-only release job, write only for the manual draft job, identical steps; 11 negative self-tests) and the ci.yml v* tag trigger.'
+
+# ---- 6. Reproducible zip ------------------------------------------------------------------------------------------
+# Golden bytes: fixed synthetic files and a fixed epoch must give exactly this zip on PowerShell 5.1 and 7, on Windows
+# and Linux (ci.yml runs this script in all three). Each copy is written at different file times and in another
+# creation order, as builds on two machines at two clock times would be.
+$work = Join-Path ([IO.Path]::GetTempPath()) ('if-repro-zip-' + [Guid]::NewGuid().ToString('N'))
+try {
+    New-Item -ItemType Directory -Path $work | Out-Null
+    $utf8 = New-Object Text.UTF8Encoding($false)
+    $blob = New-Object byte[] 70000
+    for ($i = 0; $i -lt $blob.Length; $i++) { $blob[$i] = [byte](($i * 31 + ($i -shr 8)) -band 0xFF) }
+    $golden = [ordered]@{ 'b.txt' = "beta`r`nline two`r`n"; 'B.dll' = $blob; 'a.json' = '{ "k": 1 }'; '_under.txt' = ''; 'Z~.cmd' = "@echo off`r`n" }
+    $epochFixed = [long]1796524687  # v0.1.0's committer time, 2026-12-06T02:38:07Z.
+    $times = @((New-Object DateTime(2001, 2, 3, 4, 5, 6, ([DateTimeKind]::Utc))), (New-Object DateTime(2044, 7, 8, 9, 10, 11, ([DateTimeKind]::Utc))))
+    $zips = @()
+    for ($copy = 0; $copy -lt 2; $copy++) {
+        $dir = Join-Path $work "in-$copy"
+        New-Item -ItemType Directory -Path $dir | Out-Null
+        $keys = @($golden.Keys)
+        if ($copy -eq 1) { [Array]::Reverse($keys) }
+        foreach ($name in $keys) {
+            $path = Join-Path $dir $name
+            if ($golden[$name] -is [byte[]]) { [IO.File]::WriteAllBytes($path, $golden[$name]) } else { [IO.File]::WriteAllText($path, $golden[$name], $utf8) }
+            Set-FileTimes $path $times[$copy]
+        }
+        $zip = Join-Path $work "golden-$copy.zip"
+        Write-IFReproducibleZip -SourceDir $dir -Path $zip -SourceDateEpoch $epochFixed
+        $zips += $zip
+    }
+    # Cross-checked: Python's zipfile writes the same bytes for these entries (stored, DOS time 2026-12-06 02:38:06,
+    # create_system 0, create_version 20, extract_version 10, external_attr 0).
+    $goldenSha = 'f2515a097f0d186f67246e146a514659bf8430ea9443e561fcf5802a9c5a2b42'
+    AssertTrue ((Get-IFSha256 $zips[0]) -ceq $goldenSha) "The reproducible zip writer must give the golden bytes (sha256 $goldenSha) on every OS and PowerShell; got $(Get-IFSha256 $zips[0])."
+    AssertTrue ((Get-IFSha256 $zips[1]) -ceq $goldenSha) 'Two copies of the same files at other file times and creation order must zip to the same bytes.'
+    $records = @(Read-ZipCentralDirectory $zips[0])
+    AssertTrue ((@($records | ForEach-Object { $_.Name }) -join ',') -ceq 'B.dll,Z~.cmd,_under.txt,a.json,b.txt') "The writer must order entries ordinally; got $(@($records | ForEach-Object { $_.Name }) -join ', ')."
+    $dosFixed = ConvertTo-IFDosDateTime $epochFixed
+    AssertTrue ($dosFixed.Date -eq 0x5D86 -and $dosFixed.Time -eq 0x14C3) "DOS time of 2026-12-06T02:38:07Z must be date 0x5D86, time 0x14C3; got $('0x{0:X4}' -f $dosFixed.Date), $('0x{0:X4}' -f $dosFixed.Time)."
+    foreach ($record in $records) { Assert-ReproducibleRecord $record $dosFixed }
+    $floor = ConvertTo-IFDosDateTime 0
+    AssertTrue ($floor.Date -eq 0x21 -and $floor.Time -eq 0) 'Times before 1980 must clamp to 1980-01-01 00:00:00 (DOS date 0x0021).'
+    # The .NET reader opens it and gets the same bytes back.
+    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+    $archive = [IO.Compression.ZipFile]::OpenRead($zips[0])
+    try {
+        foreach ($entry in $archive.Entries) {
+            $reader = $entry.Open(); $buffer = New-Object IO.MemoryStream
+            try { $reader.CopyTo($buffer) } finally { $reader.Dispose() }
+            $expected = $golden[$entry.FullName]
+            if ($expected -isnot [byte[]]) { $expected = $utf8.GetBytes($expected) }
+            AssertTrue ([Convert]::ToBase64String($buffer.ToArray()) -ceq [Convert]::ToBase64String($expected)) "Zip entry $($entry.FullName) must read back unchanged."
+        }
+    } finally { $archive.Dispose() }
+    # Refusals: a subfolder, an existing zip, a non-ASCII name; none leaves a partial zip behind.
+    $nested = Join-Path $work 'nested'
+    New-Item -ItemType Directory -Path (Join-Path $nested 'sub') -Force | Out-Null
+    [IO.File]::WriteAllText((Join-Path $nested 'x.txt'), 'x', $utf8)
+    $failure = $null
+    try { Write-IFReproducibleZip -SourceDir $nested -Path (Join-Path $work 'nested.zip') -SourceDateEpoch $epochFixed } catch { $failure = $_.Exception.Message }
+    AssertTrue ($null -ne $failure -and $failure.Contains('must be flat') -and -not (Test-Path -LiteralPath (Join-Path $work 'nested.zip'))) "A folder with a subfolder must be refused. Got: $failure"
+    $failure = $null
+    try { Write-IFReproducibleZip -SourceDir (Join-Path $work 'in-0') -Path $zips[0] -SourceDateEpoch $epochFixed } catch { $failure = $_.Exception.Message }
+    AssertTrue ($null -ne $failure -and $failure.Contains('already exists') -and (Get-IFSha256 $zips[0]) -ceq $goldenSha) "An existing zip must be refused and kept. Got: $failure"
+    $wide = Join-Path $work 'wide'
+    New-Item -ItemType Directory -Path $wide | Out-Null
+    [IO.File]::WriteAllText((Join-Path $wide ("caf" + [char]0xE9 + '.txt')), 'x', $utf8)
+    $failure = $null
+    try { Write-IFReproducibleZip -SourceDir $wide -Path (Join-Path $work 'wide.zip') -SourceDateEpoch $epochFixed } catch { $failure = $_.Exception.Message }
+    AssertTrue ($null -ne $failure -and $failure.Contains('printable-ASCII') -and -not (Test-Path -LiteralPath (Join-Path $work 'wide.zip'))) "A non-ASCII file name must be refused without a partial zip. Got: $failure"
+} finally {
+    if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
+# build-info.json bytes: the same canonical JSON on 5.1 and 7 (ConvertTo-Json differs), CRLF, ordered keys.
+$sample = [ordered]@{ s = "q`"b\c`te"; n = 1133870; big = [long]4294967296; t = $true; f = $false; z = $null; one = @('4.0.0.3169'); none = @(); o = [ordered]@{ k = 'v' }; e = [ordered]@{}; u = ('caf' + [char]0xE9) }
+$expectedJson = '{|  "s": "q\"b\\c\te",|  "n": 1133870,|  "big": 4294967296,|  "t": true,|  "f": false,|  "z": null,|  "one": [|    "4.0.0.3169"|  ],|  "none": [],|  "o": {|    "k": "v"|  },|  "e": {},|  "u": "caf\u00e9"|}' -replace '\|', "`r`n"
+AssertTrue ((ConvertTo-IFCanonicalJson $sample) -ceq $expectedJson) "ConvertTo-IFCanonicalJson must give the canonical bytes; got:`n$(ConvertTo-IFCanonicalJson $sample)"
+$failure = $null
+try { ConvertTo-IFCanonicalJson @{ a = 1 } | Out-Null } catch { $failure = $_.Exception.Message }
+AssertTrue ($null -ne $failure -and $failure.Contains('ordered dictionary')) "An unordered hashtable must be refused (its key order is not fixed). Got: $failure"
+$failure = $null
+try { ConvertTo-IFCanonicalJson ([ordered]@{ d = 1.5 }) | Out-Null } catch { $failure = $_.Exception.Message }
+AssertTrue ($null -ne $failure -and $failure.Contains('does not write')) "A floating-point value must be refused (its text is culture- and runtime-dependent). Got: $failure"
+
+# The packaging code: the reproducible writer, not CreateFromDirectory or ConvertTo-Json; LICENSE pinned to CRLF.
+$releaseBuild = Read-Text (Join-Path $repo 'scripts/SE2.ReleaseBuild.ps1')
+$packageFunction = [regex]::Match($releaseBuild, '(?s)function New-IFPlayerReleasePackage.*?(?=\r?\nfunction |\z)').Value
+AssertTrue ($packageFunction.Contains('Write-IFReproducibleZip -SourceDir $StageDir') -and $packageFunction.Contains('ConvertTo-IFCanonicalJson $info') -and $packageFunction -notmatch 'CreateFromDirectory|ConvertTo-Json|Sort-Object') 'New-IFPlayerReleasePackage must write the zip with Write-IFReproducibleZip, build-info.json with ConvertTo-IFCanonicalJson and order files ordinally (no CreateFromDirectory, ConvertTo-Json or Sort-Object).'
+AssertTrue ((Read-Text (Join-Path $repo '.gitattributes')) -match '(?m)^LICENSE text eol=crlf\s*$') '.gitattributes must pin LICENSE to CRLF: it ships as LICENSE.txt, and Linux and Windows checkouts must zip the same bytes.'
+$ciText = Read-Text (Join-Path $repo '.github/workflows/ci.yml')
+AssertTrue ($ciText -match 'os: \[[^\]]*ubuntu-latest[^\]]*\]' -and $ciText -match 'os: \[[^\]]*windows-latest[^\]]*\]') 'ci.yml must run the PowerShell 7 script checks (this script included) on ubuntu-latest and windows-latest, so the golden bytes are checked on Linux and Windows.'
+Write-Host 'PASS: reproducible zip (golden zip bytes from two copies at other file times and creation order; ordinal, stored, commit time, no attributes; DOS time and 1980 clamp; .NET reads it back; refuses folders, existing zips and non-ASCII names; canonical build-info JSON golden; packaging uses both; LICENSE pinned to CRLF).'

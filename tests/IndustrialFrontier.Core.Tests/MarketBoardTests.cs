@@ -141,6 +141,8 @@ public sealed class MarketBoardTests
         Assert.Equal(expected, ReceiptText.Line(receipt, "Foundry Exchange"));
         Assert.Equal("r12 t4 SOLD 20 to foundry for 312.40 cr (15.62/u) port 30->? [01234567] UNCERTAIN: not settled, ledger quarantined",
             ReceiptText.Line(StationExchange.Uncertain(receipt), " "));
+        Assert.Equal("r12 t4 SOLD 20 to foundry for 312.40 cr (15.62/u) port 30->? [01234567] UNCERTAIN: not settled, acknowledged r13",
+            ReceiptText.Line(StationExchange.Uncertain(receipt) with { Resolution = new(13, 4, StationExchange.HostAccountId) }, " "));
         Assert.DoesNotContain('\n', ReceiptText.Line(receipt, "Evil\nName"));
     }
 

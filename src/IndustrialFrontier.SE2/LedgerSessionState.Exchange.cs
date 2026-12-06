@@ -42,6 +42,16 @@ public sealed record PortBindFacts(string PortKey, bool IsStatic, PortWriters Wr
     public const double MinPortSeparationMeters = 2_000;
 }
 
+/// <summary>
+/// The outcome of BindStationPort. BindRefusal is set when Refusal is PortIneligible. Binding is the station's binding
+/// after an accepted command; Rebound says it replaced an earlier one.
+/// </summary>
+public sealed record PortBindResult(LedgerCommandRefusal Refusal, PortBindRefusal BindRefusal, string? Error,
+    LedgerSnapshot? Snapshot, PortBinding? Binding, bool Rebound)
+{
+    public bool Accepted => Refusal == LedgerCommandRefusal.None;
+}
+
 public sealed partial class LedgerSessionState
 {
     /// <summary>
@@ -81,38 +91,77 @@ public sealed partial class LedgerSessionState
     /// rebind, the current port is neither empty nor missing. No other station bound: the separation does not apply.
     /// </summary>
     public LedgerCommandResult BindPort(LedgerCommandContext context, string stationId, string portKey, PortBindFacts? facts) =>
-        ExecuteLedger(context, ledger =>
+        ExecuteLedger(context, ledger => BindChecks(ledger, stationId, portKey, facts));
+
+    /// <summary>
+    /// R01 N1 binding: the player's Bind (replacesPortKey null) or Rebind (replacesPortKey = the current port the player
+    /// saw) of the station to the container portKey, decided from the host's fresh survey under the writer lock. The
+    /// usual gate comes first, exactly as for SetUpExchange and BindPort: lifecycle, session generation, caller and
+    /// environment, untested build, revision and quarantine. Then: an Exchange, a known station, the bind-time rules
+    /// (<see cref="PortBindRules.Evaluate"/>: D1, D2, D4, the 2 km separation; a refusal is PortIneligible with its
+    /// <see cref="PortBindRefusal"/>), and N1a's BindPort checks again on the facts the rules produced. Accepted: the
+    /// binding records the next revision as BoundAtRevision. Every refusal publishes nothing. No port I/O: the survey
+    /// was measured by the host. Binding does not change the economy tick, so it does not wake it.
+    /// </summary>
+    public PortBindResult BindStationPort(LedgerCommandContext context, string stationId, string portKey, string? replacesPortKey,
+        PortBindSurvey? survey)
+    {
+        var bindRefusal = PortBindRefusal.None;
+        var rebound = false;
+        var result = ExecuteLedger(context, ledger =>
         {
-            if (ledger.Exchange is not { } exchange) return Refusal(LedgerCommandRefusal.ExchangeNotSetUp);
-            if (!ledger.State.Stations.Any(s => string.Equals(s.Id, stationId, StringComparison.Ordinal)))
+            if (ledger.Exchange is null) return Refusal(LedgerCommandRefusal.ExchangeNotSetUp);
+            if (stationId is null || !ledger.State.Stations.Any(s => string.Equals(s.Id, stationId, StringComparison.Ordinal)))
                 return Refusal(LedgerCommandRefusal.DomainRejected, "Unknown station.");
-            if (!IsPortKey(portKey)) return Refusal(LedgerCommandRefusal.DomainRejected, "A port key is required.");
-            if (exchange.Ports.Any(p => string.Equals(p.PortKey, portKey, StringComparison.Ordinal)))
-                return Refusal(LedgerCommandRefusal.PortAlreadyBound);
-            var current = exchange.Ports.FirstOrDefault(p => string.Equals(p.StationId, stationId, StringComparison.Ordinal));
-            var others = exchange.Ports.Where(p => !ReferenceEquals(p, current)).ToArray();
-            if (facts is null || !string.Equals(facts.PortKey, portKey, StringComparison.Ordinal) || !Enum.IsDefined(facts.Writers) ||
-                !Enum.IsDefined(facts.CurrentPort) || !Distance(facts.PlayerDistanceMeters) ||
-                (current is not null && !string.Equals(facts.CurrentPortKey, current.PortKey, StringComparison.Ordinal)) ||
-                others.Any(p => Separation(facts, p) is { } measured && !Distance(measured)))
-                return Refusal(LedgerCommandRefusal.PortFactsUnknown);
-            if (!facts.IsStatic) return Refusal(LedgerCommandRefusal.PortNotStatic);
-            if (facts.Writers != PortWriters.Isolated) return Refusal(LedgerCommandRefusal.PortNotIsolated);
-            if (facts.PlayerDistanceMeters > PortBindFacts.MaxBindDistanceMeters) return Refusal(LedgerCommandRefusal.PortTooFar);
-            // Every other station's bound port must be found and at least 2 km away. One missing port refuses, whatever
-            // the others measure.
-            if (others.Any(p => Separation(facts, p) is null)) return Refusal(LedgerCommandRefusal.OtherPortMissing);
-            if (others.Any(p => Separation(facts, p) < PortBindFacts.MinPortSeparationMeters))
-                return Refusal(LedgerCommandRefusal.PortTooClose);
-            if (current is not null && facts.CurrentPort is not (CurrentPortState.Empty or CurrentPortState.Missing))
-                return Refusal(LedgerCommandRefusal.PortNotEmpty);
-            if (ledger.Revision == long.MaxValue) return Refusal(LedgerCommandRefusal.RevisionExhausted);
-            var binding = new PortBinding(stationId, portKey, ledger.Revision + 1);
-            var ports = current is null
-                ? [.. exchange.Ports, binding]
-                : exchange.Ports.Select(p => ReferenceEquals(p, current) ? binding : p).ToArray();
-            return Next(ledger with { Exchange = exchange with { Ports = ports } });
+            var verdict = PortBindRules.Evaluate(ledger, stationId, replacesPortKey, survey?.Find(portKey), survey);
+            if (!verdict.Eligible)
+            {
+                bindRefusal = verdict.Refusal;
+                return Refusal(LedgerCommandRefusal.PortIneligible, verdict.Refusal.ToString());
+            }
+            rebound = verdict.Rebind;
+            return BindChecks(ledger, stationId, portKey, verdict.Facts);
         });
+        var binding = result.Accepted
+            ? result.Snapshot?.Ledger?.Exchange?.Ports.FirstOrDefault(p => string.Equals(p.StationId, stationId, StringComparison.Ordinal))
+            : null;
+        return new(result.Refusal, bindRefusal, result.Error, result.Snapshot, binding, result.Accepted && rebound);
+    }
+
+    // N1a's bind checks against the current ledger (see BindPort).
+    private static (LedgerCommandRefusal, string?, WorldLedger?) BindChecks(WorldLedger ledger, string stationId, string portKey,
+        PortBindFacts? facts)
+    {
+        if (ledger.Exchange is not { } exchange) return Refusal(LedgerCommandRefusal.ExchangeNotSetUp);
+        if (!ledger.State.Stations.Any(s => string.Equals(s.Id, stationId, StringComparison.Ordinal)))
+            return Refusal(LedgerCommandRefusal.DomainRejected, "Unknown station.");
+        if (!IsPortKey(portKey)) return Refusal(LedgerCommandRefusal.DomainRejected, "A port key is required.");
+        if (exchange.Ports.Any(p => string.Equals(p.PortKey, portKey, StringComparison.Ordinal)))
+            return Refusal(LedgerCommandRefusal.PortAlreadyBound);
+        var current = exchange.Ports.FirstOrDefault(p => string.Equals(p.StationId, stationId, StringComparison.Ordinal));
+        var others = exchange.Ports.Where(p => !ReferenceEquals(p, current)).ToArray();
+        if (facts is null || !string.Equals(facts.PortKey, portKey, StringComparison.Ordinal) || !Enum.IsDefined(facts.Writers) ||
+            !Enum.IsDefined(facts.CurrentPort) || !Distance(facts.PlayerDistanceMeters) ||
+            (current is not null && !string.Equals(facts.CurrentPortKey, current.PortKey, StringComparison.Ordinal)) ||
+            others.Any(p => Separation(facts, p) is { } measured && !Distance(measured)))
+            return Refusal(LedgerCommandRefusal.PortFactsUnknown);
+        if (!facts.IsStatic) return Refusal(LedgerCommandRefusal.PortNotStatic);
+        if (facts.Writers != PortWriters.Isolated) return Refusal(LedgerCommandRefusal.PortNotIsolated);
+        if (facts.PlayerDistanceMeters > PortBindFacts.MaxBindDistanceMeters) return Refusal(LedgerCommandRefusal.PortTooFar);
+        // Every other station's bound port must be found and at least 2 km away. One missing port refuses, whatever
+        // the others measure.
+        if (others.Any(p => Separation(facts, p) is null)) return Refusal(LedgerCommandRefusal.OtherPortMissing);
+        if (others.Any(p => Separation(facts, p) < PortBindFacts.MinPortSeparationMeters))
+            return Refusal(LedgerCommandRefusal.PortTooClose);
+        if (current is not null && facts.CurrentPort is not (CurrentPortState.Empty or CurrentPortState.Missing))
+            return Refusal(LedgerCommandRefusal.PortNotEmpty);
+        if (ledger.Revision == long.MaxValue) return Refusal(LedgerCommandRefusal.RevisionExhausted);
+        var binding = new PortBinding(stationId, portKey, ledger.Revision + 1);
+        PortBinding[] ports = current is null
+            ? [.. exchange.Ports, binding]
+            : exchange.Ports.Select(p => ReferenceEquals(p, current) ? binding : p).ToArray();
+        return Next(ledger with { Exchange = exchange with { Ports = ports } });
+    }
 
     // One Exchange command under the writer lock: the usual gate (Active required, revision checked), then the command's
     // own checks against the current ledger. It returns a refusal, or the next ledger (Revision not yet raised), or

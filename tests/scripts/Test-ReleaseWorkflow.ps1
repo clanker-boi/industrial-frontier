@@ -8,6 +8,8 @@
 #     (a read-only deploy key) and path .se2-ref; no checkout passes a token;
 #   - nothing copies, lists or prints .se2-ref, and an if: always() step removes it;
 #   - exactly one "gh release create", a --draft with --verify-tag, attaching only the zip and its checksum;
+#   - the offline compatibility check (scripts/Test-GameCompat.ps1 -Package, every DLL of the packaged zip) against the
+#     .se2-ref stubs runs after Build-IFRelease.ps1 and before the draft release, and a break fails the run.
 #   - a gate before the stub checkout: the tag commit is on main and has a successful ci.yml run.
 # Each rule has a negative self-test: a mutated copy of the real workflow must fail with the expected message.
 $ErrorActionPreference = 'Stop'
@@ -56,6 +58,10 @@ Assert-Rejected 'cleanup not always' (Replace-Once $workflow "      - name: Remo
 Assert-Rejected 'not a draft' (Replace-Once $workflow ' --draft' '') 'draft'
 Assert-Rejected 'extra asset' (Replace-Once $workflow '"$env:IF_CHECKSUM" --repo' '"$env:IF_CHECKSUM" "$env:IF_STUBS" --repo') 'only the zip and its checksum'
 Assert-Rejected 'release upload' ($workflow.TrimEnd() + "$nl          gh release upload v1 x$nl") 'gh release upload'
+Assert-Rejected 'no compat check' (Replace-Once $workflow '          ./scripts/Test-GameCompat.ps1 -GameDir' '          Write-Host skip -GameDir') 'offline compatibility check'
+Assert-Rejected 'compat check after release' ((Replace-Once $workflow '          ./scripts/Test-GameCompat.ps1 -GameDir' '          Write-Host skip -GameDir').TrimEnd() + "$nl          ./scripts/Test-GameCompat.ps1 -GameDir `".se2-ref/builds/`$env:IF_STEAM_BUILD`" -Plugin x$nl          if (`$LASTEXITCODE -ne 0) { throw 'x' }$nl") 'offline compatibility check'
+Assert-Rejected 'compat check of chosen DLLs only' (Replace-Once $workflow '-Package "$env:IF_ZIP"' '-Plugin x.dll') 'whole packaged zip'
+Assert-Rejected 'compat break ignored' (Replace-Once $workflow "          if (`$LASTEXITCODE -ne 0) { throw 'Offline compatibility check failed" "          if (`$false) { throw 'Offline compatibility check failed") 'must fail the release run'
 Assert-Rejected 'stub listing' (Replace-Once $workflow '          Remove-Item -LiteralPath .se2-ref -Recurse' "          Get-ChildItem .se2-ref -Recurse$nl          Remove-Item -LiteralPath .se2-ref -Recurse") 'copy, list or print'
 
 # The gate (PR #58 review M3): on main and a green ci.yml run, checked before the stub checkout.
@@ -100,4 +106,4 @@ AssertTrue ($ci -notmatch 'SE2_REF_STUBS|se2-ref|IFReferenceStubs') 'ci.yml must
 foreach ($other in @(Get-ChildItem -LiteralPath (Join-Path $repo '.github/workflows') -File | Where-Object { $_.Name -ne 'release.yml' })) {
     AssertTrue ((Get-Content -LiteralPath $other.FullName -Raw) -notmatch 'SE2_REF_STUBS|se2-ref') "$($other.Name) must not reference the stub repo or its secret."
 }
-Write-Host 'PASS: release workflow policy (tag/dispatch only, release environment, pinned actions, no caches or artifacts, stubs removed, draft with zip and checksum only, deploy key not token, on-main gate and push-only, all-finished green-CI gate; 31 negative self-tests and 8 refused run sets).'
+Write-Host 'PASS: release workflow policy (tag/dispatch only, release environment, pinned actions, no caches or artifacts, stubs removed, draft with zip and checksum only, deploy key not token, on-main gate and push-only, all-finished green-CI gate, offline compatibility check of the whole zip before the draft; 35 negative self-tests and 8 refused run sets).'

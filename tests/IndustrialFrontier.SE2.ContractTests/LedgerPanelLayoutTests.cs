@@ -48,9 +48,9 @@ public sealed class LedgerPanelLayoutTests
         // The only Button is constructed inside ActionButton; every Button field comes from ActionButton.
         Assert.Contains("private static Button ActionButton(string name, string label) => new()", Screen);
         Assert.DoesNotMatch(@"\bnew\s+Button\b|\bButton\s+\w+\s*=\s*new\b", Screen);
-        Assert.Equal(8, Regex.Matches(Screen, @"\bActionButton\(").Count); // seven buttons and the helper itself
+        Assert.Equal(20, Regex.Matches(Screen, @"\bActionButton\(").Count); // nineteen buttons and the helper itself
         var calls = Regex.Matches(Screen, @"=\s*ActionButton\(([^,()]+),\s*([^()]+?)\)");
-        Assert.Equal(7, calls.Count);
+        Assert.Equal(19, calls.Count);
         var listed = LedgerPanelView.ButtonLabels.ToHashSet(StringComparer.Ordinal);
         foreach (Match call in calls)
         {
@@ -103,11 +103,37 @@ public sealed class LedgerPanelLayoutTests
         Assert.Contains("HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled", tab);
         Assert.Contains("AllowAutoHide = false", tab);
         var tabs = Regex.Matches(Screen, @"\bTab\(""(\w+)""").Select(m => m.Groups[1].Value).ToArray();
-        Assert.Equal(["Ledger", "Diagnostics", "Settings"], tabs);
+        Assert.Equal(["Ledger", "Exchange", "Diagnostics", "Settings"], tabs);
         // The tabs fill a DockPanel inside a border with a bounded height, so each ScrollViewer gets a finite height
         // and overflows (scrolls) instead of growing past the panel and being clipped.
         Assert.Contains("MaxHeight = LedgerPanelLayout.PanelMaxHeight", Screen);
         Assert.Matches(@"Child = new DockPanel\s*\{\s*Children\s*=\s*\{[\s\S]*?Dock\.Top\),\s*Docked\(Buttons\(close\), Dock\.Bottom\),\s*tabs\s*\}", Screen);
+    }
+
+    [Fact]
+    public void EveryRefreshTickExpiresLostExchangeCompletionsOnTheUiThread()
+    {
+        var panel = File.ReadAllText(Path.Combine(Repo(), "src", "IndustrialFrontier.SE2.Plugin", "LedgerPanel.cs"));
+        var update = panel[panel.IndexOf("internal void Update(GameCoreScene? currentScene)", StringComparison.Ordinal)..];
+        update = update[..update.IndexOf("\n    }", StringComparison.Ordinal)];
+        Assert.Contains("OnUi(ExpireExchangeWaits);", update);
+        var expire = panel[panel.IndexOf("private void ExpireExchangeWaits()", StringComparison.Ordinal)..];
+        expire = expire[..expire.IndexOf("\n    }", StringComparison.Ordinal)];
+        Assert.Contains("exchangeTab.Expire() | bindTab.Expire()", expire);
+        Assert.Contains("live.RenderExchange()", expire);
+        Assert.DoesNotMatch(@"new\s+(System\.Threading\.)?Timer\b|new\s+Thread\b|DispatcherTimer", panel);
+    }
+
+    [Fact]
+    public void SaveBugReportIsNearTheTopOfTheDiagnosticsTab()
+    {
+        var diagnostics = Screen[Screen.IndexOf("Tab(\"Diagnostics\"", StringComparison.Ordinal)..];
+        diagnostics = diagnostics[..diagnostics.IndexOf("Tab(\"Settings\"", StringComparison.Ordinal)];
+        var save = diagnostics.IndexOf("Buttons(saveReport)", StringComparison.Ordinal);
+        Assert.True(save > 0);
+        Assert.True(diagnostics.IndexOf("Heading(\"Bug report\")", StringComparison.Ordinal) is >= 0 and var heading && heading < save);
+        Assert.True(save < diagnostics.IndexOf("Heading(\"Ledger (read only)\")", StringComparison.Ordinal));
+        Assert.True(save < diagnostics.IndexOf("Heading(\"Logging\")", StringComparison.Ordinal));
     }
 
     [Fact]
