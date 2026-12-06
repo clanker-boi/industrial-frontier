@@ -10,6 +10,7 @@ namespace IndustrialFrontier.SE2.ContractTests;
 // R00.5 phase 6: version metadata, the load-time compatibility check, the paused-commands state and the
 // ledger schema session behaviour (v2 from R00.5 phase 6, v3 from R01 phase E2). Engine-free; the retail
 // banner run is deferred (see the plan).
+[Collection("Isolated ledger runtime")]
 public sealed class VersioningTests
 {
     private static readonly Guid World = FrontierState.FixtureWorld;

@@ -8,11 +8,13 @@ using Keen.VRage.DCS.Scenes;
 using Keen.VRage.Library.Utils;
 using Xunit;
 
-// The lifecycle doubles share the engine Singleton. New lifecycle classes must not race it.
+// Backstop only. Classes touching the engine Singleton or LedgerRuntime statics must join the
+// "Isolated ledger runtime" collection: a runner setting (xUnit.ParallelizeTestCollections) overrides this.
 [assembly: CollectionBehavior(DisableTestParallelization = true)]
 
 namespace IndustrialFrontier.SE2.ContractTests;
 
+[Collection("Isolated ledger runtime")]
 public sealed class ProductionCompletionTests
 {
     private readonly VRageCore engine = new();

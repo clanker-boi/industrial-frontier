@@ -408,13 +408,16 @@ public sealed partial class LedgerSessionComponent : SessionComponent
     private static IEconomyPeriodicSource CreatePeriodicSource(Session server)
     {
 #if IF_CONTRACT_TESTS
-        if (ContractPeriodicSource?.Invoke(server) is { } fake) return fake;
-#endif
+        // Never the real 2 s timer in the shared test process: an undisposed one keeps enqueuing into later tests' engine.
+        return ContractPeriodicSource?.Invoke(server)
+            ?? throw new InvalidOperationException("Contract tests must install a periodic source (ContractTestDefaults).");
+#else
         return new TimerPeriodicSource(server);
+#endif
     }
 
 #if IF_CONTRACT_TESTS
-    /// <summary>Contract tests only: replaces the 2 s timer source for the components they create.</summary>
+    /// <summary>Contract tests only: replaces the 2 s timer source for the components they create (required there).</summary>
     internal static Func<Session, IEconomyPeriodicSource?>? ContractPeriodicSource { get; set; }
 #endif
 
