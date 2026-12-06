@@ -475,12 +475,11 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
             refusal => new StationAcknowledgeResult(refusal, null, null, null, false, false),
             result => exchangeTab.CompleteAcknowledgement(acknowledgement, result));
 
-    // R01 N1 binding. An accepted set-up wakes the economy tick at once (its gate cannot see the new Exchange); a bind
-    // or rebind does not change the tick, so it does not.
+    // R01 N1 binding. The host wakes the economy tick after an accepted set-up (R01 N1d, ExchangeHost), on the server
+    // scene right after the command; the panel does not wake it again. A bind or rebind does not change the tick.
     private void SubmitSetUp(LedgerPanelViewModel source, ExchangeSetUpRequest request) =>
         RunExchangeCommand<LedgerCommandResult>(source, request.SessionGeneration,
-            (maySubmit, completed) => binder.SubmitSetUp(request, maySubmit,
-                ExchangeBindCommands.WakeOnAccepted(completed, LedgerRuntime.WakeEconomy)),
+            (maySubmit, completed) => binder.SubmitSetUp(request, maySubmit, completed),
             refusal => new LedgerCommandResult(refusal, null, null, null),
             result => bindTab.CompleteSetUp(request, result), () => binder.IsBindingAvailable);
 

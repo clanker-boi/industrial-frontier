@@ -18,6 +18,10 @@
   <ItemGroup>
     <Compile Include="$(IFPluginDir)AssemblyMetadata.cs" />
     <Compile Include="$(IFPluginDir)EconomyTickHost.cs" />
+    <!-- R01 N1d: the Exchange tab's host over an injected port provider. Built only for an available provider; the
+         production provider stays unavailable until N1c, so the Player panel stays read-only. -->
+    <Compile Include="$(IFPluginDir)ExchangeHost.cs" />
+    <Compile Include="$(IFPluginDir)ExchangePortProvider.cs" />
     <Compile Include="$(IFPluginDir)IndustrialFrontierLedgerObjectBuilder.cs" />
     <Compile Include="$(IFPluginDir)LedgerEnable.cs" />
     <Compile Include="$(IFPluginDir)LedgerHostCommands.cs" />

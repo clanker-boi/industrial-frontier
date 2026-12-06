@@ -1427,13 +1427,20 @@ public sealed class StationTradeTests
             Assert.DoesNotContain(file, devGroup);
         }
 
-        // No production code calls the entry or implements the seam yet: N1 adds the binding-scoped adapter after W1.
+        // R01 capture-thread gate: the only production caller is the N1d ExchangeHost, which production never builds (its
+        // provider is unavailable until N1c, and N1c keeps it so in Player until W2 measures capture). No retail adapter
+        // implements the seam yet; the host's own MissingPort only refuses.
         var production = new[] { "IndustrialFrontier.SE2", "IndustrialFrontier.SE2.Plugin", "IndustrialFrontier.SE2.LedgerDriver", "IndustrialFrontier.Core" }
             .SelectMany(d => Directory.EnumerateFiles(Path.Combine(root, "src", d), "*.cs", SearchOption.AllDirectories))
             .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}") &&
                         !f.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}"))
             .ToArray();
-        Assert.DoesNotContain(production, f => File.ReadAllText(f).Contains(".ApplyStationTrade(", StringComparison.Ordinal));
-        Assert.DoesNotContain(production, f => Regex.IsMatch(File.ReadAllText(f), @":\s*IPortInventory\b"));
+        var host = Path.Combine(root, "src", "IndustrialFrontier.SE2.Plugin", "ExchangeHost.cs");
+        Assert.Equal([host], production.Where(f => File.ReadAllText(f).Contains(".ApplyStationTrade(", StringComparison.Ordinal)));
+        Assert.Equal([host], production.Where(f => Regex.IsMatch(File.ReadAllText(f), @":\s*IPortInventory\b")));
+        var hostSource = File.ReadAllText(host);
+        Assert.Single(Regex.Matches(hostSource, @":\s*IPortInventory\b"));
+        Assert.Contains("private sealed class MissingPort : IPortInventory", hostSource);
+        Assert.Contains("ProductionProvider => UnavailableExchangePortProvider.Instance;", hostSource);
     }
 }

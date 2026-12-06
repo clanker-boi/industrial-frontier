@@ -355,19 +355,6 @@ public sealed class ExchangeBindingTests
         Assert.Equal(ExchangeRefusalMessages.ForLedger(LedgerCommandRefusal.NotReady), ExchangeRefusalMessages.ForBindResult(bind));
     }
 
-    [Theory]
-    [InlineData(null, false)]
-    [InlineData(LedgerCommandRefusal.None, true)]
-    [InlineData(LedgerCommandRefusal.StaleRevision, false)]
-    [InlineData(LedgerCommandRefusal.NotReady, false)]
-    public void OnlyAnAcceptedSetUpWakesTheEconomyBeforeCompleting(LedgerCommandRefusal? refusal, bool wakes)
-    {
-        var events = new List<string>();
-        LedgerCommandResult? result = refusal is { } value ? new(value, null, null, null) : null;
-        ExchangeBindCommands.WakeOnAccepted(r => events.Add(ReferenceEquals(r, result) ? "completed" : "wrong"), () => events.Add("wake"))(result);
-        Assert.Equal(wakes ? ["wake", "completed"] : new[] { "completed" }, events);
-    }
-
     [Fact]
     public void SurveysWithTheSameFactsCompareEqualSoThePanelDoesNotRedraw()
     {
@@ -383,12 +370,13 @@ public sealed class ExchangeBindingTests
     }
 
     [Fact]
-    public void ThePanelDefaultsToTheUnavailableHostAndWakesTheEconomyOnlyAfterSetUp()
+    public void ThePanelDefaultsToTheUnavailableHostAndLeavesTheEconomyWakeToTheHost()
     {
         var source = File.ReadAllText(Path.Combine(Repo(), "src", "IndustrialFrontier.SE2.Plugin", "LedgerPanel.cs"));
         Assert.Contains("bindHost ?? UnavailableExchangeBindHost.Instance", source);
-        Assert.Contains("ExchangeBindCommands.WakeOnAccepted(completed, LedgerRuntime.WakeEconomy)", source);
-        Assert.Single(System.Text.RegularExpressions.Regex.Matches(source, @"WakeEconomy\b"));
+        // R01 N1d: ExchangeHost wakes the tick after an accepted set-up (ExchangeHostTests); the panel never wakes it too.
+        Assert.Contains("binder.SubmitSetUp(request, maySubmit, completed)", source);
+        Assert.Empty(System.Text.RegularExpressions.Regex.Matches(source, @"WakeEconomy\b"));
         Assert.Contains("PortBindSurvey.SameFacts(previous, survey)", source);
         // No container scan for a player who has not opted in.
         Assert.Contains("settings.IFExchangeTrading ? CaptureBindCandidates(", source);
@@ -396,7 +384,8 @@ public sealed class ExchangeBindingTests
         Assert.Contains("PlayerDiagnostics.Settings.IFExchangeTrading &&\n            !LedgerRuntime.CommandsPaused && (available?.Invoke() ?? exchange.IsTradingAvailable)",
             source.Replace("\r\n", "\n"));
         var lifecycle = File.ReadAllText(Path.Combine(Repo(), "src", "IndustrialFrontier.SE2.Plugin", "LifecyclePlugin.LedgerPanel.cs"));
-        Assert.Contains("new LedgerPanel(Log, PlayerDiagnostics.Settings.Hotkey)", lifecycle);
+        Assert.Contains("new LedgerPanel(Log, PlayerDiagnostics.Settings.Hotkey, exchangeHost, exchangeHost)", lifecycle);
+        Assert.Contains("ExchangeHost.ForProvider(ExchangeHost.ProductionProvider, Log)", lifecycle);
     }
 
     private static string Repo()
