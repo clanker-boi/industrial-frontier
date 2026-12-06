@@ -557,7 +557,9 @@ AssertTrue ($null -ne $failure -and $failure.Contains('does not write')) "A floa
 
 # The packaging code: the reproducible writer, not CreateFromDirectory or ConvertTo-Json; LICENSE pinned to CRLF.
 $releaseBuild = Read-Text (Join-Path $repo 'scripts/SE2.ReleaseBuild.ps1')
-$packageFunction = $releaseBuild.Substring($releaseBuild.IndexOf('function New-IFPlayerReleasePackage'))
+$packageFunction = [regex]::Match($releaseBuild, '(?s)function New-IFPlayerReleasePackage.*?(?=\r?\nfunction |\z)').Value
 AssertTrue ($packageFunction.Contains('Write-IFReproducibleZip -SourceDir $StageDir') -and $packageFunction.Contains('ConvertTo-IFCanonicalJson $info') -and $packageFunction -notmatch 'CreateFromDirectory|ConvertTo-Json|Sort-Object') 'New-IFPlayerReleasePackage must write the zip with Write-IFReproducibleZip, build-info.json with ConvertTo-IFCanonicalJson and order files ordinally (no CreateFromDirectory, ConvertTo-Json or Sort-Object).'
 AssertTrue ((Read-Text (Join-Path $repo '.gitattributes')) -match '(?m)^LICENSE text eol=crlf\s*$') '.gitattributes must pin LICENSE to CRLF: it ships as LICENSE.txt, and Linux and Windows checkouts must zip the same bytes.'
+$ciText = Read-Text (Join-Path $repo '.github/workflows/ci.yml')
+AssertTrue ($ciText -match 'os: \[[^\]]*ubuntu-latest[^\]]*\]' -and $ciText -match 'os: \[[^\]]*windows-latest[^\]]*\]') 'ci.yml must run the PowerShell 7 script checks (this script included) on ubuntu-latest and windows-latest, so the golden bytes are checked on Linux and Windows.'
 Write-Host 'PASS: reproducible zip (golden zip bytes from two copies at other file times and creation order; ordinal, stored, commit time, no attributes; DOS time and 1980 clamp; .NET reads it back; refuses folders, existing zips and non-ASCII names; canonical build-info JSON golden; packaging uses both; LICENSE pinned to CRLF).'

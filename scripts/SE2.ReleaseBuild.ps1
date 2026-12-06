@@ -143,7 +143,7 @@ function Get-IFCrc32([byte[]]$Bytes) {
 
 # The committer time of $Commit as Unix seconds: the package's entry time (the SOURCE_DATE_EPOCH convention).
 function Get-IFSourceDateEpoch([string]$RepositoryRoot, [string]$Commit) {
-    $line = @(Invoke-IFNative 'git log (committer time)' { git -C $RepositoryRoot log -1 --format=%ct $Commit }) | Select-Object -First 1
+    $line = @(Invoke-IFNative 'git log (committer time)' { git -C $RepositoryRoot -c log.showSignature=false show -s --format=%ct $Commit }) | Select-Object -First 1
     if ("$line" -cnotmatch '^\d{1,12}\z') { throw "Cannot read the committer time of $Commit (got '$line')." }
     return [long]$line
 }
@@ -167,12 +167,15 @@ function Write-IFReproducibleZip {
         [Parameter(Mandatory = $true)][string]$Path,
         [Parameter(Mandatory = $true)][long]$SourceDateEpoch
     )
+    # .NET file APIs resolve relative paths against the process folder, PowerShell against its location: resolve here.
+    $SourceDir = (Resolve-Path -LiteralPath $SourceDir).ProviderPath
+    $Path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
     $items = @(Get-ChildItem -LiteralPath $SourceDir -Force)
     $folders = @($items | Where-Object { $_.PSIsContainer })
     if ($folders.Count -gt 0) { throw "The package folder must be flat; it holds the folder(s) $(@($folders | ForEach-Object { $_.Name }) -join ', ')." }
     [string[]]$names = @($items | ForEach-Object { $_.Name })
     if ($names.Count -eq 0) { throw "The package folder $SourceDir is empty." }
-    if ($names.Count -gt 65535) { throw 'Too many files for a zip without Zip64.' }
+    if ($names.Count -ge 65535) { throw 'Too many files for a zip without Zip64.' }
     [Array]::Sort($names, [StringComparer]::Ordinal)
     foreach ($name in $names) {
         if ($name -cnotmatch '^[\x21-\x7E]([\x20-\x7E]*[\x21-\x7E])?\z' -or $name -match '[\\/:]') { throw "The package file name '$name' is not a plain printable-ASCII file name." }
