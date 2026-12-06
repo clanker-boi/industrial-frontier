@@ -702,6 +702,32 @@ the call the game's admin teleport story makes on the server. The placement:
 No presence or separation override exists: tests that rely on the placement
 still see the distances the product measures.
 
+### Facts for the N1 binding seam (ExchangeBindHost)
+
+Main now has `IExchangeBindHost` (#90). Its survey lists each container as a
+`PortBindCandidate` with the facts below, and `SubmitSetUp` needs the live
+iron-ore definition id (D5). This maps each one to the W1b reads that answer
+it. "Added" marks a read added for this seam; all of them are Dev-only reads
+outside the SURVEY WRITES region. The reference point for every block
+distance is the block's `AABB.Min` cell through
+`CubeGridComponent.GetWorldTransform` (the cell PortKey uses; W1 S4: block
+entities carry no world transform). N1c must use the same point.
+
+| Seam fact | W1b read | Status |
+| --- | --- | --- |
+| `IsStatic` | `w1bK.key0Static`, `w1bWorld.loot[].static`, S1 static grids (R1); added: `w1bI.gridStatic` | Gathered |
+| `IsCargoBlock` | `w1bI.block`; added: `w1bI.blockDefinitionId`, `w1bWorld.containerDefinitions` (every inventory-bearing block definition in the survey with its count, how many are on static grids or are loot blocks, and the nearest grid distance; `containerDefinitionsDropped` if the 48-row cap dropped any) and `w1bWorld.loot[].blockDefinitionId` | Input only: no cargo-container component exists, so the whitelist itself is a design choice for N1c built from this list |
+| `ConveyorConnected` | `w1bI` (a), (b), (c): `hasConnectedSystems`, `isInventoryRegistered`, `reachable` and `reachableAnyDirection` (same-grid and other-grid counts); `w1bWorld.loot[]` conveyor fields | Gathered. An unregistered inventory (`reachable` = `unregistered`) must map to null (unknown), not false. Whether the reachable count includes the start inventory is read from (a), the unconnected Iso |
+| `IsLootContainer` | `w1bI.isLootGenerated`, `w1bWorld.loot[]`, `lootContainers` | Gathered |
+| `DistanceMeters` (player to block) | `w1bP.toIsoMeters`, `w1bP.toPortMeters`, `w1bT`; added: `w1bWorld.loot[].blockMeters` | Gathered. Seated (the "grid they control") is static only, see P |
+| `BoundPortDistances` (block to block) | Added: `w1bI.toIsoBlockMeters` (for b, P to Iso; for c, the docked container to Iso) | Gathered for one pair; the rule is plain geometry once the reference point is fixed |
+| Iron-ore definition id (D5) | `w1bL.ore.id` (the W1 GUID resolved through `DefinitionManager`); added: `w1bL.oreResolves`, `w1bL.oreCandidates` (item definitions whose name, letters only, contains "ironore"), `w1bSummary.LoreId` and `LoreResolves` | Gathered. If the update changes the GUID, `LoreResolves` is false and the candidates show the new one |
+
+Gaps (not small Dev-only additions here): which block definitions count as
+cargo (a design call, above); a seated character's distance (needs
+`TrySetPilotAsync`, a network story); `Contents` is read for Iso and P
+(`items`, `snapshot`) but not for other candidates beyond loot totals.
+
 ### Only visible or static
 
 | Fact | Why |

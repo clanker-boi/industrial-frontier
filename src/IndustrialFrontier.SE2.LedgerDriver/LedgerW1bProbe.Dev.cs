@@ -462,7 +462,7 @@ internal sealed class LedgerW1bProbe(LedgerDriverConfig cfg, Session server, Act
             ["ore"] = Traits(ore),
             ["steel"] = Traits(steel),
             // N1 binding (D5): the Exchange is set up with the live iron-ore definition GUID ("D" format). The probe looks it
-            // up by the W1 GUID; oreCandidates lists every item definition whose name has "iron" and "ore", so a GUID that
+            // up by the W1 GUID; oreCandidates lists every item definition whose name (letters only) contains "ironore", so a GUID that
             // changed in a game update shows here instead of only as a missing definition.
             ["oreResolves"] = ore is not null,
             ["oreCandidates"] = OreCandidates(),
@@ -488,8 +488,6 @@ internal sealed class LedgerW1bProbe(LedgerDriverConfig cfg, Session server, Act
             // this container to Iso, both measured at the block's AABB.Min cell like PortKey (BoundPortDistances).
             detail["blockDefinitionId"] = inventory.Entity.TryGet<CubeBlockComponent>()?.Definition.Guid.ToString("D");
             detail["gridStatic"] = ownGrid?.TryGet<GridPhysicsComponent>()?.GridMotionType == BodyArgs.Motion.Static;
-            detail["toIsoBlockMeters"] = BlockWorld(inventory) is { } here && BlockWorld(PortInventory(isoGrid ?? FindNamedGrid(IsoName))) is { } iso
-                ? Math.Round(Distance(here, iso), 3) : null;
             detail["gridDebugName"] = ownGrid?.DebugName;
             detail["conveyorSystem"] = conveyor is not null;
             detail["hasConnectedSystems"] = conveyor?.HasConnectedSystems;
@@ -500,6 +498,13 @@ internal sealed class LedgerW1bProbe(LedgerDriverConfig cfg, Session server, Act
             var registered = conveyor is not null && conveyor.IsInventoryRegistered(inventory);
             detail["reachable"] = registered ? (object)Reachable(inventory, ownGrid, followEdgeDirection: true) : "unregistered";
             detail["reachableAnyDirection"] = registered ? (object)Reachable(inventory, ownGrid, followEdgeDirection: false) : "unregistered";
+            // Last, and guarded, so a failed position read cannot drop the facts above.
+            try
+            {
+                detail["toIsoBlockMeters"] = BlockWorld(inventory) is { } here && BlockWorld(PortInventory(isoGrid ?? FindNamedGrid(IsoName))) is { } iso
+                    ? Math.Round(Distance(here, iso), 3) : null;
+            }
+            catch (Exception ex) { detail["toIsoBlockMeters"] = null; detail["toIsoBlockError"] = ex.GetType().Name; }
         }
         detail["since"] = readyTick < 0 ? 0 : ticks - readyTick;
         cfg.WriteEvent("w1bI", null, detail);
@@ -528,11 +533,13 @@ internal sealed class LedgerW1bProbe(LedgerDriverConfig cfg, Session server, Act
         var around = Position(FindLocalCharacter(out _)) ?? kSurface;
         var connectedGrids = new List<Dictionary<string, object?>>();
         var connectors = new List<Dictionary<string, object?>>();
-        var loot = new List<(double Meters, Dictionary<string, object?> Row, string Key, decimal Total)>();
+        var loot = new List<(double Meters, Dictionary<string, object?> Row, string Key, decimal Total, CubeBlockComponent? Block)>();
         InventoryComponent? docked = null;
         // N1 binding: every block definition that carries an inventory, with counts, so N1c can build its cargo-block
         // whitelist (IsCargoBlock) from what the world really holds. Keyed by definition GUID; capped.
+        // Counted once per block (inventory slot 0), so "loot" here counts blocks, not loot slots like lootContainers.
         var containerDefinitions = new Dictionary<Guid, (string? Block, int Count, int Static, int Loot, double? Nearest)>();
+        var definitionsDropped = false;
         int grids = 0, blocks = 0, lootCount = 0;
         foreach (Entity grid in server.GetEntitiesOfType<CubeGridComponent>())
         {
@@ -560,7 +567,9 @@ internal sealed class LedgerW1bProbe(LedgerDriverConfig cfg, Session server, Act
                     if (component is not InventoryComponent inventory) continue;
                     var inventorySlot = slot++;
                     if (linked && docked is null && inventory.ConveyorSystem is not null) docked = inventory;
-                    if (inventorySlot == 0 && (containerDefinitions.Count < MaxDefinitionRows || containerDefinitions.ContainsKey(block.Definition.Guid)))
+                    if (inventorySlot == 0 && containerDefinitions.Count >= MaxDefinitionRows && !containerDefinitions.ContainsKey(block.Definition.Guid))
+                        definitionsDropped = true;
+                    else if (inventorySlot == 0)
                     {
                         (string? Block, int Count, int Static, int Loot, double? Nearest) known = containerDefinitions.TryGetValue(block.Definition.Guid, out var d) ? d : (block.Definition.DebugNameShort, 0, 0, 0, (double?)null);
                         var isStatic = grid.TryGet<GridPhysicsComponent>()?.GridMotionType == BodyArgs.Motion.Static;
@@ -581,17 +590,19 @@ internal sealed class LedgerW1bProbe(LedgerDriverConfig cfg, Session server, Act
                         ["gridDebugName"] = grid.DebugName,
                         ["static"] = grid.TryGet<GridPhysicsComponent>()?.GridMotionType == BodyArgs.Motion.Static,
                         ["meters"] = meters,
-                        ["blockMeters"] = around is { } c && grid.TryGet<CubeGridComponent>()?.GetWorldTransform(min).Position is { } bw ? Math.Round(Distance(c, bw), 1) : null,
                         ["stacks"] = inventory.Items.Length,
                         ["total"] = total,
                         ["conveyorSystem"] = inventory.ConveyorSystem is not null,
                         ["hasConnectedSystems"] = inventory.ConveyorSystem?.HasConnectedSystems,
                         ["isInventoryRegistered"] = inventory.ConveyorSystem?.IsInventoryRegistered(inventory)
-                    }, key ?? $"{grid.DEntity}/{min.X},{min.Y},{min.Z}/{inventorySlot}", total));
+                    }, key ?? $"{grid.DEntity}/{min.X},{min.Y},{min.Z}/{inventorySlot}", total, block));
                 }
             }, includeSubgrids: false);
         }
         var nearest = loot.OrderBy(l => l.Meters).Take(MaxRows).ToList();
+        // Block distance (the AABB.Min cell, like PortKey) for the listed rows only, not for every loot slot in the walk.
+        foreach (var l in nearest)
+            l.Row["blockMeters"] = around is { } c && l.Block is { } b && b.Grid?.GetWorldTransform(b.AABB.Min).Position is { } bw ? Math.Round(Distance(c, bw), 1) : null;
         if (when == "start")
         {
             lootContainers = lootCount;
@@ -621,10 +632,10 @@ internal sealed class LedgerW1bProbe(LedgerDriverConfig cfg, Session server, Act
                 ["block"] = kv.Value.Block,
                 ["count"] = kv.Value.Count,
                 ["onStaticGrids"] = kv.Value.Static,
-                ["loot"] = kv.Value.Loot,
+                ["lootBlocks"] = kv.Value.Loot,
                 ["nearestGridMeters"] = kv.Value.Nearest
             }).ToArray(),
-            ["containerDefinitionsCapped"] = containerDefinitions.Count >= MaxDefinitionRows,
+            ["containerDefinitionsDropped"] = definitionsDropped,
             ["loot"] = nearest.Select(l => l.Row).ToArray(),
             ["lootTotalsChanged"] = changed,
             ["lootLeftScene"] = gone
@@ -1355,8 +1366,8 @@ internal sealed class LedgerW1bProbe(LedgerDriverConfig cfg, Session server, Act
         var definitions = Singleton<DefinitionManager>.Instance;
         if (definitions is null) return [];
         return definitions.GetDefinitionsOfType<ItemDefinition>()
-            .Where(d => d.DebugNameShort is { } n && n.Contains("iron", StringComparison.OrdinalIgnoreCase) && n.Contains("ore", StringComparison.OrdinalIgnoreCase))
-            .Take(8)
+            .Where(d => d.DebugNameShort is { } n && new string(n.Where(char.IsLetter).ToArray()).Contains("ironore", StringComparison.OrdinalIgnoreCase))
+            .Take(16)
             .Select(d => new Dictionary<string, object?> { ["id"] = d.Guid.ToString("D"), ["name"] = d.DebugNameShort })
             .ToArray();
     }
