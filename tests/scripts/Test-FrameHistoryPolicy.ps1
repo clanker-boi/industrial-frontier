@@ -17,7 +17,7 @@ function Assert-Throws([scriptblock]$Body, [string]$Message) {
 }
 $run = [guid]::NewGuid().ToString('N')
 $enginePid = 4242
-$points = @('ledger', 'diagnostics', 'diagnostics-scrolled', 'settings')
+$points = @('ledger', 'exchange', 'diagnostics', 'diagnostics-scrolled', 'settings')
 
 # --- Probe rules -------------------------------------------------------------------------------------------------
 $probe = New-SE2LedgerProbe -RunId $run -Ui Visual -FrameHistory
@@ -151,7 +151,9 @@ function VisualEvents([hashtable]$Over = @{}) {
     Ev 'visualTab' @{ point = 'ledger'; tab = 'Ledger'; route = 'automationPeer'; selectedBefore = 'Ledger'; selectedAfter = 'Ledger' }
     Ev 'gifRequested' @{ name = 'ledger' }
     PointEvents 'ledger' 'Ledger' $buttons
-    Ev 'visualTab' @{ point = 'diagnostics'; tab = 'Diagnostics'; route = 'automationPeer'; selectedBefore = 'Ledger'; selectedAfter = 'Diagnostics' }
+    Ev 'visualTab' @{ point = 'exchange'; tab = 'Exchange'; route = 'automationPeer'; selectedBefore = 'Ledger'; selectedAfter = 'Exchange' }
+    PointEvents 'exchange' 'Exchange' $buttons
+    Ev 'visualTab' @{ point = 'diagnostics'; tab = 'Diagnostics'; route = 'automationPeer'; selectedBefore = 'Exchange'; selectedAfter = 'Diagnostics' }
     PointEvents 'diagnostics' 'Diagnostics' $buttons
     Ev 'visualScroll' @{ point = 'diagnostics-scrolled'; tab = 'Diagnostics'; route = 'pointerWheelEvent'; offsets = $offsets; handled = $true
         extentHeight = 900; viewportHeight = 500; moved = ($offsets[-1] -gt $offsets[0]); target = 'TextBlock' }

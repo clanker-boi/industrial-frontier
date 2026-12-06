@@ -111,6 +111,32 @@ public sealed class LedgerPanelLayoutTests
     }
 
     [Fact]
+    public void EveryRefreshTickExpiresLostExchangeCompletionsOnTheUiThread()
+    {
+        var panel = File.ReadAllText(Path.Combine(Repo(), "src", "IndustrialFrontier.SE2.Plugin", "LedgerPanel.cs"));
+        var update = panel[panel.IndexOf("internal void Update(GameCoreScene? currentScene)", StringComparison.Ordinal)..];
+        update = update[..update.IndexOf("\n    }", StringComparison.Ordinal)];
+        Assert.Contains("OnUi(ExpireExchangeWaits);", update);
+        var expire = panel[panel.IndexOf("private void ExpireExchangeWaits()", StringComparison.Ordinal)..];
+        expire = expire[..expire.IndexOf("\n    }", StringComparison.Ordinal)];
+        Assert.Contains("exchangeTab.Expire() | bindTab.Expire()", expire);
+        Assert.Contains("live.RenderExchange()", expire);
+        Assert.DoesNotMatch(@"new\s+(System\.Threading\.)?Timer\b|new\s+Thread\b|DispatcherTimer", panel);
+    }
+
+    [Fact]
+    public void SaveBugReportIsNearTheTopOfTheDiagnosticsTab()
+    {
+        var diagnostics = Screen[Screen.IndexOf("Tab(\"Diagnostics\"", StringComparison.Ordinal)..];
+        diagnostics = diagnostics[..diagnostics.IndexOf("Tab(\"Settings\"", StringComparison.Ordinal)];
+        var save = diagnostics.IndexOf("Buttons(saveReport)", StringComparison.Ordinal);
+        Assert.True(save > 0);
+        Assert.True(diagnostics.IndexOf("Heading(\"Bug report\")", StringComparison.Ordinal) is >= 0 and var heading && heading < save);
+        Assert.True(save < diagnostics.IndexOf("Heading(\"Ledger (read only)\")", StringComparison.Ordinal));
+        Assert.True(save < diagnostics.IndexOf("Heading(\"Logging\")", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void TheScreenScrollsTheOpenTabForWheelEventsNothingElseConsumed()
     {
         Assert.Contains("AddHandler(PointerWheelChangedEvent, OnWheelTunnel, RoutingStrategies.Tunnel, handledEventsToo: true);", Screen);

@@ -159,6 +159,62 @@ public sealed class ExchangeTabAcknowledgementTests
         Assert.Single(panel.Host.Submitted);
     }
 
+    [Fact]
+    public void LostAcknowledgementTimesOutToRefreshAndALateCompletionIsIgnored()
+    {
+        var panel = new PanelFixture();
+        panel.OfferAndReview(panel.Quarry);
+        Assert.NotNull(panel.Confirm());
+        var late = panel.Host.Lose();
+
+        panel.Now += ExchangeTabModel.CompletionTimeoutMilliseconds - 1;
+        Assert.False(panel.Model.Expire());
+        Assert.Equal(ExchangeAcknowledgementStage.Submitting, panel.Model.AcknowledgementStage);
+        Assert.False(panel.Model.CanAcknowledge);
+
+        panel.Now++;
+        Assert.True(panel.Model.Expire());
+        Assert.Equal(ExchangeAcknowledgementStage.None, panel.Model.AcknowledgementStage);
+        Assert.Equal(TimedOut, panel.Model.AcknowledgementStatus);
+        Assert.False(panel.Model.Expire());
+        Assert.Single(panel.Host.Submitted);
+        Assert.True(panel.Model.CanAcknowledge); // only a new, explicit offer and review can submit again
+
+        // The server applied it late: the result is ignored, and the refreshed receipts show the truth.
+        late();
+        Assert.Equal(ExchangeAcknowledgementStage.None, panel.Model.AcknowledgementStage);
+        Assert.Equal(TimedOut, panel.Model.AcknowledgementStatus);
+        Assert.Empty(panel.Model.UncertainReceipts);
+        Assert.False(panel.Model.CanAcknowledge);
+        Assert.Single(panel.Host.Submitted);
+    }
+
+    [Fact]
+    public void ALateAcknowledgementCannotSettleANewerOne()
+    {
+        var panel = new PanelFixture();
+        panel.OfferAndReview(panel.Quarry);
+        Assert.NotNull(panel.Confirm());
+        var late = panel.Host.Lose();
+        panel.Now += ExchangeTabModel.CompletionTimeoutMilliseconds;
+        Assert.True(panel.Model.Expire());
+
+        panel.OfferAndReview(panel.Quarry);
+        var second = Assert.IsType<ExchangeAcknowledgement>(panel.Confirm());
+        late();
+        // The first one applied; the newer request still waits for its own outcome, which is a replay.
+        Assert.Equal(ExchangeAcknowledgementStage.Submitting, panel.Model.AcknowledgementStage);
+        var result = panel.Finish();
+        Assert.True(result.Replayed);
+        Assert.Equal(ExchangeAcknowledgementStage.None, panel.Model.AcknowledgementStage);
+        Assert.Contains("already acknowledged", panel.Model.AcknowledgementStatus);
+        Assert.Single(panel.Host.Session.Capture().Ledger!.Exchange!.Receipts!, r => r.Resolution is not null);
+        Assert.Equal(2, panel.Host.Submitted.Count);
+        Assert.Same(second, panel.Host.Submitted[1]);
+    }
+
+    private const string TimedOut = "No acknowledgement outcome was received in time. Check the refreshed receipt.";
+
     private sealed class PanelFixture
     {
         public PanelFixture(bool twoReceipts = false)
@@ -173,10 +229,12 @@ public sealed class ExchangeTabAcknowledgementTests
             };
             Host = new FakeHost(WorldLedger.Create(twoReceipts ? 3 : 2, state,
                 mode: WorldLedgerMode.Quarantined, exchange: exchange));
+            Model = new(() => Now);
             Refresh();
         }
 
-        public ExchangeTabModel Model { get; } = new();
+        public long Now { get; set; } = 1_000;
+        public ExchangeTabModel Model { get; }
         public FakeHost Host { get; }
         public StationReceipt Quarry { get; }
         public StationReceipt? Foundry { get; }
@@ -255,6 +313,15 @@ public sealed class ExchangeTabAcknowledgementTests
 
         public StationAcknowledgeResult AcknowledgeDirectly(StationReceipt receipt) => Run(new(Session.SessionGeneration,
             Session.Capture().Revision, receipt.Order.StationId, receipt.Order.OrderId));
+
+        /// <summary>The completion is lost for now; invoking the returned action runs the request and delivers it late.</summary>
+        public Action Lose()
+        {
+            Assert.True(pending.HasValue);
+            var (request, _, complete) = pending.Value;
+            pending = null;
+            return () => complete(Run(request));
+        }
 
         public StationAcknowledgeResult Finish()
         {

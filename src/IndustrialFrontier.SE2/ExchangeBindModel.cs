@@ -19,8 +19,11 @@ internal sealed record ExchangeBindRow(string PortKey, string Label, bool Eligib
 
 internal enum ExchangeBindStage { None, ConfirmSetUp, ConfirmBind, Submitting }
 
-internal sealed class ExchangeBindModel
+/// <param name="milliseconds">A monotonic millisecond clock for the completion timeout (default Environment.TickCount64).</param>
+internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
 {
+    private readonly Func<long> clock = milliseconds ?? (static () => Environment.TickCount64);
+    private long submittedAt;
     private ExchangeBindInput input = ExchangeBindInput.Empty;
     private ExchangeSetUpRequest? setUp;
     private PortBindRequest? bind;
@@ -147,6 +150,7 @@ internal sealed class ExchangeBindModel
     {
         if (Stage != ExchangeBindStage.ConfirmSetUp || setUp is null) return null;
         Stage = ExchangeBindStage.Submitting;
+        submittedAt = clock();
         Prompt = string.Empty;
         Status = "Setting up the Exchange…";
         return setUp;
@@ -156,9 +160,28 @@ internal sealed class ExchangeBindModel
     {
         if (Stage != ExchangeBindStage.ConfirmBind || bind is null) return null;
         Stage = ExchangeBindStage.Submitting;
+        submittedAt = clock();
         Prompt = string.Empty;
         Status = bind.Rebind ? "Rebinding the port…" : "Binding the port…";
         return bind;
+    }
+
+    /// <summary>
+    /// Called on the panel's refresh tick. A set-up or bind whose completion has not arrived within
+    /// <see cref="ExchangeTabModel.CompletionTimeoutMilliseconds"/> stops waiting and asks the player to check the refreshed
+    /// Exchange. Nothing is resubmitted. A completion that arrives later no longer matches and is ignored; the refreshed
+    /// ledger shows what happened, and a new request is checked against the current revision. Returns whether anything changed.
+    /// </summary>
+    public bool Expire()
+    {
+        if (Stage != ExchangeBindStage.Submitting ||
+            clock() - submittedAt < ExchangeTabModel.CompletionTimeoutMilliseconds) return false;
+        var setUpTimedOut = setUp is not null;
+        Reset();
+        Status = setUpTimedOut
+            ? "No set-up outcome was received in time. Check the refreshed Exchange."
+            : "No binding outcome was received in time. Check the station's port in the refreshed list.";
+        return true;
     }
 
     public void CompleteSetUp(ExchangeSetUpRequest submitted, LedgerCommandResult? result)

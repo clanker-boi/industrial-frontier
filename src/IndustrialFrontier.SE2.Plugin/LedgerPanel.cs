@@ -104,6 +104,16 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
         AnnounceHotkey();
         AnnounceEnableResult();
         Refresh();
+        if (route is not null) OnUi(ExpireExchangeWaits);
+    }
+
+    // UI thread, once per refresh tick: a submission whose completion was lost stops waiting after the models' bounded
+    // timeout (monotonic clock). Nothing is resubmitted; a late completion no longer matches and is ignored.
+    private void ExpireExchangeWaits()
+    {
+        if (Volatile.Read(ref disposed) != 0) return;
+        var expired = exchangeTab.Expire() | bindTab.Expire();
+        if (expired && model is { IsClosing: false } live) live.RenderExchange();
     }
 
     private void BindRoute(GameCoreScene currentScene, Session client)

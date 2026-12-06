@@ -118,7 +118,7 @@ function Test-SE2LedgerVisual {
     $failures = New-Object 'Collections.Generic.List[string]'
     foreach ($reason in @(Get-SE2LedgerLaunchFailures -Check $Check -Events $Events -RunId $RunId)) { $failures.Add($reason) }
     function Select-SE2VisualPhase([string]$Phase) { @(@($Events) | Where-Object { $_.phase -ceq $Phase }) }
-    $points = @('ledger', 'diagnostics', 'diagnostics-scrolled', 'settings')
+    $points = @('ledger', 'exchange', 'diagnostics', 'diagnostics-scrolled', 'settings')
     $plugins = @(Select-SE2VisualPhase 'pluginLoaded')
     $init = @(Select-SE2VisualPhase 'ledgerInit')
     foreach ($failed in @(Select-SE2VisualPhase 'visualFailed')) { $failures.Add("$(Get-SE2EventValue $failed 'stage'):$($failed.errorType)") }
@@ -131,7 +131,7 @@ function Test-SE2LedgerVisual {
         $states[1].state -cne 'Closed' -or -not (Test-SE2True $states[1].disposed)) { $failures.Add('visualPanelStates') }
     $tabs = @(Select-SE2VisualPhase 'visualTab')
     $scrolls = @(Select-SE2VisualPhase 'visualScroll')
-    if ((@($tabs | ForEach-Object { $_.point }) -join ',') -cne 'ledger,diagnostics,settings' -or @($tabs | Where-Object {
+    if ((@($tabs | ForEach-Object { $_.point }) -join ',') -cne 'ledger,exchange,diagnostics,settings' -or @($tabs | Where-Object {
         $null -ne $_.errorType -or (Get-SE2EventValue $_ 'route') -cne 'automationPeer' -or (Get-SE2EventValue $_ 'selectedAfter') -cne (Get-SE2EventValue $_ 'tab') }).Count) { $failures.Add('visualTabs') }
     if ($scrolls.Count -ne 1 -or $null -ne $scrolls[0].errorType -or (Get-SE2EventValue $scrolls[0] 'route') -cne 'pointerWheelEvent' -or
         (Get-SE2EventValue $scrolls[0] 'tab') -cne 'Diagnostics' -or @(Get-SE2EventValue $scrolls[0] 'offsets').Count -ne 4) { $failures.Add('visualScroll') }
@@ -159,13 +159,13 @@ function Test-SE2LedgerVisual {
     $order = @(@($Events) | Where-Object { $_.phase -cin 'frameHistoryEnabled', 'visualPanelToggle', 'visualPanelState', 'visualTab',
         'visualScroll', 'visualPoint', 'visualFrame', 'visualGif', 'visualClose', 'visualDone', 'visualDisposed' } | ForEach-Object { $_.phase }) -join ','
     $point = 'visualPoint,visualFrame,visualGif'
-    $expectedOrder = (@('frameHistoryEnabled', 'visualPanelToggle', 'visualPanelState', "visualTab,$point", "visualTab,$point",
+    $expectedOrder = (@('frameHistoryEnabled', 'visualPanelToggle', 'visualPanelState', "visualTab,$point", "visualTab,$point", "visualTab,$point",
         "visualScroll,$point", "visualTab,$point", 'visualClose', 'visualPanelState', 'visualDone', 'visualDisposed') -join ',')
     if ($order -cne $expectedOrder) { $failures.Add('visualOrder') }
     return [pscustomobject]@{ status = $(if ($failures.Count) { 'failed' } else { 'passed' }); failures = @($failures)
         findings = @(Get-SE2LedgerVisualFindings -Layouts $layouts -Scroll $(if ($scrolls.Count) { $scrolls[0] } else { $null }))
         points = @($layouts | ForEach-Object { [ordered]@{ point = $_.point; openTab = (Get-SE2EventValue $_ 'openTab'); scroll = (Get-SE2EventValue $_ 'scroll')
-            buttons = (Get-SE2EventValue $_ 'buttons') } })
+            buttons = (Get-SE2EventValue $_ 'buttons'); exchange = (Get-SE2EventValue $_ 'exchange') } })
         scroll = $(if ($scrolls.Count) { [ordered]@{ offsets = (Get-SE2EventValue $scrolls[0] 'offsets'); handled = (Get-SE2EventValue $scrolls[0] 'handled')
             moved = (Get-SE2EventValue $scrolls[0] 'moved'); extentHeight = (Get-SE2EventValue $scrolls[0] 'extentHeight')
             viewportHeight = (Get-SE2EventValue $scrolls[0] 'viewportHeight') } } else { $null })

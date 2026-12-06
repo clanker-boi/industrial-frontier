@@ -234,10 +234,9 @@ public sealed class LedgerPanelScreen : ScreenView
                 Tab("Diagnostics", new StackPanel
                 {
                     Spacing = 10,
+                    // The bug report comes first, so Save bug report is visible without scrolling.
                     Children =
                     {
-                        Heading("Ledger (read only)"), diagnosticsSummary, diagnosticsDetail,
-                        Heading("Logging"), verbose, keepVerbose,
                         Heading("Bug report"),
                         new TextBlock
                         {
@@ -245,7 +244,9 @@ public sealed class LedgerPanelScreen : ScreenView
                             Text = "Saves one zip with recent Industrial Frontier logs, an excerpt of the game log and a copy of the ledger. Personal " +
                                 "paths and your user name are removed. Nothing is sent anywhere: attach the zip yourself."
                         },
-                        note, Buttons(saveReport), reportStatus
+                        note, Buttons(saveReport), reportStatus,
+                        Heading("Ledger (read only)"), diagnosticsSummary, diagnosticsDetail,
+                        Heading("Logging"), verbose, keepVerbose
                     }
                 }),
                 Tab("Settings", new StackPanel
