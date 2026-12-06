@@ -393,6 +393,26 @@ REF 20261206-0343-r01-trading-in-game-ok-with-my-4-recomme,
   state that only the opted-in, in-development Exchange uses, so a player who
   has not opted in never writes it.
 
+## Amendment 5: no stack limit (R01 N1c)
+
+December 6, 2026. Spike W1b L measured that SE2 cargo containers report no
+stack-count limit (`MaxStacks` is null) and that a stackable item has no
+per-definition stack maximum. So the "free stack slots" rule of decision 4
+could never pass: every buy refused `StackLimitUnknown`.
+
+- `PortObservation` gains `NoStackLimit`, the adapter's positive fact that
+  the container has no stack-slot limit and the item no per-stack maximum.
+  Then `SlotLimit` and `MaxStackAmount` are both null, and only mass limits
+  a buy (Cargo150: 16,800 kg).
+- A null stack fact without `NoStackLimit` is still unknown and refuses. A
+  known slot or stack limit next to `NoStackLimit` is an invalid read.
+- Verification treats a change of `NoStackLimit` as a capacity change, and
+  a clean no-op requires it unchanged.
+- The retail adapter sets it only when the container reads `MaxStacks` null
+  and the item is stackable. `allowPartial: false` is still not relied on
+  for atomicity: the exact mass preflight and the exact delta verification
+  stand.
+
 ## Not decided here
 
 - Whether S7 or S8 replaces or supplements binding (decision 1).

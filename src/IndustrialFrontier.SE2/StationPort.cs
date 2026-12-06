@@ -49,10 +49,14 @@ public enum PortWriters { Unknown, Isolated, Shared }
 /// MassOnly is the adapter's positive fact that the container has no volume limit (R01 N1b, spike S2). Then
 /// VolumeCurrent, VolumeMax and the item's UnitVolume are all null; otherwise all three must be known. A null volume
 /// without MassOnly is an unknown fact, never "no limit", so the read is invalid (AGENTS.md: unknown never authorizes).
+/// NoStackLimit is the adapter's positive fact (R01 N1c, spike W1b-L) that the container has no stack-slot limit and the
+/// item no per-stack maximum: SE2 cargo containers read MaxStacks null and a stackable item has no per-definition stack
+/// cap, so only mass limits a buy. Then SlotLimit and the item's MaxStackAmount are both null. Without it, null stack
+/// facts stay unknown and a buy refuses (StackLimitUnknown).
 /// </summary>
 public sealed record PortObservation(string PortKey, IReadOnlyList<PortStack> Stacks, decimal MassCurrent, decimal MassMax,
     decimal? VolumeCurrent, decimal? VolumeMax, int? SlotLimit, PortItemTraits? Item, PortWriters Writers, bool OnServerScene,
-    bool MassOnly = false)
+    bool MassOnly = false, bool NoStackLimit = false)
 {
     public decimal Amount(string definitionId) =>
         Stacks.Where(s => string.Equals(s.DefinitionId, definitionId, StringComparison.Ordinal)).Sum(s => s.Amount);
@@ -162,6 +166,8 @@ public static class PortPreflight
                 return (PortRefusal.InvalidObservation, before);
             if (volumeAfter > observation.VolumeMax!.Value) return (PortRefusal.InsufficientVolume, before);
         }
+        // R01 N1c: a container positively read as having no stack limit is limited by mass alone (checked above).
+        if (observation.NoStackLimit) return (PortRefusal.None, before);
         if (item.MaxStackAmount is not { } stackMax || observation.SlotLimit is not { } slots) return (PortRefusal.StackLimitUnknown, before);
         var free = slots - observation.Stacks.Count;
         var needed = (move.Units + stackMax - 1) / stackMax;
@@ -195,7 +201,9 @@ public static class PortPreflight
     private static bool Sane(PortObservation o) =>
         o.Stacks is not null && o.Stacks.All(s => s is not null && s.DefinitionId is { Length: > 0 } && s.Amount > 0) &&
         o.MassCurrent >= 0 && o.MassMax >= o.MassCurrent && o.Item!.UnitMass > 0 && Volumes(o) &&
-        (o.SlotLimit is null || o.SlotLimit >= 0 && o.Stacks.Count <= o.SlotLimit);
+        (o.SlotLimit is null || o.SlotLimit >= 0 && o.Stacks.Count <= o.SlotLimit) &&
+        // NoStackLimit claims both stack facts are absent; a known slot or stack limit beside it is a contradiction.
+        (!o.NoStackLimit || o.SlotLimit is null && o.Item!.MaxStackAmount is null);
 
     // A container read as mass-only has all three volume facts null; any other has all three known and sane. Anything
     // else (a mix, or null volumes the adapter did not positively read as mass-only) is an invalid read.
@@ -243,7 +251,7 @@ public static class PortVerification
             failures.Add("massDelta");
         if (!VolumeExact(before, after, move)) failures.Add("volumeDelta");
         if (after.MassMax != before.MassMax || after.VolumeMax != before.VolumeMax || after.SlotLimit != before.SlotLimit ||
-            after.MassOnly != before.MassOnly)
+            after.MassOnly != before.MassOnly || after.NoStackLimit != before.NoStackLimit)
             failures.Add("capacity");
         if (after.SlotLimit is { } slots && after.Stacks.Count > slots) failures.Add("slots");
         return failures;
@@ -262,7 +270,7 @@ public static class PortVerification
             after.Writers == PortWriters.Isolated && before.Writers == PortWriters.Isolated && after.Item == before.Item &&
             after.MassCurrent == before.MassCurrent && after.MassMax == before.MassMax &&
             after.VolumeCurrent == before.VolumeCurrent && after.VolumeMax == before.VolumeMax && after.SlotLimit == before.SlotLimit &&
-            after.MassOnly == before.MassOnly &&
+            after.MassOnly == before.MassOnly && after.NoStackLimit == before.NoStackLimit &&
             Ordered(before.Stacks).SequenceEqual(Ordered(after.Stacks));
     }
 

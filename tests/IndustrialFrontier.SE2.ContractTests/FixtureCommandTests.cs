@@ -749,7 +749,7 @@ public sealed class FixtureDriverTests : IDisposable
             .ToArray();
         var mutation = new Regex(@"\b(AddItem\w*|RemoveItem\w*|TransferBy\w*|SpawnItem\w*|SetItemMetadata|GetWritePtr|ModifyCredits)\s*\(");
         var naming = files.Where(f => mutation.IsMatch(File.ReadAllText(f))).Select(f => Path.GetFileName(f)).ToArray();
-        Assert.Equal(["LedgerFixtureProbe.cs", "LedgerSpikeNative.Dev.cs"], naming.Order().ToArray());
+        Assert.Equal(["ExchangePortNative.cs", "LedgerFixtureProbe.cs", "LedgerSpikeNative.Dev.cs"], naming.Order().ToArray());
         // R01 W1 spike adapter (test driver, Dev only): its exact native call set, nothing else.
         var spike = File.ReadAllText(files.Single(f => f.EndsWith("LedgerSpikeNative.Dev.cs")));
         Assert.Equal(["AddItemByDef(", "ModifyCredits(", "RemoveItemByDef("], mutation.Matches(spike).Select(m => m.Value.Replace(" ", "")).Distinct().Order().ToArray());
@@ -759,6 +759,11 @@ public sealed class FixtureDriverTests : IDisposable
         Assert.Equal(["AddItemByDef(", "RemoveItemByDef("], mutation.Matches(adapter).Select(m => m.Value.Replace(" ", "")).Distinct().Order().ToArray());
         Assert.Contains("allowPartial: false", adapter);
         Assert.DoesNotMatch(new Regex(@"RemoveAllItems|SaveGame|System\.Reflection|BindingFlags|HarmonyLib|Steam"), adapter);
+        // R01 N1c retail Exchange port adapter: the two exact writes, nothing else, and no reflection or patching.
+        var exchange = File.ReadAllText(files.Single(f => f.EndsWith("ExchangePortNative.cs")));
+        Assert.Equal(["AddItemByDef(", "RemoveItemByDef("], mutation.Matches(exchange).Select(m => m.Value.Replace(" ", "")).Distinct().Order().ToArray());
+        Assert.Contains("allowPartial: false", exchange);
+        Assert.DoesNotMatch(new Regex(@"RemoveAllItems|SaveGame|System\.Reflection|BindingFlags|HarmonyLib|Steam"), exchange);
 
         // The grant is requested only by the driver, only on the explicit opt-in.
         var requesters = files.Where(f => File.ReadAllText(f).Contains("TryGrantFixtureWrites(", StringComparison.Ordinal))

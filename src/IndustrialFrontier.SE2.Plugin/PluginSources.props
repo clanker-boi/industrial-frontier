@@ -22,6 +22,9 @@
          production provider stays unavailable until N1c, so the Player panel stays read-only. -->
     <Compile Include="$(IFPluginDir)ExchangeHost.cs" />
     <Compile Include="$(IFPluginDir)ExchangePortProvider.cs" />
+    <!-- R01 N1c: the retail port provider and its one native adapter. Compiled in both, selected only by the Dev build
+         (LifecyclePlugin.LedgerPanel.Dev.cs) until the W2 window; the Player production provider stays unavailable. -->
+    <Compile Include="$(IFPluginDir)ExchangePortNative.cs" />
     <Compile Include="$(IFPluginDir)IndustrialFrontierLedgerObjectBuilder.cs" />
     <Compile Include="$(IFPluginDir)LedgerEnable.cs" />
     <Compile Include="$(IFPluginDir)LedgerHostCommands.cs" />
@@ -56,6 +59,8 @@
     <Compile Include="$(IFSharedDir)ExchangeBindHost.cs" Link="Shared/ExchangeBindHost.cs" />
     <Compile Include="$(IFSharedDir)ExchangeBindModel.cs" Link="Shared/ExchangeBindModel.cs" />
     <Compile Include="$(IFSharedDir)ExactTransferArithmetic.cs" Link="Shared/ExactTransferArithmetic.cs" />
+    <!-- R01 N1c: the retail port provider's engine-free decisions (key resolution, isolation, capacity, survey). -->
+    <Compile Include="$(IFSharedDir)ExchangePortAdapter.cs" Link="Shared/ExchangePortAdapter.cs" />
     <!-- R01 N2a: the server-owned economy tick (scheduler, periodic and lazy drivers), engine-free. The retail host and
          the 2 s timer source are EconomyTickHost.cs; LedgerSessionComponent runs one scheduler per ledger session. -->
     <Compile Include="$(IFSharedDir)EconomyScheduler.cs" Link="Shared/EconomyScheduler.cs" />

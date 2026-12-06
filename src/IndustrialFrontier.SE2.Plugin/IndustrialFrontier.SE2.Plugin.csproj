@@ -24,6 +24,8 @@
   <ItemGroup>
     <ProjectReference Include="../IndustrialFrontier.Core/IndustrialFrontier.Core.csproj" />
     <GameAssembly Include="VRage.Library;VRage.Core;VRage.DCS;VRage.Core.Game;VRage.Game;VRage.Multiplayer;Game2.Simulation;Game2.Game;Game2.Client" />
+    <!-- R01 N1c: the static-grid fact (GridPhysicsComponent.GridMotionType, BodyArgs.Motion) is declared in VRage.Physics. -->
+    <GameAssembly Include="VRage.Physics" />
     <GameAssembly Include="VRage.UI;VRage.UI.Shared;VRage.Input;Avalonia.Base;Avalonia.Controls" />
     <Reference Include="@(GameAssembly)">
       <HintPath>$(Game2Dir)/%(Identity).dll</HintPath>

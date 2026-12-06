@@ -25,6 +25,9 @@
     <Compile Remove="$(IFPluginDir)LedgerPanelScreen.cs" />
     <Compile Remove="$(IFPluginDir)LifecyclePlugin.LedgerPanel.cs" />
     <Compile Remove="$(IFPluginDir)LifecyclePlugin.LedgerPanel.Dev.cs" />
+    <!-- R01 N1c: the retail port adapter reads grids, conveyors and identities, which the doubles do not model. Its
+         decisions are engine-free (ExchangePortAdapter.cs, compiled here and contract tested). -->
+    <Compile Remove="$(IFPluginDir)ExchangePortNative.cs" />
     <!-- Original doubles, shared verbatim with the contract tests. -->
     <Compile Include="../IndustrialFrontier.SE2.ContractTests/FakeGame.cs" Link="Doubles/FakeGame.cs" />
     <Compile Include="../IndustrialFrontier.SE2.ContractTests/FakeLedgerDebugApi.cs" Link="Doubles/FakeLedgerDebugApi.cs" />
