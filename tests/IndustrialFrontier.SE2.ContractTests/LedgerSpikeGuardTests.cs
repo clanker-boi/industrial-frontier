@@ -106,6 +106,119 @@ public sealed class LedgerSpikeGuardTests
     }
 
     [Fact]
+    public void W1bSpikeFollowsTheSurveyAndVerifyRules()
+    {
+        var run = Guid.NewGuid();
+        var own = "-start:IF-R00-" + run.ToString("N");
+        bool Valid(string start, string spike, int steps = 0, bool fixture = false, string? declare = null, string? extra = null) =>
+            LedgerDriverConfig.IsValidSpike(extra is null ? ["-hiddenWindow", start] : ["-hiddenWindow", start, extra], spike, run, steps, false, false,
+                null, null, null, false, fixture, declare);
+        Assert.True(Valid(LedgerDriverConfig.FixtureContentStart, LedgerDriverConfig.SpikeW1bSurvey));
+        Assert.True(Valid(own, LedgerDriverConfig.SpikeW1bVerify));
+        // The survey writes, so only a fresh fixture world; the verify only reads this run's own save.
+        Assert.False(Valid(own, LedgerDriverConfig.SpikeW1bSurvey));
+        Assert.False(Valid(LedgerDriverConfig.FixtureContentStart, LedgerDriverConfig.SpikeW1bVerify));
+        Assert.False(Valid("-start:IF-R00-" + Guid.NewGuid().ToString("N"), LedgerDriverConfig.SpikeW1bVerify));
+        Assert.False(Valid("-startContent:EmptyWorld", LedgerDriverConfig.SpikeW1bSurvey));
+        Assert.False(Valid(LedgerDriverConfig.FixtureContentStart, LedgerDriverConfig.SpikeW1bSurvey, extra: "-enableMultiplayer"));
+        Assert.False(Valid(LedgerDriverConfig.FixtureContentStart, LedgerDriverConfig.SpikeW1bSurvey, steps: 1));
+        Assert.False(Valid(LedgerDriverConfig.FixtureContentStart, LedgerDriverConfig.SpikeW1bSurvey, fixture: true));
+        Assert.False(Valid(LedgerDriverConfig.FixtureContentStart, LedgerDriverConfig.SpikeW1bSurvey, declare: "Withhold"));
+        Assert.False(Valid(LedgerDriverConfig.FixtureContentStart, "w1bSurvey"));
+        Assert.True(LedgerDriverConfig.IsSurveySpike(LedgerDriverConfig.SpikeW1bSurvey));
+        Assert.False(LedgerDriverConfig.IsSurveySpike(LedgerDriverConfig.SpikeW1bVerify));
+        Assert.True(LedgerDriverConfig.IsW1bSpike(LedgerDriverConfig.SpikeW1bVerify));
+        Assert.False(LedgerDriverConfig.IsW1bSpike(LedgerDriverConfig.SpikeAnchorSurvey));
+        Assert.False(LedgerDriverConfig.IsAnchorSpike(LedgerDriverConfig.SpikeW1bSurvey));
+        var parsed = LedgerDriverConfig.ParseForContract(
+            $"{{\"RunId\":\"{run}\",\"Steps\":0,\"Fill\":false,\"Initialize\":false,\"Spike\":\"W1bSurvey\"}}", Report);
+        Assert.Equal(LedgerDriverConfig.SpikeW1bSurvey, parsed!.Spike);
+        Assert.Null(LedgerSpikeProbes.Create(LedgerDriverConfig.ForContract(Report, 0, spike: LedgerDriverConfig.SpikeW1bSurvey), null, () => { }));
+    }
+
+    [Fact]
+    public void W1bProbeWritesOnlyInSurveyThroughItsAdapters()
+    {
+        var driver = Path.Combine(Repo(), "src", "IndustrialFrontier.SE2.LedgerDriver");
+        var probe = File.ReadAllText(Path.Combine(driver, "LedgerW1bProbe.Dev.cs"));
+        Assert.DoesNotMatch(new Regex(@"HarmonyLib|System\.Reflection|BindingFlags|GetField\(|GetMethod\(|Activator\.|SaveGame|Steam|HttpClient|Socket"), probe);
+        // No direct engine write in the probe: grids, blocks, inventories, credits and transforms change only through the
+        // two Dev adapters.
+        Assert.DoesNotMatch(new Regex(@"GridsNeedSupport\s*=[^=>]|SetGridMotion\(|AddBlockToGrid\(|new GridBuilder\(|(?<!LedgerSpikeNative)\.RemoveBlock\(|AddItem\w*\(|RemoveItem\w*\(|TryAdd\w*\(|TryRemove\w*\(|Transfer\w*\(|ModifyCredits|\.Data\.Teleport\(|RequestConnect|RequestDisconnect|TrySetPilot"), probe);
+        Assert.Equal(["LedgerSpikeNative.AttachPort(", "LedgerSpikeNative.Deposit(", "LedgerSpikeNative.RemoveBlock(", "LedgerSpikeNative.SpawnOrientedGrid(",
+                "LedgerSpikeNative.SpawnOrientedPort(", "LedgerSpikeNative.Withdraw("],
+            Regex.Matches(probe, @"LedgerSpikeNative\.\w+\(").Select(m => m.Value).Distinct().Order(StringComparer.Ordinal).ToArray());
+        Assert.Single(Regex.Matches(probe, @"DevCharacterPlacement\.\w+\("));
+        Assert.Contains("DevCharacterPlacement.Teleport(", probe, StringComparison.Ordinal);
+        // Every write sits in the SURVEY WRITES region, every method there starts with the Survey guard, and the region is
+        // entered only through SurveyTimeline, which runs only in Survey.
+        var start = probe.IndexOf("// ==== SURVEY WRITES", StringComparison.Ordinal);
+        var end = probe.IndexOf("// ==== END SURVEY WRITES", StringComparison.Ordinal);
+        Assert.True(start > 0 && end > start);
+        var region = probe[start..end];
+        foreach (Match write in Regex.Matches(probe, @"(LedgerSpikeNative|DevCharacterPlacement)\.\w+\("))
+            Assert.InRange(write.Index, start, end);
+        string[] writers = ["SurveyTimeline", "Op", "RecheckS2", "Spawn", "Baseline", "StackOps", "AddBlockN", "RemoveNamed", "Teleport"];
+        var declared = Regex.Matches(region, @"\n    private [\w<>?,\s]+? (\w+)\([^)]*\)\r?\n    \{");
+        var guarded = Regex.Matches(region, @"\n    private [\w<>?,\s]+? (\w+)\([^)]*\)\r?\n    \{\r?\n\s*if \(!Survey\) (return;|throw )");
+        Assert.Equal(writers, declared.Select(m => m.Groups[1].Value).ToArray());
+        Assert.Equal(writers, guarded.Select(m => m.Groups[1].Value).ToArray());
+        var outside = probe[..start] + probe[end..];
+        Assert.Equal(2, Regex.Matches(outside, @"\bSurveyTimeline\(").Count);
+        Assert.Equal(2, Regex.Matches(outside, @"if \(Survey\) SurveyTimeline\((0|since)\);").Count);
+        foreach (var name in writers.Skip(1))
+            Assert.DoesNotMatch(new Regex(@"(?<![\w.])" + name + @"\("), outside);
+        // AddBlockToGrid does not check overlap (an overlapping add crashed the server thread in S8 follow-up 2): the one
+        // attach runs only after a read-only overlap check of every block of the K grid finds the box free.
+        var guard = region.IndexOf("var blocker = FirstOverlap(kGrid, boxMin, boxMax);", StringComparison.Ordinal);
+        var skip = region.IndexOf("detail[\"skipped\"] = \"overlap\";", StringComparison.Ordinal);
+        var call = region.IndexOf("LedgerSpikeNative.AttachPort(", StringComparison.Ordinal);
+        Assert.True(guard > 0 && skip > guard && call > skip);
+        Assert.Single(Regex.Matches(probe, @"LedgerSpikeNative\.AttachPort\("));
+        // Removals: only named probe blocks of the probe's own K grid, never its last block.
+        Assert.Single(Regex.Matches(probe, @"LedgerSpikeNative\.RemoveBlock\("));
+        Assert.Contains("!string.Equals(kGrid.DebugName, KGridName, StringComparison.Ordinal) || !blockName.StartsWith(Prefix, StringComparison.Ordinal)", region, StringComparison.Ordinal);
+        Assert.Contains("cube.CubeBlockStorage.CubeBlockCount <= 1", region, StringComparison.Ordinal);
+        // The K blocks are spaced by the measured block extent, and the K grid is skipped when the extent is larger.
+        Assert.Contains("if (size.X > Spacing || size.Y > Spacing || size.Z > Spacing)", region, StringComparison.Ordinal);
+        // Timing: the survey watches the split grid past the engine's worst-case one-shot anchor test plus a margin. The
+        // split (removal of X) happens at since 6; the window must leave at least the watch after it.
+        var watch = Regex.Match(probe, @"SplitWatchSeconds = (\d+) \+ (\d+) \+ (\d+) \+ (\d+);");
+        var window = Regex.Match(probe, @"internal const int WindowTicks = (\d+);");
+        Assert.True(watch.Success && window.Success);
+        var watchSeconds = Enumerable.Range(1, 4).Sum(i => int.Parse(watch.Groups[i].Value));
+        Assert.Equal(54, watchSeconds);
+        Assert.Matches(new Regex(@"case 6:\s*Step\(""K"", \(\) => KSample\(""afterRemoveOrigin""\)\);\s*Step\(""K"", \(\) => RemoveNamed\(BridgeName\)\);"), region);
+        Assert.True(2 * (int.Parse(window.Groups[1].Value) - 6) >= watchSeconds);
+    }
+
+    [Fact]
+    public void NewNativeCallsStayInTheirDevAdapters()
+    {
+        var root = Repo();
+        var sources = Directory.GetFiles(Path.Combine(root, "src"), "*.cs", SearchOption.AllDirectories)
+            .Where(f => !Regex.IsMatch(f, @"[\\/](obj|bin)[\\/]")).ToArray();
+        string[] Naming(string pattern) => sources.Where(f => Regex.IsMatch(File.ReadAllText(f), pattern))
+            .Select(f => Path.GetFileName(f)).Order(StringComparer.Ordinal).ToArray();
+        // Block removal and the character move each have exactly one engine call site, in their Dev-only adapter.
+        Assert.Equal(["LedgerSpikeNative.Dev.cs"], Naming(@"(?<!LedgerSpikeNative)\.RemoveBlock\("));
+        Assert.Equal(["DevCharacterPlacement.Dev.cs"], Naming(@"(?<!DevCharacterPlacement)\.Teleport\("));
+        var native = File.ReadAllText(sources.Single(f => f.EndsWith("LedgerSpikeNative.Dev.cs", StringComparison.Ordinal)));
+        Assert.Single(Regex.Matches(native, @"grid\.RemoveBlock\(block\)"));
+        Assert.Single(Regex.Matches(native, @"builder\.AddBlock\(cell, IntegerOrientation\.Identity, block\)"));
+        var placement = sources.Single(f => f.EndsWith("DevCharacterPlacement.Dev.cs", StringComparison.Ordinal));
+        Assert.Contains(Path.Combine("src", "IndustrialFrontier.SE2.LedgerDriver", "DevCharacterPlacement.Dev.cs"), placement, StringComparison.Ordinal);
+        Assert.Single(Regex.Matches(File.ReadAllText(placement), @"character\.Data\.Teleport\("));
+        // It never compiles into the plugin (Player or Dev), and the Player package policy forbids its type name.
+        Assert.DoesNotContain("DevCharacterPlacement", File.ReadAllText(Path.Combine(root, "src", "IndustrialFrontier.SE2.Plugin", "PluginSources.props")));
+        var policy = File.ReadAllText(Path.Combine(root, "scripts", "SE2.PlayerPackage.ps1"));
+        var forbidden = Regex.Match(policy, @"\$script:IFForbiddenTypes = '([^']+)'");
+        Assert.True(forbidden.Success);
+        Assert.Matches(new Regex(forbidden.Groups[1].Value), "DevCharacterPlacement");
+        Assert.DoesNotMatch(new Regex(forbidden.Groups[1].Value), "DevCharacterPlacementX");
+    }
+
+    [Fact]
     public void SpikeFieldParsesStrictly()
     {
         var run = Guid.NewGuid();

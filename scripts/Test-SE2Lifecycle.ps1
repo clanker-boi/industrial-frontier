@@ -36,7 +36,10 @@ param(
     # EconomyTick (R01 N2a) plants a ledger with an Exchange in a fresh disposable EmptyWorld, samples the PRODUCT economy
     # tick against FrameTime, saves, reloads that save and samples again (scripts/SE2.EconomyTick.ps1 judges it). It issues
     # no ledger command and touches no inventory; never in the default set.
-    [ValidateSet('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad', 'Rollback', 'DebugPanel', 'UiProbe', 'LedgerPanel', 'Performance', 'Mutation', 'PhysicalRoundtrip', 'Untouched', 'NeverInitialized', 'Withheld', 'LateDeclare', 'PlayerFresh', 'EnableFlow', 'V1Load', 'CompatPause', 'V2InV1', 'PlayerLateDeclare', 'PanelVisual', 'PanelInput', 'Spikes', 'AnchoredPort', 'EconomyTick')][string[]]$LedgerCase = @('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'),
+    # W1b (R01 W1b follow-up window, docs/integration/R01-SPIKES.md) re-checks S1-S3 and records the key stability, stack
+    # limit, isolation, single-writer, presence and test-placement facts in a fresh disposable SurvivalNOFTUE world, then
+    # reloads its save and loads a copy; writes only in that fresh world, never in the default set.
+    [ValidateSet('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad', 'Rollback', 'DebugPanel', 'UiProbe', 'LedgerPanel', 'Performance', 'Mutation', 'PhysicalRoundtrip', 'Untouched', 'NeverInitialized', 'Withheld', 'LateDeclare', 'PlayerFresh', 'EnableFlow', 'V1Load', 'CompatPause', 'V2InV1', 'PlayerLateDeclare', 'PanelVisual', 'PanelInput', 'Spikes', 'AnchoredPort', 'EconomyTick', 'W1b')][string[]]$LedgerCase = @('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'),
     [switch]$LedgerDebug,
     [string]$PlayerBuildDir,
     # R00.5 phase 6 V1Load/V2InV1: import a ledger save written by another build; V2InV1 also loads the older (v1) build named here.
@@ -1061,6 +1064,73 @@ if ($Mode -eq 'Ledger') {
                 $copy = @(Invoke-SE2AnchorLaunch 'copy' (New-SE2LedgerProbe -RunId $runId -Spike AnchorVerify) ('-start:' + $copied) `
                     '"phase":"(spikeDone|spikeFailed|ledgerFailed)"' 240)
                 if ($copy.Count) { $case.failure = 'copy: ' + ($copy -join ', ') }
+            }
+        }
+        if ($LedgerCase -contains 'W1b') {
+            Invoke-SE2LedgerCase 'W1b' {
+                param($case)
+                # R01 W1b follow-up window (docs/integration/R01-SPIKES.md "W1b plan"): re-check S1-S3, then key stability
+                # (K), stack limits (L), isolation facts (I), single writer (S), presence (P) and test placement (T) in a fresh
+                # SurvivalNOFTUE world (writes only there), reload its save, then load a copy in a new run folder. Facts only:
+                # a launch fails only when the probe did not finish (no spikeDone, no w1bSummary, no survey save, or a split
+                # watch shorter than the split grid's anchor test); each case's verdict (answered or inconclusive) and the
+                # cross-launch key comparison are recorded for R01-SPIKES.md.
+                function Invoke-SE2W1bLaunch([string]$Label, $Probe, [string]$Start, [string]$Close, [int]$Cap) {
+                    $read = Invoke-SE2LedgerLaunch $Label $Probe $Start $Close @{ MinWorldSeconds = 60; CloseCapSeconds = $Cap; LaunchTimeoutSeconds = $Cap + 200 }
+                    $gate = @(Get-SE2LedgerLaunchFailures -Check $read.Check -Events $read.Events -RunId $runId | Where-Object { $_ -cne 'loggedWarningsOrErrors' })
+                    $phases = @($read.Events | ForEach-Object { [string](Get-SE2EventValue $_ 'phase') })
+                    if ($phases -cnotcontains 'spikeDone') { $gate += 'noSpikeDone' }
+                    if ($Probe.Contains('SaveName') -and -not $read.Check.saveContainerOnDisk) { $gate += 'noSave' }
+                    $summary = @($read.Events | Where-Object { [string](Get-SE2EventValue $_ 'phase') -ceq 'w1bSummary' } | Select-Object -Last 1)
+                    if (-not $summary.Count) { $gate += 'noW1bSummary' }
+                    # The survey must watch the split grid past the engine's one-shot anchor test (computed by the probe).
+                    $doneEvent = @($read.Events | Where-Object { [string](Get-SE2EventValue $_ 'phase') -ceq 'spikeDone' } | Select-Object -Last 1)
+                    if ($doneEvent.Count -and (Get-SE2EventValue $doneEvent[0] 'coversSplitWatch') -ne $true) { $gate += 'w1bSplitWatchShort' }
+                    $read.Check['failures'] = @($gate)
+                    $read.Check['spikePhases'] = @($phases | Where-Object { $_ -clike 'spike*' })
+                    $read.Check['spikeStepErrors'] = @($phases | Where-Object { $_ -ceq 'spikeStepError' }).Count
+                    $verdicts = [ordered]@{}
+                    if ($summary.Count) {
+                        foreach ($property in $summary[0].PSObject.Properties) {
+                            if ($property.Name -cnotin 'phase', 'errorType', 'runId', 'utc') { $verdicts[$property.Name] = $property.Value }
+                        }
+                    }
+                    $read.Check['w1b'] = $verdicts
+                    $case.launches += $read.Check
+                    # Callers wrap the call in @(): an empty or one-item result unrolls (StrictMode has no .Count on $null).
+                    return @($gate)
+                }
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case.runId = $runId
+                $save = 'IF-R00-' + $runId
+                $survey = @(Invoke-SE2W1bLaunch 'survey' (New-SE2LedgerProbe -RunId $runId -SaveName $save -Spike W1bSurvey) `
+                    '-startContent:SurvivalNOFTUE' '"phase":"(save(Completed|Failed)|spikeFailed|ledgerFailed)"' 360)
+                if ($survey.Count) { $case.failure = 'survey: ' + ($survey -join ', '); return }
+                $case['saveCopy'] = Copy-SE2LedgerSave -Source (Get-SE2LedgerSaveDir $save) -Destination (Join-Path $root 'saves/survey')
+                $surveyRoot = $root
+                $reload = @(Invoke-SE2W1bLaunch 'reload' (New-SE2LedgerProbe -RunId $runId -Spike W1bVerify) ('-start:' + $save) `
+                    '"phase":"(spikeDone|spikeFailed|ledgerFailed)"' 240)
+                if ($reload.Count) { $case.failure = 'reload: ' + ($reload -join ', '); return }
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case['copyRunId'] = $runId
+                $copied = 'IF-R00-' + $runId
+                $case['copy'] = @(Copy-SE2LedgerSave -Source (Join-Path $surveyRoot 'saves/survey') -Destination (Get-SE2LedgerSaveDir $copied))
+                $copy = @(Invoke-SE2W1bLaunch 'copy' (New-SE2LedgerProbe -RunId $runId -Spike W1bVerify) ('-start:' + $copied) `
+                    '"phase":"(spikeDone|spikeFailed|ledgerFailed)"' 240)
+                if ($copy.Count) { $case.failure = 'copy: ' + ($copy -join ', '); return }
+                # W1b-K across save, reload and copy: the survey's final key must be the key the saved port has after loading.
+                $keyFinal = $case.launches[0].w1b['KkeyFinal']
+                $case['w1bKeyAcrossSave'] = [ordered]@{
+                    surveyKeyFinal = $keyFinal
+                    reloadKeyNow = $case.launches[1].w1b['KkeyNow']
+                    copyKeyNow = $case.launches[2].w1b['KkeyNow']
+                    sameAfterReload = [bool]$keyFinal -and $case.launches[1].w1b['KkeyNow'] -ceq $keyFinal
+                    sameAfterCopy = [bool]$keyFinal -and $case.launches[2].w1b['KkeyNow'] -ceq $keyFinal
+                }
+                $case['w1bInconclusive'] = @(foreach ($launch in $case.launches) {
+                        # String verdicts only: a [bool] true on the left would coerce 'inconclusive' to true and match.
+                        foreach ($entry in $launch.w1b.GetEnumerator()) { if ($entry.Value -is [string] -and $entry.Value -ceq 'inconclusive') { $launch.label + ':' + $entry.Key } }
+                    })
             }
         }
         if ($LedgerCase -contains 'EconomyTick') {
