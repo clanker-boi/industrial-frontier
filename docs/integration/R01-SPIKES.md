@@ -373,3 +373,41 @@ been written; the world never loaded). The harness stopped its own two
 processes, and the reload and copy launches never ran. Nothing was spawned,
 attached or saved, and there is no A or B result. Per the rules there was no
 rerun; a retry needs a new game slot.
+
+#### Follow-up 2 batch 2: survey crashed on the B attach (no result)
+
+Source `5836939` (rebased onto the #81 foreground guard), no foreign SE2
+running. The focus guard and monitor saw no owned foreground in 11161
+samples (25 ms apart), and the foreground stayed in one non-owned app the
+whole run.
+
+The world loaded. The rays found the surface (a voxel, 1.2 m below the
+character). Both A variants spawned static, and the B attach went in at
+cell `113,-1,-79` on a 324-block static station 67 m away. Then the server
+thread logged a block overlap: the cargo block covered cells `111..116` on X,
+and the station's own front block sits at X 111. In the same tick it threw a
+NullReferenceException in the block octree's neighbour connection update.
+The game's crash handler waited on its message box until the harness closed
+the game at 300 s. Only the first sample (time 0) was written. The reload and
+copy launches never ran, so there is no A or B result. Per the rules there
+was no rerun.
+
+Cause: a probe bug. The cell math assumed the block starts at its placement
+cell, but a Cargo150 spans cells -2..+3 around it (the same
+`-2,-2,-2..3,3,3` the A ports report). `GridBuilder.AddBlockToGrid` does not
+check overlap, so an overlapping add can crash the server thread. The fix
+has three parts:
+- The block's extent is measured on an A port, which has one block at
+  cell 0 with the same orientation. If no port is readable, it falls back
+  to -2..+3.
+- The block's lowest X cell is placed at the station's highest X cell + 1,
+  so it touches the station's +X face.
+- Before the add, a read-only check of every station block skips B with
+  "B skipped: overlap" if any block shares a cell with the box the new block
+  would fill. B is also skipped if a probe block is already on the station.
+  A math mistake can now skip B but cannot crash the server thread.
+pe-reviewer reviews the fix before the next launch, which needs a new game
+slot.
+
+Incidental: A's surface ray and both spawns worked on this run, so the
+surface spawn path is unblocked.

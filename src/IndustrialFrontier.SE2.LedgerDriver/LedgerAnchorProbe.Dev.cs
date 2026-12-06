@@ -59,6 +59,9 @@ internal sealed class LedgerAnchorProbe(LedgerDriverConfig cfg, Session server, 
     private const double BuriedDepth = 2.0;
     private const double StationRadius = 300;
     private const int StationCandidates = 3;
+    // Lowest cell of the cargo block relative to its placement cell (observed blockCells -2..3).
+    private const int PortCellMin = -2;
+    private const int PortCells = 6;
     // Spawn only once the character has stopped settling, so nearby voxels have streamed in.
     private static readonly TimeSpan MinSettle = TimeSpan.FromSeconds(10);
     private const double SettleMeters = 0.05;
@@ -297,6 +300,7 @@ internal sealed class LedgerAnchorProbe(LedgerDriverConfig cfg, Session server, 
 
             // A: a port centred on the voxel surface hit, and a control fully below it.
             var results = new List<Dictionary<string, object?>>();
+            Entity? measuredPort = null;
             if (Volatile.Read(ref rayState) == 2 && surfaceHit is { } ground)
                 foreach (var (name, alongUp) in new[] { (SurfaceName, 0.0), (BuriedName, -BuriedDepth) })
                 {
@@ -306,6 +310,7 @@ internal sealed class LedgerAnchorProbe(LedgerDriverConfig cfg, Session server, 
                     {
                         var grid = LedgerSpikeNative.SpawnOrientedPort(server, prefabs.GridPrefab, cargo, position, F(frameForward), F(frameUp), name);
                         spawned[name] = position;
+                        measuredPort ??= grid;
                         result["spawned"] = true;
                         result["inScene"] = server.IsEntityInScene(grid);
                     }
@@ -320,6 +325,11 @@ internal sealed class LedgerAnchorProbe(LedgerDriverConfig cfg, Session server, 
             detail["variants"] = results;
 
             // B: attach one block face to face beyond the station's +X extent, where no block of the grid can be.
+            // AddBlockToGrid does not check overlap: an overlapping add crashed the server thread in the block octree
+            // (batch 2). The block's extent around its placement cell is measured on an A port (placed at cell 0 with
+            // the same Identity orientation), else taken as -2..+3 (batch 2's log). The block's lowest X cell is
+            // OwnMaxX + 1, touching the station's +X face, and a read-only check of every block of the station skips
+            // B if any of them shares a cell with the box the block would occupy.
             var attach = new Dictionary<string, object?>();
             detail["stationAttach"] = attach;
             try
@@ -328,8 +338,25 @@ internal sealed class LedgerAnchorProbe(LedgerDriverConfig cfg, Session server, 
                 if (target is null) { attach["station"] = null; return; }
                 var before = Scan(target);
                 detail["stationBefore"] = StationRow(target, before, frameCharacter);
-                var cell = new Vector3I(before.OwnMaxX + 2, before.FrontMinY + 2, before.FrontMinZ + 2);
+                if (before.OursFound) { attach["attached"] = false; attach["skipped"] = "B skipped: a probe block is already on the station"; return; }
+                var extent = MeasuredExtent(measuredPort);
+                attach["extentSource"] = extent is null ? "default" : "measured";
+                var (lo, hi) = extent ?? (new Vector3I(PortCellMin), new Vector3I(PortCellMin + PortCells - 1));
+                attach["extent"] = $"{lo.X},{lo.Y},{lo.Z}..{hi.X},{hi.Y},{hi.Z}";
+                var cell = new Vector3I(before.OwnMaxX + 1 - lo.X, before.FrontMinY - lo.Y, before.FrontMinZ - lo.Z);
                 attach["cell"] = $"{cell.X},{cell.Y},{cell.Z}";
+                var boxMin = cell + lo;
+                var boxMax = cell + hi;
+                attach["box"] = $"{boxMin.X},{boxMin.Y},{boxMin.Z}..{boxMax.X},{boxMax.Y},{boxMax.Z}";
+                var blocker = FirstOverlap(target, boxMin, boxMax);
+                if (blocker is not null)
+                {
+                    attach["attached"] = false;
+                    attach["skipped"] = "B skipped: overlap";
+                    attach["overlapCells"] = blocker;
+                    cfg.WriteEvent("spikeAnchorAttachSkipped", null, new Dictionary<string, object?> { ["reason"] = "overlap", ["box"] = attach["box"], ["overlapCells"] = blocker });
+                    return;
+                }
                 stationGrid = target;
                 blockHolder = target;
                 LedgerSpikeNative.AttachPort(target, cell, cargo, StationBlockName);
@@ -476,6 +503,38 @@ internal sealed class LedgerAnchorProbe(LedgerDriverConfig cfg, Session server, 
             ours is not null, ours is null ? null : Cells(ours), ours?.Definition?.Guid.ToString("D"), ours is not null && HasInventory(ours),
             frontAll is null ? null : Cells(frontAll), frontAll?.Definition?.Guid.ToString("D"), frontAll?.Entity.DebugName,
             frontAll is not null && HasInventory(frontAll));
+    }
+
+    /// <summary>The block box of a freshly spawned A port, whose only block sits at cell 0: the Cargo150's extent
+    /// around its placement cell. Null if the port or its block is not readable.</summary>
+    private static (Vector3I Lo, Vector3I Hi)? MeasuredExtent(Entity? port)
+    {
+        if (port is null) return null;
+        (Vector3I, Vector3I)? box = null;
+        int count = 0;
+        port.TryGet<CubeGridComponent>()?.VisitAllBlocksWithComponent<CubeBlockComponent>(block =>
+        {
+            count++;
+            box = (block.AABB.Min, block.AABB.Max);
+        }, includeSubgrids: false);
+        return count == 1 ? box : null;
+    }
+
+    /// <summary>Read only: the cells of the first block of the grid whose box shares a cell with [min, max]
+    /// (inclusive, like CubeBlockComponent.AABB), or null when every cell of the box is free.</summary>
+    private static string? FirstOverlap(Entity grid, Vector3I min, Vector3I max)
+    {
+        string? hit = null;
+        var component = grid.TryGet<CubeGridComponent>();
+        if (component is null) return "no grid component";
+        component.VisitAllBlocksWithComponent<CubeBlockComponent>(block =>
+        {
+            if (hit is not null) return;
+            var box = block.AABB;
+            if (box.Min.X <= max.X && box.Max.X >= min.X && box.Min.Y <= max.Y && box.Max.Y >= min.Y && box.Min.Z <= max.Z && box.Max.Z >= min.Z)
+                hit = Cells(block);
+        }, includeSubgrids: false);
+        return hit;
     }
 
     private static Dictionary<string, object?> StationRow(Entity grid, GridScan scan, Vector3D around)

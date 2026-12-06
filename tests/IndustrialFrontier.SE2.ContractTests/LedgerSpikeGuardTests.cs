@@ -90,6 +90,16 @@ public sealed class LedgerSpikeGuardTests
         var worstSeconds = int.Parse(worst.Groups[1].Value) + int.Parse(worst.Groups[2].Value) + int.Parse(worst.Groups[3].Value);
         Assert.Equal(39, worstSeconds);
         Assert.True(2 * int.Parse(window.Groups[1].Value) >= worstSeconds + int.Parse(margin.Groups[1].Value));
+        // AddBlockToGrid does not check overlap (an overlapping add crashed the server thread), so the attach cell keeps
+        // the whole block beyond the station's highest X cell, and a read-only check of every station block skips B on
+        // any shared cell before the one AttachPort call.
+        Assert.Single(Regex.Matches(probe, @"new Vector3I\(before\.OwnMaxX \+ 1 - lo\.X, before\.FrontMinY - lo\.Y, before\.FrontMinZ - lo\.Z\)"));
+        var guard = probe.IndexOf("var blocker = FirstOverlap(target, boxMin, boxMax);", StringComparison.Ordinal);
+        var skip = probe.IndexOf("attach[\"skipped\"] = \"B skipped: overlap\";", StringComparison.Ordinal);
+        var call = probe.IndexOf("LedgerSpikeNative.AttachPort(", StringComparison.Ordinal);
+        Assert.True(guard > 0 && skip > guard && call > skip);
+        Assert.Single(Regex.Matches(probe, @"LedgerSpikeNative\.AttachPort\("));
+        Assert.Contains("if (before.OursFound)", probe, StringComparison.Ordinal);
         // AddBlockToGrid appears only in the native wrapper.
         var native = File.ReadAllText(Path.Combine(driver, "LedgerSpikeNative.Dev.cs"));
         Assert.Single(Regex.Matches(native, @"GridBuilder\.AddBlockToGrid\("));
