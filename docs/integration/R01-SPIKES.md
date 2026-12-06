@@ -322,7 +322,9 @@ Same `AnchoredPort` case and spikes, new probe source; one batch of three
 launches (survey, reload, copy) in the disposable SurvivalNOFTUE fixture.
 
 - **A, Surface.** After the character settles, a downward ray (public
-  `IPhysics.CastRay`, from 10 m above, 30 m long) at 8 m from the character
+  `IPhysics.CastRay`, from 10 m above, 30 m long, run in the engine's physics
+  DCS as the converter's own query is, then the spawn on a later tick) at 8 m
+  from the character
   finds the voxel surface (the first of four directions whose closest hit is a
   voxel). A one-block Cargo150 static grid is spawned centred on that point,
   so its collider crosses the surface. Control `Buried`: the same block 2 m
@@ -334,14 +336,20 @@ launches (survey, reload, copy) in the disposable SurvivalNOFTUE fixture.
   should share the station's anchor. The station is sampled before the add,
   after it, and after reload and copy: motion, position, its own block count
   and cell bounds (the attached block excluded), and the attached block's
-  cells, definition and inventory. The anchor itself is private; static
-  motion and an unchanged position are what can be observed.
+  cells, definition and inventory. The station is followed as the same
+  grid whatever its motion, and the attached block is found by name in any
+  grid, so a station turning dynamic or the block splitting off into its own
+  grid both show. The add is committed at the engine's next block commit, so
+  the first after-sample is `since` 1, not the spawn tick. The anchor itself
+  is private; static motion and an unchanged position are what can be
+  observed.
 - **Timing check.** The engine's one-shot test after a grid enters the scene
   takes at most 5 + 29 s (sync loading, which the first batch's 16-22 s timing
   shows applies) plus the 5 s collider wait: 39 s. Every launch samples for
-  60 s from the spawn (survey) or from the probe becoming ready after load
+  72 s from the spawn (survey) or from the probe becoming ready after load
   (reload, copy; the grids entered earlier, so this is a lower bound). That is
-  the 39 s plus a 15 s margin, with room to spare. `spikeDone` reports
+  the 39 s plus the 15 s margin, with 18 s more for wall-clock versus
+  game-time drift. `spikeDone` reports
   `anchorWindowSeconds` and `coversAnchorTest`, and the harness fails the
   launch (`anchorWindowShort`) if the window was short.
 
