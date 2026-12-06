@@ -227,10 +227,17 @@ character's up:
 | `Sink200` | -2.0 m | right | buried |
 | `Float30` | +30 m | left | control: must turn dynamic, as in W1 |
 
-It samples motion, position, distance from spawn, block cells and world
-bounds, and inventory at ticks 1, 2, 4, 8, 12, 16 and 20 of the survey, and at
-ticks 1, 2, 4, 5, 8, 10 and 12 after reload and after copy, plus the window end (`spikeAnchorSpawn`, `spikeAnchorSample`,
-`spikeDone`). It changes no inventory and no world setting. Launches: survey on
+The survey spawns only once the character has held still (under 5 cm per 2 s
+tick for 3 ticks, and at least 10 s in), so nearby voxels have streamed in, or
+at the 90 s timeout (`spikeReady` reports which). Depths are measured from the
+character's origin, not from the ground 8 m away, so on a slope a label can be
+off; the sampled block world bounds give the real position afterwards.
+
+It samples motion, position, distance from spawn and from its first sample,
+block cells and world bounds, and inventory, every 2 s tick from tick 10 to
+the window end (60 s in the survey, 44 s after reload and after copy), since
+the engine's anchor test first runs 5 to 34 s after a grid appears and then
+every 5 s (`spikeAnchorSpawn`, `spikeAnchorSample`, `spikeDone`). It changes no inventory and no world setting. Launches: survey on
 `SurvivalNOFTUE` with a save, reload, copy (`-LedgerCase AnchoredPort`).
 
 Pass signal: at least one sunk variant is static and within 0.1 m of its spawn

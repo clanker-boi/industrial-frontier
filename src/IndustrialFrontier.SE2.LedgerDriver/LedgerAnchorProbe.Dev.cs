@@ -41,6 +41,10 @@ internal sealed class LedgerAnchorProbe(LedgerDriverConfig cfg, Session server, 
     private static readonly TimeSpan Interval = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan ReadyTimeout = TimeSpan.FromSeconds(90);
     private const double Horizontal = 8;
+    // Spawn only once the character has stopped settling, so nearby voxels have streamed in (review finding).
+    private static readonly TimeSpan MinSettle = TimeSpan.FromSeconds(10);
+    private const double SettleMeters = 0.05;
+    private const int SettleTicks = 3;
 
     // Name, metres along the horizontal direction, metres along up (negative = into the ground), direction index.
     private static readonly (string Name, double Up, int Direction)[] Variants =
@@ -54,6 +58,9 @@ internal sealed class LedgerAnchorProbe(LedgerDriverConfig cfg, Session server, 
     private readonly Stopwatch wall = new();
     private readonly object gate = new();
     private readonly Dictionary<string, Vector3D> spawned = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Vector3D> firstSample = new(StringComparer.Ordinal);
+    private Vector3D? lastCharacter;
+    private int stableTicks;
     private Timer? timer;
     private int disposed;
     private int queued;
@@ -62,7 +69,8 @@ internal sealed class LedgerAnchorProbe(LedgerDriverConfig cfg, Session server, 
     private int readyTick = -1;
 
     private bool Survey => cfg.Spike == LedgerDriverConfig.SpikeAnchorSurvey;
-    private int WindowTicks => Survey ? 22 : 15;
+    // The engine's anchor test first runs 5 to 34 s after a grid appears, then every 5 s: sample past that.
+    private int WindowTicks => Survey ? 30 : 22;
 
     public void Start()
     {
@@ -114,7 +122,9 @@ internal sealed class LedgerAnchorProbe(LedgerDriverConfig cfg, Session server, 
             var character = FindCharacter();
             var timedOut = wall.Elapsed > ReadyTimeout;
             var ports = Survey ? 0 : FindPorts().Count;
-            if (!timedOut && (Survey ? character is null : ports == 0)) return; // still streaming in
+            if (Survey) TrackSettle(character);
+            var settled = character is not null && stableTicks >= SettleTicks && wall.Elapsed >= MinSettle;
+            if (!timedOut && (Survey ? !settled : ports == 0)) return; // still streaming in
             readyTick = ticks;
             cfg.WriteEvent("spikeReady", null, new Dictionary<string, object?>
             {
@@ -122,6 +132,8 @@ internal sealed class LedgerAnchorProbe(LedgerDriverConfig cfg, Session server, 
                 ["elapsedMs"] = wall.ElapsedMilliseconds,
                 ["characterFound"] = character is not null,
                 ["portsFound"] = ports,
+                ["settled"] = Survey ? settled : null,
+                ["stableTicks"] = Survey ? stableTicks : null,
                 ["timedOut"] = timedOut
             });
             if (Survey) Step("spawn", () => Spawn(character));
@@ -129,7 +141,7 @@ internal sealed class LedgerAnchorProbe(LedgerDriverConfig cfg, Session server, 
             return;
         }
         var since = ticks - readyTick;
-        if (since is 1 or 2 or 4 or 8 or 12 or 16 or 20 || (!Survey && since is 5 or 10)) Step("sample", Sample);
+        if (since < WindowTicks && (since is 1 or 4 or 8 || (!Survey && since == 5) || (since >= 10 && since % 2 == 0))) Step("sample", Sample);
         if (since >= WindowTicks)
         {
             Step("sample", Sample);
@@ -159,7 +171,9 @@ internal sealed class LedgerAnchorProbe(LedgerDriverConfig cfg, Session server, 
         }
         // Local frame from the character: up from its orientation, forward made perpendicular to up.
         var up = Unit(t.Orientation.GetUp());
-        var forward = Unit(Reject(t.Orientation.GetForward(), up));
+        var rejected = Reject(t.Orientation.GetForward(), up);
+        if (Length(rejected) < 1e-3) rejected = Reject(Math.Abs(up.X) < 0.9 ? new Vector3(1, 0, 0) : new Vector3(0, 0, 1), up);
+        var forward = Unit(rejected);
         var right = Unit(Cross(forward, up));
         (double X, double Y, double Z)[] directions = [forward, Neg(forward), right, Neg(right)];
         var c = t.Position;
@@ -207,7 +221,8 @@ internal sealed class LedgerAnchorProbe(LedgerDriverConfig cfg, Session server, 
                 ["motion"] = motion?.ToString(),
                 ["static"] = motion == BodyArgs.Motion.Static,
                 ["position"] = Text(position),
-                ["fromSpawnMeters"] = spawned.TryGetValue(name, out var start) && position is { } p ? Distance(start, p) : null
+                ["fromSpawnMeters"] = spawned.TryGetValue(name, out var start) && position is { } p ? Distance(start, p) : null,
+                ["fromFirstSampleMeters"] = FromFirst(name, position)
             };
             if (cube is not null)
             {
@@ -241,6 +256,20 @@ internal sealed class LedgerAnchorProbe(LedgerDriverConfig cfg, Session server, 
             ["elapsedMs"] = wall.ElapsedMilliseconds,
             ["ports"] = rows
         });
+    }
+
+    private double? FromFirst(string name, Vector3D? position)
+    {
+        if (position is not { } p) return null;
+        if (!firstSample.TryGetValue(name, out var first)) { firstSample[name] = p; return 0; }
+        return Distance(first, p);
+    }
+
+    private void TrackSettle(Entity? character)
+    {
+        var position = Position(character);
+        stableTicks = position is { } p && lastCharacter is { } last && Distance(last, p) < SettleMeters ? stableTicks + 1 : 0;
+        lastCharacter = position;
     }
 
     private Dictionary<string, Entity> FindPorts()
@@ -280,8 +309,8 @@ internal sealed class LedgerAnchorProbe(LedgerDriverConfig cfg, Session server, 
     {
         if (Interlocked.Exchange(ref finished, 1) != 0) return;
         timer?.Dispose();
-        cfg.WriteEvent("spikeDone", null, new Dictionary<string, object?> { ["ticks"] = ticks, ["elapsedMs"] = wall.ElapsedMilliseconds });
-        done();
+        try { cfg.WriteEvent("spikeDone", null, new Dictionary<string, object?> { ["ticks"] = ticks, ["elapsedMs"] = wall.ElapsedMilliseconds }); }
+        finally { done(); }
     }
 
     private void Fail(Exception error, string where)
@@ -328,6 +357,8 @@ internal sealed class LedgerAnchorProbe(LedgerDriverConfig cfg, Session server, 
         var dot = v.X * unit.X + v.Y * unit.Y + v.Z * unit.Z;
         return (v.X - dot * unit.X, v.Y - dot * unit.Y, v.Z - dot * unit.Z);
     }
+
+    private static double Length((double X, double Y, double Z) v) => Math.Sqrt(v.X * v.X + v.Y * v.Y + v.Z * v.Z);
 
     private static (double X, double Y, double Z) Cross((double X, double Y, double Z) a, (double X, double Y, double Z) b) =>
         (a.Y * b.Z - a.Z * b.Y, a.Z * b.X - a.X * b.Z, a.X * b.Y - a.Y * b.X);
