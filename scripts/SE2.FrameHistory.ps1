@@ -198,6 +198,16 @@ function Get-SE2LedgerVisualFindings {
                 $findings.Add(('{0} "{1}" ({2}): {3}' -f $name, $label, [string](Get-SE2EventValue $layout 'point'), $issue.text))
             }
         }
+        $note = Get-SE2EventValue $layout 'note'
+        if ($null -ne $note -and -not $seen.ContainsKey('|note')) {
+            $watermark = Get-SE2EventValue $note 'watermarkFontSize'
+            $body = Get-SE2EventValue $note 'bodyFontSize'
+            if ($null -ne $watermark -and $null -ne $body -and [Math]::Abs([double]$watermark - [double]$body) -gt 0.05) {
+                $seen['|note'] = $true
+                $findings.Add(('bug-report note ({0}): watermark font size {1} differs from the body text''s {2}' -f
+                    [string](Get-SE2EventValue $layout 'point'), $watermark, $body))
+            }
+        }
     }
     if ($null -ne $Scroll) {
         $offsets = @(Get-SE2EventValue $Scroll 'offsets')
