@@ -372,7 +372,9 @@ public sealed class LedgerPanelScreen : ScreenView
             var idle = bind.Stage == ExchangeBindStage.None;
             var confirming = bind.Stage is ExchangeBindStage.ConfirmSetUp or ExchangeBindStage.ConfirmBind;
             bindAccess.Text = bind.ReadOnlyReason ?? (bind.SetUpRequired ? "Set up the Frontier Exchange before binding ports." :
-                bindRows.Count == 0 ? "No containers found within 50 m. Stand near a cargo container on a static grid." : string.Empty);
+                bind.SurveyUnavailable ? "Nearby containers could not be read. Try again in a moment." :
+                bind.SelectedStation is not null && bindRows.Count == 0
+                    ? "No containers found within 50 m. Stand near a cargo container on a static grid." : string.Empty);
             bindAccess.IsVisible = bindAccess.Text.Length > 0;
             bindStation.IsVisible = bindCandidate.IsVisible = !bind.SetUpRequired;
             bindStation.IsEnabled = bindCandidate.IsEnabled = idle && bind.ReadOnlyReason is null;

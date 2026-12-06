@@ -11,7 +11,8 @@ namespace IndustrialFrontier.SE2;
 /// One container the host found near the player, measured on the server scene. The ledger stores none of these facts.
 /// - PortKey: the container's durable key (PortKey.cs, `port1/...`). DisplayName: the block's name, display only.
 /// - DistanceMeters: from the player's character, or the grid they control, to the block (D1: listed within 50 m).
-/// - IsStatic: the block's grid is static. IsCargoBlock: the block is a cargo container (D2: cargo blocks only).
+/// - IsStatic: the block's grid is static (null: the host cannot tell). IsCargoBlock: the block is a cargo container
+///   (null: the host cannot tell; D2: cargo blocks only). Unknown refuses, like every fact below.
 /// - ConveyorConnected: the block has a connected conveyor port (null: the host cannot tell). D2: false only.
 /// - IsLootContainer: the block is a loot container (null: the host cannot tell). D2: false only.
 /// - Contents: every stack in the container (null: the host could not read it). Display only: a first bind accepts a
@@ -20,8 +21,8 @@ namespace IndustrialFrontier.SE2;
 ///   A null value, or no entry, means the host could not find that port. The rules use only the ports bound to OTHER
 ///   stations; extra entries are ignored.
 /// </summary>
-public sealed record PortBindCandidate(string PortKey, string DisplayName, double DistanceMeters, bool IsStatic,
-    bool IsCargoBlock, bool? ConveyorConnected, bool? IsLootContainer, IReadOnlyList<PortStack>? Contents,
+public sealed record PortBindCandidate(string PortKey, string DisplayName, double DistanceMeters, bool? IsStatic,
+    bool? IsCargoBlock, bool? ConveyorConnected, bool? IsLootContainer, IReadOnlyList<PortStack>? Contents,
     IReadOnlyDictionary<string, double?>? BoundPortDistances);
 
 /// <summary>
@@ -38,6 +39,28 @@ public sealed record PortBindSurvey(IReadOnlyList<PortBindCandidate> Candidates,
 
     public static PortBindSurvey Empty { get; } = new([], null);
 
+    /// <summary>
+    /// Whether two surveys report the same facts, compared field by field (records hold lists and dictionaries, which
+    /// compare by reference). The panel keeps the previous survey when nothing changed, so it does not redraw.
+    /// </summary>
+    public static bool SameFacts(PortBindSurvey? a, PortBindSurvey? b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a is null || b is null || !SameMap(a.BoundPorts, b.BoundPorts)) return false;
+        if (a.Candidates is null || b.Candidates is null) return a.Candidates is null && b.Candidates is null;
+        return a.Candidates.Count == b.Candidates.Count && a.Candidates.Zip(b.Candidates).All(p => SameCandidate(p.First, p.Second));
+    }
+
+    private static bool SameCandidate(PortBindCandidate? a, PortBindCandidate? b) =>
+        ReferenceEquals(a, b) || a is not null && b is not null &&
+        a with { Contents = null, BoundPortDistances = null } == b with { Contents = null, BoundPortDistances = null } &&
+        (a.Contents is null ? b.Contents is null : b.Contents is not null && a.Contents.SequenceEqual(b.Contents)) &&
+        SameMap(a.BoundPortDistances, b.BoundPortDistances);
+
+    private static bool SameMap<TValue>(IReadOnlyDictionary<string, TValue>? a, IReadOnlyDictionary<string, TValue>? b) =>
+        ReferenceEquals(a, b) || a is not null && b is not null && a.Count == b.Count &&
+        a.All(pair => b.TryGetValue(pair.Key, out var other) && EqualityComparer<TValue>.Default.Equals(pair.Value, other));
+
     /// <summary>The candidate with this key, or null when there is none or more than one (an ambiguous survey).</summary>
     public PortBindCandidate? Find(string? portKey)
     {
@@ -52,7 +75,7 @@ public sealed record PortBindSurvey(IReadOnlyList<PortBindCandidate> Candidates,
 public enum PortBindRefusal
 {
     None,
-    /// <summary>The container is no longer in the host's survey (out of range, removed, or listed twice).</summary>
+    /// <summary>The container is not listed exactly once in the host's survey (out of range, removed, or listed twice).</summary>
     CandidateMissing,
     /// <summary>The host's facts are malformed: an invalid key or distance, or unreadable stacks.</summary>
     InvalidFacts,
@@ -87,7 +110,11 @@ public enum PortBindRefusal
     /// <summary>D4: a rebind while the station's current port still holds items.</summary>
     CurrentPortNotEmpty,
     /// <summary>D4: a rebind while the host cannot tell whether the current port is empty or missing. Unknown refuses.</summary>
-    CurrentPortUnknown
+    CurrentPortUnknown,
+    /// <summary>The host cannot tell whether the container's grid is static. Unknown refuses.</summary>
+    StaticUnknown,
+    /// <summary>D2: the host cannot tell whether the block is a cargo container. Unknown refuses.</summary>
+    CargoBlockUnknown
 }
 
 /// <summary>The verdict on one candidate for one station. Facts is the N1a fact set BindPort re-checks, when eligible.</summary>
@@ -131,8 +158,16 @@ public static class PortBindRules
         if (owner is not null)
             return Refuse(ReferenceEquals(owner, current) ? PortBindRefusal.AlreadyThisPort : PortBindRefusal.AlreadyBound);
 
-        if (!candidate.IsStatic) return Refuse(PortBindRefusal.NotStatic);
-        if (!candidate.IsCargoBlock) return Refuse(PortBindRefusal.NotCargoBlock);
+        switch (candidate.IsStatic)
+        {
+            case false: return Refuse(PortBindRefusal.NotStatic);
+            case null: return Refuse(PortBindRefusal.StaticUnknown);
+        }
+        switch (candidate.IsCargoBlock)
+        {
+            case false: return Refuse(PortBindRefusal.NotCargoBlock);
+            case null: return Refuse(PortBindRefusal.CargoBlockUnknown);
+        }
         switch (candidate.IsLootContainer)
         {
             case true: return Refuse(PortBindRefusal.LootContainer);
@@ -162,7 +197,7 @@ public static class PortBindRules
 
         // Only an eligible candidate reaches here: D2 held, so the bind-time isolation verdict is Isolated. The trade
         // still asks the port adapter for its own isolation verdict in the trade's continuation (PortPreflight).
-        var facts = new PortBindFacts(candidate.PortKey, candidate.IsStatic, PortWriters.Isolated, candidate.DistanceMeters,
+        var facts = new PortBindFacts(candidate.PortKey, candidate.IsStatic == true, PortWriters.Isolated, candidate.DistanceMeters,
             candidate.BoundPortDistances, current?.PortKey, state);
         return new(PortBindRefusal.None, rebind, facts);
     }

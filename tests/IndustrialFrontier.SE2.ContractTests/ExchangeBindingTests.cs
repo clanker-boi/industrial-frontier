@@ -62,6 +62,8 @@ public sealed class ExchangeBindingTests
         { "bad-stack", PortBindRefusal.InvalidFacts },
         { "not-static", PortBindRefusal.NotStatic },
         { "not-cargo", PortBindRefusal.NotCargoBlock },
+        { "static-unknown", PortBindRefusal.StaticUnknown },
+        { "cargo-unknown", PortBindRefusal.CargoBlockUnknown },
         { "loot", PortBindRefusal.LootContainer },
         { "loot-unknown", PortBindRefusal.LootUnknown },
         { "conveyor", PortBindRefusal.ConveyorConnected },
@@ -92,6 +94,8 @@ public sealed class ExchangeBindingTests
             "bad-stack" => good with { Contents = [new PortStack(Item, 0m, false)] },
             "not-static" => good with { IsStatic = false },
             "not-cargo" => good with { IsCargoBlock = false },
+            "static-unknown" => good with { IsStatic = null },
+            "cargo-unknown" => good with { IsCargoBlock = null },
             "loot" => good with { IsLootContainer = true },
             "loot-unknown" => good with { IsLootContainer = null },
             "conveyor" => good with { ConveyorConnected = true },
@@ -351,13 +355,43 @@ public sealed class ExchangeBindingTests
         Assert.Equal(ExchangeRefusalMessages.ForLedger(LedgerCommandRefusal.NotReady), ExchangeRefusalMessages.ForBindResult(bind));
     }
 
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData(LedgerCommandRefusal.None, true)]
+    [InlineData(LedgerCommandRefusal.StaleRevision, false)]
+    [InlineData(LedgerCommandRefusal.NotReady, false)]
+    public void OnlyAnAcceptedSetUpWakesTheEconomyBeforeCompleting(LedgerCommandRefusal? refusal, bool wakes)
+    {
+        var events = new List<string>();
+        LedgerCommandResult? result = refusal is { } value ? new(value, null, null, null) : null;
+        ExchangeBindCommands.WakeOnAccepted(r => events.Add(ReferenceEquals(r, result) ? "completed" : "wrong"), () => events.Add("wake"))(result);
+        Assert.Equal(wakes ? ["wake", "completed"] : new[] { "completed" }, events);
+    }
+
+    [Fact]
+    public void SurveysWithTheSameFactsCompareEqualSoThePanelDoesNotRedraw()
+    {
+        PortBindSurvey Build(decimal amount, double? meters) => new(
+            [Candidate(FakePort.FoundryPort, (FakePort.QuarryPort, meters)) with { Contents = [new PortStack(Item, amount, false)] }],
+            new Dictionary<string, CurrentPortState> { [FakePort.QuarryPort] = CurrentPortState.Empty });
+        Assert.True(PortBindSurvey.SameFacts(Build(5m, 5_000), Build(5m, 5_000)));
+        Assert.False(PortBindSurvey.SameFacts(Build(5m, 5_000), Build(6m, 5_000)));
+        Assert.False(PortBindSurvey.SameFacts(Build(5m, 5_000), Build(5m, null)));
+        Assert.False(PortBindSurvey.SameFacts(Build(5m, 5_000), Build(5m, 5_000) with { BoundPorts = null }));
+        Assert.False(PortBindSurvey.SameFacts(Build(5m, 5_000), null));
+        Assert.True(PortBindSurvey.SameFacts(null, null));
+    }
+
     [Fact]
     public void ThePanelDefaultsToTheUnavailableHostAndWakesTheEconomyOnlyAfterSetUp()
     {
         var source = File.ReadAllText(Path.Combine(Repo(), "src", "IndustrialFrontier.SE2.Plugin", "LedgerPanel.cs"));
         Assert.Contains("bindHost ?? UnavailableExchangeBindHost.Instance", source);
-        Assert.Contains("if (result is { Accepted: true }) LedgerRuntime.WakeEconomy();", source);
-        Assert.Single(System.Text.RegularExpressions.Regex.Matches(source, @"WakeEconomy\(\)"));
+        Assert.Contains("ExchangeBindCommands.WakeOnAccepted(completed, LedgerRuntime.WakeEconomy)", source);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(source, @"WakeEconomy\b"));
+        Assert.Contains("PortBindSurvey.SameFacts(previous, survey)", source);
+        // No container scan for a player who has not opted in.
+        Assert.Contains("settings.IFExchangeTrading ? CaptureBindCandidates(", source);
         // Binding is gated like trading: the opt-in, untested-build pause and the host's availability.
         Assert.Contains("PlayerDiagnostics.Settings.IFExchangeTrading &&\n            !LedgerRuntime.CommandsPaused && (available?.Invoke() ?? exchange.IsTradingAvailable)",
             source.Replace("\r\n", "\n"));
@@ -572,7 +606,7 @@ public sealed class ExchangeBindingTests
         panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort) with { ConveyorConnected = true });
         panel.Refresh();
         Assert.Equal(ExchangeBindStage.None, panel.Model.Stage);
-        Assert.Contains("changed", panel.Model.Status);
+        Assert.Equal("The Exchange changed. Review the port again before confirming.", panel.Model.Status);
         Assert.Null(panel.ApplyBind());
 
         // The ledger moved on (another command published) while confirming.
@@ -623,7 +657,36 @@ public sealed class ExchangeBindingTests
         Assert.False(panel.Model.Visible);
     }
 
+    [Fact]
+    public void AChangeWhileConfirmingSetUpSaysToReviewTheExchange()
+    {
+        var panel = new Panel(null);
+        panel.Model.OfferSetUp();
+        Assert.Equal(ExchangeBindStage.ConfirmSetUp, panel.Model.Stage);
+        panel.Blocked = LedgerCommandRefusal.UntestedGameBuild;
+        panel.Refresh();
+        Assert.Equal(ExchangeBindStage.None, panel.Model.Stage);
+        Assert.Equal("The Exchange changed. Review it again before setting it up.", panel.Model.Status);
+        Assert.Null(panel.ApplySetUp());
+        Assert.Empty(panel.Host.Submitted);
+    }
+
+    [Fact]
+    public void AFailedSurveyIsToldApartFromAnEmptyOne()
+    {
+        var panel = new Panel(Exchange());
+        panel.Host.Survey = null;
+        panel.Refresh();
+        Assert.True(panel.Model.SurveyUnavailable);
+        Assert.Empty(panel.Model.Candidates);
+        panel.Host.Survey = PortBindSurvey.Empty;
+        panel.Refresh();
+        Assert.False(panel.Model.SurveyUnavailable);
+        Assert.Empty(panel.Model.Candidates);
+    }
+
     [Theory]
+    [InlineData(true, true, LedgerCommandRefusal.None)] // the control: visible and unblocked, the bind is offered
     [InlineData(false, true, LedgerCommandRefusal.None)]
     [InlineData(true, false, LedgerCommandRefusal.None)]
     [InlineData(true, true, LedgerCommandRefusal.UntestedGameBuild)]
@@ -639,9 +702,18 @@ public sealed class ExchangeBindingTests
         Assert.Equal(enabled && available, panel.Model.Visible);
         if (panel.Model.Visible) Assert.Equal(ExchangeRefusalMessages.ForLedger(blocked), panel.Model.ReadOnlyReason);
         panel.Model.SelectCandidate(FakePort.QuarryPort);
-        Assert.False(panel.Model.CanBind);
+        var allowed = enabled && available && blocked == LedgerCommandRefusal.None;
+        Assert.Equal(allowed, panel.Model.CanBind);
         panel.Model.OfferBind();
-        Assert.Null(panel.ApplyBind());
-        Assert.Empty(panel.Host.Submitted);
+        if (allowed)
+        {
+            Assert.NotNull(panel.ApplyBind());
+            Assert.Single(panel.Host.Submitted);
+        }
+        else
+        {
+            Assert.Null(panel.ApplyBind());
+            Assert.Empty(panel.Host.Submitted);
+        }
     }
 }

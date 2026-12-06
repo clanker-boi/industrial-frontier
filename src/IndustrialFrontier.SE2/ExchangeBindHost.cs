@@ -54,6 +54,21 @@ public interface IExchangeBindHost
 /// </summary>
 public static class ExchangeBindCommands
 {
+    /// <summary>
+    /// Wraps a set-up completion so an accepted set-up wakes the economy tick first (the tick's gate cannot see the new
+    /// Exchange until it next runs). A refused or lost outcome does not wake it.
+    /// </summary>
+    public static Action<LedgerCommandResult?> WakeOnAccepted(Action<LedgerCommandResult?> completed, Action wake)
+    {
+        ArgumentNullException.ThrowIfNull(completed);
+        ArgumentNullException.ThrowIfNull(wake);
+        return result =>
+        {
+            if (result is { Accepted: true }) wake();
+            completed(result);
+        };
+    }
+
     /// <summary>Set up the Exchange for the commodity itemDefinitionId (the host's live iron-ore definition, D5).</summary>
     public static LedgerCommandResult SetUp(LedgerSessionState state, LedgerCaller caller, ExchangeSetUpRequest request,
         string itemDefinitionId)

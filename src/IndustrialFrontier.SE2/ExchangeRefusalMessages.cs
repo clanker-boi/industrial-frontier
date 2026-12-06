@@ -89,7 +89,7 @@ public static class ExchangeRefusalMessages
     public static string? ForBind(PortBindRefusal reason) => reason switch
     {
         PortBindRefusal.None => null,
-        PortBindRefusal.CandidateMissing => "That container is no longer in range. Move within 50 m of it and refresh the list.",
+        PortBindRefusal.CandidateMissing => "That container is no longer listed. Move within 50 m of it, wait for the list to refresh and choose it again.",
         PortBindRefusal.InvalidFacts => "The container could not be checked. Refresh the list and try again.",
         PortBindRefusal.StationAlreadyBound => "This station already has a port. Use Rebind to replace it.",
         PortBindRefusal.StationNotBound => "This station has no port yet. Use Bind to choose one.",
@@ -98,6 +98,8 @@ public static class ExchangeRefusalMessages
         PortBindRefusal.AlreadyBound => ForLedger(LedgerCommandRefusal.PortAlreadyBound),
         PortBindRefusal.NotStatic => ForLedger(LedgerCommandRefusal.PortNotStatic),
         PortBindRefusal.NotCargoBlock => "Only cargo containers can be ports. Choose a cargo container.",
+        PortBindRefusal.StaticUnknown => "The Exchange could not confirm the container is on a static grid. Choose another container.",
+        PortBindRefusal.CargoBlockUnknown => "The Exchange could not confirm this is a cargo container. Choose another container.",
         PortBindRefusal.LootContainer => "Loot containers cannot be ports. Choose a cargo container you built.",
         PortBindRefusal.LootUnknown => "The Exchange could not confirm this is not a loot container. Choose another cargo container.",
         PortBindRefusal.ConveyorConnected => "Disconnect every conveyor from the container. A port must have no conveyor connections.",

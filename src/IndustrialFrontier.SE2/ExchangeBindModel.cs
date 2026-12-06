@@ -44,6 +44,9 @@ internal sealed class ExchangeBindModel
 
     public bool SetUpRequired => Visible && input.Ledger!.Exchange is null;
 
+    /// <summary>The host could not list nearby containers (it failed or returned nothing), as opposed to listing none.</summary>
+    public bool SurveyUnavailable => Visible && !SetUpRequired && input.Survey is null;
+
     private bool Editable => Visible && ReadOnlyReason is null && input.Ledger!.Mode == WorldLedgerMode.Active &&
         Stage == ExchangeBindStage.None;
 
@@ -88,8 +91,10 @@ internal sealed class ExchangeBindModel
         };
         if (stale)
         {
+            Status = Stage == ExchangeBindStage.ConfirmSetUp
+                ? "The Exchange changed. Review it again before setting it up."
+                : "The Exchange changed. Review the port again before confirming.";
             Reset();
-            Status = "The Exchange changed. Review the port again before confirming.";
         }
     }
 

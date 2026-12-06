@@ -355,7 +355,8 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
         var ports = CaptureExchangePorts(snapshot?.Ledger, generation);
         var exchangeInput = new ExchangeTabInput(snapshot?.Ledger, generation, ports, settings.IFExchangeTrading,
             exchange.IsTradingAvailable, exchangeBlocked);
-        var bindInput = new ExchangeBindInput(snapshot?.Ledger, generation, CaptureBindCandidates(snapshot?.Ledger, generation),
+        var bindInput = new ExchangeBindInput(snapshot?.Ledger, generation,
+            settings.IFExchangeTrading ? CaptureBindCandidates(snapshot?.Ledger, generation) : null,
             settings.IFExchangeTrading, binder.IsBindingAvailable, exchangeBlocked);
         return new(view, host, snapshot?.Revision ?? -1, extras, exchangeInput, bindInput);
     }
@@ -367,8 +368,7 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
         {
             var survey = binder.CaptureBindCandidates(ledger, generation);
             var previous = lastPresentation?.Binding.Survey;
-            return previous is not null && survey is not null && previous.Candidates.SequenceEqual(survey.Candidates) &&
-                Equals(previous.BoundPorts, survey.BoundPorts) ? previous : survey;
+            return PortBindSurvey.SameFacts(previous, survey) ? previous : survey;
         }
         catch (Exception ex)
         {
@@ -469,11 +469,8 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
     // or rebind does not change the tick, so it does not.
     private void SubmitSetUp(LedgerPanelViewModel source, ExchangeSetUpRequest request) =>
         RunExchangeCommand<LedgerCommandResult>(source, request.SessionGeneration,
-            (maySubmit, completed) => binder.SubmitSetUp(request, maySubmit, result =>
-            {
-                if (result is { Accepted: true }) LedgerRuntime.WakeEconomy();
-                completed(result);
-            }),
+            (maySubmit, completed) => binder.SubmitSetUp(request, maySubmit,
+                ExchangeBindCommands.WakeOnAccepted(completed, LedgerRuntime.WakeEconomy)),
             refusal => new LedgerCommandResult(refusal, null, null, null),
             result => bindTab.CompleteSetUp(request, result), () => binder.IsBindingAvailable);
 

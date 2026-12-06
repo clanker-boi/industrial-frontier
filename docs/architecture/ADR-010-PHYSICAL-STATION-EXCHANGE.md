@@ -357,13 +357,13 @@ REF 20261206-0343-r01-trading-in-game-ok-with-my-4-recomme,
 (`ExchangeBindHost.cs`).
 
 - **D1, the list.** The host reports every container within 50 m of the
-  player (`PortBindSurvey`). Per container: `PortKey`, distance, static grid,
-  cargo block, conveyor connected (yes, no, unknown), loot container (yes,
-  no, unknown), its stacks (display only) and its distance to each bound port.
+  player (`PortBindSurvey`). Per container: `PortKey`, distance, and static
+  grid, cargo block, conveyor connected and loot container (each yes, no or
+  unknown), its stacks (display only) and its distance to each bound port.
   It also reports each bound port's state (empty, missing, occupied, unknown).
 - **D2, strict isolation at bind time.** A port must be a cargo block on a
-  static grid, with no connected conveyor and not a loot container. An
-  unknown conveyor or loot fact refuses. The trade still asks the port
+  static grid, with no connected conveyor and not a loot container. Any
+  unknown fact refuses. The trade still asks the port
   adapter for its own isolation verdict in the trade's continuation (decision
   4); passing D2 at bind time authorizes nothing at trade time.
 - **D4, rebind.** The player's intent is explicit: Bind for a station with no
