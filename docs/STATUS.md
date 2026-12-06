@@ -15,6 +15,37 @@ player-facing guidance.
 Local `Test-Headless.ps1 -Publish` passed with 313 Core and 989 contract
 tests on the integrated branch. Next, wire the model into the Exchange tab
 in N2b. Retail UI and inventory behavior are pending that integration.
+
+## Offline game-compatibility check, December 5
+
+`scripts/Test-GameCompat.ps1` (tool `tools/IndustrialFrontier.CompatCheck`) checks
+that every game type and member our plugin DLLs reference still resolves, with
+the same signature, against a game build's assemblies or its reference stubs.
+It is metadata only and needs no game launch. It is meant for the 7 Dec SE2
+update. The release workflow now runs it on the packaged DLLs against the stubs
+before the draft release. `Publish-RefStubs.ps1` runs it against new stubs, and
+`-CompatPlugin` adds the update-day check of the old DLLs. Usage:
+docs/integration/GAME-COMPAT.md.
+
+- Steam build 26536832 (4.0.0.3169): the Player and Dev builds PASS against the
+  install and against the 26536832 reference stubs. No breaks, no warnings.
+- 13 synthetic unit tests (v1/v2 assemblies emitted during the test) and
+  tests/scripts/Test-GameCompatCheck.ps1. Test-ReleaseWorkflow has 3 new negative
+  self-tests (34 in total after the merge with the phase 7 release tooling).
+- Not run: `Publish-RefStubs.ps1 -Verify` with the new step. SE2 was running
+  (another agent's slot), and the script refuses while SE2 runs.
+- Review fixes (supersedes #67): field static/instance switches; only virtual
+  methods satisfy interface slots and only real overrides satisfy abstract
+  members; protected nested types need a derived user; base calls to now-abstract
+  methods; generic constraint changes and unproven constrained instantiations;
+  `InternalsVisibleTo` with `PublicKey=`; release zip DLL allow-list
+  (`-Package`, duplicate entries refused). A second review added: explicit
+  implementations matched by full signature; overrides of now-internal virtuals;
+  constraints checked per owning type or method, also for plugin generics of
+  game types; class/struct switches of game types. Each break has a synthetic negative test, most also run the
+  synthetic plugin to show the runtime failure. Player and Dev still PASS against
+  the installed build 26536832.
+
 ## Hidden-harness focus guard and focus diagnostics, December 5
 
 The PR #71 lock is taken once, before `Process.Start`, and is refused (error 5)
