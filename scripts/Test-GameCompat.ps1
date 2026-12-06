@@ -21,8 +21,9 @@ Exit code: 0 every reference resolves; 1 at least one break. Bad input (no game 
 .PARAMETER Package
 A player package zip (the release zip). Every DLL in it is checked. The package may contain exactly the allow-listed
 assemblies, IndustrialFrontier.SE2.Plugin.dll and IndustrialFrontier.Core.dll, at the zip root. Any other DLL or EXE
-(by extension or by an MZ header), or a missing allow-listed DLL, fails the check (exit 1) before anything runs: an
-unchecked assembly in the package would be a false pass. Cannot be combined with -Plugin.
+(by extension or by an MZ header), two entries with the same name, or a missing allow-listed DLL, fails the check
+(exit 1) before anything runs: an unchecked assembly in the package would be a false pass. Cannot be combined with
+-Plugin.
 
 .PARAMETER SkipIfNoGame
 When no SE2 installation is found and -GameDir is not a reference-stub folder, print SKIP and exit 0 (for checks
@@ -84,9 +85,13 @@ if ($Package) {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $refused = @()
     $found = @()
+    $duplicates = @()
+    # Two entries with one name: only one of them would be extracted and checked, and the other might be the one loaded.
+    $names = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     $zip = [IO.Compression.ZipFile]::OpenRead([IO.Path]::GetFullPath($Package))
     try {
         foreach ($entry in $zip.Entries) {
+            if (-not $names.Add($entry.FullName.Replace('\', '/'))) { $duplicates += $entry.FullName }
             if ($entry.FullName.EndsWith('/') -and $entry.Length -eq 0) { continue } # a folder entry
             $header = New-Object byte[] 2
             $read = 0
@@ -102,13 +107,20 @@ if ($Package) {
         }
     } finally { $zip.Dispose() }
     $missing = @($allowed | Where-Object { $found -cnotcontains $_ })
-    if ($refused.Count -gt 0 -or $missing.Count -gt 0) {
+    if ($refused.Count -gt 0 -or $missing.Count -gt 0 -or $duplicates.Count -gt 0) {
+        foreach ($name in @($duplicates | Select-Object -Unique)) { Write-Host "FAIL: the package contains more than one entry named $name." }
         foreach ($name in $refused) { Write-Host "FAIL: the package contains $name, which is not an allow-listed assembly ($($allowed -join ', ')). It would not be checked." }
         foreach ($name in $missing) { Write-Host "FAIL: the package has no $name at its root." }
         Write-Host 'RESULT: FAIL (the package does not hold exactly the allow-listed assemblies)'
         exit 1
     }
     $packageDir = Join-Path $repo ('.local/compat-check/package-' + [Guid]::NewGuid().ToString('N'))
+}
+
+# From here on the extracted package is removed whatever happens (the checker build may fail too).
+$code = $null
+try {
+if ($packageDir) {
     New-Item -ItemType Directory -Path $packageDir -Force | Out-Null
     $zip = [IO.Compression.ZipFile]::OpenRead([IO.Path]::GetFullPath($Package))
     try {
@@ -150,9 +162,8 @@ foreach ($dll in $plugins) {
 $arguments = @($tool, '--game', $folder)
 if ($JsonReport) { $arguments += @('--json', [IO.Path]::GetFullPath($JsonReport)) }
 $arguments += $plugins
-try {
-    & $DotNet @arguments
-    $code = $LASTEXITCODE
+& $DotNet @arguments
+$code = $LASTEXITCODE
 } finally {
     if ($packageDir) { Remove-Item -LiteralPath $packageDir -Recurse -Force -ErrorAction SilentlyContinue }
 }

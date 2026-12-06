@@ -39,7 +39,10 @@ docs/integration/GAME-COMPAT.md.
   members; protected nested types need a derived user; base calls to now-abstract
   methods; generic constraint changes and unproven constrained instantiations;
   `InternalsVisibleTo` with `PublicKey=`; release zip DLL allow-list
-  (`-Package`). Each break has a synthetic negative test, most also run the
+  (`-Package`, duplicate entries refused). A second review added: explicit
+  implementations matched by full signature; overrides of now-internal virtuals;
+  constraints checked per owning type or method, also for plugin generics of
+  game types; class/struct switches of game types. Each break has a synthetic negative test, most also run the
   synthetic plugin to show the runtime failure. Player and Dev still PASS against
   the installed build 26536832.
 

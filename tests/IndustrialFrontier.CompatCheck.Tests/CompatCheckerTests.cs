@@ -358,6 +358,7 @@ public sealed class CompatCheckerTests : IDisposable
 
     [Theory]
     [InlineData(InnerUser.Unrelated, false)]
+    [InlineData(InnerUser.DerivedAndUnrelatedCast, false)]
     [InlineData(InnerUser.Derived, true)]
     public void NestedProtectedTypeRequiresADerivedUser(InnerUser user, bool expected)
     {
@@ -367,8 +368,13 @@ public sealed class CompatCheckerTests : IDisposable
         if (!expected)
         {
             Assert.Equal("Game2.Fixture.Outer/Inner", Single(report, ProblemKind.InaccessibleType).Target);
-            Assert.IsType<MethodAccessException>(RuntimeFailure(game, plugin =>
-                plugin.GetType("Fixture.Plugin.PluginUser", throwOnError: true)!.GetMethod("MakeInner")!.Invoke(null, null)));
+            var unrelated = user == InnerUser.Unrelated ? "MakeInner" : "IsInner";
+            var failure = RuntimeFailure(game, plugin =>
+            {
+                var method = plugin.GetType("Fixture.Plugin.PluginUser", throwOnError: true)!.GetMethod(unrelated)!;
+                method.Invoke(null, method.GetParameters().Length == 0 ? null : [new object()]);
+            });
+            Assert.IsType(user == InnerUser.Unrelated ? typeof(MethodAccessException) : typeof(TypeAccessException), failure);
             return;
         }
 
@@ -441,6 +447,94 @@ public sealed class CompatCheckerTests : IDisposable
     public void FriendEntriesAreParsedStrictly(string entry, string name, string? key, bool valid)
     {
         Assert.Equal((name, key, valid), GameAssembly.ParseFriend(entry));
+    }
+
+    [Fact]
+    public void NewOverloadOfAnExplicitlyImplementedInterfaceMemberIsNotImplemented()
+    {
+        SyntheticAssemblies.WritePlugin(_pluginDir, new GameShape(), extras: new PluginShape { ExplicitDo = true });
+        Assert.True(CheckAgainst(new GameShape(), "v1-explicit-do").Passed);
+        const string game = "v2-thing-do-overload";
+        var problem = Single(CheckAgainst(new GameShape { ThingHasDoOverload = true }, game), ProblemKind.NotImplemented);
+        Assert.Equal("Game2.Fixture.IThing::Do", problem.Target);
+        Assert.Contains("System.Int32", problem.Detail);
+        Assert.IsType<TypeLoadException>(RuntimeFailure(game, plugin => MyThing(plugin)));
+    }
+
+    [Fact]
+    public void OverrideOfAGameVirtualThatBecameInternalIsReported()
+    {
+        const string game = "v2-hook-internal";
+        var problem = Single(CheckAgainst(new GameShape { HookAccess = MethodAttributes.Assembly | MethodAttributes.CheckAccessOnOverride }, game),
+            ProblemKind.InaccessibleMember);
+        Assert.Equal("Game2.Fixture.Base::Hook", problem.Target);
+        Assert.IsType<TypeLoadException>(RuntimeFailure(game, plugin => MyThing(plugin)));
+    }
+
+    [Fact]
+    public void NewSlotInADerivedPluginClassDoesNotHideTheBaseOverride()
+    {
+        SyntheticAssemblies.WritePlugin(_pluginDir, new GameShape(), extras: new PluginShape { NewSlotRunInChild = true });
+        const string game = "v1-newslot-child";
+        var report = CheckAgainst(new GameShape(), game);
+        Assert.True(report.Passed, string.Join("; ", report.Problems));
+        WithSyntheticPlugin(game, plugin => Activator.CreateInstance(plugin.GetType("Fixture.Plugin.MyThingChild", throwOnError: true)!));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void PluginGenericOfAGameTypeNeedsTheGameTypeToStillSatisfyItsConstraints(bool dropped, bool pluginDerived)
+    {
+        SyntheticAssemblies.WritePlugin(_pluginDir, new GameShape(), extras: new PluginShape { BoxOfThingImpl = true, BoxOfPluginDerived = pluginDerived });
+        var game = "v2-thingimpl-" + dropped + "-" + pluginDerived;
+        var report = CheckAgainst(new GameShape { ThingImplDropsThing = dropped }, game);
+        Action<Assembly> makeBox = plugin => plugin.GetType("Fixture.Plugin.PluginUser", throwOnError: true)!.GetMethod("MakeBox")!.Invoke(null, null);
+        if (dropped)
+        {
+            var problem = Single(report, ProblemKind.ConstraintMismatch);
+            Assert.Equal("Fixture.Plugin.Box`1", problem.Target);
+            Assert.Contains(pluginDerived ? "Fixture.Plugin.MyImpl" : "Game2.Fixture.ThingImpl", problem.Detail);
+            Assert.IsType<TypeLoadException>(RuntimeFailure(game, makeBox));
+            return;
+        }
+
+        Assert.True(report.Passed, string.Join("; ", report.Problems));
+        WithSyntheticPlugin(game, makeBox);
+    }
+
+    [Fact]
+    public void ExplicitOverrideOfAGameVirtualThatBecameSealedIsReported()
+    {
+        SyntheticAssemblies.WritePlugin(_pluginDir, new GameShape(), extras: new PluginShape { ExplicitHook = true });
+        Assert.True(CheckAgainst(new GameShape(), "v1-explicit-hook").Passed);
+        const string game = "v2-hook-sealed";
+        var problem = Single(CheckAgainst(new GameShape { HookAccess = MethodAttributes.Public | MethodAttributes.Final }, game), ProblemKind.OverridesSealed);
+        Assert.Equal("Game2.Fixture.Base::Hook", problem.Target);
+        Assert.IsType<TypeLoadException>(RuntimeFailure(game, plugin => MyThing(plugin)));
+    }
+
+    [Fact]
+    public void PluginGenericMethodConstraintOnItsOwnParameterIsProvenForAGameStruct()
+    {
+        // Same<T>() where T : IEquatable<T>, called as Same<Pod>(): the constraint names T itself (!!0).
+        const string game = "v1-pod";
+        var report = CheckAgainst(new GameShape(), game);
+        Assert.True(report.Passed, string.Join("; ", report.Problems));
+        WithSyntheticPlugin(game, plugin => plugin.GetType("Fixture.Plugin.PluginUser", throwOnError: true)!.GetMethod("UsePod")!.Invoke(null, null));
+    }
+
+    [Fact]
+    public void GameClassThatBecameAStructIsASignatureMismatch()
+    {
+        const string game = "v2-token-struct";
+        var problem = Single(CheckAgainst(new GameShape { TokenIsStruct = true }, game), ProblemKind.SignatureMismatch);
+        Assert.Equal("Game2.Fixture.Token", problem.Target);
+        Assert.Contains("uses it as a class", problem.Detail);
+        Assert.IsType<TypeLoadException>(RuntimeFailure(game, plugin =>
+            plugin.GetType("Fixture.Plugin.PluginUser", throwOnError: true)!.GetMethod("TakeToken")!.Invoke(null, [null])));
     }
 
     [Fact]

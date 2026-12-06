@@ -20,13 +20,13 @@ number of types and members it checked. It reports these breaks:
 | `MissingAssembly` | A referenced assembly is not in the game build, the framework or the plugin's folder. |
 | `MissingType` | A referenced game type is gone, and no type forwarder points to it. |
 | `MissingMember` | No field or method of that name exists on the type or its game base types. |
-| `SignatureMismatch` | The name exists, but with different parameter, return or field types (the old and new signatures are both printed), or a field switched between static and instance (the plugin's IL opcodes show which one it uses). |
-| `InaccessibleType` / `InaccessibleMember` | The checker cannot establish that the plugin can access the type or member. A protected nested type needs every plugin type that mentions it to derive from its outer type. An `InternalsVisibleTo` entry with `PublicKey=` never admits our unsigned plugin. |
+| `SignatureMismatch` | The name exists, but with different parameter, return or field types (the old and new signatures are both printed), or a field switched between static and instance (the plugin's IL opcodes show which one it uses), or a game type switched between class and struct (every plugin signature records which one it expects). |
+| `InaccessibleType` / `InaccessibleMember` | The checker cannot establish that the plugin can access the type or member. A protected nested type needs every plugin type that mentions it to derive from its outer type. An `InternalsVisibleTo` entry with `PublicKey=` never admits our unsigned plugin. A plugin override of a game virtual that became internal or private is reported too. |
 | `SealedBaseType` | A plugin class derives from a game class that is now sealed. |
-| `NotImplemented` | A game base class or interface gained an abstract member that a plugin class does not implement. Only a real override satisfies an abstract member, and only a public virtual method (or an explicit implementation) satisfies an interface member: a non-virtual method, plugin or game, never does. |
+| `NotImplemented` | A game base class or interface gained an abstract member that a plugin class does not implement. Only a real override satisfies an abstract member, and only a public virtual method (or an explicit implementation) satisfies an interface member: a non-virtual method, plugin or game, never does. Explicit implementations match by interface, name and full signature, so a new overload is not taken for an implemented member. |
 | `OverridesSealed` / `OverrideTargetMissing` | A plugin override targets a game virtual that is now sealed, or no longer exists (the game would never call it). |
 | `CallsAbstract` | The plugin calls a game method non-virtually (`base.M()`, `ldftn`) that is now abstract, or creates an instance of a game type that is now abstract. |
-| `ConstraintMismatch` | The generic constraints of a game method a plugin method overrides or implements changed, or a constrained game generic parameter is instantiated with an argument the checker cannot prove satisfies the constraints. |
+| `ConstraintMismatch` | The generic constraints of a game method a plugin method overrides or implements changed, or a constrained game generic parameter is instantiated with an argument the checker cannot prove satisfies the constraints, or a constrained plugin generic is instantiated with a game type that may no longer satisfy the plugin's constraints. A plugin type parameter used as an argument must carry constraints that imply the game's. A signature the checker cannot decode is reported here too. |
 
 For each break it lists the plugin methods that use it. The exit code is 0 when there are no breaks and 1 when
 there is at least one. Bad input, such as no game build or a missing DLL, stops with an error.
@@ -41,7 +41,10 @@ the caller's own instance, calls that forward arguments to the exact direct base
 uses from a nested type through a field typed as the enclosing descendant. Other valid protected access patterns
 can fail when the checker cannot prove the receiver. Constructors must resolve on their declaring type. For
 other members, lookup can resolve a match on a known ancestor and fails if it cannot resolve a required member
-before reaching an unknown ancestor.
+before reaching an unknown ancestor. Generic constraints are proven through plugin and game metadata only: a
+framework type as the argument of a constrained game or plugin parameter cannot be proven and is reported (a false
+reject) unless the constraint is trivially met. The constraints of framework generics are not read, so a game type
+that stops satisfying one (other than by a class/struct switch, which is reported) is a known gap.
 
 ## Usage
 
@@ -58,8 +61,9 @@ pwsh ./scripts/Test-GameCompat.ps1 -GameDir .local/ref-stubs/<steam build> -Pack
 ```
 
 `-Package` checks a zip that holds exactly the allow-listed assemblies, `IndustrialFrontier.SE2.Plugin.dll` and
-`IndustrialFrontier.Core.dll`, at its root. Any other DLL or EXE (by name or by an MZ header), anywhere in the zip, or a
-missing allow-listed DLL fails the check with exit 1, because an unchecked assembly would be a false pass.
+`IndustrialFrontier.Core.dll`, at its root. Any other DLL or EXE (by name or by an MZ header), anywhere in the zip, two entries
+with the same name (case ignored), or a missing allow-listed DLL fails the check with exit 1, because an unchecked
+assembly would be a false pass.
 
 `-GameDir` takes the retail `Game2` folder (or the install root), or a stub folder (one is recognised by its
 `ref-stubs.json`). Without `-Plugin`, the script builds both flavors into `.local/compat-check/<Configuration>/`, which

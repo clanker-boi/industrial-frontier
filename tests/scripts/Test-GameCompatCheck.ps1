@@ -89,10 +89,14 @@ try {
     New-SyntheticAssembly (Join-Path $fixture 'core.cs') (Join-Path $packed 'IndustrialFrontier.Core.dll') ''
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    function New-Package([string]$Name, [hashtable]$Entries) {
+    # Entries: a hashtable of entry name -> file, or an array of @(name, file) pairs (which may repeat a name).
+    function New-Package([string]$Name, $Entries) {
         $zipPath = Join-Path $fixture $Name
+        $pairs = New-Object System.Collections.ArrayList
+        if ($Entries -is [hashtable]) { foreach ($key in $Entries.Keys) { [void]$pairs.Add(@($key, $Entries[$key])) } }
+        else { foreach ($pair in $Entries) { [void]$pairs.Add($pair) } }
         $zip = [IO.Compression.ZipFile]::Open($zipPath, [IO.Compression.ZipArchiveMode]::Create)
-        try { foreach ($key in $Entries.Keys) { [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $Entries[$key], $key) } } finally { $zip.Dispose() }
+        try { foreach ($pair in $pairs) { [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $pair[1], $pair[0]) } } finally { $zip.Dispose() }
         return $zipPath
     }
     $pluginFile = Join-Path $packed 'IndustrialFrontier.SE2.Plugin.dll'
@@ -108,7 +112,11 @@ try {
         @{ Label = 'an extra DLL'; Expect = 'contains Extra.dll'; Entries = @{ 'IndustrialFrontier.SE2.Plugin.dll' = $pluginFile; 'IndustrialFrontier.Core.dll' = $coreFile; 'Extra.dll' = $coreFile } },
         @{ Label = 'a DLL in a subfolder'; Expect = 'contains lib/IndustrialFrontier.Core.dll'; Entries = @{ 'IndustrialFrontier.SE2.Plugin.dll' = $pluginFile; 'IndustrialFrontier.Core.dll' = $coreFile; 'lib/IndustrialFrontier.Core.dll' = $coreFile } },
         @{ Label = 'a PE file without a DLL name'; Expect = 'contains notes.bin'; Entries = @{ 'IndustrialFrontier.SE2.Plugin.dll' = $pluginFile; 'IndustrialFrontier.Core.dll' = $coreFile; 'notes.bin' = $coreFile } },
-        @{ Label = 'a missing allow-listed DLL'; Expect = 'has no IndustrialFrontier.Core.dll'; Entries = @{ 'IndustrialFrontier.SE2.Plugin.dll' = $pluginFile } }
+        @{ Label = 'a missing allow-listed DLL'; Expect = 'has no IndustrialFrontier.Core.dll'; Entries = @{ 'IndustrialFrontier.SE2.Plugin.dll' = $pluginFile } },
+        @{ Label = 'a duplicate entry'; Expect = 'more than one entry named IndustrialFrontier.Core.dll'; Entries = @(
+                @('IndustrialFrontier.SE2.Plugin.dll', $pluginFile), @('IndustrialFrontier.Core.dll', $coreFile), @('IndustrialFrontier.Core.dll', $pluginFile)) },
+        @{ Label = 'a duplicate entry differing in case'; Expect = 'more than one entry named industrialfrontier.core.dll'; Entries = @(
+                @('IndustrialFrontier.SE2.Plugin.dll', $pluginFile), @('IndustrialFrontier.Core.dll', $coreFile), @('industrialfrontier.core.dll', $pluginFile)) }
     )
     $index = 0
     foreach ($case in $refusedCases) {
@@ -117,6 +125,13 @@ try {
         $refused = Invoke-Check @('-GameDir', $v1, '-Package', $zipPath)
         AssertTrue ($refused.Code -eq 1 -and $refused.Text.Contains($case.Expect) -and $refused.Text.Contains('RESULT: FAIL')) "A package with $($case.Label) must fail (exit 1, '$($case.Expect)'): exit $($refused.Code) $($refused.Text)"
     }
+    # The checker build fails after the package was extracted: the extracted folder must still be removed (below).
+    $brokenCode = & {
+        $ErrorActionPreference = 'Continue'
+        $null = @(& $shell -NoProfile -ExecutionPolicy Bypass -File $script -GameDir $v1 -Package $good -DotNet (Join-Path $fixture 'no-such-dotnet.exe') 2>&1)
+        $LASTEXITCODE
+    }
+    AssertTrue ($brokenCode -ne 0) "A failing checker build must fail the check: exit $brokenCode"
     $both = Invoke-Check @('-GameDir', $v1, '-Package', $good, '-Plugin', $plugin)
     AssertTrue ($both.Code -ne 0 -and $both.Text.Contains('cannot be combined')) "-Package with -Plugin must be refused: exit $($both.Code) $($both.Text)"
     AssertTrue (@(Get-ChildItem -LiteralPath (Join-Path $repo '.local/compat-check') -Directory -Filter 'package-*' -ErrorAction SilentlyContinue).Count -eq 0) 'The extracted package folder must be removed.'

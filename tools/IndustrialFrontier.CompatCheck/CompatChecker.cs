@@ -753,44 +753,53 @@ public sealed class CompatChecker : IDisposable
                     Problem(ProblemKind.SealedBaseType, directBase.Scope, directBase.Target.Name, typeName + " derives from it, but it is now sealed", usedBy);
 
                 // What the plugin side (this type and its plugin base classes) provides:
-                //   overrides     non-abstract virtuals that override (not newslot). Only these satisfy an abstract member of
-                //                 a game base class, and only when no plugin level re-declares the key as newslot.
+                //   overrides     keys a plugin level overrides with a body (not newslot), with no newslot re-declaration of
+                //                 the key in a more basic plugin level (that would start a new slot, hiding the game's). The
+                //                 most derived declaration that still overrides the game slot decides: an abstract
+                //                 re-declaration does not count. Only these satisfy an abstract member of a game base class.
                 //   slots         public virtuals (abstract ones too: an abstract class may leave a slot abstract). Only these
                 //                 satisfy an interface member by name and signature. A non-virtual method never does.
-                //   explicitImpl  explicit implementations (MethodImpl) by "declaring type::name", with their plugin bodies.
+                //   explicitImpl  explicit implementations (MethodImpl) by "declaring type<args>::name|signature", with
+                //                 their plugin bodies.
                 var overrides = new HashSet<string>(StringComparer.Ordinal);
-                var newSlots = new HashSet<string>(StringComparer.Ordinal);
+                var declarations = new Dictionary<string, List<(int Level, MethodAttributes Attributes)>>(StringComparer.Ordinal);
                 var slots = new Dictionary<string, MethodDefinitionHandle>(StringComparer.Ordinal);
                 var explicitImpl = new HashSet<string>(StringComparer.Ordinal);
                 var explicitBodies = new Dictionary<string, List<MethodDefinitionHandle>>(StringComparer.Ordinal);
-                foreach (var level in pluginLevels)
+                for (var index = 0; index < pluginLevels.Count; index++)
                 {
-                    var levelType = md.GetTypeDefinition(level);
+                    var levelType = md.GetTypeDefinition(pluginLevels[index]);
                     foreach (var methodHandle in levelType.GetMethods())
                     {
                         var method = md.GetMethodDefinition(methodHandle);
                         var attributes = method.Attributes;
                         if ((attributes & MethodAttributes.Virtual) == 0) continue;
                         var key = Key(md, method, default);
-                        if ((attributes & MethodAttributes.NewSlot) != 0) newSlots.Add(key);
-                        else if ((attributes & MethodAttributes.Abstract) == 0) overrides.Add(key);
+                        if (!declarations.TryGetValue(key, out var list)) declarations[key] = list = [];
+                        list.Add((index, attributes));
                         if ((attributes & MethodAttributes.MemberAccessMask) == MethodAttributes.Public) slots.TryAdd(key, methodHandle);
                     }
                     foreach (var implHandle in levelType.GetMethodImplementations())
                     {
                         var implementation = md.GetMethodImplementation(implHandle);
-                        if (ExplicitKey(md, implementation.MethodDeclaration) is not { } k) continue;
+                        if (ExplicitKey(md, implementation.MethodDeclaration, default) is not { } k) continue;
                         explicitImpl.Add(k);
                         if (implementation.MethodBody.Kind != HandleKind.MethodDefinition) continue;
                         if (!explicitBodies.TryGetValue(k, out var bodies)) explicitBodies[k] = bodies = [];
                         bodies.Add((MethodDefinitionHandle)implementation.MethodBody);
                     }
                 }
-                overrides.ExceptWith(newSlots);
+                foreach (var (key, list) in declarations)
+                {
+                    // Levels are listed from this type (0) towards the game base.
+                    var deepestNewSlot = list.Where(d => (d.Attributes & MethodAttributes.NewSlot) != 0).Select(d => d.Level).DefaultIfEmpty(-1).Max();
+                    var chained = list.Where(d => d.Level > deepestNewSlot && (d.Attributes & MethodAttributes.NewSlot) == 0).OrderBy(d => d.Level).ToList();
+                    if (chained.Count > 0 && (chained[0].Attributes & MethodAttributes.Abstract) == 0) overrides.Add(key);
+                }
 
                 var chain = gameBase is { } g ? Walk(g.Target) : new Chain([], Stop.None, "");
-                // key -> (sealed, generic constraints) of the most derived game declaration.
-                var chainVirtuals = new Dictionary<string, (bool Sealed, string Constraints)>(StringComparer.Ordinal);
+                // key -> (sealed, generic constraints, overridable by the plugin) of the most derived game declaration.
+                var chainVirtuals = new Dictionary<string, (bool Sealed, string Constraints, bool Overridable)>(StringComparer.Ordinal);
                 var gameOverrides = new HashSet<string>(StringComparer.Ordinal); // non-abstract, not newslot, more derived than the level being read
                 var gameSlots = new HashSet<string>(StringComparer.Ordinal);     // public virtuals of game base classes
                 foreach (var level in chain.Levels)
@@ -804,16 +813,19 @@ public sealed class CompatChecker : IDisposable
                         if ((attributes & MethodAttributes.Virtual) == 0) continue;
                         var key = Key(levelMd, method, level.Context);
                         var abstractMethod = (attributes & MethodAttributes.Abstract) != 0;
-                        if (abstractMethod && !isAbstract && !isInterface && !overrides.Contains(key) && !gameOverrides.Contains(key)
-                            && !explicitImpl.Contains(level.Name + "::" + levelMd.GetString(method.Name)))
+                        // An internal (or private) virtual cannot be overridden from the plugin: with CheckAccessOnOverride
+                        // the type fails to load, without it the override silently does not take part.
+                        var overridable = Overridable(attributes, level.Asm);
+                        var pluginProvides = overridable && (overrides.Contains(key) || explicitImpl.Contains(TypeLabel(level.Name, level.Context) + "::" + key));
+                        if (abstractMethod && !isAbstract && !isInterface && !pluginProvides && !gameOverrides.Contains(key))
                         {
                             var scope = gameBase!.Value.Scope;
                             Problem(ProblemKind.NotImplemented, scope, level.Name + "::" + levelMd.GetString(method.Name),
-                                typeName + " does not override abstract " + key, usedBy);
+                                typeName + (overridable ? " does not override abstract " : " cannot override abstract (inaccessible) ") + key, usedBy);
                         }
                         if (!abstractMethod && (attributes & MethodAttributes.NewSlot) == 0) gameOverrides.Add(key);
                         if ((attributes & MethodAttributes.MemberAccessMask) == MethodAttributes.Public) gameSlots.Add(key);
-                        chainVirtuals.TryAdd(key, ((attributes & MethodAttributes.Final) != 0, Constraints(levelMd, method.GetGenericParameters(), level.Context)));
+                        chainVirtuals.TryAdd(key, ((attributes & MethodAttributes.Final) != 0, Constraints(levelMd, method.GetGenericParameters(), level.Context), overridable));
                     }
                 }
 
@@ -833,6 +845,9 @@ public sealed class CompatChecker : IDisposable
                         {
                             if (overridden.Sealed)
                                 Problem(ProblemKind.OverridesSealed, overrideBase.Scope, overrideBase.Target.Name + "::" + name, label + " overrides it, but it is now sealed", usedBy);
+                            else if (!overridden.Overridable)
+                                Problem(ProblemKind.InaccessibleMember, overrideBase.Scope, overrideBase.Target.Name + "::" + name,
+                                    label + " overrides " + key + ", but the game method is no longer accessible to the plugin (internal or private)", usedBy);
                             else if (overridden.Constraints != Constraints(md, method.GetGenericParameters(), default))
                                 Problem(ProblemKind.ConstraintMismatch, overrideBase.Scope, overrideBase.Target.Name + "::" + name,
                                     label + " overrides " + key + ", but the game method's generic constraints changed", usedBy);
@@ -842,6 +857,30 @@ public sealed class CompatChecker : IDisposable
                             Problem(ProblemKind.OverrideTargetMissing, overrideBase.Scope, overrideBase.Target.Name + "::" + name,
                                 label + " overrides " + key + ", which no game base type declares any more", usedBy);
                         }
+                    }
+                    // Explicit overrides of game class methods (MethodImpl; e.g. covariant returns, emitted as newslot plus
+                    // a MethodImpl): the overridden method must still be a virtual the plugin may override. A missing one
+                    // is reported by the member reference check.
+                    foreach (var implHandle in type.GetMethodImplementations())
+                    {
+                        var declaration = md.GetMethodImplementation(implHandle).MethodDeclaration;
+                        if (declaration.Kind != HandleKind.MemberReference) continue;
+                        var reference = md.GetMemberReference((MemberReferenceHandle)declaration);
+                        if (ParentTarget(reference.Parent) is not { } parent || (parent.Target.Definition.Attributes & TypeAttributes.Interface) != 0) continue;
+                        var name = md.GetString(reference.Name);
+                        string signature;
+                        try { signature = Names.Method(reference.DecodeMethodSignature(SignatureNames.Instance, default)); }
+                        catch (BadImageFormatException) { continue; } // reported by the member reference check
+                        if (FindMethod(parent.Target, name, signature) is not { } found) continue;
+                        var attributes = found.Asm.Md.GetMethodDefinition(found.Method).Attributes;
+                        var label = parent.Name + "::" + name;
+                        if ((attributes & MethodAttributes.Virtual) == 0)
+                            Problem(ProblemKind.OverrideTargetMissing, parent.Scope, label, typeName + " explicitly overrides it, but it is no longer virtual", usedBy);
+                        else if ((attributes & MethodAttributes.Final) != 0)
+                            Problem(ProblemKind.OverridesSealed, parent.Scope, label, typeName + " explicitly overrides it, but it is now sealed", usedBy);
+                        else if (!Overridable(attributes, found.Asm))
+                            Problem(ProblemKind.InaccessibleMember, parent.Scope, label,
+                                typeName + " explicitly overrides it, but it is no longer accessible to the plugin (internal or private)", usedBy);
                     }
                 }
 
@@ -856,7 +895,7 @@ public sealed class CompatChecker : IDisposable
                 var gameExplicit = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var provider in chain.Levels.Concat(interfaces.Select(i => i.Target)))
                     foreach (var implHandle in provider.Definition.GetMethodImplementations())
-                        if (ExplicitKey(provider.Asm.Md, provider.Asm.Md.GetMethodImplementation(implHandle).MethodDeclaration) is { } k) gameExplicit.Add(k);
+                        if (ExplicitKey(provider.Asm.Md, provider.Asm.Md.GetMethodImplementation(implHandle).MethodDeclaration, provider.Context) is { } k) gameExplicit.Add(k);
                 foreach (var iface in interfaces)
                 {
                     var ifaceMd = iface.Target.Asm.Md;
@@ -867,18 +906,18 @@ public sealed class CompatChecker : IDisposable
                         var key = Key(ifaceMd, method, iface.Target.Context);
                         var name = ifaceMd.GetString(method.Name);
                         var label = iface.Target.Name + "::" + name;
+                        // Explicit implementations match by declaring type (with its type arguments), name and signature.
+                        var implKey = TypeLabel(iface.Target.Name, iface.Target.Context) + "::" + key;
                         var constraints = Constraints(ifaceMd, method.GetGenericParameters(), iface.Target.Context);
-                        var arity = method.GetGenericParameters().Count;
                         // The runtime prefers an explicit implementation, then a public virtual with the same name and signature.
-                        if (explicitBodies.TryGetValue(label, out var bodies))
+                        if (explicitBodies.TryGetValue(implKey, out var bodies))
                         {
-                            var sameArity = bodies.Select(md.GetMethodDefinition).Where(b => b.GetGenericParameters().Count == arity).ToList();
-                            if (sameArity.Count == 0 || sameArity.Any(b => Constraints(md, b.GetGenericParameters(), default) != constraints))
+                            if (bodies.Any(b => Constraints(md, md.GetMethodDefinition(b).GetGenericParameters(), default) != constraints))
                                 Problem(ProblemKind.ConstraintMismatch, iface.Scope, label,
-                                    typeName + " implements " + key + " explicitly, but the generic constraints or arity changed", usedBy);
+                                    typeName + " implements " + key + " explicitly, but the interface method's generic constraints changed", usedBy);
                             continue;
                         }
-                        if (explicitImpl.Contains(label) || gameExplicit.Contains(label)) continue;
+                        if (explicitImpl.Contains(implKey) || gameExplicit.Contains(implKey)) continue;
                         if (slots.TryGetValue(key, out var slot))
                         {
                             if (Constraints(md, md.GetMethodDefinition(slot).GetGenericParameters(), default) != constraints)
@@ -928,64 +967,286 @@ public sealed class CompatChecker : IDisposable
         // ---- generic instantiations ---------------------------------------------------------------------------
 
         /// <summary>
-        /// Every instantiation of a game generic type or method anywhere in plugin metadata (type and method specs,
-        /// signatures, locals): each argument must provably satisfy the game parameter's current constraints. The
-        /// plugin does not record the constraints it was compiled against, so anything unproven is a break.
+        /// Every generic instantiation in plugin metadata (base types, interfaces, constraints, signatures, locals and
+        /// IL tokens, each decoded in the scope of the plugin type or method that owns it):
+        ///   a game generic type or method: each argument must provably satisfy the game parameter's current
+        ///     constraints (the plugin does not record the constraints it was compiled against);
+        ///   a plugin generic type or method with an argument that involves a game type: the game type may have
+        ///     changed, so the argument must provably satisfy the plugin's own constraints.
+        /// Also every game type a signature names as a class or a struct: that kind must still match the game type.
+        /// Anything that cannot be decoded or proven is a break.
         /// </summary>
         private void CheckInstantiations()
         {
-            var recorder = new InstantiationRecorder();
-            void Decode(Action action)
+            var recorder = new InstantiationRecorder(md);
+            var methodSpecs = new List<(MethodSpecificationHandle Spec, ImmutableArray<Arg> Arguments)>();
+            var seen = new HashSet<EntityHandle>();
+            var undecodable = new HashSet<string>(StringComparer.Ordinal);
+
+            void Undecodable(EntityHandle what)
             {
-                try { action(); } catch (BadImageFormatException) { }
+                var text = "token 0x" + MetadataTokens.GetToken(what).ToString("X8", System.Globalization.CultureInfo.InvariantCulture);
+                if (undecodable.Add(text))
+                    Problem(ProblemKind.ConstraintMismatch, _pluginName, text,
+                        "a signature could not be decoded, so the generic constraints and class/struct kinds in it cannot be checked", []);
             }
-            for (var row = 1; row <= md.GetTableRowCount(TableIndex.TypeSpec); row++)
+            void Decode(EntityHandle owner, EntityHandle what, Action action, bool instances = true)
             {
-                var handle = MetadataTokens.TypeSpecificationHandle(row);
-                Decode(() => md.GetTypeSpecification(handle).DecodeSignature(recorder, default));
+                recorder.Owner = owner;
+                recorder.RecordInstances = instances;
+                try { action(); }
+                catch (Exception ex) when (ex is BadImageFormatException or ArgumentException or InvalidOperationException) { Undecodable(what); }
+                finally { recorder.RecordInstances = true; }
             }
-            // MemberRef signatures are not decoded: they repeat the callee's own declaration (its !n and !!n are the
-            // callee's parameters), which the signature check already matched. A MemberRef's parent is a TypeSpec above.
-            foreach (var handle in md.MethodDefinitions) Decode(() => md.GetMethodDefinition(handle).DecodeSignature(recorder, default));
-            foreach (var handle in md.FieldDefinitions) Decode(() => md.GetFieldDefinition(handle).DecodeSignature(recorder, default));
-            for (var row = 1; row <= md.GetTableRowCount(TableIndex.StandAloneSig); row++)
+            void Token(EntityHandle handle, EntityHandle owner)
             {
-                var signature = md.GetStandaloneSignature(MetadataTokens.StandaloneSignatureHandle(row));
-                Decode(() =>
+                if (handle.IsNil) return;
+                seen.Add(handle);
+                try
                 {
-                    if (signature.GetKind() == StandaloneSignatureKind.Method) signature.DecodeMethodSignature(recorder, default);
-                    else signature.DecodeLocalSignature(recorder, default);
-                });
+                    switch (handle.Kind)
+                    {
+                        case HandleKind.TypeSpecification:
+                            Decode(owner, handle, () => md.GetTypeSpecification((TypeSpecificationHandle)handle).DecodeSignature(recorder, default));
+                            break;
+                        case HandleKind.MemberReference:
+                        {
+                            var reference = md.GetMemberReference((MemberReferenceHandle)handle);
+                            Token(reference.Parent, owner);
+                            // The signature repeats the callee's declaration (its !n and !!n are the callee's parameters,
+                            // already matched by the signature check): only the class/struct kinds it names are recorded.
+                            Decode(owner, handle, () =>
+                            {
+                                if (reference.GetKind() == MemberReferenceKind.Field) reference.DecodeFieldSignature(recorder, default);
+                                else reference.DecodeMethodSignature(recorder, default);
+                            }, instances: false);
+                            break;
+                        }
+                        case HandleKind.MethodSpecification:
+                        {
+                            var spec = md.GetMethodSpecification((MethodSpecificationHandle)handle);
+                            Token(spec.Method, owner);
+                            Decode(owner, handle, () => methodSpecs.Add(((MethodSpecificationHandle)handle, spec.DecodeSignature(recorder, default))));
+                            break;
+                        }
+                        case HandleKind.StandaloneSignature:
+                        {
+                            var signature = md.GetStandaloneSignature((StandaloneSignatureHandle)handle);
+                            Decode(owner, handle, () =>
+                            {
+                                if (signature.GetKind() == StandaloneSignatureKind.Method) signature.DecodeMethodSignature(recorder, default);
+                                else signature.DecodeLocalSignature(recorder, default);
+                            });
+                            break;
+                        }
+                    }
+                }
+                catch (Exception ex) when (ex is BadImageFormatException or ArgumentException or InvalidOperationException) { Undecodable(handle); }
             }
+            void Constraints(GenericParameterHandleCollection parameters, EntityHandle owner)
+            {
+                foreach (var p in parameters)
+                    foreach (var c in md.GetGenericParameter(p).GetConstraints())
+                        Token(md.GetGenericParameterConstraint(c).Type, owner);
+            }
+
+            foreach (var typeHandle in md.TypeDefinitions)
+            {
+                var type = md.GetTypeDefinition(typeHandle);
+                Token(type.BaseType, typeHandle);
+                foreach (var i in type.GetInterfaceImplementations()) Token(md.GetInterfaceImplementation(i).Interface, typeHandle);
+                Constraints(type.GetGenericParameters(), typeHandle);
+                foreach (var fieldHandle in type.GetFields())
+                {
+                    var field = md.GetFieldDefinition(fieldHandle);
+                    Decode(typeHandle, fieldHandle, () => field.DecodeSignature(recorder, default));
+                }
+                foreach (var implHandle in type.GetMethodImplementations())
+                {
+                    var implementation = md.GetMethodImplementation(implHandle);
+                    Token(implementation.MethodDeclaration, typeHandle);
+                    Token(implementation.MethodBody, typeHandle);
+                }
+                foreach (var methodHandle in type.GetMethods())
+                {
+                    var method = md.GetMethodDefinition(methodHandle);
+                    Decode(methodHandle, methodHandle, () => method.DecodeSignature(recorder, default));
+                    Constraints(method.GetGenericParameters(), methodHandle);
+                    if (method.RelativeVirtualAddress == 0) continue;
+                    var body = pe.GetMethodBody(method.RelativeVirtualAddress);
+                    Token(body.LocalSignature, methodHandle);
+                    // Unreadable IL: its tokens are decoded below without an owner (every plugin parameter must qualify).
+                    if (!IlMemberUses.TryRead(body.GetILBytes() ?? [], out var instructions, out _, out _)) continue;
+                    foreach (var instruction in instructions)
+                    {
+                        if (!instruction.UsesMemberToken && instruction.OpCode.OperandType is not (OperandType.InlineType or OperandType.InlineSig)) continue;
+                        EntityHandle operand;
+                        try { operand = MetadataTokens.EntityHandle(instruction.Operand); }
+                        catch (ArgumentException) { Undecodable(methodHandle); continue; }
+                        Token(operand, methodHandle);
+                    }
+                }
+            }
+            // Whatever no owner reached (custom attributes, unreadable IL...): decoded without an owner.
+            var tables = new (TableIndex Table, Func<int, EntityHandle> Handle)[]
+            {
+                (TableIndex.TypeSpec, row => MetadataTokens.TypeSpecificationHandle(row)),
+                (TableIndex.MethodSpec, row => MetadataTokens.MethodSpecificationHandle(row)),
+                (TableIndex.StandAloneSig, row => MetadataTokens.StandaloneSignatureHandle(row)),
+                (TableIndex.MemberRef, row => MetadataTokens.MemberReferenceHandle(row)),
+            };
+            foreach (var (table, handleOf) in tables)
+                for (var row = 1; row <= md.GetTableRowCount(table); row++)
+                    if (!seen.Contains(handleOf(row))) Token(handleOf(row), default);
 
             var reported = new HashSet<string>(StringComparer.Ordinal);
             foreach (var (generic, arguments) in recorder.Instances)
             {
-                if (generic.Kind != HandleKind.TypeReference || !_resolved.TryGetValue((TypeReferenceHandle)generic, out var target)) continue;
-                var scope = Names.ScopeAssembly(md, (TypeReferenceHandle)generic)!;
-                var context = arguments.Select(a => a.Text).ToImmutableArray();
-                CheckArguments(target.Asm, target.Definition.GetGenericParameters(), context, arguments, scope, target.Name, reported);
+                try
+                {
+                    var context = arguments.Select(a => a.Text).ToImmutableArray();
+                    if (generic.Kind == HandleKind.TypeReference && _resolved.TryGetValue((TypeReferenceHandle)generic, out var target))
+                    {
+                        var scope = Names.ScopeAssembly(md, (TypeReferenceHandle)generic)!;
+                        CheckArguments(target.Asm.Md, target.Definition.GetGenericParameters(), context, default, arguments, scope, target.Name, reported);
+                    }
+                    else if (generic.Kind == HandleKind.TypeDefinition && arguments.Any(a => ReachesGame(a)))
+                    {
+                        var definition = (TypeDefinitionHandle)generic;
+                        CheckArguments(md, md.GetTypeDefinition(definition).GetGenericParameters(), context, default, arguments, GameScope(arguments), Names.Of(md, definition), reported);
+                    }
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException) { Undecodable(generic); }
             }
 
-            for (var row = 1; row <= md.GetTableRowCount(TableIndex.MethodSpec); row++)
+            foreach (var (specHandle, arguments) in methodSpecs)
             {
-                var spec = md.GetMethodSpecification(MetadataTokens.MethodSpecificationHandle(row));
-                if (spec.Method.Kind != HandleKind.MemberReference) continue;
-                var reference = md.GetMemberReference((MemberReferenceHandle)spec.Method);
-                if (ParentTarget(reference.Parent) is not { } parent) continue;
-                ImmutableArray<Arg> arguments;
-                try { arguments = spec.DecodeSignature(recorder, default); }
-                catch (BadImageFormatException) { continue; }
-                var name = md.GetString(reference.Name);
-                var signature = Names.Method(reference.DecodeMethodSignature(SignatureNames.Instance, default));
-                var label = parent.Name + "::" + name;
-                if (FindMethod(parent.Target, name, signature) is not { } found) continue; // reported as a missing member
-                // The parent's own type arguments (for a method on a generic instantiation) substitute !n in constraints.
-                var typeContext = reference.Parent.Kind == HandleKind.TypeSpecification
-                    && GenericInstance(md, md.GetTypeSpecification((TypeSpecificationHandle)reference.Parent).Signature, default) is { } instance
-                        ? instance.Arguments : ImmutableArray<string>.Empty;
-                CheckArguments(found.Asm, found.Asm.Md.GetMethodDefinition(found.Method).GetGenericParameters(), typeContext, arguments, parent.Scope, label, reported);
+                try
+                {
+                    var spec = md.GetMethodSpecification(specHandle);
+                    if (spec.Method.Kind == HandleKind.MethodDefinition)
+                    {
+                        if (!arguments.Any(a => ReachesGame(a))) continue;
+                        var method = md.GetMethodDefinition((MethodDefinitionHandle)spec.Method);
+                        CheckArguments(md, method.GetGenericParameters(), default, MethodContext(arguments), arguments, GameScope(arguments),
+                            Names.Of(md, method.GetDeclaringType()) + "::" + md.GetString(method.Name), reported);
+                        continue;
+                    }
+                    if (spec.Method.Kind != HandleKind.MemberReference) continue;
+                    var reference = md.GetMemberReference((MemberReferenceHandle)spec.Method);
+                    var name = md.GetString(reference.Name);
+                    var signature = Names.Method(reference.DecodeMethodSignature(SignatureNames.Instance, default));
+                    // The parent's own type arguments (for a method on a generic instantiation) substitute !n in constraints.
+                    var instance = reference.Parent.Kind == HandleKind.TypeSpecification
+                        ? GenericInstance(md, md.GetTypeSpecification((TypeSpecificationHandle)reference.Parent).Signature, default) : null;
+                    var typeContext = instance?.Arguments ?? ImmutableArray<string>.Empty;
+                    if (ParentTarget(reference.Parent) is { } parent)
+                    {
+                        if (FindMethod(parent.Target, name, signature) is not { } found) continue; // reported as a missing member
+                        CheckArguments(found.Asm.Md, found.Asm.Md.GetMethodDefinition(found.Method).GetGenericParameters(), typeContext, MethodContext(arguments), arguments,
+                            parent.Scope, parent.Name + "::" + name, reported);
+                        continue;
+                    }
+                    var pluginType = reference.Parent.Kind == HandleKind.TypeDefinition ? (TypeDefinitionHandle)reference.Parent
+                        : instance is { Generic.Kind: HandleKind.TypeDefinition } i ? (TypeDefinitionHandle)i.Generic : default;
+                    if (pluginType.IsNil || !arguments.Any(a => ReachesGame(a))) continue;
+                    var match = md.GetTypeDefinition(pluginType).GetMethods().Select(md.GetMethodDefinition)
+                        .Where(m => md.GetString(m.Name) == name && Names.Method(m.DecodeSignature(SignatureNames.Instance, default)) == signature).ToList();
+                    if (match.Count != 1)
+                    {
+                        Undecodable(specHandle);
+                        continue;
+                    }
+                    CheckArguments(md, match[0].GetGenericParameters(), typeContext, MethodContext(arguments), arguments, GameScope(arguments), Names.Of(md, pluginType) + "::" + name, reported);
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException) { Undecodable(specHandle); }
             }
+
+            // Class vs struct: a signature encodes the kind of every type it names, and the runtime refuses a mismatch.
+            var kinds = new HashSet<(TypeReferenceHandle, bool)>();
+            foreach (var (typeRef, rawKind) in recorder.Kinds)
+            {
+                if (rawKind is not ((byte)SignatureTypeKind.Class or (byte)SignatureTypeKind.ValueType)) continue;
+                var usedAsValue = rawKind == (byte)SignatureTypeKind.ValueType;
+                if (!_resolved.TryGetValue(typeRef, out var target) || !kinds.Add((typeRef, usedAsValue))) continue;
+                if (IsValueType(target) == usedAsValue) continue;
+                Problem(ProblemKind.SignatureMismatch, Names.ScopeAssembly(md, typeRef)!, target.Name,
+                    "the plugin uses it as a " + (usedAsValue ? "struct" : "class") + ", but the game type is now a " + (usedAsValue ? "class" : "struct"),
+                    UsedBy(MetadataTokens.GetToken(typeRef)));
+            }
+        }
+
+        private static bool IsValueType(Target target)
+        {
+            var baseType = target.Definition.BaseType;
+            if (baseType.IsNil) return false;
+            var name = TypeText(target.Asm.Md, baseType, default);
+            return name == "System.ValueType" || (name == "System.Enum" && target.Name != "System.Enum");
+        }
+
+        /// <summary>Whether a decoded argument names a resolved game type, itself or in its type arguments.</summary>
+        private bool InvolvesGame(Arg argument) =>
+            argument.Kind != ArgKind.GenericParameter
+            && ((argument.Handle.Kind == HandleKind.TypeReference && _resolved.ContainsKey((TypeReferenceHandle)argument.Handle))
+                || (!argument.Arguments.IsDefaultOrEmpty && argument.Arguments.Any(InvolvesGame)));
+
+        private static ImmutableArray<string> MethodContext(ImmutableArray<Arg> arguments) => arguments.Select(a => a.Text).ToImmutableArray();
+
+        /// <summary>
+        /// Whether a game change can affect the argument: it names a game type, or a plugin type whose base types or
+        /// interfaces reach one, or is a plugin type parameter whose constraints do (or whose owner is not known).
+        /// Only arguments that cannot reach the game are left to the compiler's original check.
+        /// </summary>
+        private bool ReachesGame(Arg argument, int depth = 0)
+        {
+            if (depth > 32) return true;
+            if (argument.Kind == ArgKind.GenericParameter)
+            {
+                var method = argument.Text.StartsWith("!!", StringComparison.Ordinal);
+                if (!int.TryParse(argument.Text.AsSpan(method ? 2 : 1), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var index))
+                    return true;
+                GenericParameterHandleCollection parameters;
+                if (method && argument.Handle.Kind == HandleKind.MethodDefinition) parameters = md.GetMethodDefinition((MethodDefinitionHandle)argument.Handle).GetGenericParameters();
+                else if (!method && argument.Handle.Kind == HandleKind.TypeDefinition) parameters = md.GetTypeDefinition((TypeDefinitionHandle)argument.Handle).GetGenericParameters();
+                else return true;
+                if (index >= parameters.Count) return true;
+                return md.GetGenericParameter(parameters[index]).GetConstraints()
+                    .Any(c => ReachesGame(ArgOf(md.GetGenericParameterConstraint(c).Type), depth + 1));
+            }
+            if (InvolvesGame(argument)) return true;
+            if (!argument.Arguments.IsDefaultOrEmpty && argument.Arguments.Any(a => ReachesGame(a, depth + 1))) return true;
+            if (argument.Handle.Kind != HandleKind.TypeDefinition) return false;
+            var type = md.GetTypeDefinition((TypeDefinitionHandle)argument.Handle);
+            if (!type.BaseType.IsNil && (GameType(type.BaseType) is not null || ReachesGame(ArgOf(type.BaseType), depth + 1))) return true;
+            foreach (var i in type.GetInterfaceImplementations())
+            {
+                var iface = md.GetInterfaceImplementation(i).Interface;
+                if (GameType(iface) is not null || ReachesGame(ArgOf(iface), depth + 1)) return true;
+            }
+            return false;
+        }
+
+        /// <summary>The game assembly of the first game type the arguments name (the assembly whose change matters).</summary>
+        private string GameScope(ImmutableArray<Arg> arguments)
+        {
+            foreach (var argument in arguments)
+            {
+                if (argument.Kind == ArgKind.GenericParameter) continue;
+                if (argument.Handle.Kind == HandleKind.TypeReference && _resolved.ContainsKey((TypeReferenceHandle)argument.Handle))
+                    return Names.ScopeAssembly(md, (TypeReferenceHandle)argument.Handle)!;
+                if (!argument.Arguments.IsDefaultOrEmpty && argument.Arguments.Any(InvolvesGame)) return GameScope(argument.Arguments);
+                // A plugin type: the game assembly of its first game base type or interface.
+                var type = argument.Handle.Kind == HandleKind.TypeDefinition ? (TypeDefinitionHandle?)argument.Handle : null;
+                for (var depth = 0; type is { } t && depth < 64; depth++)
+                {
+                    var definition = md.GetTypeDefinition(t);
+                    if (GameType(definition.BaseType) is { } gameBase) return gameBase.Scope;
+                    foreach (var i in definition.GetInterfaceImplementations())
+                        if (GameType(md.GetInterfaceImplementation(i).Interface) is { } gameInterface) return gameInterface.Scope;
+                    type = BaseDefinition(definition.BaseType);
+                }
+            }
+            return _pluginName;
         }
 
         private (GameAssembly Asm, MethodDefinitionHandle Method)? FindMethod(Target start, string name, string signature)
@@ -1000,27 +1261,28 @@ public sealed class CompatChecker : IDisposable
             return null;
         }
 
-        private void CheckArguments(GameAssembly asm, GenericParameterHandleCollection parameters, ImmutableArray<string> typeContext,
-            ImmutableArray<Arg> arguments, string scope, string label, HashSet<string> reported)
+        private void CheckArguments(MetadataReader reader, GenericParameterHandleCollection parameters, ImmutableArray<string> typeContext,
+            ImmutableArray<string> methodContext, ImmutableArray<Arg> arguments, string scope, string label, HashSet<string> reported)
         {
             var index = 0;
             foreach (var parameterHandle in parameters)
             {
                 if (index >= arguments.Length) break;
                 var argument = arguments[index++];
-                var parameter = asm.Md.GetGenericParameter(parameterHandle);
-                if (Satisfies(asm, parameter, typeContext, argument) is not { } why) continue;
-                var detail = "type argument " + argument.Text + " for " + asm.Md.GetString(parameter.Name) + ": " + why;
+                var parameter = reader.GetGenericParameter(parameterHandle);
+                if (Satisfies(reader, parameter, typeContext, methodContext, argument) is not { } why) continue;
+                var detail = "type argument " + argument.Text + " for " + reader.GetString(parameter.Name) + ": " + why;
                 if (reported.Add(label + "|" + detail))
                     Problem(ProblemKind.ConstraintMismatch, scope, label, detail, []);
             }
         }
 
         /// <summary>Null when the argument provably satisfies the parameter's constraints, otherwise why not.</summary>
-        private string? Satisfies(GameAssembly asm, GenericParameter parameter, ImmutableArray<string> typeContext, Arg argument)
+        private string? Satisfies(MetadataReader reader, GenericParameter parameter, ImmutableArray<string> typeContext, ImmutableArray<string> methodContext, Arg argument)
         {
             var flags = parameter.Attributes & GenericParameterAttributes.SpecialConstraintMask & ~(GenericParameterAttributes)0x20; // allows ref struct is no restriction
-            var constraints = parameter.GetConstraints().Select(c => TypeText(asm.Md, asm.Md.GetGenericParameterConstraint(c).Type, typeContext)).ToList();
+            var constraints = parameter.GetConstraints()
+                .Select(c => ConstraintText(TypeText(reader, reader.GetGenericParameterConstraint(c).Type, typeContext), methodContext)).ToList();
             if (flags == 0 && constraints.Count == 0) return null;
             if (argument.Kind == ArgKind.GenericParameter) return PluginParameterSatisfies(argument, flags, constraints);
             if (argument.Kind == ArgKind.Unknown) return "the parameter is constrained and the argument cannot be checked";
@@ -1040,33 +1302,89 @@ public sealed class CompatChecker : IDisposable
         }
 
         /// <summary>
-        /// A plugin generic parameter as the argument. Where it is used (which method or type owns it) is not known
-        /// here, so every plugin parameter of that kind and position must carry constraints that imply the game's.
+        /// A constraint's text with the method's own type arguments substituted for !!n. C#'s "unmanaged" constraint
+        /// (System.ValueType modreq(UnmanagedType)) is a ValueType constraint to the runtime, which ignores the modreq.
+        /// </summary>
+        private static string ConstraintText(string text, ImmutableArray<string> methodContext)
+        {
+            if (text == "System.ValueType modreq(System.Runtime.InteropServices.UnmanagedType)") return "System.ValueType";
+            if (methodContext.IsDefaultOrEmpty) return text;
+            return System.Text.RegularExpressions.Regex.Replace(text, @"!!(\d+)", m =>
+                int.TryParse(m.Groups[1].Value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var i) && i < methodContext.Length
+                    ? methodContext[i] : m.Value);
+        }
+
+        /// <summary>
+        /// A plugin generic parameter as the argument: its own constraints must imply the game's. The parameter is the
+        /// one of the plugin type or method that owns the instantiation; when the owner is not known, every plugin
+        /// parameter of that kind and position must qualify.
         /// </summary>
         private string? PluginParameterSatisfies(Arg argument, GenericParameterAttributes flags, List<string> constraints)
         {
             var method = argument.Text.StartsWith("!!", StringComparison.Ordinal);
-            var index = int.Parse(argument.Text.AsSpan(method ? 2 : 1), System.Globalization.CultureInfo.InvariantCulture);
-            var candidates = 0;
-            for (var row = 1; row <= md.GetTableRowCount(TableIndex.GenericParam); row++)
+            if (!int.TryParse(argument.Text.AsSpan(method ? 2 : 1), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var index))
+                return "plugin type parameter " + argument.Text + " cannot be checked";
+            IEnumerable<GenericParameterHandle> candidates = argument.Handle.Kind switch
             {
-                var candidate = md.GetGenericParameter(MetadataTokens.GenericParameterHandle(row));
-                if (candidate.Index != index || (candidate.Parent.Kind == HandleKind.MethodDefinition) != method) continue;
-                candidates++;
+                HandleKind.MethodDefinition when method => md.GetMethodDefinition((MethodDefinitionHandle)argument.Handle).GetGenericParameters(),
+                HandleKind.TypeDefinition when !method => md.GetTypeDefinition((TypeDefinitionHandle)argument.Handle).GetGenericParameters(),
+                _ => Enumerable.Range(1, md.GetTableRowCount(TableIndex.GenericParam)).Select(MetadataTokens.GenericParameterHandle)
+                    .Where(h => (md.GetGenericParameter(h).Parent.Kind == HandleKind.MethodDefinition) == method)
+            };
+            var count = 0;
+            foreach (var handle in candidates)
+            {
+                var candidate = md.GetGenericParameter(handle);
+                if (candidate.Index != index) continue;
+                count++;
                 var has = candidate.Attributes;
-                var types = candidate.GetConstraints().Select(c => TokenText(md.GetGenericParameterConstraint(c).Type)).ToHashSet(StringComparer.Ordinal);
+                var types = candidate.GetConstraints().Select(c => ArgOf(md.GetGenericParameterConstraint(c).Type)).ToList();
                 var isStruct = (has & GenericParameterAttributes.NotNullableValueTypeConstraint) != 0;
-                if ((flags & GenericParameterAttributes.ReferenceTypeConstraint) != 0 && (has & GenericParameterAttributes.ReferenceTypeConstraint) == 0)
+                var isClass = (has & GenericParameterAttributes.ReferenceTypeConstraint) != 0 || types.Any(IsClass);
+                if ((flags & GenericParameterAttributes.ReferenceTypeConstraint) != 0 && !isClass)
                     return "plugin type parameter " + argument.Text + " is not constrained to a reference type";
                 if ((flags & GenericParameterAttributes.NotNullableValueTypeConstraint) != 0 && !isStruct)
                     return "plugin type parameter " + argument.Text + " is not constrained to a value type";
                 if ((flags & GenericParameterAttributes.DefaultConstructorConstraint) != 0 && !isStruct && (has & GenericParameterAttributes.DefaultConstructorConstraint) == 0)
                     return "plugin type parameter " + argument.Text + " has no new() constraint";
                 foreach (var constraint in constraints)
-                    if (constraint != "System.Object" && !(constraint == "System.ValueType" && isStruct) && !types.Contains(constraint))
+                    if (constraint != "System.Object" && !(constraint == "System.ValueType" && isStruct)
+                        && !types.Any(t => t.Kind != ArgKind.GenericParameter && (t.Text == constraint || Hierarchy(t).Contains(constraint))))
                         return "plugin type parameter " + argument.Text + " is not constrained to " + constraint;
             }
-            return candidates == 0 ? "plugin type parameter " + argument.Text + " could not be found" : null;
+            return count == 0 ? "plugin type parameter " + argument.Text + " could not be found" : null;
+        }
+
+        /// <summary>A constraint type of a plugin generic parameter, as an argument (for its hierarchy).</summary>
+        private Arg ArgOf(EntityHandle handle)
+        {
+            try
+            {
+                return handle.Kind switch
+                {
+                    HandleKind.TypeDefinition => new Arg(handle, ArgKind.Unknown, Names.Of(md, (TypeDefinitionHandle)handle)),
+                    HandleKind.TypeReference => new Arg(handle, ArgKind.Unknown, Names.Of(md, (TypeReferenceHandle)handle)),
+                    HandleKind.TypeSpecification => md.GetTypeSpecification((TypeSpecificationHandle)handle).DecodeSignature(new InstantiationRecorder(md), default),
+                    _ => new Arg(default, ArgKind.Unknown, "?")
+                };
+            }
+            catch (BadImageFormatException) { return new Arg(default, ArgKind.Unknown, "?"); }
+        }
+
+        /// <summary>Whether a constraint type is provably a class (so the parameter is a reference type).</summary>
+        private bool IsClass(Arg type)
+        {
+            if (type.Kind == ArgKind.GenericParameter) return false;
+            if (type.Handle.Kind == HandleKind.TypeDefinition)
+            {
+                var definition = md.GetTypeDefinition((TypeDefinitionHandle)type.Handle);
+                if ((definition.Attributes & TypeAttributes.Interface) != 0) return false;
+                var baseName = definition.BaseType.IsNil ? "" : TokenText(definition.BaseType);
+                return !definition.BaseType.IsNil && baseName is not ("System.ValueType" or "System.Enum");
+            }
+            if (type.Handle.Kind == HandleKind.TypeReference && _resolved.TryGetValue((TypeReferenceHandle)type.Handle, out var target))
+                return (target.Definition.Attributes & TypeAttributes.Interface) == 0 && !target.Definition.BaseType.IsNil && !IsValueType(target);
+            return false;
         }
 
         private bool HasPublicDefaultConstructor(Arg argument)
@@ -1174,25 +1492,58 @@ public sealed class CompatChecker : IDisposable
             return (target with { Context = arguments }, Names.ScopeAssembly(md, (TypeReferenceHandle)handle)!);
         }
 
-        /// <summary>"Declaring type::name" of an explicit implementation's declaration, for game members.</summary>
-        private static string? ExplicitKey(MetadataReader md, EntityHandle declaration)
+        /// <summary>
+        /// "Declaring type&lt;args&gt;::name|signature" of an explicit implementation's declaration, with the declaring
+        /// type's arguments substituted into the signature (as <see cref="Key"/> spells an interface member with the
+        /// interface's context). The context substitutes !n inside a game type's own MethodImpl declarations.
+        /// </summary>
+        private static string? ExplicitKey(MetadataReader md, EntityHandle declaration, ImmutableArray<string> context)
         {
-            if (declaration.Kind == HandleKind.MethodDefinition)
+            try
             {
-                var definition = md.GetMethodDefinition((MethodDefinitionHandle)declaration);
-                return Names.Of(md, definition.GetDeclaringType()) + "::" + md.GetString(definition.Name);
+                if (declaration.Kind == HandleKind.MethodDefinition)
+                {
+                    var definition = md.GetMethodDefinition((MethodDefinitionHandle)declaration);
+                    return Names.Of(md, definition.GetDeclaringType()) + "::" + Key(md, definition, default);
+                }
+                if (declaration.Kind != HandleKind.MemberReference) return null;
+                var reference = md.GetMemberReference((MemberReferenceHandle)declaration);
+                if (reference.GetKind() != MemberReferenceKind.Method) return null;
+                string? parent;
+                var arguments = ImmutableArray<string>.Empty;
+                switch (reference.Parent.Kind)
+                {
+                    case HandleKind.TypeReference: parent = Names.Of(md, (TypeReferenceHandle)reference.Parent); break;
+                    case HandleKind.TypeDefinition: parent = Names.Of(md, (TypeDefinitionHandle)reference.Parent); break;
+                    case HandleKind.TypeSpecification:
+                        var instance = GenericInstance(md, md.GetTypeSpecification((TypeSpecificationHandle)reference.Parent).Signature, context);
+                        parent = instance switch
+                        {
+                            { Generic.Kind: HandleKind.TypeReference } i => Names.Of(md, (TypeReferenceHandle)i.Generic),
+                            { Generic.Kind: HandleKind.TypeDefinition } i => Names.Of(md, (TypeDefinitionHandle)i.Generic),
+                            _ => null
+                        };
+                        if (instance is { } found) arguments = found.Arguments;
+                        break;
+                    default: parent = null; break;
+                }
+                if (parent is null) return null;
+                var signature = Names.Method(reference.DecodeMethodSignature(SignatureNames.Instance, arguments));
+                return TypeLabel(parent, arguments) + "::" + md.GetString(reference.Name) + "|" + signature;
             }
-            if (declaration.Kind != HandleKind.MemberReference) return null;
-            var reference = md.GetMemberReference((MemberReferenceHandle)declaration);
-            string? parent = reference.Parent.Kind switch
-            {
-                HandleKind.TypeReference => Names.Of(md, (TypeReferenceHandle)reference.Parent),
-                HandleKind.TypeSpecification => GenericInstance(md, md.GetTypeSpecification((TypeSpecificationHandle)reference.Parent).Signature, default) is { Generic.Kind: HandleKind.TypeReference } i
-                    ? Names.Of(md, (TypeReferenceHandle)i.Generic) : null,
-                _ => null
-            };
-            return parent is null ? null : parent + "::" + md.GetString(reference.Name);
+            catch (BadImageFormatException) { return null; } // unknown: the member then counts as not implemented
         }
+
+        private static string TypeLabel(string name, ImmutableArray<string> arguments) =>
+            arguments.IsDefaultOrEmpty ? name : name + "<" + string.Join(",", arguments) + ">";
+
+        /// <summary>Whether a plugin class may override a game virtual with these attributes.</summary>
+        private bool Overridable(MethodAttributes attributes, GameAssembly declaring) => (attributes & MethodAttributes.MemberAccessMask) switch
+        {
+            MethodAttributes.Public or MethodAttributes.Family or MethodAttributes.FamORAssem => true,
+            MethodAttributes.Assembly or MethodAttributes.FamANDAssem => declaring.IsFriend(_pluginName, _pluginPublicKey),
+            _ => false
+        };
 
         private static string Key(MetadataReader reader, MethodDefinition method, ImmutableArray<string> context) =>
             reader.GetString(method.Name) + "|" + Names.Method(method.DecodeSignature(SignatureNames.Instance, context));
@@ -1226,13 +1577,22 @@ public sealed class CompatChecker : IDisposable
                     _unreadableBodies.Add(il);
                     continue;
                 }
-                foreach (var instruction in instructions)
+                for (var i = 0; i < instructions.Count; i++)
                 {
+                    var instruction = instructions[i];
                     if (!instruction.UsesMemberToken) continue;
-                    AddUse(instruction.Operand, instruction.OpCode);
-                    var operand = MetadataTokens.EntityHandle(instruction.Operand);
-                    if (operand.Kind == HandleKind.MethodSpecification)
-                        AddUse(MetadataTokens.GetToken(md.GetMethodSpecification((MethodSpecificationHandle)operand).Method), instruction.OpCode);
+                    // "constrained. T call/ldftn M" (a static virtual or abstract interface member) dispatches on T: recorded as
+                    // the prefix, so it is not taken for a non-virtual call of M itself.
+                    var code = (instruction.OpCode == OpCodes.Call || instruction.OpCode == OpCodes.Ldftn) && i > 0 && instructions[i - 1].OpCode == OpCodes.Constrained
+                        ? OpCodes.Constrained : instruction.OpCode;
+                    AddUse(instruction.Operand, code);
+                    try
+                    {
+                        var operand = MetadataTokens.EntityHandle(instruction.Operand);
+                        if (operand.Kind == HandleKind.MethodSpecification)
+                            AddUse(MetadataTokens.GetToken(md.GetMethodSpecification((MethodSpecificationHandle)operand).Method), code);
+                    }
+                    catch (Exception ex) when (ex is ArgumentException or BadImageFormatException) { _unreadableBodies.Add(il); }
                 }
             }
         }
@@ -1265,13 +1625,22 @@ public sealed class CompatChecker : IDisposable
 
 internal enum ArgKind { Unknown, ValueType, ReferenceType, GenericParameter }
 
-/// <summary>A decoded type argument: the plugin handle of a plain type, whether it is a value type, and its canonical name.</summary>
+/// <summary>A decoded type argument: the plugin handle of a plain type (or the owner of a generic parameter), its kind and canonical name.</summary>
 internal readonly record struct Arg(EntityHandle Handle, ArgKind Kind, string Text, ImmutableArray<Arg> Arguments = default);
 
-/// <summary>Decodes plugin signatures, recording every generic instantiation (also nested ones) it meets.</summary>
-internal sealed class InstantiationRecorder : ISignatureTypeProvider<Arg, ImmutableArray<string>>
+/// <summary>
+/// Decodes plugin signatures, recording every generic instantiation (also nested ones) and the class/struct kind of
+/// every type reference it meets. A plugin generic parameter carries its owner in <see cref="Arg.Handle"/>: the type
+/// (for !n) or method (for !!n) that declares it, or nil when the owner is not known.
+/// </summary>
+internal sealed class InstantiationRecorder(MetadataReader md) : ISignatureTypeProvider<Arg, ImmutableArray<string>>
 {
     public List<(EntityHandle Generic, ImmutableArray<Arg> Arguments)> Instances { get; } = [];
+    public List<(TypeReferenceHandle Type, byte RawKind)> Kinds { get; } = [];
+    /// <summary>The plugin type or method whose metadata is being decoded; nil when not known.</summary>
+    public EntityHandle Owner { get; set; }
+    /// <summary>False while decoding a MemberRef signature: only kinds are recorded then.</summary>
+    public bool RecordInstances { get; set; } = true;
 
     public Arg GetPrimitiveType(PrimitiveTypeCode typeCode) => new(default,
         typeCode is PrimitiveTypeCode.Object or PrimitiveTypeCode.String ? ArgKind.ReferenceType
@@ -1279,8 +1648,11 @@ internal sealed class InstantiationRecorder : ISignatureTypeProvider<Arg, Immuta
         SignatureNames.Instance.GetPrimitiveType(typeCode));
     public Arg GetTypeFromDefinition(MetadataReader reader, TypeDefinitionHandle handle, byte rawTypeKind) =>
         new(handle, Kind(rawTypeKind), Names.Of(reader, handle));
-    public Arg GetTypeFromReference(MetadataReader reader, TypeReferenceHandle handle, byte rawTypeKind) =>
-        new(handle, Kind(rawTypeKind), Names.Of(reader, handle));
+    public Arg GetTypeFromReference(MetadataReader reader, TypeReferenceHandle handle, byte rawTypeKind)
+    {
+        Kinds.Add((handle, rawTypeKind));
+        return new(handle, Kind(rawTypeKind), Names.Of(reader, handle));
+    }
     public Arg GetTypeFromSpecification(MetadataReader reader, ImmutableArray<string> genericContext, TypeSpecificationHandle handle, byte rawTypeKind) =>
         reader.GetTypeSpecification(handle).DecodeSignature(this, genericContext);
     public Arg GetSZArrayType(Arg elementType) => new(default, ArgKind.ReferenceType, elementType.Text + "[]");
@@ -1288,18 +1660,27 @@ internal sealed class InstantiationRecorder : ISignatureTypeProvider<Arg, Immuta
         new(default, ArgKind.ReferenceType, elementType.Text + "[" + new string(',', Math.Max(0, shape.Rank - 1)) + "]");
     public Arg GetByReferenceType(Arg elementType) => new(default, ArgKind.Unknown, elementType.Text + "&");
     public Arg GetPointerType(Arg elementType) => new(default, ArgKind.Unknown, elementType.Text + "*");
-    public Arg GetPinnedType(Arg elementType) => elementType with { Text = elementType.Text + " pinned" };
+    // A modified or pinned type is not a plain type or parameter any more: it cannot be proven.
+    public Arg GetPinnedType(Arg elementType) => new(default, ArgKind.Unknown, elementType.Text + " pinned");
     public Arg GetModifiedType(Arg modifier, Arg unmodifiedType, bool isRequired) =>
-        unmodifiedType with { Text = unmodifiedType.Text + (isRequired ? " modreq(" : " modopt(") + modifier.Text + ")" };
+        new(default, ArgKind.Unknown, unmodifiedType.Text + (isRequired ? " modreq(" : " modopt(") + modifier.Text + ")");
     public Arg GetGenericInstantiation(Arg genericType, ImmutableArray<Arg> typeArguments)
     {
-        Instances.Add((genericType.Handle, typeArguments));
+        if (RecordInstances) Instances.Add((genericType.Handle, typeArguments));
         return new(genericType.Handle, genericType.Kind, genericType.Text + "<" + string.Join(",", typeArguments.Select(a => a.Text)) + ">", typeArguments);
     }
-    // A generic parameter of the plugin's own: proven only through the constraints of every plugin parameter it may be.
-    public Arg GetGenericTypeParameter(ImmutableArray<string> genericContext, int index) => new(default, ArgKind.GenericParameter, "!" + index);
-    public Arg GetGenericMethodParameter(ImmutableArray<string> genericContext, int index) => new(default, ArgKind.GenericParameter, "!!" + index);
+    // A generic parameter of the plugin's own: proven only through the constraints of the plugin parameter it is.
+    public Arg GetGenericTypeParameter(ImmutableArray<string> genericContext, int index) => new(TypeOwner, ArgKind.GenericParameter, "!" + index);
+    public Arg GetGenericMethodParameter(ImmutableArray<string> genericContext, int index) =>
+        new(Owner.Kind == HandleKind.MethodDefinition ? Owner : default, ArgKind.GenericParameter, "!!" + index);
     public Arg GetFunctionPointerType(MethodSignature<Arg> signature) => new(default, ArgKind.Unknown, "method");
+
+    private EntityHandle TypeOwner => Owner.Kind switch
+    {
+        HandleKind.MethodDefinition => md.GetMethodDefinition((MethodDefinitionHandle)Owner).GetDeclaringType(),
+        HandleKind.TypeDefinition => Owner,
+        _ => default
+    };
 
     private static ArgKind Kind(byte rawTypeKind) => rawTypeKind switch
     {

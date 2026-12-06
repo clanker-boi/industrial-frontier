@@ -38,11 +38,20 @@ public sealed record GameShape
     public bool HolderRequiresThing { get; init; }
     /// <summary>An [InternalsVisibleTo] entry on the game assembly, if any.</summary>
     public string? FriendEntry { get; init; }
+    /// <summary>v2 may add an abstract overload IThing.Do(int).</summary>
+    public bool ThingHasDoOverload { get; init; }
+    /// <summary>The access of the virtual Base.Hook() (public in v1).</summary>
+    public MethodAttributes HookAccess { get; init; } = MethodAttributes.Public;
+    /// <summary>The game class ThingImpl implements IThing in v1; v2 may drop the interface.</summary>
+    public bool ThingImplDropsThing { get; init; }
+    /// <summary>Token is a class in v1; v2 may make it a struct.</summary>
+    public bool TokenIsStruct { get; init; }
 }
 
 public enum WidgetCaller { Unrelated, DescendantThis, DescendantThisAndOther, DescendantBranchesPastThis, NestedCapturedThis, NestedCapturedBase }
 
-public enum InnerUser { None, Unrelated, Derived }
+/// <summary>Who uses Outer.Inner. DerivedAndUnrelatedCast: MyOuter creates one, and PluginUser.IsInner only tests "is Inner".</summary>
+public enum InnerUser { None, Unrelated, Derived, DerivedAndUnrelatedCast }
 
 /// <summary>Optional extras in the plugin. The defaults add nothing.</summary>
 public sealed record PluginShape
@@ -55,6 +64,16 @@ public sealed record PluginShape
     public InnerUser InnerUser { get; init; }
     /// <summary>PluginUser.MakeHolder() creates a Holder&lt;Open&gt; (false) or a Holder&lt;MyThing&gt; (true).</summary>
     public bool HolderOfThing { get; init; }
+    /// <summary>MyThing implements IThing.Do() explicitly (a MethodImpl) instead of with a public method.</summary>
+    public bool ExplicitDo { get; init; }
+    /// <summary>The plugin declares Box&lt;T&gt; where T : IThing, and PluginUser.MakeBox() creates a Box&lt;ThingImpl&gt;.</summary>
+    public bool BoxOfThingImpl { get; init; }
+    /// <summary>MyThingChild : MyThing declares a public virtual newslot Run() (hiding the override in MyThing).</summary>
+    public bool NewSlotRunInChild { get; init; }
+    /// <summary>With BoxOfThingImpl: the argument is the plugin's MyImpl : ThingImpl instead of ThingImpl itself.</summary>
+    public bool BoxOfPluginDerived { get; init; }
+    /// <summary>MyThing overrides Base.Hook() explicitly, with a newslot HookOverride() and a MethodImpl (as covariant returns are emitted).</summary>
+    public bool ExplicitHook { get; init; }
 }
 
 public class DetachedCompatBase { }
@@ -66,14 +85,17 @@ public class DetachedCompatBase { }
 /// Game2.Fixture (v1):
 ///   class Widget { int Count; static int Shared; void X(); int Y(int); virtual void Tick(); }
 ///   class TickHolder : Widget { }            (v2 may seal Tick here)
-///   abstract class Base { abstract void Run(); virtual void Ping(); virtual void M&lt;T&gt;() where T : class; }
+///   abstract class Base { abstract void Run(); virtual void Ping(); virtual void M&lt;T&gt;() where T : class; virtual void Hook(); }
 ///   interface IThing { void Do(); }
+///   class ThingImpl : IThing { }
+///   class Token { }
 ///   class Open { }
 ///   class Outer { public class Inner { } }
 ///   class Holder&lt;T&gt; { }
 /// Fixture.Plugin:
 ///   PluginUser.Use() calls new Widget().X(), reads Count and Shared, calls Y(1)
-///   MyThing : Base, IThing     overrides Run (and Ping, calling base.Ping(), and M&lt;T&gt;), implements Do
+///   PluginUser.TakeToken(Token)
+///   MyThing : Base, IThing     overrides Run and Hook (and Ping, calling base.Ping(), and M&lt;T&gt;), implements Do
 ///   MyOpen : Open
 ///   MyWidget : TickHolder      overrides Tick
 /// </summary>
@@ -165,13 +187,38 @@ public static class SyntheticAssemblies
         m.DefineGenericParameters("T")[0].SetGenericParameterAttributes(shape.MConstraint);
         Ret(m);
         if (shape.BaseHasPublicReset) Ret(baseType.DefineMethod("Reset", MethodAttributes.Public | MethodAttributes.HideBySig, typeof(void), Type.EmptyTypes));
+        Ret(baseType.DefineMethod("Hook", shape.HookAccess | MethodAttributes.Virtual | MethodAttributes.NewSlot | MethodAttributes.HideBySig, typeof(void), Type.EmptyTypes));
         baseType.CreateType();
 
         var thing = module.DefineType(Ns + ".IThing", TypeAttributes.Public | TypeAttributes.Interface | TypeAttributes.Abstract);
-        thing.DefineMethod("Do", abstractMethod, typeof(void), Type.EmptyTypes);
-        if (shape.ThingHasExtraMethod) thing.DefineMethod("Undo", abstractMethod, typeof(void), Type.EmptyTypes);
-        if (shape.ThingHasReset) thing.DefineMethod("Reset", abstractMethod, typeof(void), Type.EmptyTypes);
+        var thingMembers = new List<(string Name, Type[] Parameters)> { ("Do", Type.EmptyTypes) };
+        if (shape.ThingHasExtraMethod) thingMembers.Add(("Undo", Type.EmptyTypes));
+        if (shape.ThingHasReset) thingMembers.Add(("Reset", Type.EmptyTypes));
+        if (shape.ThingHasDoOverload) thingMembers.Add(("Do", [typeof(int)]));
+        foreach (var (name, parameters) in thingMembers) thing.DefineMethod(name, abstractMethod, typeof(void), parameters);
         thing.CreateType();
+
+        var thingImpl = module.DefineType(Ns + ".ThingImpl", TypeAttributes.Public | TypeAttributes.Class);
+        thingImpl.DefineDefaultConstructor(MethodAttributes.Public);
+        if (!shape.ThingImplDropsThing) thingImpl.AddInterfaceImplementation(thing);
+        foreach (var (name, parameters) in thingMembers)
+            Ret(thingImpl.DefineMethod(name, MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.Final | MethodAttributes.NewSlot | MethodAttributes.HideBySig, typeof(void), parameters));
+        thingImpl.CreateType();
+
+        var token = shape.TokenIsStruct
+            ? module.DefineType(Ns + ".Token", TypeAttributes.Public | TypeAttributes.Sealed | TypeAttributes.SequentialLayout, typeof(ValueType))
+            : module.DefineType(Ns + ".Token", TypeAttributes.Public | TypeAttributes.Class);
+        if (!shape.TokenIsStruct) token.DefineDefaultConstructor(MethodAttributes.Public);
+        token.CreateType();
+
+        // struct Pod : IEquatable<Pod> { public bool Equals(Pod other) => true; }
+        var pod = module.DefineType(Ns + ".Pod", TypeAttributes.Public | TypeAttributes.Sealed | TypeAttributes.SequentialLayout, typeof(ValueType));
+        pod.AddInterfaceImplementation(typeof(IEquatable<>).MakeGenericType(pod));
+        var podEquals = pod.DefineMethod("Equals", MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.Final | MethodAttributes.NewSlot | MethodAttributes.HideBySig, typeof(bool), [pod]);
+        var podIl = podEquals.GetILGenerator();
+        podIl.Emit(OpCodes.Ldc_I4_1);
+        podIl.Emit(OpCodes.Ret);
+        pod.CreateType();
 
         var outer = module.DefineType(Ns + ".Outer", TypeAttributes.Public | TypeAttributes.Class);
         outer.DefineDefaultConstructor(MethodAttributes.Public);
@@ -238,7 +285,20 @@ public static class SyntheticAssemblies
         myThing.DefineDefaultConstructor(MethodAttributes.Public);
         const MethodAttributes overrideMethod = MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.HideBySig;
         Ret(myThing.DefineMethod("Run", overrideMethod, typeof(void), Type.EmptyTypes));
-        Ret(myThing.DefineMethod("Do", MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.Final | MethodAttributes.NewSlot | MethodAttributes.HideBySig, typeof(void), Type.EmptyTypes));
+        if (extras.ExplicitDo)
+        {
+            var explicitDo = myThing.DefineMethod(Ns + ".IThing.Do", MethodAttributes.Private | MethodAttributes.Virtual | MethodAttributes.Final | MethodAttributes.NewSlot | MethodAttributes.HideBySig, typeof(void), Type.EmptyTypes);
+            Ret(explicitDo);
+            myThing.DefineMethodOverride(explicitDo, thing.GetMethod("Do", Type.EmptyTypes)!);
+        }
+        else Ret(myThing.DefineMethod("Do", MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.Final | MethodAttributes.NewSlot | MethodAttributes.HideBySig, typeof(void), Type.EmptyTypes));
+        if (extras.ExplicitHook)
+        {
+            var hookOverride = myThing.DefineMethod("HookOverride", MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.NewSlot | MethodAttributes.HideBySig, typeof(void), Type.EmptyTypes);
+            Ret(hookOverride);
+            myThing.DefineMethodOverride(hookOverride, baseType.GetMethod("Hook", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)!);
+        }
+        else Ret(myThing.DefineMethod("Hook", overrideMethod, typeof(void), Type.EmptyTypes));
         // override void Ping() { base.Ping(); }
         var ping = myThing.DefineMethod("Ping", overrideMethod, typeof(void), Type.EmptyTypes).GetILGenerator();
         ping.Emit(OpCodes.Ldarg_0);
@@ -251,6 +311,60 @@ public static class SyntheticAssemblies
         if (extras.PrivateReset) Ret(myThing.DefineMethod("Reset", MethodAttributes.Private | MethodAttributes.HideBySig, typeof(void), Type.EmptyTypes));
         if (extras.NewSlotStop) Ret(myThing.DefineMethod("Stop", MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.NewSlot | MethodAttributes.HideBySig, typeof(void), Type.EmptyTypes));
         myThing.CreateType();
+        if (extras.NewSlotRunInChild)
+        {
+            var child = module.DefineType(PluginName + ".MyThingChild", TypeAttributes.Public | TypeAttributes.Class, myThing);
+            child.DefineDefaultConstructor(MethodAttributes.Public);
+            Ret(child.DefineMethod("Run", MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.NewSlot | MethodAttributes.HideBySig, typeof(void), Type.EmptyTypes));
+            child.CreateType();
+        }
+
+        // static bool Same<T>(T a, T b) where T : IEquatable<T> => a.Equals(b);   static void UsePod() { Same<Pod>(default, default); }
+        var podType = game.GetType(Ns + ".Pod", throwOnError: true)!;
+        var same = user.DefineMethod("Same", MethodAttributes.Public | MethodAttributes.Static);
+        var sameT = same.DefineGenericParameters("T")[0];
+        sameT.SetInterfaceConstraints(typeof(IEquatable<>).MakeGenericType(sameT));
+        same.SetReturnType(typeof(bool));
+        same.SetParameters(sameT, sameT);
+        var sameIl = same.GetILGenerator();
+        sameIl.Emit(OpCodes.Ldarga_S, (byte)0);
+        sameIl.Emit(OpCodes.Ldarg_1);
+        sameIl.Emit(OpCodes.Constrained, sameT);
+        sameIl.Emit(OpCodes.Callvirt, TypeBuilder.GetMethod(typeof(IEquatable<>).MakeGenericType(sameT), typeof(IEquatable<>).GetMethod("Equals")!));
+        sameIl.Emit(OpCodes.Ret);
+        var usePod = user.DefineMethod("UsePod", MethodAttributes.Public | MethodAttributes.Static, typeof(void), Type.EmptyTypes).GetILGenerator();
+        var podLocal = usePod.DeclareLocal(podType);
+        usePod.Emit(OpCodes.Ldloca_S, podLocal);
+        usePod.Emit(OpCodes.Initobj, podType);
+        usePod.Emit(OpCodes.Ldloc, podLocal);
+        usePod.Emit(OpCodes.Ldloc, podLocal);
+        usePod.Emit(OpCodes.Call, same.MakeGenericMethod(podType));
+        usePod.Emit(OpCodes.Pop);
+        usePod.Emit(OpCodes.Ret);
+
+        // static void TakeToken(Token token) { }
+        Ret(user.DefineMethod("TakeToken", MethodAttributes.Public | MethodAttributes.Static, typeof(void), [game.GetType(Ns + ".Token", throwOnError: true)!]));
+
+        if (extras.BoxOfThingImpl)
+        {
+            // class Box<T> where T : IThing { }   static void MakeBox() { new Box<ThingImpl>(); }
+            var box = module.DefineType(PluginName + ".Box`1", TypeAttributes.Public | TypeAttributes.Class);
+            box.DefineGenericParameters("T")[0].SetInterfaceConstraints(thing);
+            var boxCtor = box.DefineDefaultConstructor(MethodAttributes.Public);
+            box.CreateType();
+            Type boxArgument = game.GetType(Ns + ".ThingImpl", throwOnError: true)!;
+            if (extras.BoxOfPluginDerived)
+            {
+                var myImpl = module.DefineType(PluginName + ".MyImpl", TypeAttributes.Public | TypeAttributes.Class, boxArgument);
+                myImpl.DefineDefaultConstructor(MethodAttributes.Public);
+                myImpl.CreateType();
+                boxArgument = myImpl;
+            }
+            var makeBox = user.DefineMethod("MakeBox", MethodAttributes.Public | MethodAttributes.Static, typeof(void), Type.EmptyTypes).GetILGenerator();
+            makeBox.Emit(OpCodes.Newobj, TypeBuilder.GetConstructor(box.MakeGenericType(boxArgument), boxCtor));
+            makeBox.Emit(OpCodes.Pop);
+            makeBox.Emit(OpCodes.Ret);
+        }
 
         // static void MakeHolder() { new Holder<Open or MyThing>(); }
         var makeHolder = user.DefineMethod("MakeHolder", MethodAttributes.Public | MethodAttributes.Static, typeof(void), Type.EmptyTypes).GetILGenerator();
@@ -271,7 +385,15 @@ public static class SyntheticAssemblies
             make.Emit(OpCodes.Pop);
             make.Emit(OpCodes.Ret);
         }
-        else if (extras.InnerUser == InnerUser.Derived)
+        if (extras.InnerUser == InnerUser.DerivedAndUnrelatedCast)
+        {
+            var isInner = user.DefineMethod("IsInner", MethodAttributes.Public | MethodAttributes.Static, typeof(void), [typeof(object)]).GetILGenerator();
+            isInner.Emit(OpCodes.Ldarg_0);
+            isInner.Emit(OpCodes.Isinst, innerCtor.DeclaringType!);
+            isInner.Emit(OpCodes.Pop);
+            isInner.Emit(OpCodes.Ret);
+        }
+        if (extras.InnerUser is InnerUser.Derived or InnerUser.DerivedAndUnrelatedCast)
         {
             var myOuter = module.DefineType(PluginName + ".MyOuter", TypeAttributes.Public | TypeAttributes.Class, outerType);
             myOuter.DefineDefaultConstructor(MethodAttributes.Public);

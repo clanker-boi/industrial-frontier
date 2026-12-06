@@ -73,7 +73,8 @@ internal static class IlMemberUses
 
             var valueAtOperand = code.OperandType switch
             {
-                OperandType.InlineField or OperandType.InlineMethod or OperandType.InlineTok => BinaryPrimitives.ReadInt32LittleEndian(operand),
+                OperandType.InlineField or OperandType.InlineMethod or OperandType.InlineTok
+                    or OperandType.InlineType or OperandType.InlineSig => BinaryPrimitives.ReadInt32LittleEndian(operand),
                 OperandType.ShortInlineVar => operand[0],
                 OperandType.InlineVar => BinaryPrimitives.ReadUInt16LittleEndian(operand),
                 _ => 0
