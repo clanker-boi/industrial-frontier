@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!--
     The retail plugin. Two configurations (R00.5 build split):
-      Player - the release source set: no test seams, no physical-write path, no InternalsVisibleTo.
+      Player - the release source set: no test seams, no fixture write path (only the R01 station trade, scoped to bound ports), no InternalsVisibleTo.
       Dev    - Player plus the *.Dev.cs seams and IF_DEV_HOOKS, for the LedgerDriver, playtest and tests.
     Same assembly name in both, so saved IndustrialFrontierLedgerObjectBuilder data stays compatible.
   -->

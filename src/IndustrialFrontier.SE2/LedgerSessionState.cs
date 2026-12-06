@@ -46,7 +46,17 @@ public enum LedgerCommandRefusal
     // R00.5 phase 6. UpdateRequired: the save holds a ledger written by a NEWER mod (FutureVersion), kept
     // read-only and captured unchanged. UntestedGameBuild: commands pause on an untested game build until the
     // player turns on "Allow on untested build"; reading and capture are unaffected.
-    UpdateRequired, UntestedGameBuild
+    UpdateRequired, UntestedGameBuild,
+    // R01 E3 station trades (LedgerSessionState.Station.cs, ADR-010). ExchangeNotSetUp: the world has no Exchange
+    // section. ExchangePaused: "disable for new actions". PortNotBound: the order names no binding of its station.
+    // PortUnavailable: the port could not be read. PortRejected: the exact port preflight refused (see PortRefusal).
+    // PresenceUnknown / OutOfRange: the host-supplied presence fact is missing or beyond 50 m. OrderBeyondJournal:
+    // the order is older than the receipt ring, so it may already have applied. StationUncertain: the order's
+    // effect could not be verified (now, or recorded earlier); the ledger is quarantined and it is never re-run.
+    ExchangeNotSetUp, ExchangePaused, PortNotBound, PortUnavailable, PortRejected, PresenceUnknown, OutOfRange,
+    OrderBeyondJournal, StationUncertain,
+    // A command arrived (re-entrantly, from an engine callback) while a station trade's native effect was running.
+    NativeEffectInProgress
 }
 
 /// <summary>
@@ -259,13 +269,18 @@ public sealed partial class LedgerSessionState
         catch (InvalidDataException) { return null; }
     }
 
-    private LedgerCommandRefusal Gate(LedgerSnapshot? snapshot, LedgerSessionMode required, LedgerCommandContext context)
+    // checkRevision false: station orders (LedgerSessionState.Station.cs) check the revision only after replay resolution.
+    private LedgerCommandRefusal Gate(LedgerSnapshot? snapshot, LedgerSessionMode required, LedgerCommandContext context,
+        bool checkRevision = true)
     {
         if (snapshot is null) return LedgerCommandRefusal.NotLoaded;
         if (!server) return LedgerCommandRefusal.NotServer;
         if (ended) return LedgerCommandRefusal.StaleSessionGeneration;
         if (!ready) return LedgerCommandRefusal.NotReady;
-        var authority = LedgerCommandAuthority.Check(context, authorityEnvironment(), SessionGeneration, snapshot.Revision);
+        if (nativeEffectInProgress) return LedgerCommandRefusal.NativeEffectInProgress;
+        var authority = checkRevision
+            ? LedgerCommandAuthority.Check(context, authorityEnvironment(), SessionGeneration, snapshot.Revision)
+            : LedgerCommandAuthority.CheckCaller(context, authorityEnvironment(), SessionGeneration);
         if (authority != LedgerCommandRefusal.None) return authority;
         if (CommandsPaused?.Invoke() == true) return LedgerCommandRefusal.UntestedGameBuild;
         if (snapshot.Mode == required) return LedgerCommandRefusal.None;
