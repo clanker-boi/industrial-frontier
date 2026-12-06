@@ -411,3 +411,29 @@ slot.
 
 Incidental: A's surface ray and both spawns worked on this run, so the
 surface spawn path is unblocked.
+
+#### Follow-up 2 batch 3: A and B both pass
+
+Source `f37c89b`, after pe-reviewer, green CI and no foreign SE2 running. One
+hidden batch of three launches: survey (`d8193164`), reload, and copy
+(`a0dd80a5`). Each launch exited 0 with a clean engine shutdown, 0 logged
+warnings or errors, no forced stop and no step error. The anchor window was
+72, 75.9 and 75.2 s (`coversAnchorTest` true each time). Focus: 0 owned
+samples and 0 guard detections across all three launches (25 ms sampling).
+
+| Variant | Survey | Reload | Copy |
+| --- | --- | --- | --- |
+| A `Surface` (centred on the voxel surface hit, 1.2 m below the character) | Static, 0 m from spawn in all 19 samples | Static, 0 m in all 19 | Static, 0 m in all 19 |
+| A `Buried` (control, 2 m below the surface) | Static until 5 to 8 s of the window (16 to 19 s after spawn), then **Dynamic** and falling | Dynamic, falling | Dynamic, falling |
+| B `StationPort` (Cargo150 on the 324-block static station 67 m away) | Attached at cell `114,-1,-79`, box `112,-3,-81..117,2,-76`, face to face with the station's +X face. The overlap check passed (extent measured on an A port: `-2..3`, the same as the default). The block is in the station grid with an inventory | Same block, same cells, inventory | Same |
+| Station itself | Static, 0 m from its position, 324 own blocks, own cells `-6,-11,-111..111,32,59`, identical before and after the add | Identical | Identical |
+
+The control turned dynamic inside the window, so the converter ran during
+this batch and `Surface` passed it. A reload or copy adds every grid to the
+scene again, which re-runs the one-shot test: `Surface` and the station with
+the attached block passed it again on both. The batch 2 crash did not recur,
+and no "B skipped" was logged.
+
+| Spike | Verdict | R01 fallback now applies |
+| --- | --- | --- |
+| S8 follow-up 2 | **Pass, both variants.** (A) A one-block Cargo150 static grid spawned at the voxel surface hit stays static through the anchor test, reload and copy, while a fully buried control is converted. (B) A Cargo150 attached with `AddBlockToGrid` to an existing static station grid keeps its cells and inventory, and the station's own blocks, cells, position and static motion are unchanged after the add, after reload and after copy | **Not decided here.** Both spawned-port routes now have evidence: surface spawn (A) and attach to a station (B). The S1 fallback (bind to existing station containers) stays the default until the lead chooses. Caveats: one world and one spawn point; A needs a surface ray hit near the character; B writes into a world station grid and relies on the probe's overlap check, because `AddBlockToGrid` has none |
