@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Globalization;
 using IndustrialFrontier.Core;
 
 namespace IndustrialFrontier.SE2;
@@ -39,9 +41,11 @@ public enum EconomyTickOutcome { Advanced, NotDue, Refused, Failed }
 
 /// <summary>
 /// Why a tick did not publish. Ledger carries the ledger's own refusal (lifecycle, authority, quarantine,
-/// untested-build pause, stale revision, payload size) in EconomyTickResult.LedgerRefusal.
+/// untested-build pause, stale revision, payload size) in EconomyTickResult.LedgerRefusal. ClockImplausible: the
+/// host clock reading is past MaxPlausibleElapsedMilliseconds, or jumped further within this session than
+/// simulation time can run in the wall time since the last accepted reading (EconomyScheduler).
 /// </summary>
-public enum EconomyTickRefusal { None, Stopped, NotServerScene, Ledger, NoExchange, ExchangePaused, ClockUnavailable }
+public enum EconomyTickRefusal { None, Stopped, NotServerScene, Ledger, NoExchange, ExchangePaused, ClockUnavailable, ClockImplausible }
 
 /// <summary>
 /// TickBefore/TickAfter are the ledger Tick around the call. TicksApplied were consumed; TicksSkipped moved the
@@ -81,13 +85,53 @@ public sealed record EconomyTickResult(
 /// </summary>
 public sealed class EconomyScheduler
 {
+    /// <summary>
+    /// Absolute bound on a host clock reading: ten years of simulation time. A reading past it (a wrong unit, a
+    /// corrupt value, something near long.MaxValue) is refused even as the first reading of a session.
+    /// </summary>
+    public const long MaxPlausibleElapsedMilliseconds = 315_576_000_000;
+
+    /// <summary>
+    /// Within one session, simulation time may advance at most this many times the wall time, plus two clock
+    /// periods of slack: both since the last accepted reading and since the session's first trusted reading.
+    /// SE2 simulation runs at or below real time.
+    /// </summary>
+    public const long MaxSimulationRate = 4;
+
+    /// <summary>
+    /// A forward step the rate check refused is accepted once later refused readings confirm it: each one
+    /// continues from the first refused reading at a plausible rate, and together they span at least this many
+    /// clock periods of simulation time. A one-sample spike never confirms (the next correct reading is accepted
+    /// and clears it); a clock that really stepped forward resumes after about this many periods of play (30 min
+    /// at the default 60 s period). Trade-off: a wrong source that runs at real time from a forward offset for
+    /// that long is accepted too; a shorter excursion never is.
+    /// </summary>
+    public const long ConfirmPeriods = 30;
+
     private readonly LedgerSessionState state;
     private readonly IEconomyTickHost host;
+    private readonly Func<long> wallMilliseconds;
+    private readonly Action<string>? diagnostic;
+    private readonly object baselineSync = new();
+    // Session anchor (first trusted reading, or the start of a confirmed step) and the highest accepted reading.
+    // -1: no trusted reading yet. The high-water mark never moves down, so a low reading cannot lower the bar.
+    private long anchorElapsed = -1, anchorWall, highElapsed = -1, highWall;
+    // A forward step the rate check refused, waiting for confirmation. -1: none.
+    private long candidateElapsed = -1, candidateWall, candidateLast;
 
-    public EconomyScheduler(LedgerSessionState state, IEconomyTickHost host)
+    /// <summary>
+    /// wallMilliseconds is a monotonic wall clock used only to bound how far simulation time can jump between two
+    /// readings in this session (default: Stopwatch). diagnostic receives one line per refused implausible reading
+    /// and one per confirmed step. The plausibility baseline lives in this instance: build one scheduler per
+    /// ledger session (a reload builds a new one), never reuse it across sessions.
+    /// </summary>
+    public EconomyScheduler(LedgerSessionState state, IEconomyTickHost host, Func<long>? wallMilliseconds = null,
+        Action<string>? diagnostic = null)
     {
         this.state = state ?? throw new ArgumentNullException(nameof(state));
         this.host = host ?? throw new ArgumentNullException(nameof(host));
+        this.wallMilliseconds = wallMilliseconds ?? (() => Stopwatch.GetTimestamp() / (Stopwatch.Frequency / 1_000));
+        this.diagnostic = diagnostic;
     }
 
     /// <summary>Run one bounded tick attempt. Never throws for host or ledger faults: they return Failed.</summary>
@@ -117,6 +161,18 @@ public sealed class EconomyScheduler
             return Refuse(EconomyTickRefusal.ExchangePaused, snapshot, tick) with { PeriodMilliseconds = clock.PeriodMilliseconds };
         if (!host.TryReadElapsedSimulationMilliseconds(out var elapsed) || elapsed < 0)
             return Refuse(EconomyTickRefusal.ClockUnavailable, snapshot, tick) with { PeriodMilliseconds = clock.PeriodMilliseconds };
+        // With the total cap, one bogus forward reading would skip Tick ahead for good and freeze the economy
+        // behind it (ClockBehindLedger), so an implausible reading is refused before anything is computed.
+        var why = Implausible(elapsed, clock.PeriodMilliseconds, tick, out var confirmed);
+        if (confirmed is not null) Report(confirmed);
+        if (why is not null)
+        {
+            Report(why);
+            return Refuse(EconomyTickRefusal.ClockImplausible, snapshot, tick) with
+            {
+                ElapsedMilliseconds = elapsed, PeriodMilliseconds = clock.PeriodMilliseconds, Error = why
+            };
+        }
 
         var target = elapsed / clock.PeriodMilliseconds;
         var due = clock.TicksDue(tick, elapsed);
@@ -134,6 +190,100 @@ public sealed class EconomyScheduler
         return new(EconomyTickOutcome.Advanced, EconomyTickRefusal.None, LedgerCommandRefusal.None, due, tick,
             after, skip, elapsed, clock.NextDueAt(after), false, result.Snapshot, null, clock.PeriodMilliseconds);
     }
+
+    // The first reading of a session is trusted up to the absolute bound and becomes the baseline: a long gap
+    // across a save and load, or an Exchange set up in an old world, is legitimate and skips as designed. After
+    // that, a reading is accepted without a rate check when it is at or below the high-water mark, or, while the
+    // high-water mark is still behind the ledger's Tick, at most two periods past Tick (where the ledger already
+    // says the clock should be: a host time that read 0 before the saved time was restored). Any other reading must pass
+    // two rate checks: from the last accepted reading, and from the session anchor, each MaxSimulationRate x wall
+    // time + two periods. The anchor check stops a steadily fast clock (a wrong unit) that would pass the per-step
+    // slack one period at a time.
+    // A refused reading never moves the baseline; a real forward step is accepted once ConfirmPeriods of later
+    // readings confirm it, and becomes the new anchor.
+    // Residual: wall time keeps counting while the game is paused, so right after a long pause the allowance is
+    // larger (a resume is never refused; a bogus jump of up to MaxSimulationRate x the pause gets through).
+    private string? Implausible(long elapsed, long period, long tick, out string? confirmed)
+    {
+        confirmed = null;
+        if (elapsed > MaxPlausibleElapsedMilliseconds)
+            return Inv($"Economy clock reading {elapsed} ms is past the plausible bound {MaxPlausibleElapsedMilliseconds} ms; tick refused.");
+        lock (baselineSync)
+        {
+            var wall = wallMilliseconds();
+            if (highElapsed < 0)
+            {
+                anchorElapsed = highElapsed = elapsed;
+                anchorWall = highWall = wall;
+                candidateElapsed = -1;
+                return null;
+            }
+            // Only while the baseline is still behind the ledger: once the clock has reached Tick, this would let a
+            // fast clock through one tick at a time.
+            var ledgerExpects = highElapsed / period >= tick ? -1
+                : tick > MaxPlausibleElapsedMilliseconds / period ? long.MaxValue : (tick + 2) * period;
+            if (elapsed <= Math.Max(highElapsed, ledgerExpects) || (Within(highElapsed, highWall, elapsed, wall, period, 2)
+                && Within(anchorElapsed, anchorWall, elapsed, wall, period, 2)))
+            {
+                if (elapsed > highElapsed)
+                {
+                    // Reaching the ledger from behind (the saved time arriving) re-anchors there: the ledger vouches
+                    // for it, and the old anchor (for example 0) says nothing about the rate from here on.
+                    if (ledgerExpects >= 0)
+                    {
+                        anchorElapsed = elapsed;
+                        anchorWall = wall;
+                    }
+                    highElapsed = elapsed;
+                    highWall = wall;
+                }
+                candidateElapsed = -1;
+                return null;
+            }
+
+            // Refused by rate. Track it as a candidate step: a continuation of the same step at a plausible rate
+            // measured over the whole span with NO per-reading slack (so a fast clock cannot creep through one
+            // period at a time), strictly increasing, confirms it once it spans ConfirmPeriods periods.
+            if (candidateElapsed >= 0 && elapsed > candidateLast
+                && Within(candidateElapsed, candidateWall, elapsed, wall, period, 0))
+            {
+                candidateLast = elapsed;
+                if (elapsed - candidateElapsed >= ConfirmPeriods * period)
+                {
+                    confirmed = Inv($"Economy clock step from {highElapsed} to {candidateElapsed} ms confirmed by readings up to {elapsed} ms; accepted as the new baseline.");
+                    anchorElapsed = candidateElapsed;
+                    anchorWall = candidateWall;
+                    highElapsed = elapsed;
+                    highWall = wall;
+                    candidateElapsed = -1;
+                    return null;
+                }
+            }
+            else
+            {
+                candidateElapsed = candidateLast = elapsed;
+                candidateWall = wall;
+            }
+            return Inv($"Economy clock jumped {elapsed - highElapsed} ms in {Math.Max(0, wall - highWall)} ms of wall time (from {highElapsed} to {elapsed} ms); tick refused.");
+        }
+    }
+
+    // to - from <= MaxSimulationRate x wall time + slackPeriods x period, without overflow.
+    private static bool Within(long fromElapsed, long fromWall, long toElapsed, long toWall, long period, long slackPeriods)
+    {
+        var wallDelta = Math.Max(0, toWall - fromWall);
+        var slack = slackPeriods * period;
+        if (wallDelta > (long.MaxValue - slack) / MaxSimulationRate) return true;
+        return toElapsed - fromElapsed <= MaxSimulationRate * wallDelta + slack;
+    }
+
+    private void Report(string text)
+    {
+        try { diagnostic?.Invoke(text); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { }
+    }
+
+    private static string Inv(FormattableString text) => text.ToString(CultureInfo.InvariantCulture);
 
     // Lifecycle, untested-build pause and mode checks, before the clock is read, so quarantine and pauses are
     // reported even when nothing is due. The ledger gate repeats them under the writer lock. Caller/environment
@@ -274,6 +424,10 @@ public sealed class PeriodicEconomyTickDriver
                 { Outcome: EconomyTickOutcome.Advanced or EconomyTickOutcome.NotDue } => result.NextDueAt ?? long.MaxValue,
                 // The clock vanished between our read and the scheduler's: re-check on the next callback.
                 { Refusal: EconomyTickRefusal.ClockUnavailable } => 0,
+                // The scheduler's reading was implausible: retry one period after OUR reading, never after the
+                // bogus value (a spike near long.MaxValue would shut the gate for good).
+                { Refusal: EconomyTickRefusal.ClockImplausible } =>
+                    SaturatingAdd(elapsed, result.PeriodMilliseconds ?? retryMilliseconds),
                 // Refused or failed: re-check once per period.
                 _ => retry
             });
@@ -311,6 +465,13 @@ public sealed class LazyEconomyTickDriver
     private readonly IEconomyTickHost host;
     private readonly object sync = new();
     private List<Action<EconomyTickResult>>? waiting;
+    // Take() starts a new generation of waiters. postsInFlight: posts of this generation whose outcome is not
+    // known yet. acceptedPost: the host accepted one, so its waiters are completed by that attempt (or by Stop)
+    // even if other posts fail. A failed post fails the generation only when it is the last one in flight and
+    // none was accepted.
+    private long generation;
+    private int postsInFlight;
+    private bool acceptedPost;
     private volatile bool stopped;
     private int callbackFaults;
 
@@ -336,8 +497,9 @@ public sealed class LazyEconomyTickDriver
     }
 
     /// <summary>
-    /// Ask for one bounded catch-up. Returns false only when a request could not be posted (its waiters are then
-    /// completed at once with Refused NotServerScene). Call after a trade publishes, not before: a tick between
+    /// Ask for one bounded catch-up. Returns false only when this request's post failed and it completed the
+    /// waiting requests at once with Refused NotServerScene, because no accepted or still-pending post serves them.
+    /// If the host accepts a post and then drops it, the waiters stay pending until the next attempt runs or Stop. Call after a trade publishes, not before: a tick between
     /// a player's view and the trade would make the trade's ExpectedRevision stale.
     /// </summary>
     public bool Request(EconomyTickTrigger trigger, Action<EconomyTickResult>? completed = null)
@@ -361,6 +523,7 @@ public sealed class LazyEconomyTickDriver
             return true;
         }
         var stoppedMeanwhile = false;
+        long mine;
         lock (sync)
         {
             // Stop sets the flag before it takes the waiters under this lock, so a Request that loses the race
@@ -371,6 +534,8 @@ public sealed class LazyEconomyTickDriver
             // idempotent, and finds its waiters already taken).
             else if (waiting is not null) { if (completed is not null) waiting.Add(completed); }
             else waiting = completed is null ? [] : [completed];
+            mine = generation;
+            if (!stoppedMeanwhile) postsInFlight++;
         }
         if (stoppedMeanwhile)
         {
@@ -380,8 +545,22 @@ public sealed class LazyEconomyTickDriver
         bool posted;
         try { posted = host.TryPostToServerScene(RunPosted); }
         catch (Exception ex) when (ex is not OutOfMemoryException) { posted = false; }
-        if (posted) return true;
-        Complete(Take(), EconomyScheduler.Refuse(EconomyTickRefusal.NotServerScene, null));
+        List<Action<EconomyTickResult>>? failed = null;
+        lock (sync)
+        {
+            if (generation != mine) return true; // an attempt or Stop already took (and completes) our waiter
+            postsInFlight--;
+            if (posted)
+            {
+                acceptedPost = true;
+                return true;
+            }
+            // Only the last post in flight fails the generation, and only when none was accepted; otherwise its
+            // waiters, ours included, stay with the accepted post or with the post still in flight.
+            if (!acceptedPost && postsInFlight == 0) failed = TakeLocked();
+        }
+        if (failed is null) return true;
+        Complete(failed, EconomyScheduler.Refuse(EconomyTickRefusal.NotServerScene, null));
         return false;
     }
 
@@ -396,12 +575,17 @@ public sealed class LazyEconomyTickDriver
 
     private List<Action<EconomyTickResult>> Take()
     {
-        lock (sync)
-        {
-            var taken = waiting ?? [];
-            waiting = null;
-            return taken;
-        }
+        lock (sync) return TakeLocked();
+    }
+
+    private List<Action<EconomyTickResult>> TakeLocked()
+    {
+        var taken = waiting ?? [];
+        waiting = null;
+        postsInFlight = 0;
+        acceptedPost = false;
+        generation++;
+        return taken;
     }
 
     private void Complete(List<Action<EconomyTickResult>> callbacks, EconomyTickResult result)

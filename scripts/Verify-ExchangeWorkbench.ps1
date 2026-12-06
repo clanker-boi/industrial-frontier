@@ -140,18 +140,21 @@ try {
     Write-Host 'PASS: conveyor race -> Uncertain receipt, account untouched, quarantine survives a new process; extreme displacements clamp.'
 
     $out = Invoke-Exchange @('wait 30', 'wait 30', 'save one tick.json', 'wait 6000', 'wait 0', 'save clock.json', 'quit')
-    Assert-Exchange ($out.Contains('CLOCK +6000s: 10 tick(s) applied, 90 more due') -and $out.Contains('CLOCK +0s: 10 tick(s) applied, 80 more due')) 'Backlog message did not show the uncapped remainder.'
+    # ADR-010 decision 7: at most 10 ticks consumed after any gap; the excess is skipped in the same revision.
+    Assert-Exchange ($out.Contains('CLOCK +6000s: 10 tick(s) applied, 90 skipped (catch-up cap 10)') -and $out.Contains('CLOCK +0s: 0 tick(s) applied.')) 'Catch-up message did not show the capped ticks and the skipped excess.'
     $fresh = Invoke-Exchange @('wait 6000', 'quit')
-    Assert-Exchange ($fresh.Contains('CLOCK +6000s: 10 tick(s) applied, 90 more due')) 'Fresh large backlog message was wrong.'
+    Assert-Exchange ($fresh.Contains('CLOCK +6000s: 10 tick(s) applied, 90 skipped (catch-up cap 10)')) 'Fresh large gap message was wrong.'
     $oneTick = Read-Exchange 'one tick.json'
     $clock = Read-Exchange 'clock.json'
-    Assert-Exchange ($oneTick.Market.Tick -eq 1 -and $oneTick.Revision -eq 1 -and $clock.Market.Tick -eq 21 -and
-        $clock.ElapsedMilliseconds -eq 6060000 -and $clock.Revision -eq 3) 'Clock did not apply bounded catch-up.'
+    Assert-Exchange ($oneTick.Market.Tick -eq 1 -and $oneTick.Revision -eq 1 -and $clock.Market.Tick -eq 101 -and
+        $clock.ElapsedMilliseconds -eq 6060000 -and $clock.Revision -eq 2 -and
+        $clock.Market.Consumed -eq ($oneTick.Market.Consumed + 45)) 'Clock did not cap catch-up at 10 ticks and skip the excess.'
     $null = Invoke-Exchange @('load clock.json', 'wait 0', 'save reloaded.json', 'load one tick.json', 'wait 0', 'save rolled back.json', 'quit')
-    Assert-Exchange ((Read-Exchange 'reloaded.json').Market.Tick -eq 31) 'Reload lost the remaining due ticks.'
+    $reloaded = Read-Exchange 'reloaded.json'
+    Assert-Exchange ($reloaded.Market.Tick -eq 101 -and $reloaded.Revision -eq 2) 'Reload drained skipped ticks or applied consumption twice.'
     $rolledBack = Read-Exchange 'rolled back.json'
     Assert-Exchange ($rolledBack.Market.Tick -eq 1 -and $rolledBack.ElapsedMilliseconds -eq 60000) 'Rollback applied consumption twice or skipped it.'
-    Write-Host 'PASS: 60 s ticks, bounded catch-up, reload and rollback keep tick and clock together.'
+    Write-Host 'PASS: 60 s ticks, catch-up capped at 10 with the excess skipped, reload and rollback keep tick and clock together.'
 
     $valid = Get-Content -LiteralPath (Join-Path $temp 'route save.json') -Raw
     '{bad json' | Set-Content -LiteralPath (Join-Path $temp 'broken.json')
