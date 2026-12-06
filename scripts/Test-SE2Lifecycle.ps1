@@ -1026,6 +1026,12 @@ if ($Mode -eq 'Ledger') {
                     $phases = @($read.Events | ForEach-Object { [string](Get-SE2EventValue $_ 'phase') })
                     if ($phases -cnotcontains 'spikeDone') { $gate += 'noSpikeDone' }
                     if ($Probe.Contains('SaveName') -and -not $read.Check.saveContainerOnDisk) { $gate += 'noSave' }
+                    # Timing check: the sample window must cover the engine's one-shot anchor test (worst case plus a
+                    # margin, computed by the probe). A short window is a failed launch, not a verdict.
+                    $doneEvent = @($read.Events | Where-Object { [string](Get-SE2EventValue $_ 'phase') -ceq 'spikeDone' } | Select-Object -Last 1)
+                    $covers = if ($doneEvent.Count) { Get-SE2EventValue $doneEvent[0] 'coversAnchorTest' } else { $null }
+                    if ($doneEvent.Count -and $covers -ne $true) { $gate += 'anchorWindowShort' }
+                    $read.Check['anchorWindowSeconds'] = if ($doneEvent.Count) { Get-SE2EventValue $doneEvent[0] 'anchorWindowSeconds' } else { $null }
                     $read.Check['failures'] = @($gate)
                     $read.Check['spikePhases'] = @($phases | Where-Object { $_ -clike 'spike*' })
                     $read.Check['spikeStepErrors'] = @($phases | Where-Object { $_ -ceq 'spikeStepError' }).Count

@@ -56,4 +56,14 @@ internal static class LedgerSpikeNative
         builder.AddBlock(Vector3I.Zero, IntegerOrientation.Identity, cargoBlock);
         return builder.BuildOne();
     }
+
+    /// <summary>S8 B: attaches one block to an existing live grid at a cell (0.25 m units, like GridBuilder.AddBlock).
+    /// GridBuilder.AddBlockToGrid does no overlap or support check, so the caller picks a free cell touching the grid.
+    /// Dev probes only, in a disposable fixture world.</summary>
+    public static void AttachPort(Entity grid, Vector3I cell, PrefabDefinition cargoBlock, string debugName)
+    {
+        var block = cargoBlock.Get();
+        block.DebugName = debugName;
+        GridBuilder.AddBlockToGrid(grid, cell, IntegerOrientation.Identity, block);
+    }
 }

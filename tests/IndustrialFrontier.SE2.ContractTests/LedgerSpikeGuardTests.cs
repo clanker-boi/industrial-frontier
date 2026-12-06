@@ -72,10 +72,27 @@ public sealed class LedgerSpikeGuardTests
         var driver = Path.Combine(Repo(), "src", "IndustrialFrontier.SE2.LedgerDriver");
         var probe = File.ReadAllText(Path.Combine(driver, "LedgerAnchorProbe.Dev.cs"));
         Assert.DoesNotMatch(new Regex(@"HarmonyLib|System\.Reflection|BindingFlags|GetField\(|GetMethod\(|Activator\.|SaveGame|Steam|HttpClient|Socket"), probe);
-        // The world-wide support override is read, never written; no motion override, no block grafting, no direct builder.
-        Assert.DoesNotMatch(new Regex(@"GridsNeedSupport\s*=[^=>]|SetGridMotion\(|AddBlockToGrid\(|new GridBuilder\("), probe);
-        Assert.Equal(["LedgerSpikeNative.SpawnOrientedPort("], Regex.Matches(probe, @"LedgerSpikeNative\.\w+\(").Select(m => m.Value).Distinct().ToArray());
+        // The world-wide support override is read, never written; no motion override, no direct builder or grafting
+        // here (the one attach goes through LedgerSpikeNative.AttachPort), and no inventory change.
+        Assert.DoesNotMatch(new Regex(@"GridsNeedSupport\s*=[^=>]|SetGridMotion\(|AddBlockToGrid\(|new GridBuilder\(|TryAdd\w*\(|TryRemove\w*\(|Transfer\w*\(|ModifyCredits"), probe);
+        Assert.Equal(["LedgerSpikeNative.AttachPort(", "LedgerSpikeNative.SpawnOrientedPort("],
+            Regex.Matches(probe, @"LedgerSpikeNative\.\w+\(").Select(m => m.Value).Distinct().Order(StringComparer.Ordinal).ToArray());
+        // Every write sits in Spawn, and Spawn runs only in Survey.
+        var spawn = probe[probe.IndexOf("private void Spawn(", StringComparison.Ordinal)..probe.IndexOf("private void Sample(", StringComparison.Ordinal)];
+        Assert.Equal(Regex.Matches(probe, @"LedgerSpikeNative\.").Count, Regex.Matches(spawn, @"LedgerSpikeNative\.").Count);
         Assert.Matches(new Regex(@"if \(Survey\) Step\(""spawn"""), probe);
+        Assert.Single(Regex.Matches(probe, @"Step\(""spawn"""));
+        // Timing: the sample window (2 s ticks) covers the engine's worst-case one-shot anchor test plus the margin.
+        var worst = Regex.Match(probe, @"AnchorTestWorstSeconds = (\d+) \+ (\d+) \+ (\d+);");
+        var margin = Regex.Match(probe, @"AnchorTestMarginSeconds = (\d+);");
+        var window = Regex.Match(probe, @"WindowTicks = (\d+);");
+        Assert.True(worst.Success && margin.Success && window.Success);
+        var worstSeconds = int.Parse(worst.Groups[1].Value) + int.Parse(worst.Groups[2].Value) + int.Parse(worst.Groups[3].Value);
+        Assert.Equal(39, worstSeconds);
+        Assert.True(2 * int.Parse(window.Groups[1].Value) >= worstSeconds + int.Parse(margin.Groups[1].Value));
+        // AddBlockToGrid appears only in the native wrapper.
+        var native = File.ReadAllText(Path.Combine(driver, "LedgerSpikeNative.Dev.cs"));
+        Assert.Single(Regex.Matches(native, @"GridBuilder\.AddBlockToGrid\("));
     }
 
     [Fact]

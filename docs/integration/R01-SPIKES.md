@@ -315,3 +315,42 @@ Signatures and behaviour only; no game code is copied here.
   which removes the one-block grid from the scene (the session log has
   metal-block destruction sounds). Not proven, because no sample caught it
   dynamic.
+
+### Follow-up 2 probe: surface spawn (A) and station attach (B)
+
+Same `AnchoredPort` case and spikes, new probe source; one batch of three
+launches (survey, reload, copy) in the disposable SurvivalNOFTUE fixture.
+
+- **A, Surface.** After the character settles, a downward ray (public
+  `IPhysics.CastRay`, from 10 m above, 30 m long) at 8 m from the character
+  finds the voxel surface (the first of four directions whose closest hit is a
+  voxel). A one-block Cargo150 static grid is spawned centred on that point,
+  so its collider crosses the surface. Control `Buried`: the same block 2 m
+  fully below that point (top 1.375 m under the surface).
+- **B, StationPort.** One Cargo150 block is attached with
+  `GridBuilder.AddBlockToGrid` to the nearest static grid with at least two
+  blocks within 300 m (never a probe grid), at a free cell face to face beyond
+  its +X extent. The converter does not re-test on a block add, so the block
+  should share the station's anchor. The station is sampled before the add,
+  after it, and after reload and copy: motion, position, its own block count
+  and cell bounds (the attached block excluded), and the attached block's
+  cells, definition and inventory. The anchor itself is private; static
+  motion and an unchanged position are what can be observed.
+- **Timing check.** The engine's one-shot test after a grid enters the scene
+  takes at most 5 + 29 s (sync loading, which the first batch's 16-22 s timing
+  shows applies) plus the 5 s collider wait: 39 s. Every launch samples for
+  60 s from the spawn (survey) or from the probe becoming ready after load
+  (reload, copy; the grids entered earlier, so this is a lower bound). That is
+  the 39 s plus a 15 s margin, with room to spare. `spikeDone` reports
+  `anchorWindowSeconds` and `coversAnchorTest`, and the harness fails the
+  launch (`anchorWindowShort`) if the window was short.
+
+Pass signals, each across survey, reload and copy:
+
+| Variant | Pass | Not a pass |
+| --- | --- | --- |
+| A `Surface` | Static and within 0.1 m of its spawn in every sample, while `Buried` turns dynamic | `Buried` stays static (the test did not run in the window): inconclusive |
+| B `StationPort` | The attached Cargo150 block is in the station grid with an inventory; the station stays static, within 0.1 m of its position, and its own block count and cell bounds equal those before the add | The block is missing, lands in a separate grid (a split), or the station changes |
+
+Only the two spawns and the one attach write to the world; no inventory and
+no world setting change.
