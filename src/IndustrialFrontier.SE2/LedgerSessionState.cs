@@ -56,7 +56,16 @@ public enum LedgerCommandRefusal
     ExchangeNotSetUp, ExchangePaused, PortNotBound, PortUnavailable, PortRejected, PresenceUnknown, OutOfRange,
     OrderBeyondJournal, StationUncertain,
     // A command arrived (re-entrantly, from an engine callback) while a station trade's native effect was running.
-    NativeEffectInProgress
+    NativeEffectInProgress,
+    // R01 N1a Exchange setup and port binding (LedgerSessionState.Exchange.cs, ADR-010 decisions 1 and 6).
+    // ExchangeAlreadySetUp: SetUpExchange on a world that has one. PortFactsUnknown: the host's PortBindFacts are missing,
+    // name another port, or hold an invalid value. PortNotStatic: the port's grid is not static. PortNotIsolated: the
+    // isolation verdict is not Isolated (Shared or Unknown). PortTooFar: the player is over 50 m from the port.
+    // PortTooClose: under 2 km from another station's bound port. OtherPortMissing: another station is bound but the
+    // host cannot find its port, so the separation cannot be measured. PortNotEmpty: a rebind while the station's
+    // current port is neither empty nor missing. PortAlreadyBound: the key is already a binding (of any station).
+    ExchangeAlreadySetUp, PortFactsUnknown, PortNotStatic, PortNotIsolated, PortTooFar, PortTooClose, OtherPortMissing,
+    PortNotEmpty, PortAlreadyBound
 }
 
 /// <summary>

@@ -36,6 +36,8 @@
          the engine-free IPortInventory seam. No native adapter yet (N1, after W1). -->
     <Compile Include="$(IFSharedDir)LedgerSessionState.Station.cs" Link="Shared/LedgerSessionState.Station.cs" />
     <Compile Include="$(IFSharedDir)StationPort.cs" Link="Shared/StationPort.cs" />
+    <!-- R01 N1a: Exchange setup, port binding (host-supplied PortBindFacts) and pause. Engine-free. -->
+    <Compile Include="$(IFSharedDir)LedgerSessionState.Exchange.cs" Link="Shared/LedgerSessionState.Exchange.cs" />
     <Compile Include="$(IFSharedDir)ExactTransferArithmetic.cs" Link="Shared/ExactTransferArithmetic.cs" />
     <!-- R00.5 phase 5 player diagnostics: engine-free, read-only, local only. -->
     <Compile Include="$(IFSharedDir)DiagnosticsSanitizer.cs" Link="Shared/DiagnosticsSanitizer.cs" />

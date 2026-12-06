@@ -1171,7 +1171,7 @@ public sealed class StationTradeTests
         // Listed in the Player group of the plugin's explicit source list (not the Dev group).
         var props = File.ReadAllText(Path.Combine(root, "src", "IndustrialFrontier.SE2.Plugin", "PluginSources.props"));
         var devGroup = Regex.Match(props, @"<ItemGroup Condition=""'\$\(Configuration\)' == 'Dev'"">(.*?)</ItemGroup>", RegexOptions.Singleline).Groups[1].Value;
-        foreach (var file in new[] { "LedgerSessionState.Station.cs", "StationPort.cs", "ExactTransferArithmetic.cs" })
+        foreach (var file in new[] { "LedgerSessionState.Station.cs", "StationPort.cs", "ExactTransferArithmetic.cs", "LedgerSessionState.Exchange.cs" })
         {
             Assert.Contains($"$(IFSharedDir){file}", props);
             Assert.DoesNotContain(file, devGroup);
