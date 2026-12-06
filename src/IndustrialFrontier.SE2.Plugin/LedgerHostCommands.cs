@@ -143,17 +143,27 @@ internal static class LedgerHostCommands
         _ => throw new ArgumentOutOfRangeException(nameof(action))
     };
 
-    internal static void Dispatch(Action action, Action<string> report)
+    internal static void Dispatch(Action action, Action<string> report, Action? failed = null)
     {
+        void Fail(Exception ex)
+        {
+            report($"Ledger host dispatch failed ({ex.GetType().Name}).");
+            failed?.Invoke();
+        }
+
         try
         {
-            if (!VRageCore.HasValue) return;
+            if (!VRageCore.HasValue)
+            {
+                failed?.Invoke();
+                return;
+            }
             Singleton<VRageCore>.Instance.UpdateQueue.Enqueue(() =>
             {
                 try { action(); }
-                catch (Exception ex) { report($"Ledger host dispatch failed ({ex.GetType().Name})."); }
+                catch (Exception ex) { Fail(ex); }
             });
         }
-        catch (Exception ex) { report($"Ledger host dispatch failed ({ex.GetType().Name})."); }
+        catch (Exception ex) { Fail(ex); }
     }
 }

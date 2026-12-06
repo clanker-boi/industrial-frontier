@@ -141,7 +141,8 @@ public static class SettingsFile
 /// <summary>
 /// Every settings.json section the plugin reads at launch (R00.5 phase 4): diagnostics (verbose logging, which
 /// resets itself at launch unless "keep on"), compatibility ("Allow on untested build", off by default) and the
-/// panel hotkey. A missing or unreadable file gives the defaults.
+/// panel hotkey. IFExchangeTrading is a separate opt-in flag and defaults to false. A missing or unreadable
+/// file gives the defaults.
 /// </summary>
 public sealed record PlayerSettings(
     DiagnosticsSettings Diagnostics,
@@ -152,6 +153,9 @@ public sealed record PlayerSettings(
     bool FileWasReadable,
     bool ResetVerbose)
 {
+    public const string ExchangeTradingKey = "IFExchangeTrading";
+    public bool IFExchangeTrading { get; init; }
+
     public static PlayerSettings Defaults { get; } = new(DiagnosticsSettings.Default, CompatibilitySettings.Default,
         PanelHotkey.Default, false, false, false, false);
 
@@ -166,7 +170,11 @@ public sealed record PlayerSettings(
         var hotkey = PanelHotkey.FromSection(document?[PanelHotkey.SectionName] as JsonObject, out var custom, out var invalid);
         return new(launch.Settings,
             CompatibilitySettings.FromSection(document?[CompatibilitySettings.SectionName] as JsonObject),
-            hotkey, custom, invalid, launch.FileWasReadable, launch.ResetVerbose);
+            hotkey, custom, invalid, launch.FileWasReadable, launch.ResetVerbose)
+        {
+            IFExchangeTrading = document?[ExchangeTradingKey] is JsonValue flag &&
+                flag.TryGetValue<bool>(out var enabled) && enabled
+        };
     }
 
     /// <summary>Stores the "Allow on untested build" choice from the panel.</summary>

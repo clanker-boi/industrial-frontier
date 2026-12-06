@@ -12,6 +12,7 @@ public static class ExchangeRefusalMessages
     public const string ExchangePaused = "The Exchange is paused. Resume trading before placing an order.";
     public const string PendingRecovery = "The ledger has an operation pending recovery. Save a bug report and do not place another order.";
     public const string PricesUpdated = "Exchange prices may have changed. Review the new quote and confirm it again.";
+    public const string OrderAlreadyRecorded = "This order already has a receipt. Check recent receipts for its outcome.";
 
     private const string Unknown = "The Exchange could not complete the order. Check recent receipts and refresh the Exchange.";
     private const string PreflightRejected = "The port did not pass the transfer checks. Check the binding, filter and contents.";

@@ -37,9 +37,11 @@ public sealed record ExchangePanelView(long Tick, decimal Credits, IReadOnlyList
     public const int MaxDisplayedReceipts = 50;
 
     /// <summary>Formats station rows and the newest receipts from the revision-ordered station journal.</summary>
-    public static ExchangePanelView Format(WorldLedger ledger, IReadOnlyList<ExchangePortView> ports)
+    public static ExchangePanelView Format(WorldLedger ledger, IReadOnlyList<ExchangePortView> ports) =>
+        Format(ledger, ports, MarketBoard.View(ledger.State));
+
+    internal static ExchangePanelView Format(WorldLedger ledger, IReadOnlyList<ExchangePortView> ports, MarketBoardView board)
     {
-        var board = MarketBoard.View(ledger.State);
         var rows = board.Stations.Select(station =>
         {
             var binding = ledger.Exchange?.Ports.FirstOrDefault(candidate => candidate.StationId == station.Id);
@@ -139,6 +141,8 @@ public sealed record ExchangePanelView(long Tick, decimal Credits, IReadOnlyList
 
         // A newer snapshot may contain a receipt or have lost replay history. Do not offer a new order in either case.
         var admission = StationExchange.Admit(ledger.Exchange?.Receipts, order, ledger.Revision);
+        if (admission.Kind == StationAdmissionKind.Replay && admission.Receipt is not null)
+            return Refused(ExchangeRefusalMessages.OrderAlreadyRecorded);
         if (admission.Kind != StationAdmissionKind.Stale)
             return Refused(ExchangeRefusalMessages.ForDomain(admission.Error ?? "Order ID already has a receipt."));
 

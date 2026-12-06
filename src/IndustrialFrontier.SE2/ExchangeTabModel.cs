@@ -1,0 +1,193 @@
+using System.Globalization;
+using IndustrialFrontier.Core;
+
+namespace IndustrialFrontier.SE2;
+
+internal sealed record ExchangeTabInput(WorldLedger? Ledger, Guid SessionGeneration,
+    IReadOnlyList<ExchangePortView> Ports, bool TradingEnabled, bool TradingAvailable, LedgerCommandRefusal Blocked)
+{
+    internal static readonly ExchangeTabInput Empty = new(null, Guid.Empty, [], false, false, LedgerCommandRefusal.NotReady);
+}
+
+internal sealed record ExchangeLimitChange(decimal Previous, decimal Current)
+{
+    public bool PriceChanged => Previous != Current;
+
+    public string Text => FormattableString.Invariant(
+        $"Previous limit {Previous:N2} cr · New limit {Current:N2} cr · Price {(PriceChanged ? "changed" : "unchanged")}");
+}
+
+/// <summary>Exchange workflow state. The panel owns it on the UI thread and the host owns all native effects.</summary>
+internal sealed class ExchangeTabModel
+{
+    private ExchangeTabInput input = ExchangeTabInput.Empty;
+    private MarketBoardView? market;
+    private ExchangeConfirmation? pending;
+    private bool outcomeUnknown;
+    private (ExchangeConfirmation Confirmation, StationTradeResult Result)? stale;
+
+    public ExchangePanelView? Board { get; private set; }
+    public ExchangeQuoteView? Quote { get; private set; }
+    public ExchangeLimitChange? LimitChange { get; private set; }
+    public string Status { get; private set; } = string.Empty;
+    public bool Waiting { get; private set; }
+    public bool CanEdit => ReadOnlyReason is null && pending is null;
+    public bool CanConfirm => ReadOnlyReason is null && !Waiting && (pending is not null || Quote?.Confirmation is not null);
+
+    public string? ReadOnlyReason => ExchangeRefusalMessages.ForLedger(input.Blocked) ?? (input.Ledger switch
+    {
+        null => "The Exchange is unavailable until the world ledger is loaded.",
+        _ when !input.TradingEnabled => "Exchange trading is off in settings. Prices and receipts are read-only.",
+        _ when !input.TradingAvailable => "Trading unavailable. Prices and receipts are read-only.",
+        _ => null
+    });
+
+    public void Apply(ExchangeTabInput updated)
+    {
+        if (updated == input) return;
+        if (input.SessionGeneration != updated.SessionGeneration ||
+            input.Ledger?.WorldBindingId != updated.Ledger?.WorldBindingId)
+        {
+            pending = null;
+            outcomeUnknown = false;
+            Waiting = false;
+            Edit();
+        }
+        if (!ReferenceEquals(input.Ledger?.State, updated.Ledger?.State))
+            market = updated.Ledger is { } next ? MarketBoard.View(next.State) : null;
+        input = updated;
+        Board = updated.Ledger is { } ledger && market is not null
+            ? ExchangePanelView.Format(ledger, updated.Ports, market) : null;
+    }
+
+    public void Edit()
+    {
+        if (pending is not null) return;
+        stale = null;
+        Quote = null;
+        LimitChange = null;
+        Status = string.Empty;
+    }
+
+    public void Preview(string stationId, TradeSide side, string? quantity, ulong nonce)
+    {
+        if (!CanEdit || input.Ledger is not { } ledger) return;
+        if (!long.TryParse(quantity, NumberStyles.None, CultureInfo.InvariantCulture, out var units) ||
+            units is < 1 or > FrontierMarket.MaxUnitsPerTrade)
+        {
+            Edit();
+            Status = FormattableString.Invariant($"Enter a whole quantity from 1 to {FrontierMarket.MaxUnitsPerTrade}.");
+            return;
+        }
+
+        if (stale is { } retry && retry.Confirmation.Order is var previous &&
+            previous.StationId == stationId && previous.Side == side && previous.Units == units)
+        {
+            Requote(retry.Confirmation, retry.Result, nonce);
+            return;
+        }
+
+        Edit();
+        var port = PortFor(stationId);
+        Quote = CheckDistance(ExchangePanelView.Preview(ledger, stationId, side, units, port,
+            input.SessionGeneration, nonce, input.Blocked), port);
+    }
+
+    public ExchangeConfirmation? BeginConfirm()
+    {
+        if (!CanConfirm) return null;
+        if (pending is null && Quote is { Confirmation: { } proposed } quote)
+        {
+            Quote = CheckDistance(quote, PortFor(proposed.Order.StationId));
+            pending = Quote.Confirmation;
+        }
+        if (pending is null) return null;
+        Waiting = true;
+        Status = "Submitting order…";
+        return pending;
+    }
+
+    public void Complete(ExchangeConfirmation submitted, StationTradeResult? result, ulong nonce)
+    {
+        if (!Waiting || !ReferenceEquals(pending, submitted)) return;
+        Waiting = false;
+        if (result is null || result.Receipt is { } other && other.Order != submitted.Order ||
+            result.Receipt is null && IsUnresolved(result))
+        {
+            outcomeUnknown = true;
+            var reason = result is null ? null : ExchangeRefusalMessages.ForTrade(result);
+            const string retry = "The order outcome is unknown. Confirm again to retry this same order.";
+            Status = reason is null ? retry : $"{reason} {retry}";
+            return;
+        }
+
+        pending = null;
+        outcomeUnknown = false;
+        Edit();
+        if (result.Refusal == LedgerCommandRefusal.StaleRevision && !result.NativeInvoked && !result.Replayed &&
+            result.Receipt is null)
+        {
+            Requote(submitted, result, nonce);
+            return;
+        }
+
+        if (ExchangeRefusalMessages.ForTrade(result) is { } refusal)
+        {
+            Status = result.Replayed && result.Receipt is not null
+                ? $"{ExchangeRefusalMessages.OrderAlreadyRecorded} {refusal}" : refusal;
+            return;
+        }
+
+        Status = result.Replayed ? ExchangeRefusalMessages.OrderAlreadyRecorded
+            : FormattableString.Invariant($"Order completed for {result.Receipt!.Total:N2} cr. See recent receipts.");
+    }
+
+    private bool IsUnresolved(StationTradeResult result) =>
+        result.Accepted || result.NativeInvoked && result.PortRefusal != PortRefusal.NothingMoved ||
+        outcomeUnknown && result.Admission is not (StationAdmissionKind.New or StationAdmissionKind.Stale);
+
+    private void Requote(ExchangeConfirmation previous, StationTradeResult result, ulong nonce)
+    {
+        if (input.Ledger is not { } ledger || ReadOnlyReason is not null)
+        {
+            Status = ReadOnlyReason ?? ExchangeRefusalMessages.PricesUpdated;
+            return;
+        }
+
+        var port = PortFor(previous.Order.StationId);
+        var refreshed = ExchangePanelView.RequoteAfterStale(result, previous, ledger, port, input.SessionGeneration, nonce);
+        Quote = refreshed is null ? null : CheckDistance(refreshed, port);
+        if (Quote?.Confirmation is { } next)
+            LimitChange = new ExchangeLimitChange(previous.Order.LimitTotal, next.Order.LimitTotal);
+
+        var waitingForFacts = Quote is { Notice: not null, Confirmation: null, Refusal: null };
+        stale = waitingForFacts ? (previous, result) : null;
+        Status = waitingForFacts ? "Wait for the Exchange to refresh, then select Preview again." : string.Empty;
+    }
+
+    private ExchangePortView? PortFor(string stationId)
+    {
+        var binding = input.Ledger?.Exchange?.Ports.FirstOrDefault(candidate => candidate.StationId == stationId);
+        if (binding is null) return null;
+        var matches = input.Ports.Where(port => port.StationId == stationId && port.PortKey == binding.PortKey).Take(2).ToArray();
+        return matches.Length == 1 ? matches[0] : null;
+    }
+
+    private static ExchangeQuoteView CheckDistance(ExchangeQuoteView quote, ExchangePortView? port)
+    {
+        if (quote.Confirmation is null) return quote;
+        var refusal = port?.DistanceMeters switch
+        {
+            >= 0 and <= StationPresence.MaxTradeDistanceMeters => LedgerCommandRefusal.None,
+            > StationPresence.MaxTradeDistanceMeters and < double.PositiveInfinity => LedgerCommandRefusal.PortTooFar,
+            _ => LedgerCommandRefusal.PresenceUnknown
+        };
+        return refusal == LedgerCommandRefusal.None ? quote : quote with
+        {
+            Confirmation = null,
+            ConfirmText = null,
+            Notice = null,
+            Refusal = ExchangeRefusalMessages.ForLedger(refusal)
+        };
+    }
+}

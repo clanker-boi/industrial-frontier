@@ -37,6 +37,11 @@
          the engine-free IPortInventory seam. No native adapter yet (N1, after W1). -->
     <Compile Include="$(IFSharedDir)LedgerSessionState.Station.cs" Link="Shared/LedgerSessionState.Station.cs" />
     <Compile Include="$(IFSharedDir)StationPort.cs" Link="Shared/StationPort.cs" />
+    <Compile Include="$(IFSharedDir)ExchangePanelHost.cs" Link="Shared/ExchangePanelHost.cs" />
+    <Compile Include="$(IFSharedDir)ExchangePanelView.cs" Link="Shared/ExchangePanelView.cs" />
+    <Compile Include="$(IFSharedDir)ExchangeRefusalMessages.cs" Link="Shared/ExchangeRefusalMessages.cs" />
+    <Compile Include="$(IFSharedDir)ExchangeTabModel.cs" Link="Shared/ExchangeTabModel.cs" />
+    <Compile Include="$(IFSharedDir)TransferPreflight.cs" Link="Shared/TransferPreflight.cs" />
     <!-- R01 N1a: Exchange setup, port binding (host-supplied PortBindFacts) and pause. Engine-free. -->
     <Compile Include="$(IFSharedDir)LedgerSessionState.Exchange.cs" Link="Shared/LedgerSessionState.Exchange.cs" />
     <!-- R01 N1b: the host's port key codec (grid metres, block cell, definition, slot). Engine-free. -->

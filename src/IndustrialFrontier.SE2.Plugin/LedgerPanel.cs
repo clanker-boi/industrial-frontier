@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Threading;
+using IndustrialFrontier.Core;
 using Keen.Game2.Client.UI.Shared.SystemNotification;
 using Keen.Game2.Client.UI.InGame;
 using Keen.Game2.Client.UI.Library;
@@ -28,12 +29,13 @@ namespace IndustrialFrontier.SE2.Plugin;
 /// <summary>
 /// The Industrial Frontier panel. Session discovery runs on the engine queue at the lifecycle probe's cadence;
 /// immutable presentations are applied on Avalonia. R00.5 phase 4: it binds to every loaded world, opens on a
-/// raw-device hotkey (no game key mapping is added or changed), and has Ledger, Diagnostics and Settings tabs.
+/// raw-device hotkey (no game key mapping is added or changed).
 /// </summary>
-internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredHotkey) : IDisposable
+internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredHotkey,
+    IExchangePanelHost? exchangeHost = null) : IDisposable
 {
-    /// <summary>Everything the screen shows. Records of strings and flags only, so equal state is not re-applied.</summary>
-    internal sealed record Presentation(PanelView View, LedgerHostCommands.Host? Host, long Revision, PanelExtras Extras);
+    internal sealed record Presentation(PanelView View, LedgerHostCommands.Host? Host, long Revision, PanelExtras Extras,
+        ExchangeTabInput Exchange);
 
     internal sealed record PanelExtras(
         bool LedgerPresent,
@@ -76,6 +78,10 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
     private string reportStatus = string.Empty;
     private bool reportBusy;
     private string settingsStatus = string.Empty;
+    private readonly IExchangePanelHost exchange = exchangeHost ?? UnavailableExchangePanelHost.Instance;
+    // Kept across screen close/reopen. Only the UI thread accesses the workflow state.
+    private readonly ExchangeTabModel exchangeTab = new();
+    private bool exchangeReadErrorLogged;
 
     // Called on the engine queue, at the lifecycle probe's one-second cadence.
     internal void Update(GameCoreScene? currentScene)
@@ -296,7 +302,8 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
     private Presentation Compose()
     {
         var host = LedgerHostCommands.FindHost(scene, out var gate);
-        var snapshot = (host?.State ?? LedgerHostCommands.FindState(scene))?.Capture();
+        var state = host?.State ?? LedgerHostCommands.FindState(scene);
+        var snapshot = state?.Capture();
         var present = gate != LedgerHostCommands.HostGate.NoLedgerComponent;
         var refusal = LedgerHostCommands.RefusalFor(gate) switch
         {
@@ -328,7 +335,42 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
             LedgerRuntime.AllowUntestedBuild,
             settingsStatus,
             banner);
-        return new(view, host, snapshot?.Revision ?? -1, extras);
+        var exchangeBlocked = snapshot?.Mode switch
+        {
+            LedgerSessionMode.Uninitialized => LedgerCommandRefusal.Uninitialized,
+            LedgerSessionMode.Quarantined => LedgerCommandRefusal.Quarantined,
+            LedgerSessionMode.Rejected when snapshot.InitStatus == WorldLedgerDecodeStatus.FutureVersion =>
+                LedgerCommandRefusal.UpdateRequired,
+            LedgerSessionMode.Rejected => LedgerCommandRefusal.Rejected,
+            LedgerSessionMode.Active when paused => LedgerCommandRefusal.UntestedGameBuild,
+            _ => LedgerHostCommands.RefusalFor(gate)
+        };
+        var generation = state?.SessionGeneration ?? Guid.Empty;
+        var ports = CaptureExchangePorts(snapshot?.Ledger, generation);
+        var exchangeInput = new ExchangeTabInput(snapshot?.Ledger, generation, ports, settings.IFExchangeTrading,
+            exchange.IsTradingAvailable, exchangeBlocked);
+        return new(view, host, snapshot?.Revision ?? -1, extras, exchangeInput);
+    }
+
+    private IReadOnlyList<ExchangePortView> CaptureExchangePorts(WorldLedger? ledger, Guid generation)
+    {
+        if (ledger?.Exchange is not { } configured || generation == Guid.Empty) return [];
+        try
+        {
+            var ports = exchange.CapturePorts(ledger, generation).Select(observed => ExchangePortView.FromObservation(
+                observed.StationId, configured.ItemDefinitionId, observed.Observation, observed.DistanceMeters)).ToArray();
+            var previous = lastPresentation?.Exchange;
+            return previous is not null && previous.Ports.SequenceEqual(ports) ? previous.Ports : ports;
+        }
+        catch (Exception ex)
+        {
+            if (!exchangeReadErrorLogged)
+            {
+                report($"Exchange port observations unavailable ({ex.GetType().Name}).");
+                exchangeReadErrorLogged = true;
+            }
+            return [];
+        }
     }
 
     private void Refresh()
@@ -352,8 +394,8 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
             CloseOnUi();
             return;
         }
-        var next = new LedgerPanelViewModel(selected.Factory, initial, new LedgerPanelActions(
-            Request, OnModelDisposed, Enable, SaveBugReport, SetDiagnostics, SetAllowUntestedBuild));
+        var next = new LedgerPanelViewModel(selected.Factory, initial, exchangeTab, new LedgerPanelActions(
+            Request, OnModelDisposed, Enable, SaveBugReport, SetDiagnostics, SetAllowUntestedBuild, SubmitExchange));
         Volatile.Write(ref model, next);
         try
         {
@@ -379,6 +421,58 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
             feedback = message;
             Refresh();
         }, report);
+    }
+
+    private void SubmitExchange(LedgerPanelViewModel source, ExchangeConfirmation confirmation)
+    {
+        var routeAtSubmit = Volatile.Read(ref route);
+        var completed = 0;
+        bool SameRoute() => routeAtSubmit is not null && ReferenceEquals(Volatile.Read(ref route), routeAtSubmit);
+        bool MaySubmit() => IsActive(source) && PlayerDiagnostics.Settings.IFExchangeTrading &&
+            !LedgerRuntime.CommandsPaused && exchange.IsTradingAvailable;
+
+        void Deliver(Presentation? updated, StationTradeResult? result) => OnUi(() =>
+        {
+            if (!SameRoute() || Volatile.Read(ref disposed) != 0) return;
+            if (updated is not null) exchangeTab.Apply(updated.Exchange);
+            exchangeTab.Complete(confirmation, result, LedgerPanelViewModel.NewNonce());
+            if (model is { IsClosing: false } live)
+            {
+                if (updated is not null) live.Apply(updated);
+                else live.RenderExchange();
+            }
+        });
+
+        void Complete(StationTradeResult? result)
+        {
+            if (Interlocked.Exchange(ref completed, 1) != 0) return;
+            LedgerHostCommands.Dispatch(() =>
+            {
+                if (SameRoute()) Deliver(Compose(), result);
+            }, report, () => Deliver(null, result));
+        }
+
+        LedgerHostCommands.Dispatch(() =>
+        {
+            if (!SameRoute()) return;
+            var current = LedgerHostCommands.FindHost(scene, out var gate);
+            var refusal = !MaySubmit() ? LedgerCommandRefusal.NotReady
+                : current is null ? LedgerHostCommands.RefusalFor(gate)
+                : current.State.SessionGeneration != confirmation.SessionGeneration ? LedgerCommandRefusal.StaleSessionGeneration
+                : LedgerCommandRefusal.None;
+            if (refusal != LedgerCommandRefusal.None)
+            {
+                Complete(new StationTradeResult(refusal, null, null, null, false, false, null, null, []));
+                return;
+            }
+
+            try { exchange.Submit(confirmation, MaySubmit, Complete); }
+            catch (Exception ex)
+            {
+                report($"Exchange submission outcome unavailable ({ex.GetType().Name}).");
+                Complete(null);
+            }
+        }, report, () => Complete(null));
     }
 
     // UI thread: the player confirmed the warning. The panel closes so the save and reload run unobstructed.
@@ -476,6 +570,7 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
     private void OnModelDisposed(LedgerPanelViewModel source) => OnUi(() =>
     {
         if (!ReferenceEquals(model, source)) return;
+        exchangeTab.Edit();
         screenHandle = null;
         Volatile.Write(ref model, null);
         Volatile.Write(ref closing, false);
@@ -521,4 +616,5 @@ internal sealed record LedgerPanelActions(
     Action<LedgerPanelViewModel> Enable,
     Action<LedgerPanelViewModel, string?> SaveBugReport,
     Action<DiagnosticsSettings> SetDiagnostics,
-    Action<bool> SetAllowUntestedBuild);
+    Action<bool> SetAllowUntestedBuild,
+    Action<LedgerPanelViewModel, ExchangeConfirmation> SubmitExchange);
