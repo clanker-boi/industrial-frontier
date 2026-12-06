@@ -1151,6 +1151,7 @@ if ($Mode -eq 'Ledger') {
                     New-Item -ItemType Directory -Path $dir -Force | Out-Null
                     '{"IFExchangeTrading":true}' | Set-Content -LiteralPath (Join-Path $dir 'settings.json') -Encoding ascii
                 }
+                # Cap + 200 must stay within the launch timeout limit (600 s).
                 function Invoke-SE2W2Launch([string]$Label, $Probe, [string]$Start, [string]$Close, [int]$Cap) {
                     Set-SE2W2Settings
                     $read = Invoke-SE2LedgerLaunch $Label $Probe $Start $Close @{ MinWorldSeconds = 60; CloseCapSeconds = $Cap; LaunchTimeoutSeconds = $Cap + 200 }
@@ -1180,7 +1181,7 @@ if ($Mode -eq 'Ledger') {
                 $case.runId = $runId
                 $save = 'IF-R00-' + $runId
                 $survey = @(Invoke-SE2W2Launch 'survey' (New-SE2LedgerProbe -RunId $runId -Initialize -SaveName $save -Spike W2Survey) `
-                    '-startContent:SurvivalNOFTUE' '"phase":"(save(Completed|Failed)|spikeFailed|ledgerFailed)"' 480)
+                    '-startContent:SurvivalNOFTUE' '"phase":"(save(Completed|Failed)|spikeFailed|ledgerFailed)"' 400)
                 if ($survey.Count) { $case.failure = 'survey: ' + ($survey -join ', '); return }
                 $verify = @(Invoke-SE2W2Launch 'verify' (New-SE2LedgerProbe -RunId $runId -Spike W2Verify) ('-start:' + $save) `
                     '"phase":"(spikeDone|spikeFailed|ledgerFailed)"' 300)
