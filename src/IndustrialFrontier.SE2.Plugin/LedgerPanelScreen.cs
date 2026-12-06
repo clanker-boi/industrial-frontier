@@ -67,6 +67,21 @@ public sealed class LedgerPanelScreen : ScreenView
     private IReadOnlyList<ExchangeBoardRow> exchangeRows = [];
     private IReadOnlyList<ExchangeUncertainReceipt> unresolved = [];
     private bool savingReport;
+    // R01 N1 binding: "Set up ports". Shown only when ExchangeBindModel.Visible (opt-in on, native host installed).
+    private readonly StackPanel bindSection = new() { Spacing = 6, IsVisible = false };
+    private readonly TextBlock bindAccess = Field("IfPanelExchangeBindAccess");
+    private readonly ComboBox bindStation = new() { Name = "IfPanelExchangeBindStation" };
+    private readonly ComboBox bindCandidate = new() { Name = "IfPanelExchangeBindCandidate" };
+    private readonly TextBlock bindDetail = Field("IfPanelExchangeBindDetail");
+    private readonly TextBlock bindPrompt = Field("IfPanelExchangeBindPrompt");
+    private readonly TextBlock bindFeedback = Field("IfPanelExchangeBindFeedback");
+    private readonly Button setUp = ActionButton(LedgerPanelView.ExchangeSetUpName, LedgerPanelView.ExchangeSetUpLabel);
+    private readonly Button bindPort = ActionButton(LedgerPanelView.ExchangeBindName, LedgerPanelView.ExchangeBindLabel);
+    private readonly Button rebindPort = ActionButton(LedgerPanelView.ExchangeRebindName, LedgerPanelView.ExchangeRebindLabel);
+    private readonly Button bindApply = ActionButton(LedgerPanelView.ExchangeApplyBindName, LedgerPanelView.ExchangeApplyBindLabel);
+    private readonly Button bindCancel = ActionButton(LedgerPanelView.ExchangeCancelBindName, LedgerPanelView.EnableCancelLabel);
+    private IReadOnlyList<ExchangeBindStation> bindStations = [];
+    private IReadOnlyList<ExchangeBindRow> bindRows = [];
 
     private readonly StackPanel notEnabledSection = new() { Spacing = 12 };
     private readonly TextBlock notEnabled = Field(LedgerPanelView.NotEnabledName);
@@ -153,6 +168,30 @@ public sealed class LedgerPanelScreen : ScreenView
         acknowledgement.Children.Add(acknowledgementPrompt);
         acknowledgement.Children.Add(Buttons(acknowledge, acknowledgeSave, acknowledgeReview, acknowledgeConfirm, acknowledgeCancel));
 
+        bindStation.SelectionChanged += (_, _) =>
+        {
+            var index = bindStation.SelectedIndex;
+            if (!applying && index >= 0 && index < bindStations.Count) model?.SelectBindStation(bindStations[index].Id);
+        };
+        bindCandidate.SelectionChanged += (_, _) =>
+        {
+            var index = bindCandidate.SelectedIndex;
+            if (!applying) model?.SelectBindCandidate(index >= 0 && index < bindRows.Count ? bindRows[index].PortKey : null);
+        };
+        setUp.Click += (_, _) => model?.OfferSetUp();
+        bindPort.Click += (_, _) => model?.OfferBind();
+        rebindPort.Click += (_, _) => model?.OfferBind();
+        bindApply.Click += (_, _) => model?.ApplyBind();
+        bindCancel.Click += (_, _) => model?.CancelBind();
+        bindSection.Children.Add(Heading("Set up ports"));
+        bindSection.Children.Add(bindAccess);
+        bindSection.Children.Add(bindStation);
+        bindSection.Children.Add(bindCandidate);
+        bindSection.Children.Add(bindDetail);
+        bindSection.Children.Add(bindPrompt);
+        bindSection.Children.Add(Buttons(setUp, bindPort, rebindPort, bindApply, bindCancel));
+        bindSection.Children.Add(bindFeedback);
+
         notEnabled.Text = LedgerPanelView.NotEnabledText;
         confirm.Children.Add(new TextBlock { Text = LedgerEnableFlow.ConfirmTitle, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap });
         confirm.Children.Add(new TextBlock { Text = LedgerEnableFlow.ConfirmText, TextWrapping = TextWrapping.Wrap });
@@ -188,7 +227,7 @@ public sealed class LedgerPanelScreen : ScreenView
                     Children =
                     {
                         exchangeAccess, exchangeBoard, exchangeEditor, exchangeQuote, exchangeFeedback,
-                        acknowledgement, acknowledgementFeedback,
+                        acknowledgement, acknowledgementFeedback, bindSection,
                         Heading("Recent receipts"), exchangeReceipts
                     }
                 }),
@@ -309,6 +348,48 @@ public sealed class LedgerPanelScreen : ScreenView
                     $"{row.Station.Name} · {row.Station.Demand} · Wants {row.Station.WantedUnits:N0} units · Bid {row.Bid} · Ask {row.Ask}{Environment.NewLine}{row.Port} · {row.Distance}"))));
         exchangeReceipts.Text = board?.Receipts is { Count: > 0 } receipts
             ? string.Join(Environment.NewLine, receipts) : "No station receipts.";
+    }
+
+    internal void ApplyBinding(ExchangeBindModel bind)
+    {
+        applying = true;
+        try
+        {
+            bindSection.IsVisible = bind.Visible;
+            if (!bindStations.SequenceEqual(bind.Stations))
+            {
+                bindStations = bind.Stations;
+                bindStation.ItemsSource = bindStations.Select(s => s.PortKey is null ? $"{s.Name} · no port" : $"{s.Name} · port bound").ToArray();
+            }
+            bindStation.SelectedIndex = bindStations.Select((s, i) => (s.Id, i)).FirstOrDefault(s => s.Id == bind.SelectedStationId, (null!, -1)).Item2;
+            if (!bindRows.SequenceEqual(bind.Candidates))
+            {
+                bindRows = bind.Candidates;
+                bindCandidate.ItemsSource = bindRows.Select(r => r.Label).ToArray();
+            }
+            bindCandidate.SelectedIndex = bindRows.Select((r, i) => (r.PortKey, i)).FirstOrDefault(r => r.PortKey == bind.SelectedPortKey, (null!, -1)).Item2;
+
+            var idle = bind.Stage == ExchangeBindStage.None;
+            var confirming = bind.Stage is ExchangeBindStage.ConfirmSetUp or ExchangeBindStage.ConfirmBind;
+            bindAccess.Text = bind.ReadOnlyReason ?? (bind.SetUpRequired ? "Set up the Frontier Exchange before binding ports." :
+                bind.SurveyUnavailable ? "Nearby containers could not be read. Try again in a moment." :
+                bind.SelectedStation is not null && bindRows.Count == 0
+                    ? "No containers found within 50 m. Stand near a cargo container on a static grid." : string.Empty);
+            bindAccess.IsVisible = bindAccess.Text.Length > 0;
+            bindStation.IsVisible = bindCandidate.IsVisible = !bind.SetUpRequired;
+            bindStation.IsEnabled = bindCandidate.IsEnabled = idle && bind.ReadOnlyReason is null;
+            bindDetail.Text = bind.SelectedCandidate?.Refusal ?? string.Empty;
+            bindPrompt.Text = bind.Prompt;
+            setUp.IsVisible = bind.SetUpRequired && idle;
+            setUp.IsEnabled = bind.CanSetUp;
+            bindPort.IsVisible = !bind.SetUpRequired && idle && bind.SelectedStation is { PortKey: null };
+            bindPort.IsEnabled = bind.CanBind;
+            rebindPort.IsVisible = !bind.SetUpRequired && idle && bind.SelectedStation is { PortKey: not null };
+            rebindPort.IsEnabled = bind.CanRebind;
+            bindApply.IsVisible = bindCancel.IsVisible = confirming;
+            bindFeedback.Text = bind.Status;
+        }
+        finally { applying = false; }
     }
 
     private ExchangeUncertainReceipt? SelectedUncertain()
@@ -524,14 +605,17 @@ internal sealed class LedgerPanelViewModel : ScreenViewModel
     private LedgerPanelScreen? screen;
     private int closeRequested;
     private readonly ExchangeTabModel exchange;
+    private readonly ExchangeBindModel binding;
 
     internal LedgerPanelViewModel(IViewModelFactory factory, LedgerPanel.Presentation initial, ExchangeTabModel exchange,
-        LedgerPanelActions actions)
+        ExchangeBindModel binding, LedgerPanelActions actions)
         : base(factory)
     {
         displayed = initial;
         this.exchange = exchange;
+        this.binding = binding;
         exchange.Apply(initial.Exchange);
+        binding.Apply(initial.Binding);
         this.actions = actions;
         NeedsGeneralUIInput = true;
         AllowsInputBelowUI = false;
@@ -548,6 +632,7 @@ internal sealed class LedgerPanelViewModel : ScreenViewModel
         screen = view;
         screen.Apply(displayed);
         screen.ApplyExchange(exchange);
+        screen.ApplyBinding(binding);
     }
 
     // The screen's own input context. The panel hotkey is read from the raw keyboard by LedgerPanel, so this
@@ -565,6 +650,8 @@ internal sealed class LedgerPanelViewModel : ScreenViewModel
         screen?.Apply(updated);
         exchange.Apply(updated.Exchange);
         screen?.ApplyExchange(exchange);
+        binding.Apply(updated.Binding);
+        screen?.ApplyBinding(binding);
     }
 
     internal void RequestClose() => SignalWantsClose();
@@ -647,7 +734,64 @@ internal sealed class LedgerPanelViewModel : ScreenViewModel
         if (acknowledgement is not null) actions.AcknowledgeExchange(this, acknowledgement);
     }
 
-    internal void RenderExchange() => screen?.ApplyExchange(exchange);
+    internal void RenderExchange()
+    {
+        screen?.ApplyExchange(exchange);
+        screen?.ApplyBinding(binding);
+    }
+
+    // R01 N1 binding: every write waits for the player's explicit Apply after the confirmation prompt.
+    internal void SelectBindStation(string stationId)
+    {
+        if (IsClosing) return;
+        binding.SelectStation(stationId);
+        RenderExchange();
+    }
+
+    internal void SelectBindCandidate(string? portKey)
+    {
+        if (IsClosing) return;
+        binding.SelectCandidate(portKey);
+        RenderExchange();
+    }
+
+    internal void OfferSetUp()
+    {
+        if (IsClosing) return;
+        binding.OfferSetUp();
+        RenderExchange();
+    }
+
+    internal void OfferBind()
+    {
+        if (IsClosing) return;
+        binding.OfferBind();
+        RenderExchange();
+    }
+
+    internal void CancelBind()
+    {
+        if (IsClosing) return;
+        binding.Cancel();
+        RenderExchange();
+    }
+
+    internal void ApplyBind()
+    {
+        if (IsClosing) return;
+        if (binding.Stage == ExchangeBindStage.ConfirmSetUp)
+        {
+            var request = binding.BeginSetUp();
+            RenderExchange();
+            if (request is not null) actions.SubmitSetUp(this, request);
+        }
+        else
+        {
+            var request = binding.BeginBind();
+            RenderExchange();
+            if (request is not null) actions.SubmitBind(this, request);
+        }
+    }
 
     internal static ulong NewNonce()
     {

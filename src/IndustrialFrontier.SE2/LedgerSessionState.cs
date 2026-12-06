@@ -68,7 +68,10 @@ public enum LedgerCommandRefusal
     PortNotEmpty, PortAlreadyBound,
     // R01 N1e "Acknowledge and resume" (LedgerSessionState.Station.cs, ADR-010 decision 5 and amendment 3): the ledger is
     // not quarantined, or the station has no unacknowledged Uncertain trade, so there is nothing to acknowledge.
-    StationNotQuarantined
+    StationNotQuarantined,
+    // R01 N1 binding (LedgerSessionState.Exchange.cs, ADR-010 amendment 4): the bind-time rules refused the container;
+    // PortBindResult.BindRefusal (and the result's Error, its name) says why.
+    PortIneligible
 }
 
 /// <summary>

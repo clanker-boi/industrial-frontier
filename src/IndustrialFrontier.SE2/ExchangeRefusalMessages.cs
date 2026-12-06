@@ -22,6 +22,7 @@ public static class ExchangeRefusalMessages
     private const string PortChanged = "The port quantity changed. Check the port and review a new quote.";
     private const string PortFull = "The port cannot hold that quantity. Make room or buy fewer units.";
     private const string PortShort = "The port does not hold enough units. Deposit more or sell fewer.";
+    private const string PortIneligible = "That container cannot be a port. Choose another cargo container.";
     private const string JournalFull = "The receipt journal is full. Trading is paused to preserve earlier orders.";
 
     public static string? ForLedger(LedgerCommandRefusal reason, string? detail = null) => reason switch
@@ -73,7 +74,42 @@ public static class ExchangeRefusalMessages
         LedgerCommandRefusal.PortAlreadyBound => "That container is already bound to a station. Choose a different port.",
         // R01 N1e: "Acknowledge and resume" on a station with no unacknowledged Uncertain trade.
         LedgerCommandRefusal.StationNotQuarantined => "This station has no Uncertain trade to acknowledge. Refresh the Exchange.",
+        // R01 N1 binding: the bind-time rules refused the container (detail: the PortBindRefusal name).
+        LedgerCommandRefusal.PortIneligible => Enum.TryParse<PortBindRefusal>(detail, out var bind) && detail == bind.ToString()
+            ? ForBind(bind) ?? PortIneligible : PortIneligible,
         _ => Unknown
+    };
+
+    /// <summary>Use the typed bind refusal from the bind result when available.</summary>
+    public static string? ForBindResult(PortBindResult result) => result.Refusal == LedgerCommandRefusal.PortIneligible
+        ? ForBind(result.BindRefusal) ?? PortIneligible
+        : ForLedger(result.Refusal, result.Error);
+
+    /// <summary>R01 N1 binding: why a container cannot become, or replace, a station's port (D1, D2, D4).</summary>
+    public static string? ForBind(PortBindRefusal reason) => reason switch
+    {
+        PortBindRefusal.None => null,
+        PortBindRefusal.CandidateMissing => "That container is no longer listed. Move within 50 m of it, wait for the list to refresh and choose it again.",
+        PortBindRefusal.InvalidFacts => "The container could not be checked. Refresh the list and try again.",
+        PortBindRefusal.StationAlreadyBound => "This station already has a port. Use Rebind to replace it.",
+        PortBindRefusal.StationNotBound => "This station has no port yet. Use Bind to choose one.",
+        PortBindRefusal.BindingChanged => "The station's port changed. Review the station again before rebinding.",
+        PortBindRefusal.AlreadyThisPort => "That container is already this station's port.",
+        PortBindRefusal.AlreadyBound => ForLedger(LedgerCommandRefusal.PortAlreadyBound),
+        PortBindRefusal.NotStatic => ForLedger(LedgerCommandRefusal.PortNotStatic),
+        PortBindRefusal.NotCargoBlock => "Only cargo containers can be ports. Choose a cargo container.",
+        PortBindRefusal.StaticUnknown => "The Exchange could not confirm the container is on a static grid. Choose another container.",
+        PortBindRefusal.CargoBlockUnknown => "The Exchange could not confirm this is a cargo container. Choose another container.",
+        PortBindRefusal.LootContainer => "Loot containers cannot be ports. Choose a cargo container you built.",
+        PortBindRefusal.LootUnknown => "The Exchange could not confirm this is not a loot container. Choose another cargo container.",
+        PortBindRefusal.ConveyorConnected => "Disconnect every conveyor from the container. A port must have no conveyor connections.",
+        PortBindRefusal.ConveyorUnknown => "The Exchange could not confirm the container has no conveyor connections. Choose another container.",
+        PortBindRefusal.TooFar => ForLedger(LedgerCommandRefusal.PortTooFar),
+        PortBindRefusal.OtherPortMissing => ForLedger(LedgerCommandRefusal.OtherPortMissing),
+        PortBindRefusal.TooClose => ForLedger(LedgerCommandRefusal.PortTooClose),
+        PortBindRefusal.CurrentPortNotEmpty => ForLedger(LedgerCommandRefusal.PortNotEmpty),
+        PortBindRefusal.CurrentPortUnknown => "The Exchange could not confirm the current port is empty or missing. Empty it and refresh the list.",
+        _ => PortIneligible
     };
 
     /// <summary>Use the typed port refusal from the trade result when available.</summary>
