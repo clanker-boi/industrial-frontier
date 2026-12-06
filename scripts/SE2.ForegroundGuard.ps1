@@ -17,9 +17,18 @@
 #      whenever a right opens that the game could use too (no foreground window, a lock timeout, an inherited start
 #      right), the runner holds the same right and the next poll takes the lock, which refuses the game.
 #   2. It remembers the last foreground window that is not an owned process. If an owned window is ever in the
-#      foreground, it calls SetForegroundWindow on that window at once (allowed whenever the right the game used is
-#      still open), then takes the lock again, and records what happened.
+#      foreground, it calls SetForegroundWindow on that window at once, then takes the lock again, and records the
+#      outcome (setForegroundOk, foregroundReturned). This give-back is best effort. Once the game holds the
+#      foreground, the runner is not the foreground process, did not receive the last input and was not started by
+#      the foreground process, and the game never grants it the right (Allow-SetForegroundWindow). So Windows permits the call
+#      only while a system-wide right the game itself may have used is still open: an expired foreground lock
+#      timeout (effectively never on a PC where it is 0x7FFFFFFF) or an inherited start right the runner also holds.
+#      Otherwise SetForegroundWindow returns false and Windows may flash the target's taskbar button.
+#   3. It signals its first owned detection, which wakes the launch loop. The loop then fails the launch and stops
+#      the owned processes. Ending the game process is the dependable recovery: when the foreground window goes away,
+#      Windows activates the next window itself.
 # Every lock it takes is released in Stop. It changes no system setting, registry value or window style.
+# The 25 ms poll is a request: with the default 15.6 ms timer tick, waits round to about 31 ms.
 $script:SE2ForegroundGuardIntervalMs = 25
 $script:SE2ForegroundGuardRestoreCap = 50
 $script:SE2ForegroundGuardDetectionCap = 200
@@ -58,46 +67,63 @@ public sealed class IFForegroundGuard : IDisposable
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
     private readonly object gate = new object();
     private readonly HashSet<int> owned = new HashSet<int>();
+    private readonly HashSet<int> excluded = new HashSet<int>();
     private readonly List<IFForegroundRestore> restores = new List<IFForegroundRestore>();
     private readonly List<IFForegroundDetection> detections = new List<IFForegroundDetection>();
     private readonly ManualResetEvent stopping = new ManualResetEvent(false);
+    private readonly ManualResetEvent detected = new ManualResetEvent(false);
     private readonly Stopwatch clock = Stopwatch.StartNew();
     private readonly int intervalMs, restoreCap, detectionCap;
     private Thread thread;
     private IntPtr lastForeign = IntPtr.Zero;
     private int ownedDetections, lockAttempts, lockSuccesses, lastLockError;
     private long firstLockMs = -1;
-    private bool everLocked, released;
+    private bool everLocked, released, stopped;
     public IFForegroundGuard(int intervalMs, int restoreCap, int detectionCap)
     {
         this.intervalMs = intervalMs; this.restoreCap = restoreCap; this.detectionCap = detectionCap;
     }
     public int IntervalMs { get { return intervalMs; } }
     public void AddOwned(int pid) { if (pid > 0) lock (gate) owned.Add(pid); }
+    // Processes the guard must never give the foreground to: SpaceEngineers2 processes it did not start.
+    public void AddExcluded(int pid) { if (pid > 0) lock (gate) excluded.Add(pid); }
     private bool IsOwned(int pid) { lock (gate) return pid > 0 && owned.Contains(pid); }
+    private bool IsAcceptable(IntPtr window)
+    {
+        if (window == IntPtr.Zero || !IsWindow(window)) return false;
+        int pid = PidOf(window);
+        lock (gate) return IsAcceptableTarget(true, pid, owned, excluded);
+    }
+    // Pure: a give-back target must exist and belong to a process that is neither owned nor excluded.
+    public static bool IsAcceptableTarget(bool windowExists, int pid, ICollection<int> ownedPids, ICollection<int> excludedPids)
+    {
+        return windowExists && pid > 0 && !ownedPids.Contains(pid) && !excludedPids.Contains(pid);
+    }
     private static int PidOf(IntPtr window)
     {
         if (window == IntPtr.Zero) return 0;
         uint pid; GetWindowThreadProcessId(window, out pid); return (int)pid;
     }
-    // 0 when locked, otherwise the Win32 error.
+    // 0 when locked, otherwise the Win32 error (-2 once stopped). The call is made under the gate so that Stop
+    // cannot release the lock between the stopped check and a new lock.
     public int TryLock()
     {
-        bool ok = LockSetForegroundWindow(Lock);
-        int error = ok ? 0 : Marshal.GetLastWin32Error();
         lock (gate)
         {
+            if (stopped) return -2;
+            bool ok = LockSetForegroundWindow(Lock);
+            int error = ok ? 0 : Marshal.GetLastWin32Error();
             lockAttempts++;
             if (ok) { lockSuccesses++; everLocked = true; if (firstLockMs < 0) firstLockMs = clock.ElapsedMilliseconds; }
             else lastLockError = error;
+            return ok ? 0 : (error == 0 ? -1 : error);
         }
-        return ok ? 0 : (error == 0 ? -1 : error);
     }
     public void Start()
     {
         if (thread != null) return;
         IntPtr first = GetForegroundWindow();
-        if (first != IntPtr.Zero && !IsOwned(PidOf(first))) lastForeign = first;
+        if (IsAcceptable(first)) lastForeign = first;
         thread = new Thread(Run);
         thread.IsBackground = true;
         thread.Name = "IF foreground guard";
@@ -111,7 +137,7 @@ public sealed class IFForegroundGuard : IDisposable
             int pid = PidOf(window);
             if (!IsOwned(pid))
             {
-                if (window != IntPtr.Zero) lastForeign = window;
+                if (IsAcceptable(window)) lastForeign = window;
                 TryLock();
                 continue;
             }
@@ -123,9 +149,12 @@ public sealed class IFForegroundGuard : IDisposable
                 if (detections.Count < detectionCap) detections.Add(new IFForegroundDetection { ms = ms, pid = pid });
                 restore = restores.Count < restoreCap;
             }
-            if (!restore) continue;
+            detected.Set();
+            if (!restore) { TryLock(); continue; }
             IntPtr target = lastForeign;
-            bool present = target != IntPtr.Zero && IsWindow(target);
+            // Checked again now: a child PID may have become owned after the target was remembered.
+            bool present = IsAcceptable(target);
+            if (!present) lastForeign = IntPtr.Zero;
             bool setOk = present && SetForegroundWindow(target);
             // Lock after giving it back: a lock taken first would refuse this runner's own SetForegroundWindow too.
             int lockError = TryLock();
@@ -136,6 +165,8 @@ public sealed class IFForegroundGuard : IDisposable
         }
     }
     public int OwnedDetections { get { lock (gate) return ownedDetections; } }
+    // Waits up to timeoutMs for the first owned detection; true once one happened. Replaces the launch loop's sleep.
+    public bool WaitDetection(int timeoutMs) { return detected.WaitOne(timeoutMs); }
     public int LockAttempts { get { lock (gate) return lockAttempts; } }
     public int LockSuccesses { get { lock (gate) return lockSuccesses; } }
     public long FirstLockMs { get { lock (gate) return firstLockMs; } }
@@ -148,11 +179,11 @@ public sealed class IFForegroundGuard : IDisposable
         stopping.Set();
         if (thread != null) thread.Join(5000);
         bool unlock;
-        lock (gate) unlock = everLocked && !released;
-        if (unlock)
+        lock (gate)
         {
-            bool ok = LockSetForegroundWindow(Unlock);
-            lock (gate) released = ok;
+            stopped = true;
+            unlock = everLocked && !released;
+            if (unlock) released = LockSetForegroundWindow(Unlock);
         }
     }
     public void Dispose() { Stop(); }
@@ -160,11 +191,14 @@ public sealed class IFForegroundGuard : IDisposable
 '@
 }
 
-# Creates the guard and takes the lock once, right before the game starts. Returns $null off Windows.
+# Creates and starts the guard. -Exclude lists PIDs it must never give the foreground to (SpaceEngineers2 processes
+# the runner did not start, e.g. the owner's own game). Returns $null off Windows.
 function Start-SE2ForegroundGuard {
+    param([int[]]$Exclude = @())
     if ($env:OS -ne 'Windows_NT') { return $null }
     Initialize-SE2ForegroundGuard
     $guard = New-Object IFForegroundGuard $script:SE2ForegroundGuardIntervalMs, $script:SE2ForegroundGuardRestoreCap, $script:SE2ForegroundGuardDetectionCap
+    foreach ($id in @($Exclude)) { $guard.AddExcluded([int]$id) }
     $guard.Start()
     return $guard
 }

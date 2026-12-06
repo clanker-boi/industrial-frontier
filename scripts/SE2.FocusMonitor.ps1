@@ -195,13 +195,25 @@ function Get-SE2FocusSummary {
         [int]$LiveOwnedSamples = 0, [int]$GuardOwnedDetections = 0, [switch]$EventsTruncated)
     $owned = @{}
     foreach ($id in @($OwnedPids)) { if ($id -gt 0) { $owned[[int]$id] = $true } }
-    $ordered = @(@($Events) | Where-Object { $null -ne $_ } | Sort-Object { [int](Get-SE2FocusValue $_ 'sample') })
+    $malformed = $false
+    # Every event needs whole-number sample, pid and ms; a missing or non-numeric one is malformed, never 0.
+    $valid = [Collections.Generic.List[object]]::new()
+    foreach ($item in @($Events)) {
+        if ($null -eq $item) { $malformed = $true; continue }
+        $fields = @('sample', 'pid', 'ms') | ForEach-Object { Get-SE2FocusValue $item $_ }
+        if (@($fields | Where-Object { -not ($_ -is [int] -or $_ -is [long]) }).Count) { $malformed = $true; continue }
+        $valid.Add($item)
+    }
+    # Stable order: by sample, then time. Two events on one sample index are malformed (the sampler logs at most one).
+    $ordered = @($valid | Sort-Object { [long](Get-SE2FocusValue $_ 'sample') }, { [long](Get-SE2FocusValue $_ 'ms') })
+    for ($i = 1; $i -lt $ordered.Count; $i++) {
+        if ((Get-SE2FocusValue $ordered[$i] 'sample') -eq (Get-SE2FocusValue $ordered[$i - 1] 'sample')) { $malformed = $true }
+    }
     $ownedSamples = 0
     $nullSamples = 0
     $hitPids = @{}
     $distinct = @{}
     $firstOwnedMs = $null
-    $malformed = $false
     for ($i = 0; $i -lt $ordered.Count; $i++) {
         $id = [int](Get-SE2FocusValue $ordered[$i] 'pid')
         $from = [int](Get-SE2FocusValue $ordered[$i] 'sample')

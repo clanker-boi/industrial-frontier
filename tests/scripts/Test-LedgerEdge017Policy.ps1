@@ -43,7 +43,10 @@ foreach ($case in @(
         @{ Events = $cleanEvents; SampleCount = 5; Truncated = $true },
         @{ Events = @((New-FocusEvent 25 1 900)); SampleCount = 5; Truncated = $false },
         @{ Events = @(); SampleCount = 5; Truncated = $false },
-        @{ Events = @((New-FocusEvent 0 0 900), (New-FocusEvent 25 9 900)); SampleCount = 5; Truncated = $false })) {
+        @{ Events = @((New-FocusEvent 0 0 900), (New-FocusEvent 25 9 900)); SampleCount = 5; Truncated = $false },
+        @{ Events = @((New-FocusEvent 0 0 900), (New-FocusEvent 50 2 1234), (New-FocusEvent 51 2 900)); SampleCount = 5; Truncated = $false },
+        @{ Events = @((New-FocusEvent 0 0 900), [pscustomobject]@{ ms = 25; sample = 1; process = 'p'; windowClass = 'c' }); SampleCount = 5; Truncated = $false },
+        @{ Events = @([pscustomobject]@{ ms = 0; sample = '0'; pid = 900; process = 'p'; windowClass = 'c' }); SampleCount = 5; Truncated = $false })) {
     $partial = Get-SE2FocusSummary -Events $case.Events -SampleCount $case.SampleCount -OwnedPids @(1234) -EventsTruncated:$case.Truncated
     Assert-True ($partial.focusViolation -and -not $partial.focusEvidenceComplete -and
         (Get-SE2FocusViolationMessage $partial).Contains('focus evidence is incomplete')) 'Incomplete focus evidence passed.'
@@ -79,6 +82,8 @@ Assert-True ($launcher.Contains('$focusMonitor = Start-SE2FocusMonitor') -and
     $launcher.Contains('if (-not $Observe) { throw $focusViolation }')) 'Every owned launch must record focus evidence and fail on a violation.'
 # The launch ends on the first live hit from either the monitor or the guard.
 Assert-True (($launcher -replace "`r`n", "`n").Contains("            if (`$focusMonitor.AnyForeground([int[]]@(`$owned)) -or (`$foregroundGuard -and `$foregroundGuard.OwnedDetections -gt 0)) { `$focusHit = `$true }`n            if (`$focusHit) { break }")) 'A live owned hit must end the launch at once.'
+# The loop waits on the guard instead of sleeping, so a detection ends the launch within one guard poll.
+Assert-True (($launcher -replace "`r`n", "`n").Contains("            if (`$foregroundGuard) {`n                if (`$foregroundGuard.WaitDetection(500)) { `$focusHit = `$true; break }`n            } else { Start-Sleep -Milliseconds 500 }")) 'A guard detection must wake the launch loop.'
 # Owned PIDs reach both threads as soon as they are known.
 Assert-True ($launcher.Contains('$focusMonitor.AddOwned($process.Id)') -and $launcher.Contains('$foregroundGuard.AddOwned($process.Id)') -and
     $launcher.Contains('$focusMonitor.AddOwned([int]$child.ProcessId)') -and $launcher.Contains('$foregroundGuard.AddOwned([int]$child.ProcessId)')) 'Owned PIDs must reach the monitor and the guard.'
@@ -95,6 +100,7 @@ Write-Host 'PASS: the focus monitor is read-only, logs foreground changes withou
 # ---- foreground guard (the hidden window's TopMost activation during swap chain creation) ----
 . (Join-Path $repo 'scripts/SE2.ForegroundGuard.ps1')
 $guardSource = Get-Content -LiteralPath (Join-Path $repo 'scripts/SE2.ForegroundGuard.ps1') -Raw
+Assert-True ($guardSource.Contains('detected.Set();') -and $guardSource.Contains('return detected.WaitOne(timeoutMs);')) 'The guard must signal its first detection.'
 $imports = @([regex]::Matches($guardSource, 'DllImport\("user32\.dll"[^\]]*\)\] private static extern \w+ (\w+)\(') | ForEach-Object { $_.Groups[1].Value } | Sort-Object)
 Assert-True (([regex]::Matches($guardSource, 'DllImport')).Count -eq 5 -and
     ($imports -join ',') -ceq 'GetForegroundWindow,GetWindowThreadProcessId,IsWindow,LockSetForegroundWindow,SetForegroundWindow') ('Guard imports beyond its allowlist: ' + ($imports -join ','))
@@ -106,7 +112,10 @@ foreach ($forbidden in @('ShowWindow', 'SetWindowPos', 'SetWindowLong', 'BringWi
 # It only ever gives the foreground to the last window that was not an owned process, and gives it back before it locks.
 Assert-True (([regex]::Matches($guardSource, '(?<!Lock)SetForegroundWindow\(')).Count -eq 2 -and $guardSource.Contains('SetForegroundWindow(target)') -and
     $guardSource.Contains('IntPtr target = lastForeign;') -and $guardSource.Contains('if (!IsOwned(pid))') -and
-    $guardSource.Contains('if (window != IntPtr.Zero) lastForeign = window;')) 'The guard may only restore the last non-owned foreground window.'
+    $guardSource.Contains('if (IsAcceptable(window)) lastForeign = window;') -and $guardSource.Contains('bool present = IsAcceptable(target);') -and
+    $guardSource.Contains('bool setOk = present && SetForegroundWindow(target);')) 'The guard may only restore the last acceptable foreground window, checked again at restore.'
+Assert-True ($guardSource.Contains('if (!restore) { TryLock(); continue; }')) 'Past the restore cap the guard must keep locking.'
+Assert-True ($guardSource.Contains('if (stopped) return -2;') -and $guardSource.Contains('stopped = true;')) 'The guard must never lock again after Stop.'
 Assert-True ($guardSource.IndexOf('SetForegroundWindow(target)') -lt $guardSource.IndexOf('int lockError = TryLock();')) 'Restore must come before the lock (a lock refuses its own owner too).'
 Assert-True ($guardSource.Contains('restore = restores.Count < restoreCap;') -and $guardSource.Contains('unlock = everLocked && !released;')) 'Restores are capped and every lock taken is released.'
 Assert-True (([regex]::Matches($launcher, '\[Diagnostics\.Process\]::Start\(')).Count -eq 1) 'Exactly one game start site, wrapped by the guard.'
@@ -114,16 +123,21 @@ function Test-SE2GuardWiring([string]$Source) {
     # Guard and lock right before the one start, stop if the start throws, and stop in the launch's finally block
     # before the focus summary, so the guard's detections reach the verdict.
     $text = $Source -replace "`r`n", "`n"
-    $start = $text.IndexOf("        `$foregroundGuard = Start-SE2ForegroundGuard`n        `$foregroundLock = Lock-SE2Foreground `$foregroundGuard`n        `$process = [Diagnostics.Process]::Start(`$start)`n    } catch { `$null = Stop-SE2ForegroundGuard `$foregroundGuard `$foregroundLock; ")
-    $release = $text.IndexOf("        `$foregroundRecord = Stop-SE2ForegroundGuard `$foregroundGuard `$foregroundLock`n        `$focusRaw = Stop-SE2FocusMonitor `$focusMonitor")
+    $start = $text.IndexOf("        `$foregroundGuard = Start-SE2ForegroundGuard -Exclude @(`$protected)`n        `$foregroundLock = Lock-SE2Foreground `$foregroundGuard`n        `$process = [Diagnostics.Process]::Start(`$start)`n    } catch { `$null = Stop-SE2ForegroundGuard `$foregroundGuard `$foregroundLock; ")
+    $release = $text.IndexOf("            `$foregroundRecord = Stop-SE2ForegroundGuard `$foregroundGuard `$foregroundLock`n            `$focusRaw = Stop-SE2FocusMonitor `$focusMonitor")
     if ($start -lt 0 -or $release -lt $start) { return $false }
-    $finally = $text.LastIndexOf("`n    } finally {`n", $release)
-    return ($finally -gt $start -and $text.IndexOf("`n    }`n", $finally + 1) -gt $release)
+    # The outer finally holds an inner try (process cleanup) whose own finally stops both threads, so a throw in the
+    # cleanup cannot leave them running.
+    $finally = $text.LastIndexOf("`n    } finally {`n        try {`n", $release)
+    $inner = $text.LastIndexOf("`n        } finally {`n", $release)
+    return ($finally -gt $start -and $inner -gt $finally -and $text.IndexOf("`n    }`n", $finally + 1) -gt $release)
 }
 Assert-True (Test-SE2GuardWiring $launcher) 'Guard right before the game start; stop it if the start throws and in the launch''s finally block.'
 Assert-True (-not (Test-SE2GuardWiring ($launcher.Replace('$foregroundLock = Lock-SE2Foreground $foregroundGuard', '$foregroundLock = $null')))) 'Guard wiring check missed a missing lock.'
-Assert-True (-not (Test-SE2GuardWiring ($launcher.Replace('$foregroundGuard = Start-SE2ForegroundGuard', '$foregroundGuard = $null')))) 'Guard wiring check missed a missing guard.'
-Assert-True (-not (Test-SE2GuardWiring ($launcher -replace '(?m)^        \$foregroundRecord = Stop-SE2ForegroundGuard .*\r?\n', ''))) 'Guard wiring check missed a missing release.'
+Assert-True (-not (Test-SE2GuardWiring ($launcher.Replace('$foregroundGuard = Start-SE2ForegroundGuard -Exclude @($protected)', '$foregroundGuard = $null')))) 'Guard wiring check missed a missing guard.'
+Assert-True (-not (Test-SE2GuardWiring ($launcher.Replace('$foregroundGuard = Start-SE2ForegroundGuard -Exclude @($protected)', '$foregroundGuard = Start-SE2ForegroundGuard')))) 'Guard wiring check missed missing exclusions.'
+Assert-True (-not (Test-SE2GuardWiring ($launcher -replace '(?m)^\s+\$foregroundRecord = Stop-SE2ForegroundGuard .*\r?\n', ''))) 'Guard wiring check missed a missing release.'
+Assert-True (-not (Test-SE2GuardWiring ($launcher.Replace("        } finally {`n            # Both threads stop", "        }`n        if (`$true) {`n            # Both threads stop").Replace("        } finally {`r`n            # Both threads stop", "        }`r`n        if (`$true) {`r`n            # Both threads stop")))) 'Guard wiring check missed a missing inner finally.'
 Assert-True ($launcher.Contains('foreach ($key in @($foregroundRecord.Keys)) { $controllerResult[$key] = $foregroundRecord[$key] }')) 'The guard record must be in the controller result.'
 $noGuard = Stop-SE2ForegroundGuard $null ([ordered]@{ foregroundLockRequested = $true; foregroundLocked = $false; foregroundLockError = 5 })
 Assert-True (-not $noGuard.foregroundLockReleased -and $noGuard.foregroundGuardOwnedDetections -eq 0 -and $noGuard.foregroundLockError -eq 5) 'A missing guard must still record the lock outcome.'
@@ -135,8 +149,17 @@ if ($env:OS -eq 'Windows_NT') {
     $record = Stop-SE2ForegroundGuard $guard $lock
     Assert-True ($record.foregroundLockRequested -and ($record.foregroundLocked -or $null -ne $record.foregroundLockError)) 'Lock outcome not recorded.'
     Assert-True ($record.foregroundGuardLockAttempts -ge 3 -and $record.foregroundGuardOwnedDetections -eq 0 -and @($record.foregroundGuardRestores).Count -eq 0) ('The guard did not retry the lock: ' + $record.foregroundGuardLockAttempts)
-    Assert-True ($record.foregroundLockReleased -eq ($record.foregroundGuardLockSuccesses -gt 0)) 'Every lock the guard took must be released.'
+    # A release is only possible after a lock; a taken lock may already be dropped by Windows on a click (unlock then fails).
+    Assert-True (-not $record.foregroundLockReleased -or $record.foregroundGuardLockSuccesses -gt 0) 'A lock was released that was never taken.'
+    Assert-True ($guard.TryLock() -eq -2) 'A stopped guard must refuse to lock.'
     Assert-True ($record.foregroundGuardIntervalMs -eq 25) 'The guard must poll every 25 ms.'
+    Assert-True (-not $guard.WaitDetection(0)) 'A guard with no owned PID must not signal a detection.'
+    # Pure target rule: the give-back never goes to an owned or excluded process, a missing window or PID 0.
+    $ownedSet = [int[]]@(10, 11); $excludedSet = [int[]]@(20)
+    Assert-True ([IFForegroundGuard]::IsAcceptableTarget($true, 30, $ownedSet, $excludedSet)) 'A foreign window must be an acceptable target.'
+    foreach ($bad in @(@($true, 10), @($true, 11), @($true, 20), @($true, 0), @($false, 30))) {
+        Assert-True (-not [IFForegroundGuard]::IsAcceptableTarget([bool]$bad[0], [int]$bad[1], $ownedSet, $excludedSet)) ('Unacceptable restore target accepted: ' + ($bad -join ','))
+    }
 } else {
     Assert-True ($null -eq (Start-SE2ForegroundGuard)) 'Off Windows there is no guard.'
     $record = Lock-SE2Foreground $null

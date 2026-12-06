@@ -26,24 +26,60 @@ about 4 s after "Creating Window".
   - It still takes the lock just before the start.
   - It retries `LockSetForegroundWindow` every 25 ms, so any foreground right
     the game could use is locked within one poll.
-  - It remembers the last foreground window not owned by the launch. If an
-    owned window takes the foreground, it gives the foreground back to that
-    window, locks again and records the attempt.
-  - It releases every lock it took.
+  - It remembers the last foreground window that is neither owned by the
+    launch nor a protected (pre-existing) SE2 process. If an owned window takes
+    the foreground, it calls `SetForegroundWindow` on that window, locks again
+    and records the outcome.
+  - The give-back is best effort. Once the game holds the foreground, the
+    runner is not the foreground process, did not get the last input and was
+    not started by the foreground process. Windows allows it only while a
+    system-wide right is still open: an expired lock timeout (this PC: live
+    value 0x7FFFFFFF, effectively never) or an inherited start right.
+  - The dependable recovery is ending the launch. The first guard detection
+    wakes the launch loop, which fails the launch and stops the owned
+    processes. Windows then activates the next window itself.
+  - It releases every lock it took and never locks again after Stop.
   - A guard detection counts as a focus violation, like an owned sample, so
     the launch and the batch still stop.
+  - Side effects: whenever the runner holds a foreground right, the lock
+    stays on for the launch, so an app started then may open behind. A refused
+    give-back may flash the target's taskbar button.
 - Diagnostics: `SE2.FocusMonitor.ps1` now samples every 25 ms and logs each
   foreground change: time, sample index, PID, process name and window class,
   never titles. At owned samples it also records the window class,
   `IsWindowVisible` and `IsIconic`.
-  - The change log, owned details and guard record go only into the
-    controller result.
+  - The change log, owned details and guard record go into the controller
+    result. `Test-DeviceWindow` also copies the controller result into its
+    batch `summary.json`. Both files stay local and git-ignored, and they hold
+    the process names and window classes of whatever was in the foreground.
   - An over-cap or malformed log counts as incomplete evidence and fails the
-    launch.
-- Tests: `Test-LedgerEdge017Policy.ps1` covers the synthetic summary and detail
-  parsing, guard wiring (with mutation checks), the import allowlist and live
-  sampler and guard round trips. Every tests/scripts check passed under PS7 and
-  PS5.1.
+    launch. Malformed means a missing or non-numeric field, a duplicate
+    sample index, or a log that does not start at sample 0.
+  - The 25 ms poll actually runs at about 31 ms on the default timer tick. A
+    steal shorter than one poll that something else undoes can still be
+    missed.
+- Tests: `Test-LedgerEdge017Policy.ps1` covers:
+  - synthetic summary and detail parsing;
+  - guard wiring, including an inner finally so both threads stop even if
+    process cleanup throws, with mutation checks;
+  - the import allowlist and the pure give-back target rule;
+  - live sampler and guard round trips.
+- Every tests/scripts check passed under PS7 and PS5.1.
+- Real hidden run (owner's GAME: go): one `-Mode Plain` run at a82483c,
+  EmptyWorld, no mod plugin. It loaded the world, closed the window and
+  exited 0.
+  - Focus: 2,121 samples, 0 owned, 0 guard detections, evidence complete.
+  - 10 foreground changes among 5 foreground processes, all the owner's.
+  - Lock: 2,118 guard attempts, 0 successes, error 5 each time, so the
+    runner never held a foreground right.
+  - The engine still logged "[GameWindow] OnActivated" 3.35 s after "Creating
+    Window", during device creation, and the foreground never moved.
+  - No give-back was needed, so that path has no live evidence. One run does
+    not show the rare steal is gone.
+- Independent review of a82483c: two P2 findings (threads left running if the
+  cleanup threw; a possible give-back to an owned child's window) and P3s
+  (malformed-log gaps, re-lock after Stop, no locking past the restore cap).
+  All fixed in the follow-up commit.
 
 ## Hidden-harness focus steal: foreground lock, December 5
 

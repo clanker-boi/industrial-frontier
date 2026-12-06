@@ -333,7 +333,7 @@ function Invoke-SE2OwnedLaunch {
             throw 'A foreign SpaceEngineers2 process is running. Ledger launch cancelled.'
         }
         # The game must not take the foreground: lock it, keep retrying, give it back (see SE2.ForegroundGuard.ps1).
-        $foregroundGuard = Start-SE2ForegroundGuard
+        $foregroundGuard = Start-SE2ForegroundGuard -Exclude @($protected)
         $foregroundLock = Lock-SE2Foreground $foregroundGuard
         $process = [Diagnostics.Process]::Start($start)
     } catch { $null = Stop-SE2ForegroundGuard $foregroundGuard $foregroundLock; $focusMonitor.Stop(); throw }
@@ -484,26 +484,33 @@ function Invoke-SE2OwnedLaunch {
             if ($running.Count -eq 0 -and $process.HasExited -and
                 ([DateTimeOffset]::UtcNow - $lastOwnedSeen).TotalSeconds -ge 10) { $loopFinished = $true; break }
             if ([DateTimeOffset]::UtcNow -ge $deadline) { $timedOut = $true; break }
-            Start-Sleep -Milliseconds 500
+            # The guard wakes this loop on its first owned detection: fail the launch and stop the game at once.
+            if ($foregroundGuard) {
+                if ($foregroundGuard.WaitDetection(500)) { $focusHit = $true; break }
+            } else { Start-Sleep -Milliseconds 500 }
         } while ($true)
     } finally {
-        if (-not $loopFinished) {
-            $remaining = @(Get-CimInstance Win32_Process -Filter "Name = 'SpaceEngineers2.exe'" | Where-Object {
-                $owned.Contains([int]$_.ProcessId) -and $_.CommandLine -and
-                $_.CommandLine.IndexOf($root, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
-                -not ($protected -contains [int]$_.ProcessId)
-            })
-            foreach ($child in $remaining) {
-                Stop-Process -Id $child.ProcessId -ErrorAction SilentlyContinue
-                $stoppedCount++
+        try {
+            if (-not $loopFinished) {
+                $remaining = @(Get-CimInstance Win32_Process -Filter "Name = 'SpaceEngineers2.exe'" | Where-Object {
+                    $owned.Contains([int]$_.ProcessId) -and $_.CommandLine -and
+                    $_.CommandLine.IndexOf($root, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
+                    -not ($protected -contains [int]$_.ProcessId)
+                })
+                foreach ($child in $remaining) {
+                    Stop-Process -Id $child.ProcessId -ErrorAction SilentlyContinue
+                    $stoppedCount++
+                }
+                foreach ($child in $remaining) {
+                    try { $null = (Get-Process -Id $child.ProcessId -ErrorAction Stop).WaitForExit(15000) } catch { }
+                }
             }
-            foreach ($child in $remaining) {
-                try { $null = (Get-Process -Id $child.ProcessId -ErrorAction Stop).WaitForExit(15000) } catch { }
-            }
+            if ($process.HasExited) { $exitCode = $process.ExitCode }
+        } finally {
+            # Both threads stop on every path, after the owned processes were stopped.
+            $foregroundRecord = Stop-SE2ForegroundGuard $foregroundGuard $foregroundLock
+            $focusRaw = Stop-SE2FocusMonitor $focusMonitor
         }
-        if ($process.HasExited) { $exitCode = $process.ExitCode }
-        $foregroundRecord = Stop-SE2ForegroundGuard $foregroundGuard $foregroundLock
-        $focusRaw = Stop-SE2FocusMonitor $focusMonitor
         $focus = Get-SE2FocusSummary -Events $focusRaw.events -SampleCount $focusRaw.sampleCount -OwnedPids @($owned) `
             -IntervalMs $focusRaw.intervalMs -LiveOwnedSamples $focusRaw.liveOwnedSamples `
             -GuardOwnedDetections $foregroundRecord['foregroundGuardOwnedDetections'] -EventsTruncated:$focusRaw.eventsTruncated
