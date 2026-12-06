@@ -34,6 +34,14 @@ docs/integration/GAME-COMPAT.md.
   self-tests (34 in total after the merge with the phase 7 release tooling).
 - Not run: `Publish-RefStubs.ps1 -Verify` with the new step. SE2 was running
   (another agent's slot), and the script refuses while SE2 runs.
+- Review fixes (supersedes #67): field static/instance switches; only virtual
+  methods satisfy interface slots and only real overrides satisfy abstract
+  members; protected nested types need a derived user; base calls to now-abstract
+  methods; generic constraint changes and unproven constrained instantiations;
+  `InternalsVisibleTo` with `PublicKey=`; release zip DLL allow-list
+  (`-Package`). Each break has a synthetic negative test, most also run the
+  synthetic plugin to show the runtime failure. Player and Dev still PASS against
+  the installed build 26536832.
 
 ## Hidden-harness focus guard and focus diagnostics, December 5
 

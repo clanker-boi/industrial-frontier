@@ -12,4 +12,7 @@
     <IsPublishable>false</IsPublishable>
     <RootNamespace>IndustrialFrontier.CompatCheck</RootNamespace>
   </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="IndustrialFrontier.CompatCheck.Tests" />
+  </ItemGroup>
 </Project>

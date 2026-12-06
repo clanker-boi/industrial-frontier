@@ -80,6 +80,47 @@ try {
     $raw = Get-Content -LiteralPath $json -Raw
     AssertTrue (-not $raw.Contains($fixture) -and -not $raw.Contains($fixture.Replace('\', '\\'))) 'The JSON report leaked a local path.'
 
+    # ---- 1b. -Package: exactly the allow-listed DLLs, all of them checked ----------------------------------------
+    # Synthetic stand-ins named like the shipped DLLs (csc names each assembly after its output file).
+    $packed = Join-Path $fixture 'packed'
+    New-Item -ItemType Directory -Path $packed | Out-Null
+    'namespace IndustrialFrontier.Core { public static class Stand { public static int In() { return 1; } } }' | Set-Content -LiteralPath (Join-Path $fixture 'core.cs')
+    New-SyntheticAssembly (Join-Path $fixture 'plugin.cs') (Join-Path $packed 'IndustrialFrontier.SE2.Plugin.dll') (Join-Path $v1 'Game2.Fixture.dll')
+    New-SyntheticAssembly (Join-Path $fixture 'core.cs') (Join-Path $packed 'IndustrialFrontier.Core.dll') ''
+    Add-Type -AssemblyName System.IO.Compression
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    function New-Package([string]$Name, [hashtable]$Entries) {
+        $zipPath = Join-Path $fixture $Name
+        $zip = [IO.Compression.ZipFile]::Open($zipPath, [IO.Compression.ZipArchiveMode]::Create)
+        try { foreach ($key in $Entries.Keys) { [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $Entries[$key], $key) } } finally { $zip.Dispose() }
+        return $zipPath
+    }
+    $pluginFile = Join-Path $packed 'IndustrialFrontier.SE2.Plugin.dll'
+    $coreFile = Join-Path $packed 'IndustrialFrontier.Core.dll'
+    $readme = Join-Path $fixture 'README.txt'
+    'readme' | Set-Content -LiteralPath $readme
+    $good = New-Package 'good.zip' @{ 'IndustrialFrontier.SE2.Plugin.dll' = $pluginFile; 'IndustrialFrontier.Core.dll' = $coreFile; 'README.txt' = $readme }
+    $packagePass = Invoke-Check @('-GameDir', $v1, '-Package', $good)
+    AssertTrue ($packagePass.Code -eq 0 -and $packagePass.Text.Contains('RESULT: PASS (2 plugin DLL(s)')) "A package of exactly the allow-listed DLLs must pass against v1: exit $($packagePass.Code) $($packagePass.Text)"
+    $packageBreak = Invoke-Check @('-GameDir', $v2, '-Package', $good)
+    AssertTrue ($packageBreak.Code -eq 1 -and $packageBreak.Text -match 'MissingMember\s+Game2\.Fixture\.Widget::X') "The packaged plugin's break against v2 must be reported: exit $($packageBreak.Code) $($packageBreak.Text)"
+    $refusedCases = @(
+        @{ Label = 'an extra DLL'; Expect = 'contains Extra.dll'; Entries = @{ 'IndustrialFrontier.SE2.Plugin.dll' = $pluginFile; 'IndustrialFrontier.Core.dll' = $coreFile; 'Extra.dll' = $coreFile } },
+        @{ Label = 'a DLL in a subfolder'; Expect = 'contains lib/IndustrialFrontier.Core.dll'; Entries = @{ 'IndustrialFrontier.SE2.Plugin.dll' = $pluginFile; 'IndustrialFrontier.Core.dll' = $coreFile; 'lib/IndustrialFrontier.Core.dll' = $coreFile } },
+        @{ Label = 'a PE file without a DLL name'; Expect = 'contains notes.bin'; Entries = @{ 'IndustrialFrontier.SE2.Plugin.dll' = $pluginFile; 'IndustrialFrontier.Core.dll' = $coreFile; 'notes.bin' = $coreFile } },
+        @{ Label = 'a missing allow-listed DLL'; Expect = 'has no IndustrialFrontier.Core.dll'; Entries = @{ 'IndustrialFrontier.SE2.Plugin.dll' = $pluginFile } }
+    )
+    $index = 0
+    foreach ($case in $refusedCases) {
+        $zipPath = New-Package ("refused-$index.zip") $case.Entries
+        $index++
+        $refused = Invoke-Check @('-GameDir', $v1, '-Package', $zipPath)
+        AssertTrue ($refused.Code -eq 1 -and $refused.Text.Contains($case.Expect) -and $refused.Text.Contains('RESULT: FAIL')) "A package with $($case.Label) must fail (exit 1, '$($case.Expect)'): exit $($refused.Code) $($refused.Text)"
+    }
+    $both = Invoke-Check @('-GameDir', $v1, '-Package', $good, '-Plugin', $plugin)
+    AssertTrue ($both.Code -ne 0 -and $both.Text.Contains('cannot be combined')) "-Package with -Plugin must be refused: exit $($both.Code) $($both.Text)"
+    AssertTrue (@(Get-ChildItem -LiteralPath (Join-Path $repo '.local/compat-check') -Directory -Filter 'package-*' -ErrorAction SilentlyContinue).Count -eq 0) 'The extracted package folder must be removed.'
+
     # ---- 2. No game build ----------------------------------------------------------------------------------------
     $nowhere = Join-Path $fixture 'not-a-game'
     New-Item -ItemType Directory -Path $nowhere | Out-Null
@@ -107,6 +148,6 @@ if ($null -eq $installed) {
 # ---- Documentation and wiring ----------------------------------------------------------------------------------
 $doc = Get-Content -LiteralPath (Join-Path $repo 'docs/integration/GAME-COMPAT.md') -Raw
 AssertTrue ($doc.Contains('scripts/Test-GameCompat.ps1') -and $doc.Contains('-CompatPlugin')) 'docs/integration/GAME-COMPAT.md must document the script and the update-day flow.'
-Write-Host 'PASS: offline compatibility check (synthetic v1 pass, v2 missing member reported with exit 1 and JSON, skip without a game).'
+Write-Host 'PASS: offline compatibility check (synthetic v1 pass, v2 missing member reported with exit 1 and JSON, -Package allow-list, skip without a game).'
 # The expected-failure runs above leave a non-zero $LASTEXITCODE; CI runs these scripts in one shell that exits with it.
 $global:LASTEXITCODE = 0

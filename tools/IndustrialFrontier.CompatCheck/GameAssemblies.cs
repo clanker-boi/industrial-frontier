@@ -21,7 +21,7 @@ internal sealed class GameAssembly : IDisposable
             Exported[Names.Of(md, handle)] = handle;
         foreach (var attribute in definition.GetCustomAttributes())
             if (Attributes.TryGetStringArgument(md, attribute, "InternalsVisibleToAttribute", out var friend))
-                Friends.Add(friend.Split(',')[0].Trim());
+                _friends.Add(ParseFriend(friend));
     }
 
     public string Name { get; }
@@ -29,7 +29,41 @@ internal sealed class GameAssembly : IDisposable
     public MetadataReader Md { get; }
     public Dictionary<string, TypeDefinitionHandle> Types { get; } = new(StringComparer.Ordinal);
     public Dictionary<string, ExportedTypeHandle> Exported { get; } = new(StringComparer.Ordinal);
-    public HashSet<string> Friends { get; } = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<(string Name, string? PublicKey, bool Valid)> _friends = [];
+
+    /// <summary>
+    /// Whether an InternalsVisibleTo entry names the plugin. An entry with PublicKey= only matches a plugin signed
+    /// with exactly that public key (an unsigned plugin never matches it). An entry with any other part
+    /// (Version=, Culture=, PublicKeyToken=...) is not one the runtime honours, so it matches nothing.
+    /// </summary>
+    public bool IsFriend(string pluginName, byte[] pluginPublicKey)
+    {
+        var key = Convert.ToHexString(pluginPublicKey);
+        foreach (var (name, publicKey, valid) in _friends)
+        {
+            if (!valid || !string.Equals(name, pluginName, StringComparison.OrdinalIgnoreCase)) continue;
+            if (publicKey is null) return true;
+            if (key.Length > 0 && string.Equals(publicKey, key, StringComparison.OrdinalIgnoreCase)) return true;
+        }
+        return false;
+    }
+
+    internal static (string Name, string? PublicKey, bool Valid) ParseFriend(string entry)
+    {
+        var parts = entry.Split(',');
+        var name = parts[0].Trim();
+        string? publicKey = null;
+        var valid = name.Length > 0;
+        foreach (var part in parts.Skip(1))
+        {
+            var pair = part.Split('=', 2);
+            if (pair.Length == 2 && pair[0].Trim().Equals("PublicKey", StringComparison.OrdinalIgnoreCase) && publicKey is null)
+                publicKey = pair[1].Trim();
+            else
+                valid = false;
+        }
+        return (name, publicKey, valid);
+    }
 
     /// <summary>Reads a managed assembly, or returns null when the file is not one (a native DLL).</summary>
     public static GameAssembly? TryOpen(string path)

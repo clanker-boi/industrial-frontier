@@ -6,8 +6,9 @@
 # artifact, a cache, a log or the release: no actions/cache, no upload-artifact, and the folder is deleted at the
 # end. The draft release carries only our zip and its checksum. See docs/integration/HOSTED-CI.md and
 # docs/releases/OWNER-SETUP-RELEASE-CI.md. tests/scripts/Test-ReleaseWorkflow.ps1 enforces these rules.
-# Before the draft is created, the offline compatibility check (scripts/Test-GameCompat.ps1,
-# docs/integration/GAME-COMPAT.md) reads the DLLs from the packaged zip against the same stubs; any break fails the run.
+# Before the draft is created, the offline compatibility check (scripts/Test-GameCompat.ps1 -Package,
+# docs/integration/GAME-COMPAT.md) reads every DLL in the packaged zip against the same stubs. A break, or any DLL
+# that is not allow-listed, fails the run.
 name: Release build (reference stubs)
 on:
   push:
@@ -90,11 +91,7 @@ jobs:
           IF_ZIP: ${{ steps.build.outputs.zip }}
           IF_STEAM_BUILD: ${{ steps.pin.outputs.steam_build }}
         run: |
-          $packaged = Join-Path $env:RUNNER_TEMP 'if-compat-packaged'
-          Add-Type -AssemblyName System.IO.Compression.FileSystem
-          [IO.Compression.ZipFile]::ExtractToDirectory($env:IF_ZIP, $packaged)
-          $dlls = @((Join-Path $packaged 'IndustrialFrontier.SE2.Plugin.dll'), (Join-Path $packaged 'IndustrialFrontier.Core.dll'))
-          ./scripts/Test-GameCompat.ps1 -GameDir ".se2-ref/builds/$env:IF_STEAM_BUILD" -Plugin $dlls
+          ./scripts/Test-GameCompat.ps1 -GameDir ".se2-ref/builds/$env:IF_STEAM_BUILD" -Package "$env:IF_ZIP"
           if ($LASTEXITCODE -ne 0) { throw 'Offline compatibility check failed: the packaged plugin does not match the pinned game build.' }
           "Offline compatibility check: packaged plugin matches Steam build $env:IF_STEAM_BUILD." >> $env:GITHUB_STEP_SUMMARY
       - name: Create the draft release (zip and checksum only)
@@ -117,7 +114,6 @@ jobs:
         run: |
           Remove-Item -LiteralPath .se2-ref -Recurse -Force -ErrorAction SilentlyContinue
           Remove-Item -LiteralPath "$env:RUNNER_TEMP/if-release" -Recurse -Force -ErrorAction SilentlyContinue
-          Remove-Item -LiteralPath "$env:RUNNER_TEMP/if-compat-packaged" -Recurse -Force -ErrorAction SilentlyContinue
           Remove-Item -LiteralPath .local/compat-check -Recurse -Force -ErrorAction SilentlyContinue
           Get-ChildItem -Path src, tests, tools -Directory -Recurse -Include bin, obj -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
           if (Test-Path -LiteralPath .se2-ref) { throw 'The reference-stub folder could not be removed.' }

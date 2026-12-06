@@ -271,6 +271,178 @@ public sealed class CompatCheckerTests : IDisposable
         Assert.Equal(SyntheticAssemblies.GameName, problem.Assembly);
     }
 
+    // ---- Review fixes: each break is also shown to fail at runtime when the synthetic plugin runs against v2. -----
+
+    /// <summary>Runs <paramref name="action"/> against the plugin loaded with game build <paramref name="game"/> and returns what it threw.</summary>
+    private Exception RuntimeFailure(string game, Action<Assembly> action)
+    {
+        Exception? thrown = null;
+        WithSyntheticPlugin(game, plugin =>
+        {
+            try { action(plugin); }
+            catch (TargetInvocationException ex) { thrown = ex.InnerException; }
+            catch (Exception ex) { thrown = ex; }
+        });
+        Assert.NotNull(thrown);
+        return thrown!;
+    }
+
+    private static void CallUse(Assembly plugin) => plugin.GetType("Fixture.Plugin.PluginUser", throwOnError: true)!.GetMethod("Use")!.Invoke(null, null);
+    private static Type MyThing(Assembly plugin) => plugin.GetType("Fixture.Plugin.MyThing", throwOnError: true)!;
+
+    [Fact]
+    public void StaticFieldThatBecameAnInstanceFieldIsASignatureMismatch()
+    {
+        const string game = "v2-shared-instance";
+        var problem = Single(CheckAgainst(new GameShape { SharedIsInstance = true }, game), ProblemKind.SignatureMismatch);
+        Assert.Equal("Game2.Fixture.Widget::Shared", problem.Target);
+        Assert.Contains("uses it as a static field", problem.Detail);
+        Assert.Contains("the game has instance field", problem.Detail);
+        Assert.IsType<InvalidProgramException>(RuntimeFailure(game, CallUse));
+    }
+
+    [Fact]
+    public void InstanceFieldThatBecameStaticIsASignatureMismatch()
+    {
+        const string game = "v2-count-static";
+        var problem = Single(CheckAgainst(new GameShape { CountIsStatic = true }, game), ProblemKind.SignatureMismatch);
+        Assert.Equal("Game2.Fixture.Widget::Count", problem.Target);
+        Assert.Contains("uses it as an instance field", problem.Detail);
+        // The runtime tolerates ldfld on a static field, so this one does not throw: every instance silently shares one
+        // value. Rejected anyway: the plugin's meaning changed, and a false pass is worse than a false reject.
+        WithSyntheticPlugin(game, CallUse);
+    }
+
+    [Fact]
+    public void NewInterfaceMemberIsNotImplementedByAPrivateNonVirtualHelper()
+    {
+        SyntheticAssemblies.WritePlugin(_pluginDir, new GameShape(), extras: new PluginShape { PrivateReset = true });
+        const string game = "v2-thing-reset-private";
+        var problem = Single(CheckAgainst(new GameShape { ThingHasReset = true }, game), ProblemKind.NotImplemented);
+        Assert.Equal("Game2.Fixture.IThing::Reset", problem.Target);
+        Assert.IsType<TypeLoadException>(RuntimeFailure(game, plugin => MyThing(plugin)));
+    }
+
+    [Fact]
+    public void NewInterfaceMemberIsNotImplementedByANonVirtualGameBaseMethod()
+    {
+        const string game = "v2-thing-reset-base";
+        var problem = Single(CheckAgainst(new GameShape { ThingHasReset = true, BaseHasPublicReset = true }, game), ProblemKind.NotImplemented);
+        Assert.Equal("Game2.Fixture.IThing::Reset", problem.Target);
+        Assert.IsType<TypeLoadException>(RuntimeFailure(game, plugin => MyThing(plugin)));
+    }
+
+    [Fact]
+    public void NewAbstractMemberIsNotImplementedByANewVirtual()
+    {
+        SyntheticAssemblies.WritePlugin(_pluginDir, new GameShape(), extras: new PluginShape { NewSlotStop = true });
+        const string game = "v2-base-stop-newslot";
+        var problem = Single(CheckAgainst(new GameShape { BaseHasExtraAbstract = true }, game), ProblemKind.NotImplemented);
+        Assert.Equal("Game2.Fixture.Base::Stop", problem.Target);
+        Assert.IsType<TypeLoadException>(RuntimeFailure(game, plugin => MyThing(plugin)));
+    }
+
+    [Fact]
+    public void BaseCallToAMethodThatBecameAbstractIsReported()
+    {
+        const string game = "v2-ping-abstract";
+        var problem = Single(CheckAgainst(new GameShape { PingAbstract = true }, game), ProblemKind.CallsAbstract);
+        Assert.Equal("Game2.Fixture.Base::Ping", problem.Target);
+        Assert.Equal(["Fixture.Plugin.MyThing::Ping"], problem.UsedBy);
+        Assert.IsType<BadImageFormatException>(RuntimeFailure(game, plugin =>
+        {
+            var type = MyThing(plugin);
+            type.GetMethod("Ping")!.Invoke(Activator.CreateInstance(type), null);
+        }));
+    }
+
+    [Theory]
+    [InlineData(InnerUser.Unrelated, false)]
+    [InlineData(InnerUser.Derived, true)]
+    public void NestedProtectedTypeRequiresADerivedUser(InnerUser user, bool expected)
+    {
+        SyntheticAssemblies.WritePlugin(_pluginDir, new GameShape(), extras: new PluginShape { InnerUser = user });
+        const string game = "v2-inner-protected";
+        var report = CheckAgainst(new GameShape { InnerAccess = TypeAttributes.NestedFamily }, game);
+        if (!expected)
+        {
+            Assert.Equal("Game2.Fixture.Outer/Inner", Single(report, ProblemKind.InaccessibleType).Target);
+            Assert.IsType<MethodAccessException>(RuntimeFailure(game, plugin =>
+                plugin.GetType("Fixture.Plugin.PluginUser", throwOnError: true)!.GetMethod("MakeInner")!.Invoke(null, null)));
+            return;
+        }
+
+        Assert.True(report.Passed, string.Join("; ", report.Problems));
+        WithSyntheticPlugin(game, plugin =>
+        {
+            var derived = plugin.GetType("Fixture.Plugin.MyOuter", throwOnError: true)!;
+            derived.GetMethod("MakeInner")!.Invoke(Activator.CreateInstance(derived), null);
+        });
+    }
+
+    [Theory]
+    [InlineData(GenericParameterAttributes.None)]
+    [InlineData(GenericParameterAttributes.NotNullableValueTypeConstraint)]
+    public void ChangedConstraintsOfAnOverriddenGenericMethodAreReported(GenericParameterAttributes v2Constraint)
+    {
+        var game = "v2-m-constraint-" + (int)v2Constraint;
+        var problem = Single(CheckAgainst(new GameShape { MConstraint = v2Constraint }, game), ProblemKind.ConstraintMismatch);
+        Assert.Equal("Game2.Fixture.Base::M", problem.Target);
+        Assert.IsType<TypeLoadException>(RuntimeFailure(game, plugin => MyThing(plugin)));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void NewConstraintOnAGameGenericNeedsAProvenArgument(bool holderOfThing)
+    {
+        SyntheticAssemblies.WritePlugin(_pluginDir, new GameShape(), extras: new PluginShape { HolderOfThing = holderOfThing });
+        var game = "v2-holder-thing-" + holderOfThing;
+        var report = CheckAgainst(new GameShape { HolderRequiresThing = true }, game);
+        Action<Assembly> makeHolder = plugin => plugin.GetType("Fixture.Plugin.PluginUser", throwOnError: true)!.GetMethod("MakeHolder")!.Invoke(null, null);
+        if (!holderOfThing)
+        {
+            var problem = Single(report, ProblemKind.ConstraintMismatch);
+            Assert.Equal("Game2.Fixture.Holder`1", problem.Target);
+            Assert.Contains("Game2.Fixture.IThing", problem.Detail);
+            Assert.IsType<TypeLoadException>(RuntimeFailure(game, makeHolder));
+            return;
+        }
+
+        Assert.True(report.Passed, string.Join("; ", report.Problems));
+        WithSyntheticPlugin(game, makeHolder);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void FriendEntryWithAPublicKeyDoesNotAdmitAnUnsignedPlugin(bool withKey)
+    {
+        var key = Convert.ToHexString(typeof(object).Assembly.GetName().GetPublicKey()!);
+        var entry = SyntheticAssemblies.PluginName + (withKey ? ", PublicKey=" + key : "");
+        var game = "v2-x-friend-" + withKey;
+        var report = CheckAgainst(new GameShape { XAccess = MethodAttributes.Assembly, FriendEntry = entry }, game);
+        if (withKey)
+        {
+            Assert.Equal("Game2.Fixture.Widget::X", Single(report, ProblemKind.InaccessibleMember).Target);
+            Assert.IsType<MethodAccessException>(RuntimeFailure(game, CallUse));
+            return;
+        }
+
+        Assert.True(report.Passed, string.Join("; ", report.Problems));
+        WithSyntheticPlugin(game, CallUse);
+    }
+
+    [Theory]
+    [InlineData("Fixture.Plugin", "Fixture.Plugin", null, true)]
+    [InlineData(" Fixture.Plugin , PublicKey=00AB ", "Fixture.Plugin", "00AB", true)]
+    [InlineData("Fixture.Plugin, PublicKeyToken=0011223344556677", "Fixture.Plugin", null, false)]
+    [InlineData("Fixture.Plugin, Version=1.0.0.0", "Fixture.Plugin", null, false)]
+    public void FriendEntriesAreParsedStrictly(string entry, string name, string? key, bool valid)
+    {
+        Assert.Equal((name, key, valid), GameAssembly.ParseFriend(entry));
+    }
+
     [Fact]
     public void FrameworkAssembliesAreNotGameAssemblies()
     {

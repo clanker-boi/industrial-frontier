@@ -20,14 +20,19 @@ number of types and members it checked. It reports these breaks:
 | `MissingAssembly` | A referenced assembly is not in the game build, the framework or the plugin's folder. |
 | `MissingType` | A referenced game type is gone, and no type forwarder points to it. |
 | `MissingMember` | No field or method of that name exists on the type or its game base types. |
-| `SignatureMismatch` | The name exists, but with different parameter, return or field types (the old and new signatures are both printed). |
-| `InaccessibleType` / `InaccessibleMember` | The checker cannot establish that the plugin can access the type or member. |
+| `SignatureMismatch` | The name exists, but with different parameter, return or field types (the old and new signatures are both printed), or a field switched between static and instance (the plugin's IL opcodes show which one it uses). |
+| `InaccessibleType` / `InaccessibleMember` | The checker cannot establish that the plugin can access the type or member. A protected nested type needs every plugin type that mentions it to derive from its outer type. An `InternalsVisibleTo` entry with `PublicKey=` never admits our unsigned plugin. |
 | `SealedBaseType` | A plugin class derives from a game class that is now sealed. |
-| `NotImplemented` | A game base class or interface gained an abstract member that a plugin class does not implement. |
+| `NotImplemented` | A game base class or interface gained an abstract member that a plugin class does not implement. Only a real override satisfies an abstract member, and only a public virtual method (or an explicit implementation) satisfies an interface member: a non-virtual method, plugin or game, never does. |
 | `OverridesSealed` / `OverrideTargetMissing` | A plugin override targets a game virtual that is now sealed, or no longer exists (the game would never call it). |
+| `CallsAbstract` | The plugin calls a game method non-virtually (`base.M()`, `ldftn`) that is now abstract, or creates an instance of a game type that is now abstract. |
+| `ConstraintMismatch` | The generic constraints of a game method a plugin method overrides or implements changed, or a constrained game generic parameter is instantiated with an argument the checker cannot prove satisfies the constraints. |
 
 For each break it lists the plugin methods that use it. The exit code is 0 when there are no breaks and 1 when
 there is at least one. Bad input, such as no game build or a missing DLL, stops with an error.
+
+The rule throughout: a false pass is worse than a false reject. When the checker cannot prove something, it
+reports a break.
 
 The check covers the binary contract only: names, signatures, accessibility and inheritance. It cannot see
 behaviour changes, renamed content or definitions, or members we reach by reflection. A pass covers the metadata checks the tool performs; run the usual playtests after a pass.
@@ -47,7 +52,14 @@ pwsh ./scripts/Test-GameCompat.ps1
 # Check DLLs you already have, against the install or a reference-stub folder:
 pwsh ./scripts/Test-GameCompat.ps1 -GameDir <install>/Game2 -Plugin <old>/IndustrialFrontier.SE2.Plugin.dll
 pwsh ./scripts/Test-GameCompat.ps1 -GameDir .local/ref-stubs/<steam build> -Plugin <dll>,<dll> -JsonReport .local/compat.json
+
+# Check every DLL of a player package zip (the release zip):
+pwsh ./scripts/Test-GameCompat.ps1 -GameDir .local/ref-stubs/<steam build> -Package <release zip>
 ```
+
+`-Package` checks a zip that holds exactly the allow-listed assemblies, `IndustrialFrontier.SE2.Plugin.dll` and
+`IndustrialFrontier.Core.dll`, at its root. Any other DLL or EXE (by name or by an MZ header), anywhere in the zip, or a
+missing allow-listed DLL fails the check with exit 1, because an unchecked assembly would be a false pass.
 
 `-GameDir` takes the retail `Game2` folder (or the install root), or a stub folder (one is recognised by its
 `ref-stubs.json`). Without `-Plugin`, the script builds both flavors into `.local/compat-check/<Configuration>/`, which
@@ -78,8 +90,8 @@ update:
 - **Pull-request CI** (`ci.yml`) runs the unit tests (`tests/IndustrialFrontier.CompatCheck.Tests`, synthetic v1/v2
   assemblies emitted during the test) and `tests/scripts/Test-GameCompatCheck.ps1` (synthetic stub-layout folders).
   Hosted runners have no game and no stubs, so the installed-game part of that script prints SKIP.
-- **Release CI** (`release.yml`) checks the DLLs from the packaged zip against the fetched stubs of the pinned build,
-  after the build and before the draft release. A break fails the release. `tests/scripts/Test-ReleaseWorkflow.ps1`
+- **Release CI** (`release.yml`) checks the packaged zip (`-Package`) against the fetched stubs of the pinned build,
+  after the build and before the draft release. A break, or a DLL that is not allow-listed, fails the release. `tests/scripts/Test-ReleaseWorkflow.ps1`
   enforces that this step exists, runs in that order and fails the run.
 - **Locally**, `tests/scripts/Test-GameCompatCheck.ps1` also checks the Player and Dev builds against the installed
   game when one is found.
