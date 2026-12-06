@@ -30,7 +30,7 @@ param(
     # reloads it with the Player plugin alone, and verifies the payload bytes with the Dev pair. Needs -PlayerBuildDir.
     # PanelVisual opens the mod panel, visits each tab and wheel-scrolls Diagnostics, with a frame-history GIF, a still and
     # the layout at each point; read-only, never in the default set, and it needs -FrameHistoryGif.
-    [ValidateSet('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad', 'Rollback', 'DebugPanel', 'UiProbe', 'LedgerPanel', 'Performance', 'Mutation', 'PhysicalRoundtrip', 'Untouched', 'NeverInitialized', 'Withheld', 'LateDeclare', 'PlayerFresh', 'EnableFlow', 'V1Load', 'CompatPause', 'V2InV1', 'PlayerLateDeclare', 'PanelVisual')][string[]]$LedgerCase = @('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'),
+    [ValidateSet('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad', 'Rollback', 'DebugPanel', 'UiProbe', 'LedgerPanel', 'Performance', 'Mutation', 'PhysicalRoundtrip', 'Untouched', 'NeverInitialized', 'Withheld', 'LateDeclare', 'PlayerFresh', 'EnableFlow', 'V1Load', 'CompatPause', 'V2InV1', 'PlayerLateDeclare', 'PanelVisual', 'Spikes')][string[]]$LedgerCase = @('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'),
     [switch]$LedgerDebug,
     [string]$PlayerBuildDir,
     # R00.5 phase 6 V1Load/V2InV1: import a ledger save written by another build; V2InV1 also loads the older (v1) build named here.
@@ -948,6 +948,47 @@ if ($Mode -eq 'Ledger') {
                     -FixtureExpect @{ Grant = $true; Before = @{ Units = 7; Revision = 3; Credits = [decimal]925.00; Receipts = 3 }; Ops = @($replay, $replay, $replay) }
                 $case.launches += $verify.check
                 if (-not $verify.ok) { $case.failure = 'verify: ' + ($verify.check.failures -join ', ') }
+            }
+        }
+        if ($LedgerCase -contains 'Spikes') {
+            Invoke-SE2LedgerCase 'Spikes' {
+                param($case)
+                # R01 W1 spike window (docs/integration/R01-SPIKES.md): survey a fresh SurvivalNOFTUE world (writes only
+                # there), reload its save, then load a copy of it in a new run folder. This case records facts; the spike
+                # verdicts are read from the observation files. A launch counts when it closed cleanly and the probe
+                # reported spikeDone; engine warnings are recorded, not fatal, because spawning a grid may log some.
+                function Invoke-SE2SpikeLaunch([string]$Label, $Probe, [string]$Start, [string]$Close, [int]$Cap) {
+                    $read = Invoke-SE2LedgerLaunch $Label $Probe $Start $Close @{ MinWorldSeconds = 60; CloseCapSeconds = $Cap; LaunchTimeoutSeconds = $Cap + 200 }
+                    $gate = @(Get-SE2LedgerLaunchFailures -Check $read.Check -Events $read.Events -RunId $runId | Where-Object { $_ -cne 'loggedWarningsOrErrors' })
+                    $phases = @($read.Events | ForEach-Object { [string](Get-SE2EventValue $_ 'phase') })
+                    if ($phases -cnotcontains 'spikeDone') { $gate += 'noSpikeDone' }
+                    if ($Probe.Contains('SaveName') -and -not $read.Check.saveContainerOnDisk) { $gate += 'noSave' }
+                    $read.Check['failures'] = @($gate)
+                    $read.Check['spikePhases'] = @($phases | Where-Object { $_ -clike 'spike*' })
+                    # A guarded step error is a spike finding, not a launch failure: recorded here, judged in R01-SPIKES.md.
+                    $read.Check['spikeStepErrors'] = @($phases | Where-Object { $_ -ceq 'spikeStepError' }).Count
+                    $case.launches += $read.Check
+                    # Callers wrap the call in @(): an empty or one-item result unrolls (StrictMode has no .Count on $null).
+                    return @($gate)
+                }
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case.runId = $runId
+                $save = 'IF-R00-' + $runId
+                $survey = @(Invoke-SE2SpikeLaunch 'survey' (New-SE2LedgerProbe -RunId $runId -SaveName $save -Spike Survey) `
+                    '-startContent:SurvivalNOFTUE' '"phase":"(save(Completed|Failed)|spikeFailed|ledgerFailed)"' 300)
+                if ($survey.Count) { $case.failure = 'survey: ' + ($survey -join ', '); return }
+                $case['saveCopy'] = Copy-SE2LedgerSave -Source (Get-SE2LedgerSaveDir $save) -Destination (Join-Path $root 'saves/survey')
+                $surveyRoot = $root
+                $reload = @(Invoke-SE2SpikeLaunch 'reload' (New-SE2LedgerProbe -RunId $runId -Spike Verify) ('-start:' + $save) `
+                    '"phase":"(spikeDone|spikeFailed|ledgerFailed)"' 240)
+                if ($reload.Count) { $case.failure = 'reload: ' + ($reload -join ', '); return }
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case['copyRunId'] = $runId
+                $copied = 'IF-R00-' + $runId
+                $case['copy'] = @(Copy-SE2LedgerSave -Source (Join-Path $surveyRoot 'saves/survey') -Destination (Get-SE2LedgerSaveDir $copied))
+                $copy = @(Invoke-SE2SpikeLaunch 'copy' (New-SE2LedgerProbe -RunId $runId -Spike Verify) ('-start:' + $copied) `
+                    '"phase":"(spikeDone|spikeFailed|ledgerFailed)"' 240)
+                if ($copy.Count) { $case.failure = 'copy: ' + ($copy -join ', ') }
             }
         }
         if ($LedgerCase -contains 'Rollback') {

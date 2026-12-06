@@ -1,0 +1,91 @@
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using IndustrialFrontier.SE2.LedgerDriver;
+using Xunit;
+
+namespace IndustrialFrontier.SE2.ContractTests;
+
+/// <summary>R01 W1 spike window (docs/integration/R01-SPIKES.md): the driver's Spike field and its launch guard.</summary>
+public sealed class LedgerSpikeGuardTests
+{
+    private static readonly string Report = Path.Combine(Path.GetTempPath(), "if-spike", "ledger-observations.jsonl");
+
+    [Fact]
+    public void SpikeRunsAloneOnlyInAFreshFixtureWorldOrItsOwnRunSave()
+    {
+        var run = Guid.NewGuid();
+        var own = "-start:IF-R00-" + run.ToString("N");
+        string[] Args(string start, params string[] extra) => ["-allowMultiple", "-hiddenWindow", start, .. extra];
+        bool Valid(string[] args, string? spike, int steps = 0, bool fill = false, bool initialize = false, string? plant = null,
+            string? panel = null, string? ui = null, bool perf = false, bool fixture = false, string? declare = null) =>
+            LedgerDriverConfig.IsValidSpike(args, spike, run, steps, fill, initialize, plant, panel, ui, perf, fixture, declare);
+
+        var fresh = Args(LedgerDriverConfig.FixtureContentStart);
+        Assert.True(Valid(fresh, null));
+        Assert.True(Valid(fresh, LedgerDriverConfig.SpikeSurvey));
+        Assert.True(Valid(Args(own), LedgerDriverConfig.SpikeVerify));
+        // Survey writes, so it never runs on a save; Verify only reads its own run's save.
+        Assert.False(Valid(Args(own), LedgerDriverConfig.SpikeSurvey));
+        Assert.False(Valid(fresh, LedgerDriverConfig.SpikeVerify));
+        Assert.False(Valid(Args("-start:IF-R00-" + Guid.NewGuid().ToString("N")), LedgerDriverConfig.SpikeVerify));
+        Assert.False(Valid(Args("-startContent:EmptyWorld"), LedgerDriverConfig.SpikeSurvey));
+        Assert.False(Valid(Args("-startContent:ClassicSurvival"), LedgerDriverConfig.SpikeSurvey));
+        Assert.False(Valid(["-hiddenWindow"], LedgerDriverConfig.SpikeSurvey));
+        Assert.False(Valid(Args(LedgerDriverConfig.FixtureContentStart, own), LedgerDriverConfig.SpikeSurvey));
+        Assert.False(Valid(fresh, "survey"));
+        Assert.False(Valid(fresh, "Exercise"));
+        Assert.False(Valid(Args(LedgerDriverConfig.FixtureContentStart, "-enableMultiplayer"), LedgerDriverConfig.SpikeSurvey));
+        Assert.False(Valid(Args(LedgerDriverConfig.FixtureContentStart, "-ENABLEMULTIPLAYER"), LedgerDriverConfig.SpikeSurvey));
+        // Nothing else runs beside a spike.
+        Assert.False(Valid(fresh, LedgerDriverConfig.SpikeSurvey, steps: 1));
+        Assert.False(Valid(fresh, LedgerDriverConfig.SpikeSurvey, fill: true));
+        Assert.False(Valid(fresh, LedgerDriverConfig.SpikeSurvey, initialize: true));
+        Assert.False(Valid(fresh, LedgerDriverConfig.SpikeSurvey, plant: "Oversize"));
+        Assert.False(Valid(fresh, LedgerDriverConfig.SpikeSurvey, panel: "Absent"));
+        Assert.False(Valid(fresh, LedgerDriverConfig.SpikeSurvey, ui: "Probe"));
+        Assert.False(Valid(fresh, LedgerDriverConfig.SpikeSurvey, perf: true));
+        Assert.False(Valid(fresh, LedgerDriverConfig.SpikeSurvey, fixture: true));
+        Assert.False(Valid(fresh, LedgerDriverConfig.SpikeSurvey, declare: "Probe"));
+    }
+
+    [Fact]
+    public void SpikeFieldParsesStrictly()
+    {
+        var run = Guid.NewGuid();
+        var parsed = LedgerDriverConfig.ParseForContract(
+            $"{{\"RunId\":\"{run}\",\"Steps\":0,\"Fill\":false,\"Initialize\":false,\"Spike\":\"Survey\"}}", Report);
+        Assert.Equal(LedgerDriverConfig.SpikeSurvey, parsed!.Spike);
+        Assert.Null(LedgerDriverConfig.ParseForContract($"{{\"RunId\":\"{run}\",\"Steps\":0,\"Fill\":false,\"Initialize\":false}}", Report)!.Spike);
+        Assert.ThrowsAny<JsonException>(() => LedgerDriverConfig.ParseForContract(
+            $"{{\"RunId\":\"{run}\",\"Steps\":0,\"Fill\":false,\"Initialize\":false,\"Spike\":\"Survey\",\"Spawn\":true}}", Report));
+    }
+
+    [Fact]
+    public void SpikeProbeIsRetailOnlyAndWritesOnlyThroughItsAdapter()
+    {
+        var root = Repo();
+        var driver = Path.Combine(root, "src", "IndustrialFrontier.SE2.LedgerDriver");
+        var probe = File.ReadAllText(Path.Combine(driver, "LedgerSpikeProbe.Dev.cs"));
+        var native = File.ReadAllText(Path.Combine(driver, "LedgerSpikeNative.Dev.cs"));
+        var forbidden = new Regex(@"HarmonyLib|System\.Reflection|BindingFlags|GetField\(|GetMethod\(|Activator\.|SaveGame|Steam|HttpClient|Socket");
+        Assert.DoesNotMatch(forbidden, probe);
+        Assert.DoesNotMatch(forbidden, native);
+        // Survey-only writes: every adapter call in the probe sits behind the Survey mode.
+        Assert.Contains("LedgerSpikeNative.Credit(", probe);
+        Assert.Matches(new Regex(@"if \(Survey\)\s*\{\s*LedgerSpikeNative\.Credit\("), probe);
+        Assert.Matches(new Regex(@"if \(Survey\)\s*\{\s*Step\(""S2"", \(\) => RunS2\(crateInventory\)\);\s*Step\(""S8"", \(\) => RunS8Spawn\(character\)\);"), probe);
+        Assert.Matches(new Regex(@"if \(Survey && since == 2\) Step\(""S8"", RunS8Inspect\);"), probe);
+        // The contract tests never compile the retail spike sources; they only see the factory seam.
+        var tests = File.ReadAllText(Path.Combine(root, "tests", "IndustrialFrontier.SE2.ContractTests", "IndustrialFrontier.SE2.ContractTests.csproj"));
+        Assert.DoesNotContain("LedgerSpike", tests);
+        Assert.Null(LedgerSpikeProbes.Create(LedgerDriverConfig.ForContract(Report, 0, spike: LedgerDriverConfig.SpikeSurvey), null, () => { }));
+    }
+
+    private static string Repo()
+    {
+        var directory = AppContext.BaseDirectory;
+        while (!Directory.Exists(Path.Combine(directory, "src", "IndustrialFrontier.SE2.Plugin")))
+            directory = Path.GetDirectoryName(directory) ?? throw new DirectoryNotFoundException();
+        return directory;
+    }
+}

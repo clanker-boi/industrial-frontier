@@ -58,7 +58,8 @@ internal static class LedgerDriverRuntime
                 ["perf"] = cfg.Perf,
                 ["fixture"] = cfg.Fixture is not null,
                 ["fixtureAllowWrites"] = cfg.Fixture?.AllowWrites,
-                ["frameHistory"] = cfg.FrameHistory
+                ["frameHistory"] = cfg.FrameHistory,
+                ["spike"] = cfg.Spike
             });
             if (!enabled) return false;
             active = driver;
@@ -137,6 +138,7 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
     private ILedgerUiProbe? uiProbe;
     private ILedgerUiProbe? fixtureProbe;
     private ILedgerUiProbe? frameHistory;
+    private ILedgerUiProbe? spikeProbe;
     private int ready;
     private int planted;
 
@@ -227,6 +229,15 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
                 ["revision"] = state.Capture().Revision,
                 ["bytes"] = state.Capture().Payload?.Length
             });
+        }
+        if (cfg.Spike is not null)
+        {
+            // R01 W1: the guard makes the spike probe run alone; any save happens after spikeDone.
+            ILedgerUiProbe? probe;
+            lock (gate) probe = spikeProbe ??= LedgerSpikeProbes.Create(cfg, server, () => StartSave(server));
+            if (probe is null) cfg.WriteEvent("spikeFailed", "Unavailable");
+            else probe.Start();
+            return;
         }
         if (cfg.Fixture is not null)
         {
@@ -455,6 +466,7 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
         ILedgerUiProbe? ui;
         ILedgerUiProbe? fixture;
         ILedgerUiProbe? recorder;
+        ILedgerUiProbe? spike;
         LedgerPanelProbe? probe;
         lock (gate)
         {
@@ -462,6 +474,8 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
             frameHistory = null;
             fixture = fixtureProbe;
             fixtureProbe = null;
+            spike = spikeProbe;
+            spikeProbe = null;
             trigger = saveTrigger;
             saveTrigger = null;
             probe = panelProbe;
@@ -476,6 +490,7 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
         ui?.Dispose();
         fixture?.Dispose();
         recorder?.Dispose();
+        spike?.Dispose();
     }
 }
 
@@ -523,6 +538,22 @@ internal static class LedgerFixtureProbes
 #else
     public static ILedgerUiProbe? Create(LedgerDriverConfig cfg, LedgerSessionState state, Session? server, Action done) =>
         server is null ? null : new LedgerFixtureProbe(cfg, state, server, done);
+#endif
+}
+
+/// <summary>
+/// R01 W1: the retail spike probe and its native helpers are never linked into the contract tests; they compile a
+/// replaceable factory instead.
+/// </summary>
+internal static class LedgerSpikeProbes
+{
+#if IF_CONTRACT_TESTS
+    public static Func<LedgerDriverConfig, Action, ILedgerUiProbe?> Factory { get; set; } = (_, _) => null;
+
+    public static ILedgerUiProbe? Create(LedgerDriverConfig cfg, Session? server, Action done) => Factory(cfg, done);
+#else
+    public static ILedgerUiProbe? Create(LedgerDriverConfig cfg, Session? server, Action done) =>
+        server is null ? null : new LedgerSpikeProbe(cfg, server, done);
 #endif
 }
 

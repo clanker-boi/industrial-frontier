@@ -42,12 +42,15 @@ internal sealed class LedgerDriverConfig
     // leaves it disabled, observes, and starts the product Enable flow (save, arm, reload, initialize, save) on this
     // run's own save (SaveName required, Steps 0). None allows Fill, Initialize, a plant, panel, UI, performance or
     // fixture probe.
+    // Spike (R01 W1, docs/integration/R01-SPIKES.md): optional, Survey or Verify. Runs alone (Steps 0, no Fill,
+    // Initialize, plant, panel, UI, performance, fixture or declare), single-player, on a fresh SurvivalNOFTUE world
+    // (Survey only, the disposable world it may mutate) or this run's own save (Verify only, read-only).
     // FrameHistory (opt-in, Test-SE2Lifecycle.ps1 -FrameHistoryGif): turn on the renderer's own frame-history ring at world
     // load and dump it as a GIF into this run's -appData Temp/FrameHistory on request (LedgerFrameHistory). It reads only
     // the game's render target, never the desktop. Ui "Visual" (the PanelVisual case) requires it.
     private sealed record Input(Guid RunId, int Steps, bool Fill, bool Initialize, string? SaveName = null,
         string? Plant = null, string? Panel = null, string? Ui = null, bool Perf = false, FixtureScriptInput? Fixture = null,
-        string? Declare = null, bool FrameHistory = false);
+        string? Declare = null, bool FrameHistory = false, string? Spike = null);
     private static readonly JsonSerializerOptions Strict = new()
     {
         RespectRequiredConstructorParameters = true,
@@ -67,6 +70,9 @@ internal sealed class LedgerDriverConfig
     public FixtureScriptInput? Fixture { get; }
     public string? Declare { get; }
     public bool FrameHistory { get; }
+    public string? Spike { get; }
+    public const string SpikeSurvey = "Survey";
+    public const string SpikeVerify = "Verify";
     public const string DeclareWithhold = "Withhold";
     public const string DeclareOnSavedEntry = "OnSavedEntry";
     // R00.5 phase 4: observe the product's "Enable Industrial Frontier for this world" flow on this run's own save.
@@ -93,6 +99,7 @@ internal sealed class LedgerDriverConfig
         Fixture = input.Fixture;
         Declare = input.Declare;
         FrameHistory = input.FrameHistory;
+        Spike = input.Spike;
         AppData = appData;
         this.reportFile = reportFile;
     }
@@ -131,7 +138,7 @@ internal sealed class LedgerDriverConfig
         if (!Guid.TryParseExact(File.ReadAllText(disposableMarker).Trim(), "N", out var markerRunId) ||
             markerRunId != folderRunId)
             return null;
-        var fixtureWorld = input.Fixture is not null;
+        var fixtureWorld = input.Fixture is not null || input.Spike is not null;
         if (!IsGuardedLaunch(args, appData, fixtureWorld) || !IsRunBoundStart(args, input.RunId, input.SaveName, fixtureWorld))
             return null;
         if (!IsValidPlant(args, input.Plant, input.Fill, input.Initialize)) return null;
@@ -143,6 +150,8 @@ internal sealed class LedgerDriverConfig
         if (!IsValidDeclare(args, input.Declare, input.Steps, input.Fill, input.Initialize, input.SaveName, input.Plant,
                 input.Panel, input.Ui, input.Perf, input.Fixture is not null)) return null;
         if (!IsValidFrameHistory(input.Ui, input.FrameHistory)) return null;
+        if (!IsValidSpike(args, input.Spike, input.RunId, input.Steps, input.Fill, input.Initialize, input.Plant, input.Panel, input.Ui,
+                input.Perf, input.Fixture is not null, input.Declare)) return null;
         return new LedgerDriverConfig(input, reportFile, appData);
     }
 
@@ -293,6 +302,26 @@ internal sealed class LedgerDriverConfig
         return !args.Contains("-enableMultiplayer", StringComparer.OrdinalIgnoreCase);
     }
 
+    /// <summary>
+    /// R01 W1 spike probe: Survey (may mutate) only on a fresh SurvivalNOFTUE world, Verify (read-only) only on this
+    /// run's own save. Either runs alone and never in multiplayer.
+    /// </summary>
+    internal static bool IsValidSpike(IReadOnlyList<string> args, string? spike, Guid runId, int steps, bool fill, bool initialize,
+        string? plant, string? panel, string? ui, bool perf, bool fixture, string? declare)
+    {
+        if (spike is null) return true;
+        if (spike is not (SpikeSurvey or SpikeVerify)) return false;
+        if (steps != 0 || fill || initialize || plant is not null || panel is not null || ui is not null || perf || fixture ||
+            declare is not null) return false;
+        if (args.Contains("-enableMultiplayer", StringComparer.OrdinalIgnoreCase)) return false;
+        var starts = args.Where(a => a.StartsWith("-startContent:", StringComparison.Ordinal) ||
+            a.StartsWith("-start:", StringComparison.Ordinal)).ToArray();
+        if (starts.Length != 1) return false;
+        return spike == SpikeSurvey
+            ? starts[0] == FixtureContentStart
+            : starts[0] == "-start:IF-R00-" + runId.ToString("N");
+    }
+
     public const int MaxFixtureOperations = 16;
 
     /// <summary>
@@ -329,8 +358,9 @@ internal sealed class LedgerDriverConfig
 #if IF_CONTRACT_TESTS
     internal static LedgerDriverConfig ForContract(string reportFile, int steps, bool fill = false,
         bool initialize = true, string? saveName = null, string? plant = null, Guid? runId = null, string? panel = null,
-        string? ui = null, string? appData = null, FixtureScriptInput? fixture = null, string? declare = null, bool frameHistory = false) =>
-        new(new Input(runId ?? Guid.NewGuid(), steps, fill, initialize, saveName, plant, panel, ui, false, fixture, declare, frameHistory), reportFile,
+        string? ui = null, string? appData = null, FixtureScriptInput? fixture = null, string? declare = null, bool frameHistory = false,
+        string? spike = null) =>
+        new(new Input(runId ?? Guid.NewGuid(), steps, fill, initialize, saveName, plant, panel, ui, false, fixture, declare, frameHistory, spike), reportFile,
             appData ?? Path.Combine(Path.GetDirectoryName(reportFile)!, "appdata"));
 
     internal static LedgerDriverConfig? ParseForContract(string json, string reportFile)
