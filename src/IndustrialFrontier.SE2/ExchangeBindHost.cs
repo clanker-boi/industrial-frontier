@@ -4,7 +4,8 @@ namespace IndustrialFrontier.SE2;
 
 // R01 N1 binding: the host seam for setting up the Exchange and binding ports, in the style of IExchangePanelHost
 // (N2b). PLAYER BUILD: listed in PluginSources.props for both configurations. The production default is
-// UnavailableExchangeBindHost: no engine code exists yet. N1c implements the retail adapter after the W1b probes.
+// UnavailableExchangeBindHost. R01 N1d's ExchangeHost (plugin) implements both seams over an IExchangePortProvider;
+// N1c implements the retail provider after the W1b probes.
 
 /// <summary>The player's confirmed Set up Frontier Exchange, at the revision the panel showed.</summary>
 public sealed record ExchangeSetUpRequest(Guid SessionGeneration, long ExpectedRevision);
@@ -36,7 +37,8 @@ public interface IExchangeBindHost
     /// On the server scene, recheck maySubmit and the same authority and settings as a trade, then set up the Exchange
     /// with the commodity's live item definition (D5: iron ore) at the displayed revision
     /// (<see cref="ExchangeBindCommands.SetUp"/>). Publish the snapshot before invoking completed once, or pass null
-    /// when the outcome is unknown. The panel wakes the economy tick after an accepted set-up.
+    /// when the outcome is unknown. The host (R01 N1d, ExchangeHost) wakes the economy tick after an accepted set-up,
+    /// before completing; the panel does not.
     /// </summary>
     void SubmitSetUp(ExchangeSetUpRequest request, Func<bool> maySubmit, Action<LedgerCommandResult?> completed);
 
@@ -54,21 +56,6 @@ public interface IExchangeBindHost
 /// </summary>
 public static class ExchangeBindCommands
 {
-    /// <summary>
-    /// Wraps a set-up completion so an accepted set-up wakes the economy tick first (the tick's gate cannot see the new
-    /// Exchange until it next runs). A refused or lost outcome does not wake it.
-    /// </summary>
-    public static Action<LedgerCommandResult?> WakeOnAccepted(Action<LedgerCommandResult?> completed, Action wake)
-    {
-        ArgumentNullException.ThrowIfNull(completed);
-        ArgumentNullException.ThrowIfNull(wake);
-        return result =>
-        {
-            if (result is { Accepted: true }) wake();
-            completed(result);
-        };
-    }
-
     /// <summary>Set up the Exchange for the commodity itemDefinitionId (the host's live iron-ore definition, D5).</summary>
     public static LedgerCommandResult SetUp(LedgerSessionState state, LedgerCaller caller, ExchangeSetUpRequest request,
         string itemDefinitionId)

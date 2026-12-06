@@ -119,7 +119,7 @@ internal static class LedgerHostCommands
     };
 
     // Called on the server scene. The client UI contributes no caller identity.
-    private static LedgerCaller ResolveCaller(Session server, Session client)
+    internal static LedgerCaller ResolveCaller(Session server, Session client)
     {
         var unauthenticated = new LedgerCaller(LedgerCallerSource.LocalHost, false);
         if (server.IsUnloading || client.IsUnloading ||

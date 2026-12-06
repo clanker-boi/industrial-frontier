@@ -19,7 +19,10 @@ public sealed partial class LifecyclePlugin
         var panel = Volatile.Read(ref ledgerPanel);
         if (panel is null)
         {
-            panel = new LedgerPanel(Log, PlayerDiagnostics.Settings.Hotkey);
+            // R01 N1d: the Exchange host exists only for an available port provider. Until N1c the production provider
+            // is unavailable, so this is null and the panel keeps its read-only "trading unavailable" defaults.
+            var exchangeHost = ExchangeHost.ForProvider(ExchangeHost.ProductionProvider, Log);
+            panel = new LedgerPanel(Log, PlayerDiagnostics.Settings.Hotkey, exchangeHost, exchangeHost);
             Volatile.Write(ref ledgerPanel, panel);
             PanelCreated(panel);
             if (Volatile.Read(ref disposed) != 0)

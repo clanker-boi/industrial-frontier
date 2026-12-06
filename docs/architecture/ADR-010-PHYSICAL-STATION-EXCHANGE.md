@@ -379,9 +379,12 @@ REF 20261206-0343-r01-trading-in-game-ok-with-my-4-recomme,
 - **Schema.** None. Schema v3's `Exchange.Ports` already holds the binding,
   and a rebind replaces it with a new `BoundAtRevision`. No new member, no
   golden change.
-- **Economy tick.** Set-up creates the Exchange, which the tick needs, so the
-  panel calls `LedgerRuntime.WakeEconomy()` after an accepted set-up. A bind
-  or rebind does not change the tick and does not wake it.
+- **Economy tick.** Set-up creates the Exchange, which the tick needs, so
+  `LedgerRuntime.WakeEconomy()` is called after an accepted set-up. A bind
+  or rebind does not change the tick and does not wake it. R01 N1d moved the
+  call from the panel into the host (`ExchangeHost`), on the server scene
+  right after the command, so it fires once. The host also wakes the tick
+  after an accepted acknowledgement that leaves the ledger Active.
 - **Seam and gating.** The production default `UnavailableExchangeBindHost`
   lists nothing and refuses every submission, so the Player build shows no
   set-up section until N1c installs the retail adapter after the W1b probes.

@@ -256,7 +256,11 @@ try {
             @('IndustrialFrontier.SE2.LedgerCommandRefusal', 'StationNotQuarantined'),
             # R01 N1b: the port key codec ships in Player.
             @('IndustrialFrontier.SE2.PortKey', 'TryFormat'),
-            @('IndustrialFrontier.SE2.PortKey', 'TryParse'))) {
+            @('IndustrialFrontier.SE2.PortKey', 'TryParse'),
+            # R01 N1d: the Exchange host ships in Player, built only for an available port provider.
+            @('IndustrialFrontier.SE2.Plugin.ExchangeHost', 'ForProvider'),
+            @('IndustrialFrontier.SE2.Plugin.ExchangeHost', 'Submit'),
+            @('IndustrialFrontier.SE2.Plugin.UnavailableExchangePortProvider', 'get_IsAvailable'))) {
         AssertTrue (Has $p $required[0] $required[1]) "Player lost a required player member: $($required -join '::')"
     }
     AssertTrue (@($p.assemblyReferences) -contains 'IndustrialFrontier.Core') 'Player references Core (the 4 MiB codec cap lives there).'
