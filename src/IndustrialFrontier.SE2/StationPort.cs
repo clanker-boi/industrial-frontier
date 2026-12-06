@@ -296,3 +296,16 @@ public sealed record StationTradeResult(LedgerCommandRefusal Refusal, string? Er
 {
     public bool Accepted => Refusal == LedgerCommandRefusal.None;
 }
+
+/// <summary>
+/// Outcome of "Acknowledge and resume" (LedgerSessionState.AcknowledgeUncertain, R01 N1e). Receipt is the acknowledged
+/// Uncertain receipt with its resolution. Replayed: it already carried that resolution, so nothing was published.
+/// Resumed: the published ledger is Active again; false when another witness or a recovery journal keeps the quarantine.
+/// It never refunds or compensates: CanCommitPayment is always false.
+/// </summary>
+public sealed record StationAcknowledgeResult(LedgerCommandRefusal Refusal, string? Error, LedgerSnapshot? Snapshot,
+    StationReceipt? Receipt, bool Replayed, bool Resumed)
+{
+    public bool Accepted => Refusal == LedgerCommandRefusal.None;
+    public bool CanCommitPayment => false;
+}

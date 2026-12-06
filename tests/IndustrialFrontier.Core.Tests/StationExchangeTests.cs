@@ -406,6 +406,167 @@ public sealed class StationExchangeTests
             Assert.Throws<InvalidDataException>(() => StationExchange.Validate(journal, s2, 2));
     }
 
+    // ---- R01 N1e: "Acknowledge and resume" ------------------------------------------------------------------
+
+    // A foundry sell (revision 1, Applied), then a quarry buy (revision 2) whose effect went Uncertain.
+    private static (FrontierState State, StationReceipt[] Journal) QuarantinedJournal()
+    {
+        var state = FrontierState.Fixture();
+        var (s1, r1) = Settled(StationExchange.Settle(state, null, Order(TradeSide.Sell, 10, 10, 1m), 10, 1));
+        var (_, r2) = Settled(StationExchange.Settle(s1, [r1], Order(TradeSide.Buy, 5, 0, 1_000m, "quarry", revision: 1), 0, 2));
+        // The witness is published over the state BEFORE the buy: the account and station did not move.
+        return (s1, [r1, StationExchange.Uncertain(r2)]);
+    }
+
+    [Fact]
+    public void AcknowledgeRecordsAResolutionOnTheWitnessAndChangesNothingElse()
+    {
+        var (state, journal) = QuarantinedJournal();
+        var result = StationExchange.Acknowledge(journal, "quarry", journal[1].Order.OrderId, WorldLedgerMode.Quarantined, 2, 0);
+        Assert.Equal(StationAcknowledgement.Resolved, result.Kind);
+        Assert.Null(result.Error);
+        var resolved = result.Journal!;
+        Assert.Equal(2, resolved.Length);
+        Assert.Same(journal[0], resolved[0]);
+        // Same order, outcome, quantities, total, tick, revision and account: only the resolution is new.
+        Assert.Equal(journal[1] with { Resolution = new(3, 0, StationExchange.HostAccountId) }, resolved[1]);
+        Assert.Equal(resolved[1], result.Receipt);
+        Assert.Equal(FixtureOutcome.Uncertain, resolved[1].Outcome);
+        Assert.Null(resolved[1].AfterUnits);
+        Assert.False(StationExchange.IsUnresolved(resolved[1]));
+        Assert.True(StationExchange.IsUnresolved(journal[1]));
+        // The caller's journal is not mutated, and the resolved journal is valid at the next revision.
+        Assert.Null(journal[1].Resolution);
+        StationExchange.Validate(resolved, state, 3);
+        // A replay of the order is still a replay of an Uncertain receipt: the resolution is not part of the order.
+        var replay = StationExchange.Admit(resolved, journal[1].Order, 3);
+        Assert.Equal(StationAdmissionKind.Replay, replay.Kind);
+        Assert.Equal(FixtureOutcome.Uncertain, replay.Receipt!.Outcome);
+    }
+
+    [Fact]
+    public void AcknowledgeIsIdempotentForAnAlreadyResolvedReceipt()
+    {
+        var (_, journal) = QuarantinedJournal();
+        var id = journal[1].Order.OrderId;
+        var resolved = StationExchange.Acknowledge(journal, "quarry", id, WorldLedgerMode.Quarantined, 2, 0).Journal!;
+        // Whatever the mode or the revision now, the same acknowledgement is answered from the journal.
+        foreach (var mode in new[] { WorldLedgerMode.Active, WorldLedgerMode.Quarantined })
+        foreach (var revision in new[] { 3L, 9L, long.MaxValue })
+        {
+            var again = StationExchange.Acknowledge(resolved, "quarry", id, mode, revision, 4);
+            Assert.Equal(StationAcknowledgement.AlreadyResolved, again.Kind);
+            Assert.Equal(resolved, again.Journal);
+            Assert.Equal(resolved[1], again.Receipt);
+            Assert.Equal(new StationResolution(3, 0, StationExchange.HostAccountId), again.Receipt!.Resolution);
+        }
+    }
+
+    [Fact]
+    public void AcknowledgingAStationThatIsNotQuarantinedIsADistinctOutcome()
+    {
+        var (_, journal) = QuarantinedJournal();
+        var witness = journal[1].Order.OrderId;
+        var applied = journal[0].Order.OrderId;
+        var resolved = StationExchange.Acknowledge(journal, "quarry", witness, WorldLedgerMode.Quarantined, 2, 0).Journal!;
+        (IReadOnlyList<StationReceipt>? Journal, string Station, Guid Order, WorldLedgerMode Mode)[] cases =
+        [
+            (null, "quarry", witness, WorldLedgerMode.Quarantined),          // no station activity at all
+            (journal, "quarry", witness, WorldLedgerMode.Active),            // the ledger is not quarantined
+            (journal, "foundry", applied, WorldLedgerMode.Quarantined),      // the foundry only has an Applied receipt
+            (journal, "foundry", witness, WorldLedgerMode.Quarantined),      // another station's witness
+            (resolved, "quarry", applied, WorldLedgerMode.Quarantined),      // the quarry's witness is already resolved
+        ];
+        foreach (var (receipts, station, order, mode) in cases)
+        {
+            var result = StationExchange.Acknowledge(receipts, station, order, mode, 2, 0);
+            Assert.Equal(StationAcknowledgement.NotQuarantined, result.Kind);
+            Assert.Null(result.Receipt);
+            Assert.Equal(receipts?.ToArray(), result.Journal);
+        }
+    }
+
+    [Fact]
+    public void AcknowledgeRefusesAnOrderThatIsNotTheStationsWitnessAndBadArguments()
+    {
+        var (_, journal) = QuarantinedJournal();
+        var witness = journal[1].Order.OrderId;
+        // The quarry is quarantined, but these do not name its unresolved Uncertain receipt.
+        foreach (var order in new[] { journal[0].Order.OrderId, Guid.NewGuid() })
+        {
+            var result = StationExchange.Acknowledge(journal, "quarry", order, WorldLedgerMode.Quarantined, 2, 0);
+            Assert.Equal(StationAcknowledgement.Invalid, result.Kind);
+            Assert.Equal(journal, result.Journal);
+        }
+        Assert.Equal(StationAcknowledgement.Invalid,
+            StationExchange.Acknowledge(journal, "", witness, WorldLedgerMode.Quarantined, 2, 0).Kind);
+        Assert.Equal(StationAcknowledgement.Invalid,
+            StationExchange.Acknowledge(journal, null, witness, WorldLedgerMode.Quarantined, 2, 0).Kind);
+        Assert.Equal(StationAcknowledgement.Invalid,
+            StationExchange.Acknowledge(journal, "quarry", Guid.Empty, WorldLedgerMode.Quarantined, 2, 0).Kind);
+        Assert.Equal(StationAcknowledgement.Invalid,
+            StationExchange.Acknowledge(journal, "quarry", witness, WorldLedgerMode.Quarantined, 2, 0, "two words").Kind);
+        Assert.Equal(StationAcknowledgement.Invalid,
+            StationExchange.Acknowledge(journal, "quarry", witness, WorldLedgerMode.Quarantined, 2, -1).Kind);
+        // A revision that cannot rise, or does not rise past the newest receipt.
+        Assert.Equal(StationAcknowledgement.RevisionExhausted,
+            StationExchange.Acknowledge(journal, "quarry", witness, WorldLedgerMode.Quarantined, long.MaxValue, 0).Kind);
+        Assert.Equal(StationAcknowledgement.Invalid,
+            StationExchange.Acknowledge(journal, "quarry", witness, WorldLedgerMode.Quarantined, 1, 0).Kind);
+    }
+
+    [Fact]
+    public void AResolvedUncertainReceiptMayLeaveAFullRingWhileQuarantined()
+    {
+        var (_, full, _, _) = Trade(StationExchange.MaxReceipts);
+        var journal = full.ToArray();
+        journal[0] = StationExchange.Uncertain(journal[0]) with { Resolution = new(full[^1].Revision + 1, 0, "host") };
+        var nextOrder = full[^1].Order with { OrderId = Id(full[^1].Revision + 1), ExpectedRevision = full[^1].Revision + 1 };
+        var next = full[^1] with { Order = nextOrder, Revision = full[^1].Revision + 2 };
+        // Only an unresolved witness is pinned: an acknowledged one is ordinary history.
+        var appended = StationExchange.Append(journal, next, WorldLedgerMode.Quarantined);
+        Assert.Null(appended.Error);
+        Assert.DoesNotContain(appended.Journal!, r => r.Outcome == FixtureOutcome.Uncertain);
+    }
+
+    [Fact]
+    public void ValidateRejectsTamperedResolutions()
+    {
+        var (state, journal) = QuarantinedJournal();
+        var resolved = StationExchange.Acknowledge(journal, "quarry", journal[1].Order.OrderId, WorldLedgerMode.Quarantined, 2, 0)
+            .Journal!;
+        var r1 = resolved[0];
+        var r2 = resolved[1];
+        var resolution = r2.Resolution!;
+        StationExchange.Validate(resolved, state, 3);
+        StationExchange.Validate(resolved, state, 9);
+        StationExchange.Validate([r1, r2 with { Resolution = resolution with { Revision = 9 } }], state, 9);
+
+        StationReceipt[][] bad =
+        [
+            [r1 with { Resolution = resolution }],                                         // on an Applied receipt
+            [r1, r2 with { Resolution = resolution with { Revision = 2 } }],               // not after the receipt
+            [r1, r2 with { Resolution = resolution with { Revision = 1 } }],
+            [r1, r2 with { Resolution = resolution with { Revision = 4 } }],               // after the ledger
+            [r1, r2 with { Resolution = resolution with { Tick = state.Tick + 1 } }],      // a future tick
+            [r1, r2 with { Tick = 0, Resolution = resolution with { Tick = -1 } }],        // before the receipt's tick
+            [r1, r2 with { Resolution = resolution with { AccountId = "" } }],
+            [r1, r2 with { Resolution = resolution with { AccountId = "two words" } }],
+            [r1, r2 with { Resolution = resolution with { AccountId = null! } }],
+        ];
+        foreach (var tampered in bad)
+            Assert.Throws<InvalidDataException>(() => StationExchange.Validate(tampered, state, 3));
+
+        // Two acknowledgements cannot share a revision, nor share one with a receipt.
+        var (_, r3) = Settled(StationExchange.Settle(state, [r1], Order(TradeSide.Sell, 1, 1, 0.01m, revision: 3), 1, 4));
+        var w3 = StationExchange.Uncertain(r3);
+        Assert.Throws<InvalidDataException>(() => StationExchange.Validate(
+            [r1, r2 with { Resolution = resolution with { Revision = 5 } }, w3 with { Resolution = resolution with { Revision = 5 } }], state, 5));
+        Assert.Throws<InvalidDataException>(() => StationExchange.Validate(
+            [r1, r2 with { Resolution = resolution with { Revision = 4 } }, w3], state, 4));
+        StationExchange.Validate([r1, r2 with { Resolution = resolution with { Revision = 3 } }, w3 with { Resolution = resolution with { Revision = 5 } }], state, 5);
+    }
+
     [Fact]
     public void SeededSequenceKeepsInvariants()
     {

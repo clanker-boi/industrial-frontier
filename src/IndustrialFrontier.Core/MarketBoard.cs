@@ -127,7 +127,11 @@ public static class ReceiptText
             $"for {receipt.Total:0.00} cr ({receipt.Total / order.Units:0.00}/u) port {receipt.BeforeUnits}->");
         text += receipt.AfterUnits is { } after ? after.ToString(CultureInfo.InvariantCulture) : "?";
         text += $" [{order.OrderId.ToString("N")[16..24]}]";
-        return receipt.Outcome == FixtureOutcome.Uncertain ? text + " UNCERTAIN: not settled, ledger quarantined" : text;
+        if (receipt.Outcome != FixtureOutcome.Uncertain) return text;
+        // R01 N1e: an acknowledged witness stays in the ring as history once the ledger has resumed.
+        return receipt.Resolution is { } resolution
+            ? text + string.Create(CultureInfo.InvariantCulture, $" UNCERTAIN: not settled, acknowledged r{resolution.Revision}")
+            : text + " UNCERTAIN: not settled, ledger quarantined";
     }
 
     public static string Line(FrontierReceipt receipt, string stationName)

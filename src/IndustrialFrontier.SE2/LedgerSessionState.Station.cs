@@ -171,6 +171,84 @@ public sealed partial class LedgerSessionState
         }
     }
 
+    /// <summary>
+    /// "Acknowledge and resume" (R01 N1e, ADR-010 decision 5 and amendment 3): the host player resolves a station whose
+    /// Uncertain trade quarantined the ledger. orderId names the Uncertain receipt the player was shown. Engine-free: no
+    /// port I/O, no presence, and allowed while the Exchange is paused. Under the writer lock, in this order:
+    /// 1. Lifecycle, session generation, caller, environment and an untested game build (CommandsPaused), with NO
+    ///    revision check yet. A quarantined ledger is what this command is for, so Quarantined does not refuse unless the
+    ///    ledger could not be decoded (Oversize).
+    /// 2. ExchangeNotSetUp, an unknown station.
+    /// 3. StationExchange.Acknowledge from the journal: a receipt that already carries a resolution is answered as an
+    ///    idempotent replay at any revision, publishing nothing (a retry after a lost response gets it back).
+    /// 4. Then, for a new acknowledgement only: StaleRevision, StationNotQuarantined (the ledger is not quarantined or the
+    ///    station has no unacknowledged Uncertain trade), DomainRejected when the order is not one of them, then
+    ///    RevisionExhausted and the trial encode.
+    /// Accepted: the receipt gains a StationResolution at revision + 1. No refund, compensation, stock or credit change;
+    /// the Outcome stays Uncertain, so replaying the original order still reports StationUncertain. The ledger returns to
+    /// Active only when no unacknowledged Uncertain station receipt, Uncertain fixture receipt or recovery journal is left;
+    /// otherwise the resolution is recorded and the ledger stays Quarantined (Resumed false). Every refusal leaves the
+    /// published snapshot unchanged. The panel (N2b) must offer "Save bug report" before it calls this (R01.md).
+    /// </summary>
+    public StationAcknowledgeResult AcknowledgeUncertain(LedgerCommandContext context, string stationId, Guid orderId)
+    {
+        lock (writer)
+        {
+            var snapshot = current;
+            StationAcknowledgeResult Refused(LedgerCommandRefusal refusal, string? error = null) =>
+                new(refusal, error ?? refusal.ToString(), snapshot, null, false, false);
+
+            // 1. Caller, generation and untested build. A quarantined, decoded ledger continues.
+            var refusal = Gate(snapshot, LedgerSessionMode.Active, context, checkRevision: false);
+            var quarantined = refusal == LedgerCommandRefusal.Quarantined && snapshot?.Ledger is not null;
+            if (refusal != LedgerCommandRefusal.None && !quarantined) return Refused(refusal);
+            var ledger = snapshot!.Ledger!;
+
+            // 2. Exchange and station.
+            if (ledger.Exchange is not { } exchange) return Refused(LedgerCommandRefusal.ExchangeNotSetUp);
+            if (!ledger.State.Stations.Any(s => string.Equals(s.Id, stationId, StringComparison.Ordinal)))
+                return Refused(LedgerCommandRefusal.DomainRejected, "Unknown station.");
+
+            // 3. The journal decides replay first, whatever the revision.
+            var outcome = StationExchange.Acknowledge(exchange.Receipts, stationId, orderId, ledger.Mode, ledger.Revision,
+                ledger.State.Tick);
+            if (outcome.Kind == StationAcknowledgement.AlreadyResolved)
+                return new(LedgerCommandRefusal.None, null, snapshot, outcome.Receipt, true,
+                    snapshot.Mode == LedgerSessionMode.Active);
+
+            // 4. A new acknowledgement.
+            if (context.ExpectedRevision != ledger.Revision) return Refused(LedgerCommandRefusal.StaleRevision);
+            switch (outcome.Kind)
+            {
+                case StationAcknowledgement.NotQuarantined:
+                    return Refused(LedgerCommandRefusal.StationNotQuarantined, outcome.Error);
+                case StationAcknowledgement.Invalid:
+                    return Refused(LedgerCommandRefusal.DomainRejected, outcome.Error);
+                case StationAcknowledgement.RevisionExhausted:
+                    return Refused(LedgerCommandRefusal.RevisionExhausted);
+            }
+            var resume = ledger.Pending is null &&
+                ledger.FixtureReceipts?.Any(r => r.Outcome == FixtureOutcome.Uncertain) != true &&
+                !outcome.Journal!.Any(StationExchange.IsUnresolved);
+            var next = ledger with
+            {
+                Revision = ledger.Revision + 1,
+                Mode = resume ? WorldLedgerMode.Active : WorldLedgerMode.Quarantined,
+                Exchange = exchange with { Receipts = outcome.Journal }
+            };
+            LedgerSnapshot? published;
+            try { published = TryEncode(next, snapshot.InitStatus); }
+            catch (Exception ex) when (ex is InvalidDataException or ArgumentException)
+            {
+                return Refused(LedgerCommandRefusal.DomainRejected, ex.Message);
+            }
+            if (published is null) return Refused(LedgerCommandRefusal.PayloadTooLarge);
+            current = published;
+            return new(LedgerCommandRefusal.None, null, published, outcome.Receipt, false,
+                published.Mode == LedgerSessionMode.Active);
+        }
+    }
+
     // The quarantine built on whatever is current, so an intervening write is kept beside the witness. Null when it
     // cannot be built; the caller then publishes the pre-encoded quarantine, losing the intervening write but never the
     // witness of goods that may have moved.
