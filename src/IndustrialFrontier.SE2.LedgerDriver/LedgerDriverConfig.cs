@@ -42,9 +42,12 @@ internal sealed class LedgerDriverConfig
     // leaves it disabled, observes, and starts the product Enable flow (save, arm, reload, initialize, save) on this
     // run's own save (SaveName required, Steps 0). None allows Fill, Initialize, a plant, panel, UI, performance or
     // fixture probe.
+    // FrameHistory (opt-in, Test-SE2Lifecycle.ps1 -FrameHistoryGif): turn on the renderer's own frame-history ring at world
+    // load and dump it as a GIF into this run's -appData Temp/FrameHistory on request (LedgerFrameHistory). It reads only
+    // the game's render target, never the desktop. Ui "Visual" (the PanelVisual case) requires it.
     private sealed record Input(Guid RunId, int Steps, bool Fill, bool Initialize, string? SaveName = null,
         string? Plant = null, string? Panel = null, string? Ui = null, bool Perf = false, FixtureScriptInput? Fixture = null,
-        string? Declare = null);
+        string? Declare = null, bool FrameHistory = false);
     private static readonly JsonSerializerOptions Strict = new()
     {
         RespectRequiredConstructorParameters = true,
@@ -63,11 +66,14 @@ internal sealed class LedgerDriverConfig
     public bool Perf { get; }
     public FixtureScriptInput? Fixture { get; }
     public string? Declare { get; }
+    public bool FrameHistory { get; }
     public const string DeclareWithhold = "Withhold";
     public const string DeclareOnSavedEntry = "OnSavedEntry";
     // R00.5 phase 4: observe the product's "Enable Industrial Frontier for this world" flow on this run's own save.
     public const string DeclareEnableFlow = "EnableFlow";
     public const string PerfSignalName = "ledger-perf-start.marker";
+    /// <summary>The runner's end-of-case GIF request, beside the observations; it holds this run's id.</summary>
+    public const string FrameHistorySignalName = "frame-history-end.request";
     /// <summary>The validated isolated appData folder (the run folder's appdata child).</summary>
     public string AppData { get; }
     private readonly string reportFile;
@@ -86,6 +92,7 @@ internal sealed class LedgerDriverConfig
         Perf = input.Perf;
         Fixture = input.Fixture;
         Declare = input.Declare;
+        FrameHistory = input.FrameHistory;
         AppData = appData;
         this.reportFile = reportFile;
     }
@@ -135,6 +142,7 @@ internal sealed class LedgerDriverConfig
         if (!IsValidFixture(args, input.Fixture, input.Steps, input.Fill, input.Plant, input.Panel, input.Ui, input.Perf)) return null;
         if (!IsValidDeclare(args, input.Declare, input.Steps, input.Fill, input.Initialize, input.SaveName, input.Plant,
                 input.Panel, input.Ui, input.Perf, input.Fixture is not null)) return null;
+        if (!IsValidFrameHistory(input.Ui, input.FrameHistory)) return null;
         return new LedgerDriverConfig(input, reportFile, appData);
     }
 
@@ -221,6 +229,8 @@ internal sealed class LedgerDriverConfig
     public const string UiProbe = "Probe";
     public const string UiPanel = "Panel";
     public const string UiPanelAbsent = "PanelAbsent";
+    /// <summary>Opens the mod panel, visits every tab and scrolls Diagnostics, dumping a GIF at each point. No command, no save.</summary>
+    public const string UiVisual = "Visual";
 
     /// <summary>
     /// UI probes use a fresh single-player EmptyWorld without scripted steps, Fill, Initialize,
@@ -234,6 +244,7 @@ internal sealed class LedgerDriverConfig
         {
             UiPanel => ledgerPanel == "1" && saveName is not null,
             UiProbe or UiPanelAbsent => ledgerPanel is null && saveName is null,
+            UiVisual => ledgerPanel == "1" && saveName is null,
             _ => false
         };
         if (!modeAdmitted || ledgerDebug != "1" || panel is not null) return false;
@@ -243,6 +254,9 @@ internal sealed class LedgerDriverConfig
             a.StartsWith("-start:", StringComparison.Ordinal)).ToArray();
         return starts.Length == 1 && starts[0] == "-startContent:EmptyWorld";
     }
+
+    /// <summary>Frame history may accompany any guarded run; the Visual panel probe exists only to record it.</summary>
+    internal static bool IsValidFrameHistory(string? ui, bool frameHistory) => ui != UiVisual || frameHistory;
 
     private static bool HasReparseAncestor(string path)
     {
@@ -300,9 +314,14 @@ internal sealed class LedgerDriverConfig
         return starts.Length == 1 && (starts[0] == FixtureContentStart || starts[0].StartsWith("-start:IF-R00-", StringComparison.Ordinal));
     }
 
-    internal bool NativeSaveSignalReady()
+    internal bool NativeSaveSignalReady() => SignalReady(PerfSignalName);
+
+    /// <summary>True once the runner asked for the end-of-case GIF of THIS run (FrameHistory runs only).</summary>
+    internal bool FrameHistoryEndRequested() => FrameHistory && SignalReady(FrameHistorySignalName);
+
+    private bool SignalReady(string name)
     {
-        var path = Path.Combine(Path.GetDirectoryName(reportFile)!, PerfSignalName);
+        var path = Path.Combine(Path.GetDirectoryName(reportFile)!, name);
         if (HasReparseAncestor(path) || !File.Exists(path)) return false;
         return Guid.TryParseExact(File.ReadAllText(path).Trim(), "N", out var run) && run == RunId;
     }
@@ -310,8 +329,8 @@ internal sealed class LedgerDriverConfig
 #if IF_CONTRACT_TESTS
     internal static LedgerDriverConfig ForContract(string reportFile, int steps, bool fill = false,
         bool initialize = true, string? saveName = null, string? plant = null, Guid? runId = null, string? panel = null,
-        string? ui = null, string? appData = null, FixtureScriptInput? fixture = null, string? declare = null) =>
-        new(new Input(runId ?? Guid.NewGuid(), steps, fill, initialize, saveName, plant, panel, ui, false, fixture, declare), reportFile,
+        string? ui = null, string? appData = null, FixtureScriptInput? fixture = null, string? declare = null, bool frameHistory = false) =>
+        new(new Input(runId ?? Guid.NewGuid(), steps, fill, initialize, saveName, plant, panel, ui, false, fixture, declare, frameHistory), reportFile,
             appData ?? Path.Combine(Path.GetDirectoryName(reportFile)!, "appdata"));
 
     internal static LedgerDriverConfig? ParseForContract(string json, string reportFile)

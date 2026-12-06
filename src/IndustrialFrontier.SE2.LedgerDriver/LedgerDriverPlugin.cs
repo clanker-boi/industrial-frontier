@@ -57,10 +57,12 @@ internal static class LedgerDriverRuntime
                 ["ui"] = cfg.Ui,
                 ["perf"] = cfg.Perf,
                 ["fixture"] = cfg.Fixture is not null,
-                ["fixtureAllowWrites"] = cfg.Fixture?.AllowWrites
+                ["fixtureAllowWrites"] = cfg.Fixture?.AllowWrites,
+                ["frameHistory"] = cfg.FrameHistory
             });
             if (!enabled) return false;
             active = driver;
+            driver.StartFrameHistory();
             // ADR-008: the default-off write grant is requested only on the explicit opt-in, for the one exact key.
             if (cfg.Fixture is { AllowWrites: true } fixture)
             {
@@ -92,10 +94,12 @@ internal static class LedgerDriverRuntime
             ["withheld"] = armed && cfg.Declare == LedgerDriverConfig.DeclareWithhold,
             ["observing"] = armed && cfg.Declare == LedgerDriverConfig.DeclareEnableFlow,
             ["steps"] = cfg.Steps,
-            ["saveName"] = cfg.SaveName
+            ["saveName"] = cfg.SaveName,
+            ["frameHistory"] = cfg.FrameHistory
         });
         if (!ok) return false;
         active = driver;
+        driver.StartFrameHistory();
         if (cfg.Declare == LedgerDriverConfig.DeclareWithhold) driver.StartWithheldSave();
         if (cfg.Declare == LedgerDriverConfig.DeclareEnableFlow) driver.StartEnableFlow();
         return true;
@@ -132,6 +136,7 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
     private LedgerPanelProbe? panelProbe;
     private ILedgerUiProbe? uiProbe;
     private ILedgerUiProbe? fixtureProbe;
+    private ILedgerUiProbe? frameHistory;
     private int ready;
     private int planted;
 
@@ -287,6 +292,16 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
             });
     }
 
+    /// <summary>Opt-in (FrameHistory): records the renderer's frame history from world load; dumps GIFs on request.</summary>
+    public void StartFrameHistory()
+    {
+        if (!cfg.FrameHistory) return;
+        ILedgerUiProbe? recorder;
+        lock (gate) recorder = frameHistory ??= LedgerFrameHistories.Create(cfg);
+        if (recorder is null) cfg.WriteEvent("frameHistoryError", "Unavailable");
+        else recorder.Start();
+    }
+
     /// <summary>
     /// Declare Withhold with a SaveName only. No component means no ledgerReady, so the loaded server session is
     /// found the way the EDGE-003 Cycle driver finds it (the core scene's GameServer entity) and saved once.
@@ -439,9 +454,12 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
         SessionMarkerSaveTrigger? trigger;
         ILedgerUiProbe? ui;
         ILedgerUiProbe? fixture;
+        ILedgerUiProbe? recorder;
         LedgerPanelProbe? probe;
         lock (gate)
         {
+            recorder = frameHistory;
+            frameHistory = null;
             fixture = fixtureProbe;
             fixtureProbe = null;
             trigger = saveTrigger;
@@ -457,6 +475,7 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
         probe?.Dispose();
         ui?.Dispose();
         fixture?.Dispose();
+        recorder?.Dispose();
     }
 }
 
@@ -464,6 +483,18 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
 internal interface ILedgerUiProbe : IDisposable
 {
     void Start();
+}
+
+/// <summary>The retail frame-history recorder needs the render API, so the contract tests compile a replaceable factory.</summary>
+internal static class LedgerFrameHistories
+{
+#if IF_CONTRACT_TESTS
+    public static Func<LedgerDriverConfig, ILedgerUiProbe?> Factory { get; set; } = _ => null;
+
+    public static ILedgerUiProbe? Create(LedgerDriverConfig cfg) => Factory(cfg);
+#else
+    public static ILedgerUiProbe? Create(LedgerDriverConfig cfg) => new LedgerFrameHistory(cfg);
+#endif
 }
 
 internal static class LedgerPerformanceProbes
@@ -506,6 +537,7 @@ internal static class LedgerUiProbes
 
     public static ILedgerUiProbe? Create(LedgerDriverConfig cfg, LedgerSessionState state, Session? server) => Factory(cfg, state);
 #else
-    public static ILedgerUiProbe? Create(LedgerDriverConfig cfg, LedgerSessionState state, Session? server) => new LedgerUiProbe(cfg, state, server);
+    public static ILedgerUiProbe? Create(LedgerDriverConfig cfg, LedgerSessionState state, Session? server) =>
+        cfg.Ui == LedgerDriverConfig.UiVisual ? new LedgerVisualProbe(cfg, state) : new LedgerUiProbe(cfg, state, server);
 #endif
 }

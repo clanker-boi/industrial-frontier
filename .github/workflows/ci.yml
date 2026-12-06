@@ -50,6 +50,7 @@ jobs:
           ./tests/scripts/Test-LedgerEdge016Policy.ps1
           ./tests/scripts/Test-LedgerEdge017Policy.ps1
           ./tests/scripts/Test-LedgerPanelPolicy.ps1
+          ./tests/scripts/Test-FrameHistoryPolicy.ps1
           ./tests/scripts/Test-LedgerPerformancePolicy.ps1
           ./tests/scripts/Test-LedgerFixturePolicy.ps1
           ./tests/scripts/Test-UninstalledLoadPolicy.ps1
@@ -80,6 +81,7 @@ jobs:
           ./tests/scripts/Test-LedgerEdge016Policy.ps1
           ./tests/scripts/Test-LedgerEdge017Policy.ps1
           ./tests/scripts/Test-LedgerPanelPolicy.ps1
+          ./tests/scripts/Test-FrameHistoryPolicy.ps1
           ./tests/scripts/Test-LedgerPerformancePolicy.ps1
           ./tests/scripts/Test-LedgerFixturePolicy.ps1
           ./tests/scripts/Test-UninstalledLoadPolicy.ps1
