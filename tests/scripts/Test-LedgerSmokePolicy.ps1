@@ -190,6 +190,7 @@ Write-Host 'PASS: spike probes run alone; only the survey saves its own run.'
 # ---- Launcher wiring (source checks) ----
 $launcher = Get-Content -LiteralPath (Join-Path $repo 'scripts/Test-SE2Lifecycle.ps1') -Raw
 $policy = Get-Content -LiteralPath (Join-Path $repo 'scripts/SE2.PlaytestPolicy.ps1') -Raw
+Assert-True ($launcher.Contains("Get-SE2EventValue `$doneEvent[0] 'coversAnchorTest'") -and $launcher.Contains("`$gate += 'anchorWindowShort'")) 'AnchoredPort launches fail when the sample window misses the anchor test.'
 Assert-True ($launcher.Contains("'Ledger')][string]`$Mode") -and $launcher.Contains("`$Mode -eq 'SessionMarker' -or `$Mode -eq 'Ledger'")) 'Ledger must share the marker isolation rules.'
 Assert-True ($launcher.Contains('Copy-SE2LedgerSmokeBuild -ManifestPath $MarkerBuildInfo -ExpectedSource $MarkerSource')) 'Ledger manifest validation not wired.'
 Assert-True ($launcher.Contains("(Join-Path `$deploy 'IndustrialFrontier.SE2.Plugin.dll') + ';' + (Join-Path `$deploy 'IndustrialFrontier.SE2.LedgerDriver.dll')")) 'Plugin must load before the driver.'

@@ -315,3 +315,125 @@ Signatures and behaviour only; no game code is copied here.
   which removes the one-block grid from the scene (the session log has
   metal-block destruction sounds). Not proven, because no sample caught it
   dynamic.
+
+### Follow-up 2 probe: surface spawn (A) and station attach (B)
+
+Same `AnchoredPort` case and spikes, new probe source; one batch of three
+launches (survey, reload, copy) in the disposable SurvivalNOFTUE fixture.
+
+- **A, Surface.** After the character settles, a downward ray (public
+  `IPhysics.CastRay`, from 10 m above, 30 m long, run in the engine's physics
+  DCS as the converter's own query is, then the spawn on a later tick) at 8 m
+  from the character
+  finds the voxel surface (the first of four directions whose closest hit is a
+  voxel). A one-block Cargo150 static grid is spawned centred on that point,
+  so its collider crosses the surface. Control `Buried`: the same block 2 m
+  fully below that point (top 1.375 m under the surface).
+- **B, StationPort.** One Cargo150 block is attached with
+  `GridBuilder.AddBlockToGrid` to the nearest static grid with at least two
+  blocks within 300 m (never a probe grid), at a free cell face to face beyond
+  its +X extent. The converter does not re-test on a block add, so the block
+  should share the station's anchor. The station is sampled before the add,
+  after it, and after reload and copy: motion, position, its own block count
+  and cell bounds (the attached block excluded), and the attached block's
+  cells, definition and inventory. The station is followed as the same
+  grid whatever its motion, and the attached block is found by name in any
+  grid, so a station turning dynamic or the block splitting off into its own
+  grid both show. The add is committed at the engine's next block commit, so
+  the first after-sample is `since` 1, not the spawn tick. The anchor itself
+  is private; static motion and an unchanged position are what can be
+  observed.
+- **Timing check.** The engine's one-shot test after a grid enters the scene
+  takes at most 5 + 29 s (sync loading, which the first batch's 16-22 s timing
+  shows applies) plus the 5 s collider wait: 39 s. Every launch samples for
+  72 s from the spawn (survey) or from the probe becoming ready after load
+  (reload, copy; the grids entered earlier, so this is a lower bound). That is
+  the 39 s plus the 15 s margin, with 18 s more for wall-clock versus
+  game-time drift. `spikeDone` reports
+  `anchorWindowSeconds` and `coversAnchorTest`, and the harness fails the
+  launch (`anchorWindowShort`) if the window was short.
+
+Pass signals, each across survey, reload and copy:
+
+| Variant | Pass | Not a pass |
+| --- | --- | --- |
+| A `Surface` | Static and within 0.1 m of its spawn in every sample, while `Buried` turns dynamic | `Buried` stays static (the test did not run in the window): inconclusive |
+| B `StationPort` | The attached Cargo150 block is in the station grid with an inventory; the station stays static, within 0.1 m of its position, and its own block count and cell bounds equal those before the add | The block is missing, lands in a separate grid (a split), or the station changes |
+
+Only the two spawns and the one attach write to the world; no inventory and
+no world setting change.
+
+#### Follow-up 2 batch 1: aborted by a focus violation (no data)
+
+Source `802823c`, after two pe-reviewer rounds and green local checks, no
+foreign SE2 running. The survey launch failed the focus monitor: an owned
+SpaceEngineers2 window was in the foreground for 1 of 46 samples, 11 s
+after start, while the game was still starting up (only `pluginLoaded` had
+been written; the world never loaded). The harness stopped its own two
+processes, and the reload and copy launches never ran. Nothing was spawned,
+attached or saved, and there is no A or B result. Per the rules there was no
+rerun; a retry needs a new game slot.
+
+#### Follow-up 2 batch 2: survey crashed on the B attach (no result)
+
+Source `5836939` (rebased onto the #81 foreground guard), no foreign SE2
+running. The focus guard and monitor saw no owned foreground in 11161
+samples (25 ms apart), and the foreground stayed in one non-owned app the
+whole run.
+
+The world loaded. The rays found the surface (a voxel, 1.2 m below the
+character). Both A variants spawned static, and the B attach went in at
+cell `113,-1,-79` on a 324-block static station 67 m away. Then the server
+thread logged a block overlap: the cargo block covered cells `111..116` on X,
+and the station's own front block sits at X 111. In the same tick it threw a
+NullReferenceException in the block octree's neighbour connection update.
+The game's crash handler waited on its message box until the harness closed
+the game at 300 s. Only the first sample (time 0) was written. The reload and
+copy launches never ran, so there is no A or B result. Per the rules there
+was no rerun.
+
+Cause: a probe bug. The cell math assumed the block starts at its placement
+cell, but a Cargo150 spans cells -2..+3 around it (the same
+`-2,-2,-2..3,3,3` the A ports report). `GridBuilder.AddBlockToGrid` does not
+check overlap, so an overlapping add can crash the server thread. The fix
+has three parts:
+- The block's extent is the union of -2..+3 and the box measured on an A
+  port, which has one block at cell 0 with the same orientation. A bad or
+  empty measurement can only widen the box.
+- The block's lowest X cell is placed at the station's highest X cell + 1,
+  so it touches the station's +X face.
+- Before the add, a read-only check of every station block skips B with
+  "B skipped: overlap" if any block shares a cell with the box the new block
+  would fill. B is also skipped if a probe block is already on the station.
+  A math mistake can now skip B but cannot crash the server thread.
+pe-reviewer reviews the fix before the next launch, which needs a new game
+slot.
+
+Incidental: A's surface ray and both spawns worked on this run, so the
+surface spawn path is unblocked.
+
+#### Follow-up 2 batch 3: A and B both pass
+
+Source `f37c89b`, after pe-reviewer, green CI and no foreign SE2 running. One
+hidden batch of three launches: survey (`d8193164`), reload, and copy
+(`a0dd80a5`). Each launch exited 0 with a clean engine shutdown, 0 logged
+warnings or errors, no forced stop and no step error. The anchor window was
+72, 75.9 and 75.2 s (`coversAnchorTest` true each time). Focus: 0 owned
+samples and 0 guard detections across all three launches (25 ms sampling).
+
+| Variant | Survey | Reload | Copy |
+| --- | --- | --- | --- |
+| A `Surface` (centred on the voxel surface hit, 1.2 m below the character) | Static, 0 m from spawn in all 19 samples | Static, 0 m in all 19 | Static, 0 m in all 19 |
+| A `Buried` (control, 2 m below the surface) | Static at 10 s after spawn, **Dynamic** by 16 s, then falling | Dynamic, falling | Dynamic, falling |
+| B `StationPort` (Cargo150 on the 324-block static station 67 m away) | Attached at cell `114,-1,-79`, box `112,-3,-81..117,2,-76`, face to face with the station's +X face. The overlap check passed (extent measured on an A port: `-2..3`, the same as the default). The block is in the station grid with an inventory | Same block, same cells, inventory | Same |
+| Station itself | Static, 0 m from its position, 324 own blocks, own cells `-6,-11,-111..111,32,59`, identical before and after the add | Identical | Identical |
+
+The control turned dynamic inside the window, so the converter ran during
+this batch and `Surface` passed it. A reload or copy adds every grid to the
+scene again, which re-runs the one-shot test: `Surface` and the station with
+the attached block passed it again on both. The batch 2 crash did not recur,
+and no "B skipped" was logged.
+
+| Spike | Verdict | R01 fallback now applies |
+| --- | --- | --- |
+| S8 follow-up 2 | **Pass, both variants.** (A) A one-block Cargo150 static grid spawned at the voxel surface hit stays static through the anchor test, reload and copy, while a fully buried control is converted. (B) A Cargo150 attached with `AddBlockToGrid` to an existing static station grid keeps its cells and inventory, and the station's own blocks, cells, position and static motion are unchanged after the add, after reload and after copy | **Not decided here.** Both spawned-port routes now have evidence: surface spawn (A) and attach to a station (B). The S1 fallback (bind to existing station containers) stays the default until the lead chooses. Caveats: one world and one spawn point; A needs a surface ray hit near the character; B writes into a world station grid and relies on the probe's overlap check, because `AddBlockToGrid` has none |
