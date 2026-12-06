@@ -5,6 +5,7 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.LogicalTree;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using IndustrialFrontier.SE2.Plugin;
 using Keen.VRage.Core;
 using Keen.VRage.Core.EngineComponents;
@@ -461,8 +462,11 @@ internal sealed class LedgerVisualProbe(LedgerDriverConfig cfg, LedgerSessionSta
                 ["viewportHeight"] = Round(scroller.Viewport.Height),
                 ["scrollable"] = scroller.Extent.Height > scroller.Viewport.Height + 0.5
             };
+        // Distinct: the logical walk can reach a button twice. Only buttons inside the open tab's scroll area get
+        // inViewport; the footer Close button is outside it and always visible.
         result["buttons"] = screen.GetLogicalDescendants().OfType<Button>()
             .Where(b => b.IsEffectivelyVisible && TopLevel.GetTopLevel(b) is not null && b.Bounds.Width > 0)
+            .Distinct()
             .Select(b =>
             {
                 var text = b.Content as TextBlock ?? b.GetLogicalDescendants().OfType<TextBlock>().FirstOrDefault();
@@ -471,10 +475,24 @@ internal sealed class LedgerVisualProbe(LedgerDriverConfig cfg, LedgerSessionSta
                 metrics["enabled"] = b.IsEffectivelyEnabled;
                 metrics["buttonWidth"] = Round(b.Bounds.Width);
                 metrics["buttonHeight"] = Round(b.Bounds.Height);
-                if (scroller is not null && b.TranslatePoint(default, scroller) is { } inScroller)
-                    metrics["inViewport"] = inScroller.Y >= -0.5 && inScroller.Y + b.Bounds.Height <= scroller.Viewport.Height + 0.5;
+                var inScrollArea = scroller is not null && scroller.IsVisualAncestorOf(b);
+                metrics["inScrollArea"] = inScrollArea;
+                if (inScrollArea && b.TranslatePoint(default, scroller!) is { } inScroller)
+                    metrics["inViewport"] = inScroller.Y >= -0.5 && inScroller.Y + b.Bounds.Height <= scroller!.Viewport.Height + 0.5;
                 return metrics;
             }).ToArray();
+        // The bug-report note (Diagnostics): its own size, its watermark's and the body text's, to compare.
+        if (screen.GetLogicalDescendants().OfType<TextBox>().FirstOrDefault(t => t.Name == LedgerPanelView.NoteName) is { IsEffectivelyVisible: true } note)
+        {
+            var watermark = note.GetVisualDescendants().OfType<TextBlock>().FirstOrDefault(t => t.Name == "PART_Watermark");
+            var body = screen.GetLogicalDescendants().OfType<TextBlock>().FirstOrDefault(t => t.Name == LedgerPanelView.ReportStatusName);
+            result["note"] = new Dictionary<string, object?>
+            {
+                ["fontSize"] = Round(note.FontSize),
+                ["watermarkFontSize"] = watermark is null ? null : Round(watermark.FontSize),
+                ["bodyFontSize"] = body is null ? null : Round(body.FontSize)
+            };
+        }
         return result;
     }
 

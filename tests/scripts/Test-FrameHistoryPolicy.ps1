@@ -54,6 +54,10 @@ foreach ($project in @(Get-ChildItem -LiteralPath (Join-Path $repo 'src') -Recur
     $text = Get-Content -LiteralPath $project.FullName -Raw
     Assert-True ($text -cnotmatch 'LedgerFrameHistory|LedgerVisualProbe') "$($project.Name) must not compile the Dev-only recorder."
 }
+$visualProbe = Get-Content -LiteralPath (Join-Path $driverDir 'LedgerVisualProbe.cs') -Raw
+Assert-True ($visualProbe.Contains('.Distinct()') -and $visualProbe.Contains('if (inScrollArea && b.TranslatePoint(default, scroller!)')) 'The probe must list each button once and check only buttons inside the tab''s scroll area.'
+$panelScreen = Get-Content -LiteralPath (Join-Path $repo 'src/IndustrialFrontier.SE2.Plugin/LedgerPanelScreen.cs') -Raw
+Assert-True ($panelScreen.Contains('note.Bind(TemplatedControl.FontSizeProperty, reportStatus.GetObservable(TextBlock.FontSizeProperty));')) 'The bug-report note must take the body text''s font size.'
 Write-Host 'PASS: -FrameHistoryGif is opt-in and Ledger-only, PanelVisual is never default, and nothing captures the desktop.'
 
 # --- Render12 log parsing and evidence copy ----------------------------------------------------------------------
@@ -188,11 +192,13 @@ Write-Host 'PASS: PanelVisual passes only with every point''s layout, still and 
 
 # Findings are what the evidence shows, never a harness failure.
 $bad = @((Button 'IfLedgerInitialize' 'Initialize ledger' @{ trimmed = $true; scale = 0.8 }), (Button 'IfLedgerClose' 'Close' @{ inViewport = $false }))
-$shown = Test-SE2LedgerVisual -Events @(VisualEvents @{ Buttons = $bad; Offsets = @(0, 0, 0, 0) }) -RunId $run -Check (VisualCheck)
+$badEvents = @(VisualEvents @{ Buttons = $bad; Offsets = @(0, 0, 0, 0) })
+foreach ($e in $badEvents) { if ($e.phase -ceq 'visualPoint') { $e | Add-Member -NotePropertyName note -NotePropertyValue ([pscustomobject]@{ fontSize = 16; watermarkFontSize = 16; bodyFontSize = 13 }) } }
+$shown = Test-SE2LedgerVisual -Events $badEvents -RunId $run -Check (VisualCheck)
 Assert-True ($shown.status -ceq 'passed') 'Findings must not fail the harness.'
 $text = $shown.findings -join ' | '
 Assert-True ($text.Contains('IfLedgerInitialize "Initialize ledger" (ledger): text trimmed with an ellipsis') -and
     $text.Contains('text shrunk to scale 0.8') -and $text.Contains('IfLedgerClose "Close" (ledger): button outside the visible part of the tab') -and
-    $text.Contains('Diagnostics can scroll but the wheel did not move it')) "Findings: $text"
+    $text.Contains('Diagnostics can scroll but the wheel did not move it') -and $text.Contains('watermark font size 16 differs from the body text''s 13')) "Findings: $text"
 Assert-True (@($shown.findings | Where-Object { $_.Contains('trimmed') }).Count -eq 1) 'A finding repeats once per button, not per point.'
 Write-Host 'PASS: trimmed or shrunk text, hidden buttons and a wheel that did not scroll are reported as findings.'
