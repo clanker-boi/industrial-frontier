@@ -1,5 +1,5 @@
 <#
-Build the PLAYER plugin (Configuration=Player: no test seams, no physical-write path, no
+Build the PLAYER plugin (Configuration=Player: no test seams, no fixture write path (only the R01 station trade, scoped to bound ports), no
 InternalsVisibleTo) against a local retail game. Compilation checks public API signatures,
 not runtime behavior. Never stage into the game installation. The Dev flavor is built by
 Build-SE2Ledger.ps1 (with the driver) and Test-SE2Lifecycle.ps1 (with the playtest plugin).

@@ -46,6 +46,8 @@ foreach ($dir in @('src/IndustrialFrontier.Core', 'src/IndustrialFrontier.SE2.Pl
 foreach ($linked in @('src/IndustrialFrontier.SE2/LedgerSessionState.cs', 'src/IndustrialFrontier.SE2/LedgerCommandAuthority.cs',
         'src/IndustrialFrontier.SE2/LedgerSessionState.Fixture.Dev.cs', 'src/IndustrialFrontier.SE2/FixtureInventoryCommand.Dev.cs',
         'src/IndustrialFrontier.SE2/GameCompatibility.cs',
+        'src/IndustrialFrontier.SE2/LedgerSessionState.Station.cs', 'src/IndustrialFrontier.SE2/StationPort.cs',
+        'src/IndustrialFrontier.SE2/ExactTransferArithmetic.cs',
         'src/IndustrialFrontier.SE2.Playtest/DisposableSave.cs',
         'src/IndustrialFrontier.SE2.SessionMarker/SessionMarkerSaveTrigger.cs')) {
     $sources += @(Get-Item -LiteralPath (Join-Path $repo $linked))

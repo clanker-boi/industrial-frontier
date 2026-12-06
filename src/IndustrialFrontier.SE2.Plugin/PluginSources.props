@@ -32,6 +32,11 @@
     <Compile Include="$(IFSharedDir)LedgerSessionState.cs" Link="Shared/LedgerSessionState.cs" />
     <Compile Include="$(IFSharedDir)LedgerCommandAuthority.cs" Link="Shared/LedgerCommandAuthority.cs" />
     <Compile Include="$(IFSharedDir)GameCompatibility.cs" Link="Shared/GameCompatibility.cs" />
+    <!-- R01 E3 (ADR-010 decision 4): the station-trade write path, scoped to ports bound in an Exchange world, behind
+         the engine-free IPortInventory seam. No native adapter yet (N1, after W1). -->
+    <Compile Include="$(IFSharedDir)LedgerSessionState.Station.cs" Link="Shared/LedgerSessionState.Station.cs" />
+    <Compile Include="$(IFSharedDir)StationPort.cs" Link="Shared/StationPort.cs" />
+    <Compile Include="$(IFSharedDir)ExactTransferArithmetic.cs" Link="Shared/ExactTransferArithmetic.cs" />
     <!-- R00.5 phase 5 player diagnostics: engine-free, read-only, local only. -->
     <Compile Include="$(IFSharedDir)DiagnosticsSanitizer.cs" Link="Shared/DiagnosticsSanitizer.cs" />
     <Compile Include="$(IFSharedDir)DiagnosticsFileSystem.cs" Link="Shared/DiagnosticsFileSystem.cs" />
@@ -57,7 +62,7 @@
     <Compile Include="$(IFPluginDir)LifecyclePlugin.LedgerPanel.Dev.cs" />
     <Compile Include="$(IFPluginDir)StorageInspector.Dev.cs" />
     <Compile Include="$(IFPluginDir)StorageSnapshot.Dev.cs" />
-    <!-- ADR-008 fixture mutation: the only physical-write path. Never in Player. -->
+    <!-- ADR-008 fixture mutation: the Dev-only physical-write path. Never in Player. -->
     <Compile Include="$(IFSharedDir)LedgerSessionState.Fixture.Dev.cs" Link="Shared/LedgerSessionState.Fixture.Dev.cs" />
     <Compile Include="$(IFSharedDir)FixtureInventoryCommand.Dev.cs" Link="Shared/FixtureInventoryCommand.Dev.cs" />
     <InternalsVisibleTo Include="IndustrialFrontier.SE2.LedgerDriver" />
