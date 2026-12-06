@@ -132,6 +132,17 @@ namespace Keen.VRage.Core.Game.Systems
     }
 }
 
+namespace Keen.VRage.Core.Game.GameSystems.GameTimes
+{
+    // Original shape of the retail game-time service (S3: FrameTime is the saved simulation time).
+    public interface IGameTime
+    {
+        DateTime CurrentGameTime { get; }
+        TimeSpan DeltaTime { get; }
+        TimeSpan FrameTime { get; }
+    }
+}
+
 namespace Keen.VRage.Core.Game.Components
 {
     public sealed class WorldTransformComponent : Component

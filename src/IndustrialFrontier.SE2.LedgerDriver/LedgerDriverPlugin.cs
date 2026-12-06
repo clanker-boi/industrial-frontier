@@ -59,7 +59,8 @@ internal static class LedgerDriverRuntime
                 ["fixture"] = cfg.Fixture is not null,
                 ["fixtureAllowWrites"] = cfg.Fixture?.AllowWrites,
                 ["frameHistory"] = cfg.FrameHistory,
-                ["spike"] = cfg.Spike
+                ["spike"] = cfg.Spike,
+                ["economy"] = cfg.Economy
             });
             if (!enabled) return false;
             active = driver;
@@ -139,6 +140,7 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
     private ILedgerUiProbe? fixtureProbe;
     private ILedgerUiProbe? frameHistory;
     private ILedgerUiProbe? spikeProbe;
+    private ILedgerUiProbe? economyProbe;
     private int ready;
     private int planted;
 
@@ -170,7 +172,8 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
             ["bytes"] = bytes,
             ["chars"] = snapshot.Text?.Length,
             ["sha256"] = sha,
-            ["worldId"] = snapshot.Ledger?.WorldBindingId.ToString("N")
+            ["worldId"] = snapshot.Ledger?.WorldBindingId.ToString("N"),
+            ["tick"] = snapshot.Ledger?.State.Tick
         });
         if (LedgerMessages.For(snapshot) is { } message)
             cfg.WriteEvent("userMessage", null, new Dictionary<string, object?>
@@ -229,6 +232,16 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
                 ["revision"] = state.Capture().Revision,
                 ["bytes"] = state.Capture().Payload?.Length
             });
+        }
+        if (cfg.Economy is not null)
+        {
+            // R01 N2a: the guard makes the economy probe run alone and command-free; it only samples the product tick.
+            // Fresh saves after economyDone.
+            ILedgerUiProbe? probe;
+            lock (gate) probe = economyProbe ??= LedgerEconomyProbes.Create(cfg, state, server, () => StartSave(server));
+            if (probe is null) cfg.WriteEvent("economyFailed", "Unavailable");
+            else probe.Start();
+            return;
         }
         if (cfg.Spike is not null)
         {
@@ -289,6 +302,7 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
             ["chars"] = snapshot.Text?.Length ?? -1,
             ["sha256"] = sha,
             ["worldId"] = snapshot.Ledger?.WorldBindingId.ToString("N"),
+            ["tick"] = snapshot.Ledger?.State.Tick,
             ["fixtureReceipts"] = snapshot.Ledger?.FixtureReceipts?.Length ?? 0,
             ["threadName"] = thread.Name,
             ["managedThreadId"] = thread.ManagedThreadId,
@@ -467,6 +481,7 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
         ILedgerUiProbe? fixture;
         ILedgerUiProbe? recorder;
         ILedgerUiProbe? spike;
+        ILedgerUiProbe? economy;
         LedgerPanelProbe? probe;
         lock (gate)
         {
@@ -476,6 +491,8 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
             fixtureProbe = null;
             spike = spikeProbe;
             spikeProbe = null;
+            economy = economyProbe;
+            economyProbe = null;
             trigger = saveTrigger;
             saveTrigger = null;
             probe = panelProbe;
@@ -491,6 +508,7 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
         fixture?.Dispose();
         recorder?.Dispose();
         spike?.Dispose();
+        economy?.Dispose();
     }
 }
 
@@ -538,6 +556,22 @@ internal static class LedgerFixtureProbes
 #else
     public static ILedgerUiProbe? Create(LedgerDriverConfig cfg, LedgerSessionState state, Session? server, Action done) =>
         server is null ? null : new LedgerFixtureProbe(cfg, state, server, done);
+#endif
+}
+
+/// <summary>
+/// R01 N2a: the retail economy-tick probe is never linked into the contract tests; they compile a replaceable factory.
+/// </summary>
+internal static class LedgerEconomyProbes
+{
+#if IF_CONTRACT_TESTS
+    public static Func<LedgerDriverConfig, LedgerSessionState, Action, ILedgerUiProbe?> Factory { get; set; } = (_, _, _) => null;
+
+    public static ILedgerUiProbe? Create(LedgerDriverConfig cfg, LedgerSessionState state, Session? server, Action done) =>
+        Factory(cfg, state, done);
+#else
+    public static ILedgerUiProbe? Create(LedgerDriverConfig cfg, LedgerSessionState state, Session? server, Action done) =>
+        server is null ? null : new LedgerEconomyProbe(cfg, state, server, done);
 #endif
 }
 

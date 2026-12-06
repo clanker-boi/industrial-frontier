@@ -84,11 +84,33 @@ public static partial class LedgerRuntime
     public static bool AllowUntestedBuild
     {
         get => allowUntestedBuild;
-        set => allowUntestedBuild = value;
+        set
+        {
+            var was = allowUntestedBuild;
+            allowUntestedBuild = value;
+            // R01 N2a: the economy tick's in-memory gate cannot see the opt-in; re-check at the next callback.
+            if (value && !was) WakeEconomy();
+        }
     }
 
     /// <summary>Ledger commands pause on an untested build unless the player opted in. Reading never pauses.</summary>
     public static bool CommandsPaused => Compatibility.CommandsPaused(AllowUntestedBuild);
+
+    // R01 N2a: the ledger component of the live server session that runs the economy tick, if any. Set when its
+    // driver starts, cleared (only by that component) when it stops.
+    private static LedgerSessionComponent? economyOwner;
+
+    internal static void EconomyStarted(LedgerSessionComponent owner) => Volatile.Write(ref economyOwner, owner);
+
+    internal static void EconomyStopped(LedgerSessionComponent owner) => Interlocked.CompareExchange(ref economyOwner, null, owner);
+
+    /// <summary>
+    /// Re-open the economy tick gate of the live session so its next periodic callback asks the scheduler at once.
+    /// For changes the gate cannot observe. N2a wires only "Allow on untested build" (the setter above); the commands
+    /// that set up, unpause or reconfigure the Exchange must call it when they land, or the tick waits out one
+    /// re-check period. Any thread; no ledger access; a no-op without a running tick.
+    /// </summary>
+    internal static void WakeEconomy() => Volatile.Read(ref economyOwner)?.Wake();
 
     public static string? CompatibilityBanner => Compatibility.Banner(AllowUntestedBuild);
 
@@ -267,6 +289,21 @@ public sealed partial class LedgerSessionComponent : SessionComponent
     private volatile LedgerSessionState? state;
     internal LedgerSessionState? ReadyState => state is { IsReady: true } ready ? ready : null;
 
+    // R01 N2a economy tick: ONE scheduler and periodic driver per session (EconomyScheduler's plausibility baseline
+    // lives in the instance), created in OnSessionLoaded and stopped in OnBeforeSessionUnloaded. A reload builds a
+    // new component and so a new pair. Only a world with this component (a saved ledger entry or the Enable flow)
+    // ever gets one: a never-enabled world has no component, no driver and no ledger access.
+    private readonly object economyGate = new();
+    private EconomyScheduler? economyScheduler;
+    private PeriodicEconomyTickDriver? economyDriver;
+    private bool economyStopped;
+
+    internal EconomyScheduler? EconomyScheduler { get { lock (economyGate) return economyScheduler; } }
+    internal PeriodicEconomyTickDriver? EconomyDriver { get { lock (economyGate) return economyDriver; } }
+
+    /// <summary>Last periodic tick attempt, for diagnostics. Read it on the server scene thread.</summary>
+    internal EconomyTickResult? LastEconomyTick => EconomyDriver?.Last;
+
     [Init]
     private void Init(IndustrialFrontierLedgerObjectBuilder ob)
     {
@@ -303,14 +340,82 @@ public sealed partial class LedgerSessionComponent : SessionComponent
         var current = state;
         if (current is null) return;
         current.MarkReady();
+        StartEconomy(current);
         NotifyReady(current);
     }
 
     protected override void OnBeforeSessionUnloaded()
     {
+        StopEconomy();
         state?.EndSession();
         base.OnBeforeSessionUnloaded();
     }
+
+    /// <summary>
+    /// Re-open the tick gate (Exchange set up or unpaused, "Allow on untested build"): the next periodic callback asks
+    /// the scheduler at once instead of waiting out the re-check period. Any thread; no ledger access.
+    /// </summary>
+    internal void Wake() => EconomyDriver?.Wake();
+
+    // Idempotent: OnSessionLoaded may repeat, and a stopped session never restarts. Never throws into the engine; a
+    // failure leaves the world without a tick (ledger commands are unaffected) and is written to the plugin log.
+    private void StartEconomy(LedgerSessionState current)
+    {
+        var server = Session;
+        if (server is null) return;
+        lock (economyGate)
+        {
+            if (economyStopped || economyDriver is not null) return;
+            PeriodicEconomyTickDriver? driver = null;
+            try
+            {
+                var host = new EconomyTickHost(server);
+                var scheduler = new EconomyScheduler(current, host, diagnostic: LedgerRuntime.Report);
+                driver = new PeriodicEconomyTickDriver(scheduler, host);
+                driver.Start(CreatePeriodicSource(server));
+                economyScheduler = scheduler;
+                economyDriver = driver;
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                driver?.Stop();
+                LedgerRuntime.Report($"Economy tick not started: {ex.GetType().Name}.");
+                return;
+            }
+            // Under the gate, so a concurrent StopEconomy can never leave this stopped component registered.
+            LedgerRuntime.EconomyStarted(this);
+        }
+    }
+
+    // Idempotent. After this no callback reaches the scheduler (the driver gates on its stopped flag, and the timer
+    // subscription is disposed, so a continuation already queued does nothing).
+    private void StopEconomy()
+    {
+        PeriodicEconomyTickDriver? driver;
+        lock (economyGate)
+        {
+            economyStopped = true;
+            driver = economyDriver;
+            economyDriver = null;
+            LedgerRuntime.EconomyStopped(this);
+        }
+        if (driver is null) return;
+        try { driver.Stop(); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { LedgerRuntime.Report($"Economy tick stop failed: {ex.GetType().Name}."); }
+    }
+
+    private static IEconomyPeriodicSource CreatePeriodicSource(Session server)
+    {
+#if IF_CONTRACT_TESTS
+        if (ContractPeriodicSource?.Invoke(server) is { } fake) return fake;
+#endif
+        return new TimerPeriodicSource(server);
+    }
+
+#if IF_CONTRACT_TESTS
+    /// <summary>Contract tests only: replaces the 2 s timer source for the components they create.</summary>
+    internal static Func<Session, IEconomyPeriodicSource?>? ContractPeriodicSource { get; set; }
+#endif
 
     internal static LedgerAuthorityEnvironment ClassifyAuthority(Session? session, bool multiplayerAtLoad = false)
     {

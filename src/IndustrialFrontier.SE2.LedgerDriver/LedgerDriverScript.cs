@@ -8,14 +8,19 @@ namespace IndustrialFrontier.SE2.LedgerDriver;
 /// Deterministic fixture payloads for EDGE-013 cases (c) and (d). Pure strings: no game state.
 /// FutureVersion is a canonical current-version ledger for the run's world with the version raised by one, so
 /// it decodes as FutureVersion. Oversize is a ledger-shaped string 64 KiB over the 4 MiB cap; it is never parsed.
+/// Exchange (R01 N2a, the EconomyTick case only) is a valid current-version ledger at revision 0 and Tick 0 with a
+/// freshly set-up Exchange (default 60 s clock, no ports), so the product economy tick has something to advance.
 /// </summary>
 internal static class LedgerDriverPlants
 {
     public const string FutureVersion = nameof(FutureVersion);
     public const string Oversize = nameof(Oversize);
+    public const string Exchange = nameof(Exchange);
     public const int OversizeChars = WorldLedgerCodec.MaxPayloadBytes + 65_536;
+    /// <summary>The Exchange plant's commodity (steel plate, the W1 spike item). No port is bound, so nothing trades.</summary>
+    public const string ExchangeItem = "292eba9e-e5f8-4951-8038-e476a677b584";
 
-    public static bool IsKnown(string? plant) => plant is FutureVersion or Oversize;
+    public static bool IsKnown(string? plant) => plant is FutureVersion or Oversize or Exchange;
 
     public static string Build(string plant, Guid runId)
     {
@@ -27,6 +32,9 @@ internal static class LedgerDriverPlants
                     $"\"Version\":{WorldLedgerCodec.Version + 1},", StringComparison.Ordinal);
                 if (future == current) throw new InvalidDataException("Version field not found.");
                 return future;
+            case Exchange:
+                return Encoding.UTF8.GetString(WorldLedgerCodec.Encode(WorldLedger.Create(0, FrontierState.Fixture(runId),
+                    exchange: WorldExchange.Create(ExchangeItem, EconomyClock.Default))));
             case Oversize:
                 const string head = "{\"Kind\":\"industrial-frontier-world\",\"Version\":1,\"Pad\":\"";
                 const string tail = "\"}";

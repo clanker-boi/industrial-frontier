@@ -36,6 +36,7 @@
     <!-- Production ledger session-component sources (default-off) and the test-only ledger
          driver. Their AssemblyMetadata.cs is NOT linked, for the same collision reason. -->
     <Compile Include="../../src/IndustrialFrontier.SE2.Plugin/IndustrialFrontierLedgerObjectBuilder.cs" Link="Ledger/IndustrialFrontierLedgerObjectBuilder.cs" />
+    <Compile Include="../../src/IndustrialFrontier.SE2.Plugin/EconomyTickHost.cs" Link="Ledger/EconomyTickHost.cs" />
     <Compile Include="../../src/IndustrialFrontier.SE2.Plugin/LedgerSessionComponent.cs" Link="Ledger/LedgerSessionComponent.cs" />
     <Compile Include="../../src/IndustrialFrontier.SE2.Plugin/LedgerSessionComponent.Dev.cs" Link="Ledger/LedgerSessionComponent.Dev.cs" />
     <Compile Include="../../src/IndustrialFrontier.SE2.Plugin/LedgerHostCommands.cs" Link="Ledger/LedgerHostCommands.cs" />
