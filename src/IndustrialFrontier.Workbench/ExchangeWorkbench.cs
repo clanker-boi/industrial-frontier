@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using IndustrialFrontier.Core;
@@ -9,7 +10,8 @@ internal sealed record ExchangePort(string StationId, string PortKey, long Units
 /// <summary>
 /// Workbench state for the R01 station exchange (docs/releases/R01.md, task E7). Market is the Core ledger
 /// state; Ports and Hold are simulated physical inventories standing in for the bound port containers and the
-/// player's ship. Receipts is the station journal (null until the first order). Revision counts publishes;
+/// player's ship. Receipts is the station journal (null until the first order), a ring of
+/// StationExchange.MaxReceipts as in world-ledger schema v3. Revision counts publishes;
 /// ElapsedMilliseconds is the host's simulation clock. Quarantined is true once an Uncertain receipt exists.
 /// </summary>
 internal sealed record ExchangeLab(FrontierState Market, ExchangePort[] Ports, long Hold, StationReceipt[]? Receipts,
@@ -17,19 +19,27 @@ internal sealed record ExchangeLab(FrontierState Market, ExchangePort[] Ports, l
 
 /// <summary>
 /// Headless end-to-end run of StationExchange, MarketBoard, ReceiptText and EconomyClock against fake ports.
-/// Each order follows the ADR-008 shape on fakes: replay lookup, port read, Settle, trial encode of both the
-/// Applied and the Uncertain outcome, one port effect, a second read, an exact-delta check, then publish.
-/// Not a retail capability: no SE2, no native inventory, no schema v3. Credits are simulated.
+/// Each order follows the ADR-008 shape on fakes, admitted in ADR-010 order: StationExchange.Admit (replay or
+/// conflict from the journal alone, then the revision check for a new order), port read, Settle, trial encode
+/// of both the Applied and the Uncertain outcome, one port effect, a second read, an exact-delta check, then
+/// publish into the receipt ring. Order IDs are bound to the revision the order was made against
+/// (StationExchange.NewOrderId), so a client that re-reads the ledger mints a new ID and only an identical
+/// resend is a replay. Not a retail capability: no SE2, no native inventory, not an SE2 save. Credits are simulated.
 /// </summary>
 internal static class ExchangeWorkbench
 {
     public const string Kind = "industrial-frontier-station-exchange-preview";
     /// <summary>Placeholder item definition for the one simulated commodity (not a game definition).</summary>
     public const string Commodity = "6a1f3c52-0d4e-4b7a-9c28-5e93f0b1d7a4";
-    private const string Help = "board | status | quote buy|sell <station> <units> | buy|sell <station> <units> [limit=<cr>] [id=<guid>] [expect=<units>] | replay <guid|prefix> | deposit|withdraw <station> <units> | wait <seconds> | haul <from> <to> <units> [ticks] | fault conveyor <units>|drop|none | receipts | save <path> | load <path> | quit";
-    private static readonly Guid DemoBuy = new("0c7e9f2a-6b1d-4e53-a8f4-2d9b7c31e605");
-    private static readonly Guid DemoSell = new("9b42d6e1-3f8a-4c07-b5e2-71a0c4d98f36");
-    private static readonly Guid DemoGuard = new("e5d13a7c-82f9-4b60-9e1d-c3a7f5024b18");
+    /// <summary>Save envelope version. 2: orders carry ExpectedRevision and revision-bound IDs, receipts carry AccountId.</summary>
+    public const int SaveVersion = 2;
+    private const string Help = "board | status | quote buy|sell <station> <units> | buy|sell <station> <units> [limit=<cr>] [expect=<units>] [rev=<revision>] [nonce=<hex>|id=<guid>] | replay <guid|short id> | deposit|withdraw <station> <units> | wait <seconds> | haul <from> <to> <units> [ticks] | fault conveyor <units>|drop|none | receipts | save <path> | load <path> | quit\n" +
+        "Order IDs are bound to the revision an order is made against (rev=, default the current one): 16 hex digits of the revision, then a non-zero nonce (nonce=, exactly 16 hex digits, default random). id= resends an exact ID, which must be bound to rev=. A receipt's [short id] is the first 8 hex digits of the nonce.";
+    private const string OrderOptions = "Options are limit=<cr>, expect=<units>, rev=<revision> and nonce=<16 hex digits> or id=<guid>.";
+    private const ulong DemoBuy = 0x0c7e9f2a6b1d4e53;
+    private const ulong DemoSell = 0x9b42d6e13f8a4c07;
+    private const ulong DemoGuard = 0xe5d13a7c82f94b60;
+    private const ulong DemoStale = 0x5a1e0bd2c4f87e19;
 
     private static readonly JsonSerializerOptions Options = new()
     {
@@ -144,16 +154,18 @@ internal static class ExchangeWorkbench
         var lab = Fixture();
         var fault = new Fault(FaultKind.None, 0);
         Status(lab); Board(lab);
-        lab = Submit(lab, Order(lab, TradeSide.Buy, ["quarry", "20", "id=" + DemoBuy])!, ref fault);
+        lab = Submit(lab, Order(lab, TradeSide.Buy, ["quarry", "20", Nonce(DemoBuy)])!, ref fault);
         lab = Move(lab, "quarry", -20);
         lab = Wait(lab, 240);
         lab = Move(lab, "foundry", 20);
-        var sell = Order(lab, TradeSide.Sell, ["foundry", "20", "id=" + DemoSell])!;
+        var sell = Order(lab, TradeSide.Sell, ["foundry", "20", Nonce(DemoSell)])!;
         lab = Submit(lab, sell, ref fault);
         lab = Decode(Encode(lab));
-        var replay = Submit(lab, sell, ref fault);
-        var guard = Submit(lab, Order(lab, TradeSide.Buy, ["quarry", "1", "limit=0.01", "id=" + DemoGuard])!, ref fault);
-        if (!ReferenceEquals(lab, replay) || !ReferenceEquals(lab, guard) || lab.Receipts is not { Length: 2 } ||
+        var replay = Submit(lab, sell, ref fault); // the identical resend, now at a later revision: its receipt, no effect
+        var guard = Submit(lab, Order(lab, TradeSide.Buy, ["quarry", "1", "limit=0.01", Nonce(DemoGuard)])!, ref fault);
+        var stale = Submit(lab, Order(lab, TradeSide.Buy, ["quarry", "1", "rev=0", Nonce(DemoStale)])!, ref fault);
+        if (!ReferenceEquals(lab, replay) || !ReferenceEquals(lab, guard) || !ReferenceEquals(lab, stale) ||
+            sell.ExpectedRevision != 2 || lab.Receipts is not { Length: 2 } || lab.Receipts[1].Order != sell ||
             lab.Receipts.Any(r => r.Outcome != FixtureOutcome.Applied) || lab.Hold != 0 || lab.Ports.Any(p => p.Units != 0) ||
             lab.Market.Tick != 4 || lab.Revision != 3 || lab.Market.Credits <= 1_000m || Money(lab) != 21_000m || Goods(lab) != 340)
         {
@@ -161,16 +173,25 @@ internal static class ExchangeWorkbench
             return 1;
         }
         Board(lab);
-        Console.WriteLine("EXCHANGE DEMO PASS: buy into port -> withdraw -> 240 s clock (4 ticks) -> deposit -> sell from port -> save/reload -> replay; limit guard refused; credits and goods conserved.");
+        Console.WriteLine("EXCHANGE DEMO PASS: buy into port -> withdraw -> 240 s clock (4 ticks) -> deposit -> sell from port -> save/reload -> replay; limit guard and stale revision refused; credits and goods conserved.");
         return 0;
     }
 
-    /// <summary>The ADR-008 order sequence against a fake port. Returns the same instance on replay or refusal.</summary>
+    /// <summary>
+    /// The ADR-008 order sequence against a fake port, admitted in ADR-010 order: replay and conflict come from
+    /// the journal before any revision check, so an identical resend gets its receipt at any later revision;
+    /// only a New order (made against the current revision) reaches the port. Returns the same instance on
+    /// replay or refusal.
+    /// </summary>
     private static ExchangeLab Submit(ExchangeLab lab, StationOrder order, ref Fault fault)
     {
-        var (kind, previous) = StationExchange.Lookup(lab.Receipts, order);
-        if (kind == FixtureReplay.Replay) { Console.WriteLine("REPLAY " + Line(lab, previous!)); return lab; }
-        if (kind == FixtureReplay.Conflict) return Refuse(lab, "Order ID already used for a different order.");
+        var admission = StationExchange.Admit(lab.Receipts, order, lab.Revision);
+        switch (admission.Kind)
+        {
+            case StationAdmissionKind.Replay: Console.WriteLine("REPLAY " + Line(lab, admission.Receipt!)); return lab;
+            case StationAdmissionKind.New: break;
+            default: return Refuse(lab, Inv($"{admission.Kind}: {admission.Error}"));
+        }
         if (lab.Quarantined) return Refuse(lab, "Ledger quarantined by an Uncertain receipt; trading stopped.");
         var port = lab.Ports.FirstOrDefault(p => p.StationId == order.StationId);
         if (port is null) return Refuse(lab, "Unknown station.");
@@ -180,9 +201,13 @@ internal static class ExchangeWorkbench
         var settlement = StationExchange.Settle(lab.Market, lab.Receipts, order, observed, checked(lab.Revision + 1));
         if (!settlement.Success) return Refuse(lab, settlement.Error!);
         var settled = settlement.Receipt!;
-        var applied = Publish(lab, settlement.State, settled);
-        var witness = Publish(lab, lab.Market, StationExchange.Uncertain(settled)) with { Quarantined = true };
-        try { _ = Encode(applied); _ = Encode(witness); } // trial encode BEFORE the effect: no effect without a publishable outcome
+        ExchangeLab applied, witness;
+        try // trial publish and encode BEFORE the effect: no effect without a publishable outcome
+        {
+            applied = Publish(lab, settlement.State, settled);
+            witness = Publish(lab, lab.Market, StationExchange.Uncertain(settled)) with { Quarantined = true };
+            _ = Encode(applied); _ = Encode(witness);
+        }
         catch (InvalidDataException ex) { return Refuse(lab, "Trial encode failed: " + ex.Message); }
 
         var expected = settled.AfterUnits!.Value;
@@ -208,12 +233,14 @@ internal static class ExchangeWorkbench
         return quarantined;
     }
 
-    private static ExchangeLab Publish(ExchangeLab lab, FrontierState market, StationReceipt receipt) => lab with
+    /// <summary>Publishes receipt into the journal ring: StationExchange.Append drops the oldest past MaxReceipts.</summary>
+    private static ExchangeLab Publish(ExchangeLab lab, FrontierState market, StationReceipt receipt)
     {
-        Market = market,
-        Receipts = [.. lab.Receipts ?? [], receipt],
-        Revision = receipt.Revision
-    };
+        var (journal, error) = StationExchange.Append(lab.Receipts, receipt,
+            lab.Quarantined ? WorldLedgerMode.Quarantined : WorldLedgerMode.Active);
+        if (error is not null) throw new InvalidDataException(error);
+        return lab with { Market = market, Receipts = journal, Revision = receipt.Revision };
+    }
 
     private static ExchangeLab Refuse(ExchangeLab lab, string error)
     {
@@ -221,22 +248,26 @@ internal static class ExchangeWorkbench
         return lab;
     }
 
-    /// <summary>A recorded order by full GUID or by a unique prefix of its 32 hex digits (receipts show 8).</summary>
+    /// <summary>
+    /// A retained order by full GUID, or by a unique prefix of its nonce, the last 16 hex digits (a receipt shows
+    /// the first 8 of them). The first 16 digits of every ID are its revision, so they cannot tell orders apart.
+    /// An order whose receipt has left the ring is not found here; resend it with id= and rev= instead.
+    /// </summary>
     private static StationReceipt Recorded(ExchangeLab lab, string text)
     {
         var receipts = lab.Receipts ?? [];
         if (Guid.TryParse(text, out var id))
             return receipts.FirstOrDefault(r => r.Order.OrderId == id)
                 ?? throw new ArgumentException("No station receipt with that order ID.");
-        var prefix = text.Replace("-", "", StringComparison.Ordinal).ToLowerInvariant();
-        if (prefix.Length is < 4 or > 32 || !prefix.All(Uri.IsHexDigit))
-            throw new ArgumentException("Use a full order GUID or at least 4 hex digits of it.");
-        var matches = receipts.Where(r => r.Order.OrderId.ToString("N").StartsWith(prefix, StringComparison.Ordinal)).ToArray();
+        var prefix = text.ToLowerInvariant();
+        if (prefix.Length is < 4 or > 16 || !prefix.All(Uri.IsHexDigit))
+            throw new ArgumentException("Use a full order GUID or 4 to 16 hex digits of its short ID.");
+        var matches = receipts.Where(r => r.Order.OrderId.ToString("N")[16..].StartsWith(prefix, StringComparison.Ordinal)).ToArray();
         return matches.Length switch
         {
             1 => matches[0],
             0 => throw new ArgumentException("No station receipt with that order ID."),
-            _ => throw new ArgumentException("Order ID prefix is ambiguous; give more digits or the full GUID.")
+            _ => throw new ArgumentException("Short ID prefix is ambiguous; give more digits or the full GUID.")
         };
     }
 
@@ -245,20 +276,32 @@ internal static class ExchangeWorkbench
         var port = Port(lab, args[0]);
         var units = Count(args[1]);
         decimal? limit = null;
-        Guid id = Guid.NewGuid();
+        Guid? id = null;
+        ulong? nonce = null;
+        var revision = lab.Revision;
         var expect = port.Units;
         foreach (var option in args[2..])
         {
             var pair = option.Split('=', 2);
-            if (pair.Length != 2) throw new ArgumentException("Options are limit=<cr>, id=<guid> and expect=<units>.");
+            if (pair.Length != 2) throw new ArgumentException(OrderOptions);
             switch (pair[0])
             {
                 case "limit": limit = decimal.Parse(pair[1], NumberStyles.Number, CultureInfo.InvariantCulture); break;
                 case "id": id = Guid.Parse(pair[1]); break;
+                case "nonce":
+                    // Exactly 16 digits, so the receipt's short ID (the nonce's first 8) is what was typed.
+                    if (pair[1].Length != 16 || !pair[1].All(Uri.IsHexDigit)) throw new ArgumentException("A nonce is exactly 16 hex digits.");
+                    nonce = ulong.Parse(pair[1], NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture);
+                    break;
+                case "rev": revision = long.Parse(pair[1], NumberStyles.Integer, CultureInfo.InvariantCulture); break;
                 case "expect": expect = long.Parse(pair[1], NumberStyles.Integer, CultureInfo.InvariantCulture); break;
-                default: throw new ArgumentException("Options are limit=<cr>, id=<guid> and expect=<units>.");
+                default: throw new ArgumentException(OrderOptions);
             }
         }
+        if (id is not null && nonce is not null) throw new ArgumentException("Give nonce= or id=, not both.");
+        // A new order's ID is bound to the revision it is made against. id= resends an exact ID (a retry, or an
+        // evicted one); StationExchange refuses it unless it is bound to rev=.
+        var orderId = id ?? StationExchange.NewOrderId(revision, nonce ?? RandomNonce());
         if (limit is null)
         {
             // Default limit: the quote the player would see now, as the panel's confirm button sends it.
@@ -266,8 +309,21 @@ internal static class ExchangeWorkbench
             if (!quote.Success) { Refuse(lab, quote.Error!); return null; }
             limit = quote.Total;
         }
-        return new(id, args[0], side, units, limit.Value, port.PortKey, Commodity, expect);
+        return new(orderId, args[0], side, units, limit.Value, port.PortKey, Commodity, expect, revision);
     }
+
+    private static ulong RandomNonce()
+    {
+        Span<byte> bytes = stackalloc byte[8];
+        while (true)
+        {
+            RandomNumberGenerator.Fill(bytes);
+            var value = BitConverter.ToUInt64(bytes);
+            if (value != 0) return value;
+        }
+    }
+
+    private static string Nonce(ulong value) => "nonce=" + value.ToString("x16", CultureInfo.InvariantCulture);
 
     /// <summary>A vanilla move between the ship hold and a port: not a ledger command, so no publish.</summary>
     private static ExchangeLab Move(ExchangeLab lab, string stationId, long delta)
@@ -353,7 +409,7 @@ internal static class ExchangeWorkbench
     public static string Encode(ExchangeLab lab)
     {
         Validate(lab);
-        return JsonSerializer.Serialize(new Envelope(Kind, 1, lab), Options);
+        return JsonSerializer.Serialize(new Envelope(Kind, SaveVersion, lab), Options);
     }
 
     public static ExchangeLab Decode(string json)
@@ -365,7 +421,7 @@ internal static class ExchangeWorkbench
             if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("Kind", out var kind) ||
                 kind.ValueKind != JsonValueKind.String || kind.GetString() != Kind ||
                 !root.TryGetProperty("Version", out var version) || version.ValueKind != JsonValueKind.Number ||
-                !version.TryGetInt32(out var number) || number != 1)
+                !version.TryGetInt32(out var number) || number != SaveVersion)
                 throw new InvalidDataException("Unsupported exchange save format.");
             RejectDuplicates(root);
             var envelope = JsonSerializer.Deserialize<Envelope>(json, Options) ?? throw new InvalidDataException("Missing exchange save.");

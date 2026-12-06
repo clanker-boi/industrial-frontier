@@ -57,9 +57,11 @@ dotnet IndustrialFrontier.Workbench.dll --exchange
 Runs R01's engine-free station exchange end to end against FAKE port
 containers: `StationExchange` orders, the `MarketBoard` read model, `ReceiptText`
 lines and the `EconomyClock`. Credits are simulated. Each order follows the
-ADR-008 shape on fakes: replay lookup, port read, settle, trial encode of the
-Applied and Uncertain outcomes, one port effect, a second read, an exact-delta
-check, then publish. `deposit` and `withdraw` stand in for vanilla moves
+ADR-008 shape on fakes, admitted in ADR-010 order: replay or conflict from the
+journal first, then the revision check for a new order, port read, settle, trial
+encode of the Applied and Uncertain outcomes, one port effect, a second read, an
+exact-delta check, then publish into the receipt ring (the newest 1,024, as in
+ledger schema v3). `deposit` and `withdraw` stand in for vanilla moves
 between your ship hold and a port. `wait <seconds>` advances simulation time;
 one economy tick is due per 60 s, at most 10 per call.
 
@@ -76,13 +78,22 @@ save my exchange.json
 quit
 ```
 
-Orders take `limit=<cr>` (defaults to the current quote), `id=<guid>` and
-`expect=<port units>` (defaults to the port's current count). `replay <guid>` (or a
-unique prefix, such as the 8 digits a receipt shows)
-resubmits a recorded order and changes nothing. `fault conveyor <units>` or
+Orders take `limit=<cr>` (defaults to the current quote) and
+`expect=<port units>` (defaults to the port's current count). Order IDs follow
+ADR-010: each is bound to the ledger revision the order is made against, as 16
+hex digits of the revision followed by a non-zero nonce. `rev=<revision>`
+(default: the current one) makes the order against another revision, which is
+refused as Stale, or, for an old revision, as BeyondJournal once its receipts may
+have left the ring. `nonce=<hex>` (exactly 16 hex digits, default random) fixes
+the ID for scripts. `id=<guid>` resends an exact ID instead of minting one, and is refused
+unless it is bound to `rev=`. There is no free-form order GUID any more.
+`replay <guid>` (or a unique prefix of the nonce, 4 to 16 hex digits, such as
+the 8-digit short ID a receipt shows) resubmits a retained order unchanged at any
+later revision and changes nothing. `fault conveyor <units>` or
 `fault drop` races the next port effect: the order becomes Uncertain and the
-exchange quarantines, as ADR-008 requires. The save kind is separate; this is
-not schema v3 and not an SE2 save. See docs/releases/R01.md, task E7.
+exchange quarantines, as ADR-008 requires. The save kind is separate (version
+2; version 1 saves from before ADR-010 are refused); it is not a world ledger and
+not an SE2 save. See docs/releases/R01.md, task E7.
 
 ## Existing modes
 

@@ -14,6 +14,109 @@ scripts passed. Retail UI and inventory behavior were not exercised. Next,
 N2 can consume the read model once the E3 command and live port observations
 are available.
 
+## Hidden-harness focus steal: foreground lock, December 5
+
+On December 5, PanelVisual and the v0.1.0 PlayerFresh smoke both failed the
+focus monitor. The hidden game window was in the foreground for 4 of 33 and 2
+of 28 samples, first at 7.25 s and 6.25 s, during renderer device creation and
+before world load.
+
+- Cause, verified without a game launch:
+  - Windows lets a process that the foreground process started take the
+    foreground, and its children inherit that right.
+  - The runner descends from the foreground terminal, which the owner had left
+    idle.
+  - A test window, 1x1, offscreen and transparent, started from this shell took
+    the foreground with SetForegroundWindow.
+  - After the parent runner called LockSetForegroundWindow, the same call was
+    refused.
+- Fix: `scripts/SE2.ForegroundLock.ps1`.
+  - `Invoke-SE2OwnedLaunch`, the only place that starts SE2 (Test-DeviceWindow
+    runs it in-process), takes the lock just before `Process.Start`.
+  - It releases the lock in the launch's finally block, or at once if the start
+    throws.
+  - It records the outcome (`foregroundLock*`) in the controller result.
+  - If the lock is refused, the launch goes ahead and the read-only focus
+    monitor still fails it on any focus steal.
+  - No system setting or registry value is changed.
+- Tests: `Test-LedgerEdge017Policy.ps1` covers the wiring (with mutation
+  checks), the import allowlist and a live lock/unlock round trip.
+- Not yet run: no game launch. The next step is the lead-scheduled hidden run.
+## R01 E2 ledger schema v3 and E6 ADR-010, December 5
+
+The owner answered the ten R01 questions (signed lan-mail
+REF 20261205-2141-r01-trading-plan-accept-my-10-recommenda,
+0002-user.windows-tui): 2 to 10 as recommended, and 1 with two new W1 spikes,
+S7 (native trade station) and S8 (a spawned station grid that survives save,
+reload and copy). Port binding stays the baseline. Recorded in
+docs/architecture/ADR-010-PHYSICAL-STATION-EXCHANGE.md and docs/releases/R01.md.
+
+Ledger schema v3 (Core only, no plugin wiring): the optional `Exchange`
+section (commodity, port bindings, clock, paused flag, a 1,024-receipt ring),
+`ExpectedRevision` on station orders, with order IDs bound to it, and `AccountId`
+on station receipts. `StationExchange.Admit` resolves replays and conflicts
+before the revision check (review P1). Port eligibility requires an isolated
+port or an attributable native count, and S2 gains a masked-transfer case
+(review P1).
+v2 migrates by changing only the version. Frozen v3 goldens; v1 and v2 map
+byte for byte to them. A v2 build reads any v3 world as FutureVersion
+("Please update the mod"). `IF.LedgerSchema` is now 3.
+
+- Headless: Core 301 and contract 493 tests passed. Test-Headless -Publish and
+  every tests/scripts check passed locally. No retail run, no game launch.
+- Merge after `v0.1.0` is cut, or cut `v0.1.0` from a commit before this:
+  `main` writes v3 once this merges.
+- Next: E3, E4 and E5 (phase 4 is merged), and W1's static notes for S1 to S5,
+  S7 and S8.
+
+## R00.5 phase 7 release tooling, December 5
+
+Branch `local/r01-phase7` (draft PR #58, rebased onto main `ff57172`). It adds:
+- the owner-run local release fallback `scripts/Publish-IFRelease.ps1`, which
+  makes a draft release only and supports `-WhatIf`;
+- the player launcher (`packaging/player/launch.cmd` and
+  `Launch-IndustrialFrontier.ps1`), which uses `steam.exe -applaunch` and the
+  phase 6 version gate;
+- the player `README.txt` and `NOTICE.txt`;
+- `release-verify.yml`, and a `v*` tag trigger in `ci.yml`.
+
+Both release routes now share `scripts/SE2.ReleaseBuild.ps1`. Details are in
+docs/releases/R00.5-INSTALLABLE.md, "Phase status".
+
+- Tests: the new `Test-ReleaseTooling.ps1`, plus Test-ReleaseWorkflow,
+  Test-RefStubs, Test-PlayerPackage, Test-PlayerBuild and
+  Test-LauncherVersion, all passed locally on PS 7 and 5.1.
+- Dry run against the local install (Steam build 26536832), before phase 4:
+  the zip passed `Test-PlayerPackage.ps1`, and the release-readiness guard
+  fired (no `IF.PlayerLedgerDeclare`), so a real run stopped before upload.
+  After the rebase onto phase 4, the same dry run reports Readiness: passed,
+  and `-Release` passes. The guard itself is unchanged.
+- The package forbidden lists now name the phase 3 spike's Dev-only type and
+  members. `Test-PlayerBuild.ps1` checks that the Dev DLL trips them.
+- Review fixes, from an independent review of #58:
+  - M1: GitHub's tag must name HEAD.
+  - M2: the release builds from a fresh detached worktree, and every IF*
+    property is passed explicitly. An ignored `.csproj.user` can no longer
+    inject metadata; this was checked.
+  - M3: `release.yml` and the local script release only a commit on main,
+    and `release.yml` also requires a green `ci.yml` run.
+  - L1: dry-run zips are marked `dryRun` and refused by `-Release`.
+  - L2: a game that differs from the pin blocks a real run.
+  - L3: the tag patterns are strict.
+- Review fixes, round 2:
+  - the CI gate (shared by both routes) counts only `ci.yml` push runs on
+    main or the tag, and every one must have finished green;
+  - the release build turns off the parent-folder `Directory.Build.targets`
+    and `Directory.Packages.props` imports, and refuses risky MSBuild
+    environment variables;
+  - `release-verify.yml` writes only in its manual (draft) job;
+  - the "Release flow" docs match the scripts.
+- Tooling smoke: suite `fd2aea95eb554ee8afa4793ff86f0404` at branch head
+  `551bd97` passed on a dry-run zip's DLLs. It is not release evidence,
+  because the commit is embedded in the version. The release smoke runs on
+  the zip built at the commit to be tagged; see the v0.1.0 checklist in the
+  plan.
+
 ## Ledger panel UI fixes: mouse wheel and button text, December 5
 
 The owner's in-game check of phase 4 found that the mouse wheel did not scroll

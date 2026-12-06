@@ -55,7 +55,7 @@ public sealed class LedgerSessionStateTests
             { valid + " ", WorldLedgerDecodeStatus.Corrupt, LedgerSessionMode.Rejected },
             { valid[..^5] + "\ud800" + valid[^5..], WorldLedgerDecodeStatus.Corrupt, LedgerSessionMode.Rejected },
             { new string(' ', WorldLedgerCodec.MaxPayloadBytes + 1), WorldLedgerDecodeStatus.Oversize, LedgerSessionMode.Quarantined },
-            { valid.Replace("\"Version\":2,", "\"Version\":3,"), WorldLedgerDecodeStatus.FutureVersion, LedgerSessionMode.Rejected },
+            { valid.Replace("\"Version\":3,", "\"Version\":4,"), WorldLedgerDecodeStatus.FutureVersion, LedgerSessionMode.Rejected },
             { FrontierSaveCodec.Encode(Traded()), WorldLedgerDecodeStatus.WrongKind, LedgerSessionMode.Rejected },
             { valid.Replace($"\"WorldBindingId\":\"{World}\"", $"\"WorldBindingId\":\"{Guid.NewGuid()}\""),
                 WorldLedgerDecodeStatus.WorldMismatch, LedgerSessionMode.Rejected }

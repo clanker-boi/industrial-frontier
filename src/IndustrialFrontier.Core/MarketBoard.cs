@@ -110,7 +110,9 @@ public static class MarketBoard
 
 /// <summary>
 /// Stable, culture-invariant one-line receipts for the panel, the diagnostics view and bug reports. The
-/// "cr" amounts are simulated project-ledger credits. The short ID is the first 8 hex digits of the order.
+/// "cr" amounts are simulated project-ledger credits. The short ID is 8 hex digits of the order ID: for a
+/// simulated trade its first 8; for a station order the first 8 of its nonce, because a station order ID
+/// starts with 16 hex digits of its ExpectedRevision (StationExchange.NewOrderId), which are nearly all zero.
 /// </summary>
 public static class ReceiptText
 {
@@ -124,7 +126,7 @@ public static class ReceiptText
             $"r{receipt.Revision} t{receipt.Tick} {verb} {order.Units} {preposition} {Name(stationName, order.StationId)} " +
             $"for {receipt.Total:0.00} cr ({receipt.Total / order.Units:0.00}/u) port {receipt.BeforeUnits}->");
         text += receipt.AfterUnits is { } after ? after.ToString(CultureInfo.InvariantCulture) : "?";
-        text += $" [{Short(order.OrderId)}]";
+        text += $" [{order.OrderId.ToString("N")[16..24]}]";
         return receipt.Outcome == FixtureOutcome.Uncertain ? text + " UNCERTAIN: not settled, ledger quarantined" : text;
     }
 
