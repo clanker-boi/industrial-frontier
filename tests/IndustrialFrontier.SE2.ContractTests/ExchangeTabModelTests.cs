@@ -277,6 +277,9 @@ public sealed class ExchangeTabModelTests
 
     private sealed class FakeHost : IExchangePanelHost
     {
+        public void Acknowledge(ExchangeAcknowledgement acknowledgement, Func<bool> maySubmit,
+            Action<StationAcknowledgeResult?> completed) => throw new InvalidOperationException("Unexpected acknowledgement.");
+
         private Action<StationTradeResult?>? completion;
 
         public bool IsTradingAvailable { get; set; } = true;

@@ -51,8 +51,22 @@ public sealed class LedgerPanelScreen : ScreenView
     private readonly Button exchangePreview = ActionButton(LedgerPanelView.ExchangePreviewName, LedgerPanelView.ExchangePreviewLabel);
     private readonly Button exchangeConfirm = ActionButton(LedgerPanelView.ExchangeConfirmName, LedgerPanelView.ExchangeConfirmLabel);
     private readonly StackPanel exchangeEditor = new() { Spacing = 6, IsVisible = false };
+    private readonly StackPanel acknowledgement = new() { Spacing = 6, IsVisible = false };
+    private readonly ComboBox uncertainOrder = new() { Name = "IfPanelExchangeUncertainOrder" };
+    private readonly TextBlock uncertainReceipt = Field("IfPanelExchangeUncertainReceipt");
+    private readonly TextBlock acknowledgementPrompt = Field("IfPanelExchangeAcknowledgementPrompt");
+    private readonly TextBlock acknowledgementFeedback = Field("IfPanelExchangeAcknowledgementFeedback");
+    private readonly Button acknowledge = ActionButton(LedgerPanelView.ExchangeAcknowledgeName, LedgerPanelView.ExchangeAcknowledgeLabel);
+    private readonly Button acknowledgeSave = ActionButton(LedgerPanelView.ExchangeSaveReportName, LedgerPanelView.SaveReportLabel);
+    private readonly Button acknowledgeReview = ActionButton(LedgerPanelView.ExchangeReviewAcknowledgementName,
+        LedgerPanelView.ExchangeReviewAcknowledgementLabel);
+    private readonly Button acknowledgeConfirm = ActionButton(LedgerPanelView.ExchangeConfirmAcknowledgementName,
+        LedgerPanelView.ExchangeConfirmAcknowledgementLabel);
+    private readonly Button acknowledgeCancel = ActionButton(LedgerPanelView.ExchangeCancelAcknowledgementName, LedgerPanelView.EnableCancelLabel);
     private ExchangePanelView? renderedExchange;
     private IReadOnlyList<ExchangeBoardRow> exchangeRows = [];
+    private IReadOnlyList<ExchangeUncertainReceipt> unresolved = [];
+    private bool savingReport;
 
     private readonly StackPanel notEnabledSection = new() { Spacing = 12 };
     private readonly TextBlock notEnabled = Field(LedgerPanelView.NotEnabledName);
@@ -121,6 +135,24 @@ public sealed class LedgerPanelScreen : ScreenView
         exchangeEditor.Children.Add(exchangeQuantity);
         exchangeEditor.Children.Add(Buttons(exchangePreview, exchangeConfirm));
 
+        uncertainOrder.SelectionChanged += (_, _) =>
+        {
+            if (!applying) uncertainReceipt.Text = SelectedUncertain()?.Text ?? string.Empty;
+        };
+        acknowledge.Click += (_, _) =>
+        {
+            if (SelectedUncertain() is { } receipt) model?.OfferAcknowledgement(receipt.OrderId);
+        };
+        acknowledgeSave.Click += (_, _) => model?.SaveBugReport("Uncertain Exchange trade.");
+        acknowledgeReview.Click += (_, _) => model?.ReviewAcknowledgement();
+        acknowledgeConfirm.Click += (_, _) => model?.ConfirmAcknowledgement();
+        acknowledgeCancel.Click += (_, _) => model?.CancelAcknowledgement();
+        acknowledgement.Children.Add(Heading("Uncertain trade"));
+        acknowledgement.Children.Add(uncertainOrder);
+        acknowledgement.Children.Add(uncertainReceipt);
+        acknowledgement.Children.Add(acknowledgementPrompt);
+        acknowledgement.Children.Add(Buttons(acknowledge, acknowledgeSave, acknowledgeReview, acknowledgeConfirm, acknowledgeCancel));
+
         notEnabled.Text = LedgerPanelView.NotEnabledText;
         confirm.Children.Add(new TextBlock { Text = LedgerEnableFlow.ConfirmTitle, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap });
         confirm.Children.Add(new TextBlock { Text = LedgerEnableFlow.ConfirmText, TextWrapping = TextWrapping.Wrap });
@@ -156,6 +188,7 @@ public sealed class LedgerPanelScreen : ScreenView
                     Children =
                     {
                         exchangeAccess, exchangeBoard, exchangeEditor, exchangeQuote, exchangeFeedback,
+                        acknowledgement, acknowledgementFeedback,
                         Heading("Recent receipts"), exchangeReceipts
                     }
                 }),
@@ -251,6 +284,7 @@ public sealed class LedgerPanelScreen : ScreenView
                 new[] { quote?.ConfirmText ?? quote?.QuoteText, quote?.Notice, exchange.LimitChange?.Text, quote?.Refusal }
                     .Where(text => !string.IsNullOrWhiteSpace(text)));
             exchangeFeedback.Text = exchange.Status;
+            RenderAcknowledgement(exchange);
         }
         finally { applying = false; }
     }
@@ -275,6 +309,48 @@ public sealed class LedgerPanelScreen : ScreenView
                     $"{row.Station.Name} · {row.Station.Demand} · Wants {row.Station.WantedUnits:N0} units · Bid {row.Bid} · Ask {row.Ask}{Environment.NewLine}{row.Port} · {row.Distance}"))));
         exchangeReceipts.Text = board?.Receipts is { Count: > 0 } receipts
             ? string.Join(Environment.NewLine, receipts) : "No station receipts.";
+    }
+
+    private ExchangeUncertainReceipt? SelectedUncertain()
+    {
+        var index = uncertainOrder.SelectedIndex;
+        return index >= 0 && index < unresolved.Count ? unresolved[index] : null;
+    }
+
+    private void RenderAcknowledgement(ExchangeTabModel exchange)
+    {
+        if (!unresolved.SequenceEqual(exchange.UncertainReceipts))
+        {
+            var selected = SelectedUncertain()?.OrderId;
+            unresolved = exchange.UncertainReceipts;
+            uncertainOrder.ItemsSource = unresolved.Select(receipt =>
+                $"{receipt.StationId} [{receipt.OrderId.ToString("N")[16..24]}]").ToArray();
+            uncertainOrder.SelectedIndex = unresolved.Count == 0 ? -1 : unresolved
+                .Select((receipt, index) => (receipt.OrderId, index)).FirstOrDefault(item => item.OrderId == selected).index;
+        }
+
+        var stage = exchange.AcknowledgementStage;
+        var offeringReport = stage == ExchangeAcknowledgementStage.OfferReport;
+        var confirming = stage == ExchangeAcknowledgementStage.Confirm;
+        acknowledgement.IsVisible = unresolved.Count > 0;
+        uncertainOrder.IsVisible = unresolved.Count > 1 && stage == ExchangeAcknowledgementStage.None;
+        uncertainReceipt.Text = (exchange.SelectedUncertainReceipt ?? SelectedUncertain())?.Text ?? string.Empty;
+        acknowledgementPrompt.Text = stage switch
+        {
+            ExchangeAcknowledgementStage.OfferReport => string.Join(Environment.NewLine,
+                "The port change could not be verified. Save a bug report to preserve the evidence before continuing.",
+                reportStatus.Text),
+            ExchangeAcknowledgementStage.Confirm =>
+                "Acknowledge this trade and allow the ledger to resume when safe? No goods or credits will be refunded or replaced.",
+            ExchangeAcknowledgementStage.Submitting => string.Empty,
+            _ => "The port change could not be verified."
+        };
+        acknowledge.IsVisible = exchange.CanAcknowledge && stage == ExchangeAcknowledgementStage.None;
+        acknowledgeSave.IsVisible = acknowledgeReview.IsVisible = offeringReport;
+        acknowledgeSave.IsEnabled = acknowledgeReview.IsEnabled = !savingReport;
+        acknowledgeConfirm.IsVisible = confirming;
+        acknowledgeCancel.IsVisible = offeringReport || confirming;
+        acknowledgementFeedback.Text = exchange.AcknowledgementStatus;
     }
 
     private void ExchangeEdited()
@@ -313,6 +389,7 @@ public sealed class LedgerPanelScreen : ScreenView
             keepVerbose.IsChecked = extras.KeepVerboseOn;
             keepVerbose.IsEnabled = extras.VerboseLogging;
             saveReport.IsEnabled = !extras.ReportBusy;
+            savingReport = extras.ReportBusy;
             reportStatus.Text = extras.ReportStatus;
 
             hotkey.Text = $"{extras.Hotkey} opens and closes this panel. To change it, set \"hotkey\": {{ \"togglePanel\": \"Ctrl+Alt+P\" }} " +
@@ -539,6 +616,35 @@ internal sealed class LedgerPanelViewModel : ScreenViewModel
         var confirmation = exchange.BeginConfirm();
         screen?.ApplyExchange(exchange);
         if (confirmation is not null) actions.SubmitExchange(this, confirmation);
+    }
+
+    internal void OfferAcknowledgement(Guid orderId)
+    {
+        if (IsClosing) return;
+        exchange.OfferAcknowledgement(orderId);
+        RenderExchange();
+    }
+
+    internal void ReviewAcknowledgement()
+    {
+        if (IsClosing || displayed.Extras.ReportBusy) return;
+        exchange.ReviewAcknowledgement();
+        RenderExchange();
+    }
+
+    internal void CancelAcknowledgement()
+    {
+        if (IsClosing) return;
+        exchange.CancelAcknowledgement();
+        RenderExchange();
+    }
+
+    internal void ConfirmAcknowledgement()
+    {
+        if (IsClosing) return;
+        var acknowledgement = exchange.BeginAcknowledgement();
+        RenderExchange();
+        if (acknowledgement is not null) actions.AcknowledgeExchange(this, acknowledgement);
     }
 
     internal void RenderExchange() => screen?.ApplyExchange(exchange);

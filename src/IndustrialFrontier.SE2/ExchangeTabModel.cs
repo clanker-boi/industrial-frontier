@@ -17,6 +17,10 @@ internal sealed record ExchangeLimitChange(decimal Previous, decimal Current)
         $"Previous limit {Previous:N2} cr · New limit {Current:N2} cr · Price {(PriceChanged ? "changed" : "unchanged")}");
 }
 
+internal enum ExchangeAcknowledgementStage { None, OfferReport, Confirm, Submitting }
+
+internal sealed record ExchangeUncertainReceipt(Guid OrderId, string StationId, string Text);
+
 /// <summary>Exchange workflow state. The panel owns it on the UI thread and the host owns all native effects.</summary>
 internal sealed class ExchangeTabModel
 {
@@ -25,6 +29,7 @@ internal sealed class ExchangeTabModel
     private ExchangeConfirmation? pending;
     private bool outcomeUnknown;
     private (ExchangeConfirmation Confirmation, StationTradeResult Result)? stale;
+    private ExchangeAcknowledgement? acknowledgement;
 
     public ExchangePanelView? Board { get; private set; }
     public ExchangeQuoteView? Quote { get; private set; }
@@ -33,6 +38,15 @@ internal sealed class ExchangeTabModel
     public bool Waiting { get; private set; }
     public bool CanEdit => ReadOnlyReason is null && pending is null;
     public bool CanConfirm => ReadOnlyReason is null && !Waiting && (pending is not null || Quote?.Confirmation is not null);
+    public IReadOnlyList<ExchangeUncertainReceipt> UncertainReceipts { get; private set; } = [];
+    public ExchangeAcknowledgementStage AcknowledgementStage { get; private set; }
+    public string AcknowledgementStatus { get; private set; } = string.Empty;
+    public ExchangeUncertainReceipt? SelectedUncertainReceipt =>
+        UncertainReceipts.FirstOrDefault(receipt => receipt.OrderId == acknowledgement?.OrderId);
+    public bool CanAcknowledge => input is { TradingEnabled: true, TradingAvailable: true,
+        Blocked: LedgerCommandRefusal.Quarantined, Ledger.Mode: WorldLedgerMode.Quarantined } &&
+        input.SessionGeneration != Guid.Empty && !Waiting &&
+        AcknowledgementStage != ExchangeAcknowledgementStage.Submitting && UncertainReceipts.Count > 0;
 
     public string? ReadOnlyReason => ExchangeRefusalMessages.ForLedger(input.Blocked) ?? (input.Ledger switch
     {
@@ -52,12 +66,30 @@ internal sealed class ExchangeTabModel
             outcomeUnknown = false;
             Waiting = false;
             Edit();
+            ResetAcknowledgement();
+            AcknowledgementStatus = string.Empty;
         }
         if (!ReferenceEquals(input.Ledger?.State, updated.Ledger?.State))
             market = updated.Ledger is { } next ? MarketBoard.View(next.State) : null;
         input = updated;
         Board = updated.Ledger is { } ledger && market is not null
             ? ExchangePanelView.Format(ledger, updated.Ports, market) : null;
+        if (updated.Ledger is { Mode: WorldLedgerMode.Quarantined, Exchange.Receipts: { } journal })
+        {
+            var stations = Board?.Rows.ToDictionary(row => row.Station.Id, row => row.Station.Name, StringComparer.Ordinal);
+            UncertainReceipts = journal.Where(receipt => receipt.Outcome == FixtureOutcome.Uncertain && receipt.Resolution is null)
+                .Reverse().Select(receipt => new ExchangeUncertainReceipt(receipt.Order.OrderId, receipt.Order.StationId,
+                    ReceiptText.Line(receipt, stations?.GetValueOrDefault(receipt.Order.StationId) ?? receipt.Order.StationId)))
+                .ToArray();
+        }
+        else UncertainReceipts = [];
+
+        if (AcknowledgementStage is ExchangeAcknowledgementStage.OfferReport or ExchangeAcknowledgementStage.Confirm &&
+            (!CanAcknowledge || acknowledgement?.ExpectedRevision != updated.Ledger?.Revision || SelectedUncertainReceipt is null))
+        {
+            ResetAcknowledgement();
+            AcknowledgementStatus = "The Exchange changed. Review the current receipt before acknowledging it.";
+        }
     }
 
     public void Edit()
@@ -140,6 +172,66 @@ internal sealed class ExchangeTabModel
 
         Status = result.Replayed ? ExchangeRefusalMessages.OrderAlreadyRecorded
             : FormattableString.Invariant($"Order completed for {result.Receipt!.Total:N2} cr. See recent receipts.");
+    }
+
+    public void OfferAcknowledgement(Guid orderId)
+    {
+        if (!CanAcknowledge || input.Ledger is not { } ledger ||
+            UncertainReceipts.FirstOrDefault(receipt => receipt.OrderId == orderId) is not { } selected)
+            return;
+
+        acknowledgement = new(input.SessionGeneration, ledger.Revision, selected.StationId, selected.OrderId);
+        AcknowledgementStage = ExchangeAcknowledgementStage.OfferReport;
+        AcknowledgementStatus = string.Empty;
+    }
+
+    public void ReviewAcknowledgement()
+    {
+        if (CanAcknowledge && AcknowledgementStage == ExchangeAcknowledgementStage.OfferReport)
+            AcknowledgementStage = ExchangeAcknowledgementStage.Confirm;
+    }
+
+    public void CancelAcknowledgement()
+    {
+        if (AcknowledgementStage != ExchangeAcknowledgementStage.Submitting) ResetAcknowledgement();
+    }
+
+    public ExchangeAcknowledgement? BeginAcknowledgement()
+    {
+        if (!CanAcknowledge || AcknowledgementStage != ExchangeAcknowledgementStage.Confirm) return null;
+        AcknowledgementStage = ExchangeAcknowledgementStage.Submitting;
+        AcknowledgementStatus = "Acknowledging receipt…";
+        return acknowledgement;
+    }
+
+    public void CompleteAcknowledgement(ExchangeAcknowledgement submitted, StationAcknowledgeResult? result)
+    {
+        if (AcknowledgementStage != ExchangeAcknowledgementStage.Submitting ||
+            !ReferenceEquals(acknowledgement, submitted)) return;
+        ResetAcknowledgement();
+        AcknowledgementStatus = result switch
+        {
+            null => "No acknowledgement outcome was received. Check the refreshed receipt.",
+            { Refusal: LedgerCommandRefusal.StaleRevision } => "The Exchange changed. Review the current receipt before acknowledging it.",
+            { Accepted: false } => ExchangeRefusalMessages.ForLedger(result.Refusal, result.Error)!,
+            { Receipt: { Resolution: { } } receipt } when receipt.Order.OrderId == submitted.OrderId &&
+                receipt.Order.StationId == submitted.StationId =>
+                AcknowledgementResult(result),
+            _ => "Check the refreshed receipt for the acknowledgement."
+        };
+    }
+
+    private void ResetAcknowledgement()
+    {
+        acknowledgement = null;
+        AcknowledgementStage = ExchangeAcknowledgementStage.None;
+    }
+
+    private static string AcknowledgementResult(StationAcknowledgeResult result)
+    {
+        var status = result.Replayed ? "This receipt was already acknowledged." : "The receipt was acknowledged.";
+        return result.Resumed ? $"{status} The ledger is active." :
+            $"{status} Trading remains quarantined for safety because another uncertain receipt or recovery journal is unresolved.";
     }
 
     private bool IsUnresolved(StationTradeResult result) =>

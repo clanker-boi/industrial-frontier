@@ -338,11 +338,12 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
         var exchangeBlocked = snapshot?.Mode switch
         {
             LedgerSessionMode.Uninitialized => LedgerCommandRefusal.Uninitialized,
-            LedgerSessionMode.Quarantined => LedgerCommandRefusal.Quarantined,
             LedgerSessionMode.Rejected when snapshot.InitStatus == WorldLedgerDecodeStatus.FutureVersion =>
                 LedgerCommandRefusal.UpdateRequired,
             LedgerSessionMode.Rejected => LedgerCommandRefusal.Rejected,
-            LedgerSessionMode.Active when paused => LedgerCommandRefusal.UntestedGameBuild,
+            _ when host is null => LedgerHostCommands.RefusalFor(gate),
+            _ when paused => LedgerCommandRefusal.UntestedGameBuild,
+            LedgerSessionMode.Quarantined => LedgerCommandRefusal.Quarantined,
             _ => LedgerHostCommands.RefusalFor(gate)
         };
         var generation = state?.SessionGeneration ?? Guid.Empty;
@@ -395,7 +396,8 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
             return;
         }
         var next = new LedgerPanelViewModel(selected.Factory, initial, exchangeTab, new LedgerPanelActions(
-            Request, OnModelDisposed, Enable, SaveBugReport, SetDiagnostics, SetAllowUntestedBuild, SubmitExchange));
+            Request, OnModelDisposed, Enable, SaveBugReport, SetDiagnostics, SetAllowUntestedBuild,
+            SubmitExchange, AcknowledgeExchange));
         Volatile.Write(ref model, next);
         try
         {
@@ -423,19 +425,33 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
         }, report);
     }
 
-    private void SubmitExchange(LedgerPanelViewModel source, ExchangeConfirmation confirmation)
+    private void SubmitExchange(LedgerPanelViewModel source, ExchangeConfirmation confirmation) =>
+        RunExchangeCommand<StationTradeResult>(source, confirmation.SessionGeneration,
+            (maySubmit, completed) => exchange.Submit(confirmation, maySubmit, completed),
+            refusal => new StationTradeResult(refusal, null, null, null, false, false, null, null, []),
+            result => exchangeTab.Complete(confirmation, result, LedgerPanelViewModel.NewNonce()));
+
+    private void AcknowledgeExchange(LedgerPanelViewModel source, ExchangeAcknowledgement acknowledgement) =>
+        RunExchangeCommand<StationAcknowledgeResult>(source, acknowledgement.SessionGeneration,
+            (maySubmit, completed) => exchange.Acknowledge(acknowledgement, maySubmit, completed),
+            refusal => new StationAcknowledgeResult(refusal, null, null, null, false, false),
+            result => exchangeTab.CompleteAcknowledgement(acknowledgement, result));
+
+    private void RunExchangeCommand<TResult>(LedgerPanelViewModel source, Guid sessionGeneration,
+        Action<Func<bool>, Action<TResult?>> submit, Func<LedgerCommandRefusal, TResult> refuse, Action<TResult?> complete)
+        where TResult : class
     {
         var routeAtSubmit = Volatile.Read(ref route);
         var completed = 0;
         bool SameRoute() => routeAtSubmit is not null && ReferenceEquals(Volatile.Read(ref route), routeAtSubmit);
-        bool MaySubmit() => IsActive(source) && PlayerDiagnostics.Settings.IFExchangeTrading &&
+        bool MaySubmit() => SameRoute() && IsActive(source) && PlayerDiagnostics.Settings.IFExchangeTrading &&
             !LedgerRuntime.CommandsPaused && exchange.IsTradingAvailable;
 
-        void Deliver(Presentation? updated, StationTradeResult? result) => OnUi(() =>
+        void Deliver(Presentation? updated, TResult? result) => OnUi(() =>
         {
             if (!SameRoute() || Volatile.Read(ref disposed) != 0) return;
             if (updated is not null) exchangeTab.Apply(updated.Exchange);
-            exchangeTab.Complete(confirmation, result, LedgerPanelViewModel.NewNonce());
+            complete(result);
             if (model is { IsClosing: false } live)
             {
                 if (updated is not null) live.Apply(updated);
@@ -443,7 +459,7 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
             }
         });
 
-        void Complete(StationTradeResult? result)
+        void Complete(TResult? result)
         {
             if (Interlocked.Exchange(ref completed, 1) != 0) return;
             LedgerHostCommands.Dispatch(() =>
@@ -458,15 +474,15 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
             var current = LedgerHostCommands.FindHost(scene, out var gate);
             var refusal = !MaySubmit() ? LedgerCommandRefusal.NotReady
                 : current is null ? LedgerHostCommands.RefusalFor(gate)
-                : current.State.SessionGeneration != confirmation.SessionGeneration ? LedgerCommandRefusal.StaleSessionGeneration
+                : current.State.SessionGeneration != sessionGeneration ? LedgerCommandRefusal.StaleSessionGeneration
                 : LedgerCommandRefusal.None;
             if (refusal != LedgerCommandRefusal.None)
             {
-                Complete(new StationTradeResult(refusal, null, null, null, false, false, null, null, []));
+                Complete(refuse(refusal));
                 return;
             }
 
-            try { exchange.Submit(confirmation, MaySubmit, Complete); }
+            try { submit(MaySubmit, Complete); }
             catch (Exception ex)
             {
                 report($"Exchange submission outcome unavailable ({ex.GetType().Name}).");
@@ -571,6 +587,7 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
     {
         if (!ReferenceEquals(model, source)) return;
         exchangeTab.Edit();
+        exchangeTab.CancelAcknowledgement();
         screenHandle = null;
         Volatile.Write(ref model, null);
         Volatile.Write(ref closing, false);
@@ -617,4 +634,5 @@ internal sealed record LedgerPanelActions(
     Action<LedgerPanelViewModel, string?> SaveBugReport,
     Action<DiagnosticsSettings> SetDiagnostics,
     Action<bool> SetAllowUntestedBuild,
-    Action<LedgerPanelViewModel, ExchangeConfirmation> SubmitExchange);
+    Action<LedgerPanelViewModel, ExchangeConfirmation> SubmitExchange,
+    Action<LedgerPanelViewModel, ExchangeAcknowledgement> AcknowledgeExchange);

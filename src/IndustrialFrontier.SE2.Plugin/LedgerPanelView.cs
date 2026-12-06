@@ -36,6 +36,11 @@ internal static class LedgerPanelView
     public const string ExchangeReceiptsName = "IfPanelExchangeReceipts";
     public const string ExchangePreviewName = "IfPanelExchangePreview";
     public const string ExchangeConfirmName = "IfPanelExchangeConfirm";
+    public const string ExchangeAcknowledgeName = "IfPanelExchangeAcknowledge";
+    public const string ExchangeSaveReportName = "IfPanelExchangeSaveReport";
+    public const string ExchangeReviewAcknowledgementName = "IfPanelExchangeReviewAcknowledgement";
+    public const string ExchangeConfirmAcknowledgementName = "IfPanelExchangeConfirmAcknowledgement";
+    public const string ExchangeCancelAcknowledgementName = "IfPanelExchangeCancelAcknowledgement";
 
     public const string NotEnabledText = "Industrial Frontier is not enabled for this world. Nothing is added to it " +
         "unless you enable it here.";
@@ -51,10 +56,14 @@ internal static class LedgerPanelView
     public const string SaveReportLabel = "Save bug report";
     public const string ExchangePreviewLabel = "Preview";
     public const string ExchangeConfirmLabel = "Confirm order";
+    public const string ExchangeAcknowledgeLabel = "Acknowledge";
+    public const string ExchangeReviewAcknowledgementLabel = "Continue";
+    public const string ExchangeConfirmAcknowledgementLabel = "Confirm";
 
     public static IReadOnlyList<string> ButtonLabels { get; } =
         [InitializeLabel, AdvanceLabel, CloseLabel, EnableLabel, EnableConfirmLabel, EnableCancelLabel, SaveReportLabel,
-            ExchangePreviewLabel, ExchangeConfirmLabel];
+            ExchangePreviewLabel, ExchangeConfirmLabel, ExchangeAcknowledgeLabel, ExchangeReviewAcknowledgementLabel,
+            ExchangeConfirmAcknowledgementLabel];
 
     /// <summary>The Diagnostics tab's headline lines: mode, revision, stored schema, payload size, world id, reason.</summary>
     public static string DiagnosticsSummary(LedgerDiagnosticsView view)

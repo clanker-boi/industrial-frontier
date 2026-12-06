@@ -48,9 +48,9 @@ public sealed class LedgerPanelLayoutTests
         // The only Button is constructed inside ActionButton; every Button field comes from ActionButton.
         Assert.Contains("private static Button ActionButton(string name, string label) => new()", Screen);
         Assert.DoesNotMatch(@"\bnew\s+Button\b|\bButton\s+\w+\s*=\s*new\b", Screen);
-        Assert.Equal(10, Regex.Matches(Screen, @"\bActionButton\(").Count); // nine buttons and the helper itself
+        Assert.Equal(15, Regex.Matches(Screen, @"\bActionButton\(").Count); // fourteen buttons and the helper itself
         var calls = Regex.Matches(Screen, @"=\s*ActionButton\(([^,()]+),\s*([^()]+?)\)");
-        Assert.Equal(9, calls.Count);
+        Assert.Equal(14, calls.Count);
         var listed = LedgerPanelView.ButtonLabels.ToHashSet(StringComparer.Ordinal);
         foreach (Match call in calls)
         {
