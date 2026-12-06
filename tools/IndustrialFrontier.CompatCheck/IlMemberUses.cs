@@ -4,7 +4,7 @@ using System.Reflection.Emit;
 
 namespace IndustrialFrontier.CompatCheck;
 
-/// <summary>Locates exact IL member uses and branches that can enter an instance use without loading its receiver.</summary>
+/// <summary>Decodes instruction boundaries and branch targets used to prove protected instance receivers.</summary>
 internal static class IlMemberUses
 {
     private static readonly Dictionary<short, OpCode> Opcodes = typeof(OpCodes).GetFields(BindingFlags.Public | BindingFlags.Static)
@@ -13,14 +13,23 @@ internal static class IlMemberUses
         .GroupBy(code => code.Value)
         .ToDictionary(group => group.Key, group => group.First());
 
-    internal readonly record struct Use(int Offset, OpCode OpCode, bool PrecededByLoadThis);
-
-    internal static bool TryRead(ReadOnlySpan<byte> il, HashSet<int> tokens, out List<Use> uses, out HashSet<int> branchTargets, out bool thisMayBeChanged)
+    internal readonly record struct Instruction(int Offset, OpCode OpCode, int Operand)
     {
-        uses = [];
+        internal int? LoadedArgument => OpCode == OpCodes.Ldarg_0 ? 0
+            : OpCode == OpCodes.Ldarg_1 ? 1
+            : OpCode == OpCodes.Ldarg_2 ? 2
+            : OpCode == OpCodes.Ldarg_3 ? 3
+            : OpCode == OpCodes.Ldarg || OpCode == OpCodes.Ldarg_S ? Operand
+            : null;
+
+        internal bool UsesMemberToken => OpCode.OperandType is OperandType.InlineMethod or OperandType.InlineField or OperandType.InlineTok;
+    }
+
+    internal static bool TryRead(ReadOnlySpan<byte> il, out List<Instruction> instructions, out HashSet<int> branchTargets, out bool thisMayBeChanged)
+    {
+        instructions = [];
         branchTargets = [];
         thisMayBeChanged = false;
-        var previousLoadThis = false;
         var offset = 0;
         while (offset < il.Length)
         {
@@ -61,16 +70,17 @@ internal static class IlMemberUses
                 branchTargets.Add(next + unchecked((sbyte)operand[0]));
             else if (code.OperandType == OperandType.InlineBrTarget)
                 branchTargets.Add(next + BinaryPrimitives.ReadInt32LittleEndian(operand));
-            else if (code.OperandType is OperandType.InlineMethod or OperandType.InlineField or OperandType.InlineTok
-                && tokens.Contains(BinaryPrimitives.ReadInt32LittleEndian(operand)))
-                uses.Add(new Use(instruction, code, previousLoadThis));
 
-            if (((code == OpCodes.Starg_S || code == OpCodes.Ldarga_S) && operand[0] == 0)
-                || ((code == OpCodes.Starg || code == OpCodes.Ldarga) && BinaryPrimitives.ReadUInt16LittleEndian(operand) == 0))
+            var valueAtOperand = code.OperandType switch
+            {
+                OperandType.InlineField or OperandType.InlineMethod or OperandType.InlineTok => BinaryPrimitives.ReadInt32LittleEndian(operand),
+                OperandType.ShortInlineVar => operand[0],
+                OperandType.InlineVar => BinaryPrimitives.ReadUInt16LittleEndian(operand),
+                _ => 0
+            };
+            if (valueAtOperand == 0 && (code == OpCodes.Starg_S || code == OpCodes.Starg || code == OpCodes.Ldarga_S || code == OpCodes.Ldarga))
                 thisMayBeChanged = true;
-            previousLoadThis = code == OpCodes.Ldarg_0
-                || (code == OpCodes.Ldarg_S && operand[0] == 0)
-                || (code == OpCodes.Ldarg && BinaryPrimitives.ReadUInt16LittleEndian(operand) == 0);
+            instructions.Add(new Instruction(instruction, code, valueAtOperand));
             offset = next;
         }
         return true;

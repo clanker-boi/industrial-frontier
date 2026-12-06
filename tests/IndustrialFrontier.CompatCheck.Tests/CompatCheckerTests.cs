@@ -90,6 +90,61 @@ public sealed class CompatCheckerTests : IDisposable
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ProtectedGenericConstructorRequiresTheExactDirectBase(bool mismatchedBase)
+    {
+        SyntheticAssemblies.WritePlugin(_pluginDir, new GameShape(), mismatchedGenericBase: mismatchedBase);
+        const string game = "v2-protected-generic-constructor";
+        var report = CheckAgainst(new GameShape { GenericConstructorAccess = MethodAttributes.Family }, game);
+        if (mismatchedBase)
+        {
+            Assert.Equal("Game2.Fixture.GenericBase`1::.ctor", Single(report, ProblemKind.InaccessibleMember).Target);
+            return;
+        }
+
+        Assert.True(report.Passed, string.Join("; ", report.Problems));
+        WithSyntheticPlugin(game, plugin =>
+        {
+            var derived = plugin.GetType("Fixture.Plugin.GenericDerived", throwOnError: true)!;
+            Assert.NotNull(Activator.CreateInstance(derived, 42));
+        });
+    }
+
+    [Theory]
+    [InlineData(WidgetCaller.NestedCapturedThis, true)]
+    [InlineData(WidgetCaller.NestedCapturedBase, false)]
+    public void NestedProtectedAccessRequiresTheCapturedDescendantType(WidgetCaller caller, bool expected)
+    {
+        SyntheticAssemblies.WritePlugin(_pluginDir, new GameShape(), caller);
+        const string game = "v2-protected-nested";
+        var report = CheckAgainst(new GameShape { XAccess = MethodAttributes.Family }, game);
+        if (!expected)
+        {
+            Assert.Equal("Game2.Fixture.Widget::X", Single(report, ProblemKind.InaccessibleMember).Target);
+            return;
+        }
+
+        Assert.True(report.Passed, string.Join("; ", report.Problems));
+        WithSyntheticPlugin(game, plugin =>
+        {
+            var descendant = plugin.GetType("Fixture.Plugin.MyWidget", throwOnError: true)!;
+            descendant.GetMethod("CallX")!.Invoke(Activator.CreateInstance(descendant), null);
+        });
+    }
+
+    private void WithSyntheticPlugin(string game, Action<Assembly> check)
+    {
+        var context = new AssemblyLoadContext("compat-protected-use", isCollectible: true);
+        try
+        {
+            context.LoadFromAssemblyPath(Path.Combine(_root, game, SyntheticAssemblies.GameName + ".dll"));
+            check(context.LoadFromAssemblyPath(Path.Combine(_pluginDir, SyntheticAssemblies.PluginName + ".dll")));
+        }
+        finally { context.Unload(); }
+    }
+
+    [Theory]
     [InlineData(WidgetCaller.DescendantThisAndOther)]
     [InlineData(WidgetCaller.DescendantBranchesPastThis)]
     public void ProtectedAccessFromADescendantStillRequiresAProvenReceiverAtEveryUse(WidgetCaller caller)

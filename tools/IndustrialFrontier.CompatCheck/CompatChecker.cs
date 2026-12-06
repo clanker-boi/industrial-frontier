@@ -264,7 +264,7 @@ public sealed class CompatChecker : IDisposable
                 var token = MetadataTokens.GetToken(handle);
                 switch (result)
                 {
-                    case Lookup.Found when !MemberAccessible(access, declaring!.Value, isStatic, handle, isField, isField || method.ParameterTypes.Length == 0):
+                    case Lookup.Found when !MemberAccessible(access, declaring!.Value, isStatic, handle, isField, isField ? 0 : method.ParameterTypes.Length):
                         Problem(ProblemKind.InaccessibleMember, scope, label, Kind(isField) + " " + signature + " is no longer accessible", UsedBy(token));
                         break;
                     case Lookup.Mismatch:
@@ -301,7 +301,9 @@ public sealed class CompatChecker : IDisposable
         {
             var candidates = new List<string>();
             var chain = Walk(start);
-            foreach (var level in chain.Levels)
+            // Constructors are never inherited.
+            var constructor = !isField && name is (".ctor" or ".cctor");
+            foreach (var level in constructor ? chain.Levels.Take(1) : chain.Levels)
             {
                 var levelMd = level.Asm.Md;
                 var type = level.Definition;
@@ -332,13 +334,13 @@ public sealed class CompatChecker : IDisposable
                     }
                 }
             }
-            if (chain.Stop == Stop.Unavailable) return (Lookup.Unverifiable, 0, null, false, candidates, chain.StopName);
+            if (!constructor && chain.Stop == Stop.Unavailable) return (Lookup.Unverifiable, 0, null, false, candidates, chain.StopName);
             return (candidates.Count > 0 ? Lookup.Mismatch : Lookup.Missing, 0, null, false, candidates, chain.StopName);
         }
 
         // Field and method access masks have the same values.
         private bool MemberAccessible(MethodAttributes access, Target declaring, bool isStatic,
-            MemberReferenceHandle reference, bool isField, bool hasNoArguments)
+            MemberReferenceHandle reference, bool isField, int argumentCount)
         {
             if (access == MethodAttributes.Public || _ignoresAccessChecksTo.Contains(declaring.Asm.Name)) return true;
             if ((access is MethodAttributes.Assembly or MethodAttributes.FamORAssem) && declaring.Asm.Friends.Contains(_pluginName))
@@ -356,31 +358,94 @@ public sealed class CompatChecker : IDisposable
                 foreach (var implementation in md.GetTypeDefinition(type).GetMethodImplementations())
                     if (md.GetMethodImplementation(implementation).MethodDeclaration == reference) return false;
 
+            var member = md.GetMemberReference(reference);
+            var constructor = !isField && md.StringComparer.Equals(member.Name, ".ctor");
             var foundUse = false;
             foreach (var (handle, _, il) in _bodies)
             {
-                if (!IlMemberUses.TryRead(il, tokens, out var uses, out var branchTargets, out var thisMayBeChanged)) return false;
-                if (uses.Count == 0) continue;
+                if (!IlMemberUses.TryRead(il, out var instructions, out var branchTargets, out var thisMayBeChanged)) return false;
                 var method = md.GetMethodDefinition(handle);
-                if (!DerivesFrom(method.GetDeclaringType(), declaring)) return false;
-                foundUse = true;
-                if (isStatic) continue;
-
-                // For instance members, a descendant caller alone doesn't prove the receiver is valid.
-                // Only accept straight-line, argument-free accesses on the caller's own instance.
-                if (!hasNoArguments || thisMayBeChanged || (method.Attributes & MethodAttributes.Static) != 0) return false;
-                var regions = pe.GetMethodBody(method.RelativeVirtualAddress).ExceptionRegions;
-                foreach (var use in uses)
+                var caller = method.GetDeclaringType();
+                for (var i = 0; i < instructions.Count; i++)
                 {
-                    var direct = isField
-                        ? use.OpCode == OpCodes.Ldfld || use.OpCode == OpCodes.Ldflda
-                        : use.OpCode == OpCodes.Call || use.OpCode == OpCodes.Callvirt || use.OpCode == OpCodes.Ldvirtftn;
-                    if (!direct || !use.PrecededByLoadThis || branchTargets.Contains(use.Offset)
-                        || regions.Any(r => r.HandlerOffset == use.Offset || (r.Kind == ExceptionRegionKind.Filter && r.FilterOffset == use.Offset)))
-                        return false;
+                    var use = instructions[i];
+                    if (!use.UsesMemberToken || !tokens.Contains(use.Operand)) continue;
+                    foundUse = true;
+                    if (isStatic)
+                    {
+                        if (!DerivesFrom(caller, declaring)) return false;
+                        continue;
+                    }
+
+                    if (thisMayBeChanged || (method.Attributes & MethodAttributes.Static) != 0) return false;
+                    var receiver = constructor
+                        ? FindConstructorReceiver(instructions, i, argumentCount, method, member.Parent, declaring)
+                        : FindInstanceReceiver(instructions, i, caller, declaring, isField, argumentCount);
+                    if (receiver < 0) return false;
+
+                    // Control may enter at the load, but it cannot bypass that load or any following proof instruction.
+                    var regions = pe.GetMethodBody(method.RelativeVirtualAddress).ExceptionRegions;
+                    for (var next = receiver + 1; next <= i; next++)
+                    {
+                        var offset = instructions[next].Offset;
+                        if (branchTargets.Contains(offset)
+                            || regions.Any(r => r.HandlerOffset == offset || (r.Kind == ExceptionRegionKind.Filter && r.FilterOffset == offset)))
+                            return false;
+                    }
                 }
             }
             return foundUse;
+        }
+
+        private int FindConstructorReceiver(List<IlMemberUses.Instruction> instructions, int index, int argumentCount,
+            MethodDefinition method, EntityHandle parent, Target declaring)
+        {
+            if (instructions[index].OpCode != OpCodes.Call || !md.StringComparer.Equals(method.Name, ".ctor"))
+                return -1;
+            var caller = method.GetDeclaringType();
+            var baseType = md.GetTypeDefinition(caller).BaseType;
+            if (GameType(baseType) is not { } directBase || directBase.Target.Asm != declaring.Asm || directBase.Target.Handle != declaring.Handle)
+                return -1;
+            // The direct base and the MemberRef must name the same constructed type, not just the same generic definition.
+            if (declaring.Definition.GetGenericParameters().Count != 0
+                && (parent.Kind != HandleKind.TypeSpecification || baseType.Kind != HandleKind.TypeSpecification
+                    || !md.GetBlobBytes(md.GetTypeSpecification((TypeSpecificationHandle)parent).Signature)
+                        .AsSpan().SequenceEqual(md.GetBlobBytes(md.GetTypeSpecification((TypeSpecificationHandle)baseType).Signature))))
+                return -1;
+
+            var receiver = index - argumentCount - 1;
+            if (receiver < 0 || instructions[receiver].LoadedArgument != 0) return -1;
+            for (var i = receiver + 1; i < index; i++)
+                if (instructions[i].LoadedArgument is not > 0) return -1;
+            return receiver;
+        }
+
+        private int FindInstanceReceiver(List<IlMemberUses.Instruction> instructions, int index, TypeDefinitionHandle caller,
+            Target declaring, bool isField, int argumentCount)
+        {
+            var code = instructions[index].OpCode;
+            var direct = isField ? code == OpCodes.Ldfld || code == OpCodes.Ldflda
+                : code == OpCodes.Call || code == OpCodes.Callvirt || code == OpCodes.Ldvirtftn;
+            if (index < 1 || !direct || argumentCount != 0) return -1;
+
+            if (instructions[index - 1].LoadedArgument == 0 && DerivesFrom(caller, declaring)) return index - 1;
+            if (index < 2 || instructions[index - 2].LoadedArgument != 0 || instructions[index - 1].OpCode != OpCodes.Ldfld)
+                return -1;
+
+            // C# can lower a lambda to a nested type. Derive family access from the nesting and the receiver's
+            // declared type, not the nested type name, a compiler-generated attribute, or the field name.
+            var token = MetadataTokens.EntityHandle(instructions[index - 1].Operand);
+            if (token.Kind != HandleKind.FieldDefinition) return -1;
+            var field = md.GetFieldDefinition((FieldDefinitionHandle)token);
+            if (field.GetDeclaringType() != caller) return -1;
+            var type = md.GetBlobReader(field.Signature);
+            if (type.ReadSignatureHeader().Kind != SignatureKind.Field || type.ReadByte() != (byte)SignatureTypeKind.Class)
+                return -1;
+            var fieldType = type.ReadTypeHandle();
+            for (var enclosing = md.GetTypeDefinition(caller).GetDeclaringType(); !enclosing.IsNil;
+                enclosing = md.GetTypeDefinition(enclosing).GetDeclaringType())
+                if (fieldType == enclosing && DerivesFrom(enclosing, declaring)) return index - 2;
+            return -1;
         }
 
         private bool DerivesFrom(TypeDefinitionHandle caller, Target declaring)

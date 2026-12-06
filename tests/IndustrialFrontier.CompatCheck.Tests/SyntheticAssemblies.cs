@@ -18,10 +18,11 @@ public sealed record GameShape
     public bool TickSealedInDerived { get; init; }
     public bool OpenSealed { get; init; }
     public bool BaseHasExtraAbstract { get; init; }
+    public MethodAttributes GenericConstructorAccess { get; init; } = MethodAttributes.Public;
     public bool ThingHasExtraMethod { get; init; }
 }
 
-public enum WidgetCaller { Unrelated, DescendantThis, DescendantThisAndOther, DescendantBranchesPastThis }
+public enum WidgetCaller { Unrelated, DescendantThis, DescendantThisAndOther, DescendantBranchesPastThis, NestedCapturedThis, NestedCapturedBase }
 
 public class DetachedCompatBase { }
 
@@ -73,7 +74,8 @@ public static class SyntheticAssemblies
     }
 
     /// <summary>Builds the plugin against the given game assembly bytes (loaded only to give Emit its types).</summary>
-    public static void WritePlugin(string dir, GameShape compiledAgainst, WidgetCaller caller = WidgetCaller.Unrelated)
+    public static void WritePlugin(string dir, GameShape compiledAgainst, WidgetCaller caller = WidgetCaller.Unrelated,
+        bool mismatchedGenericBase = false)
     {
         Directory.CreateDirectory(dir);
         var context = new AssemblyLoadContext("compat-fixture", isCollectible: true);
@@ -81,7 +83,7 @@ public static class SyntheticAssemblies
         {
             using var stream = new MemoryStream(EmitGame(compiledAgainst));
             var game = context.LoadFromStream(stream);
-            File.WriteAllBytes(Path.Combine(dir, PluginName + ".dll"), EmitPlugin(game, caller));
+            File.WriteAllBytes(Path.Combine(dir, PluginName + ".dll"), EmitPlugin(game, caller, mismatchedGenericBase));
         }
         finally { context.Unload(); }
     }
@@ -125,6 +127,15 @@ public static class SyntheticAssemblies
         if (shape.ThingHasExtraMethod) thing.DefineMethod("Undo", abstractMethod, typeof(void), Type.EmptyTypes);
         thing.CreateType();
 
+        var genericBase = module.DefineType(Ns + ".GenericBase`1", TypeAttributes.Public);
+        genericBase.DefineGenericParameters("T");
+        var genericConstructor = genericBase.DefineConstructor(shape.GenericConstructorAccess, CallingConventions.Standard, [typeof(int)]);
+        var genericBody = genericConstructor.GetILGenerator();
+        genericBody.Emit(OpCodes.Ldarg_0);
+        genericBody.Emit(OpCodes.Call, typeof(object).GetConstructor(Type.EmptyTypes)!);
+        genericBody.Emit(OpCodes.Ret);
+        genericBase.CreateType();
+
         var open = module.DefineType(Ns + ".Open", TypeAttributes.Public | TypeAttributes.Class | (shape.OpenSealed ? TypeAttributes.Sealed : 0));
         open.DefineDefaultConstructor(MethodAttributes.Public);
         open.CreateType();
@@ -132,7 +143,7 @@ public static class SyntheticAssemblies
         return Save(assembly);
     }
 
-    private static byte[] EmitPlugin(Assembly game, WidgetCaller caller)
+    private static byte[] EmitPlugin(Assembly game, WidgetCaller caller, bool mismatchedGenericBase)
     {
         var widget = game.GetType(Ns + ".Widget", throwOnError: true)!;
         var holder = game.GetType(Ns + ".TickHolder", throwOnError: true)!;
@@ -176,7 +187,29 @@ public static class SyntheticAssemblies
         var myWidget = module.DefineType(PluginName + ".MyWidget", TypeAttributes.Public | TypeAttributes.Class, holder);
         myWidget.DefineDefaultConstructor(MethodAttributes.Public);
         Ret(myWidget.DefineMethod("Tick", MethodAttributes.Public | MethodAttributes.Virtual | MethodAttributes.HideBySig, typeof(void), Type.EmptyTypes));
-        if (caller != WidgetCaller.Unrelated)
+        if (caller is WidgetCaller.NestedCapturedThis or WidgetCaller.NestedCapturedBase)
+        {
+            // Same nesting and field names in both cases. Only the signature establishes the receiver's type.
+            var nested = myWidget.DefineNestedType("Nested", TypeAttributes.NestedPrivate);
+            var field = nested.DefineField("Receiver", caller == WidgetCaller.NestedCapturedThis ? myWidget : widget, FieldAttributes.Public);
+            var nestedCtor = nested.DefineDefaultConstructor(MethodAttributes.Public);
+            var invoke = nested.DefineMethod("Invoke", MethodAttributes.Public, typeof(void), Type.EmptyTypes);
+            var body = invoke.GetILGenerator();
+            body.Emit(OpCodes.Ldarg_0);
+            body.Emit(OpCodes.Ldfld, field);
+            body.Emit(OpCodes.Call, widget.GetMethod("X")!);
+            body.Emit(OpCodes.Ret);
+            var entry = myWidget.DefineMethod("CallX", MethodAttributes.Public, typeof(void), Type.EmptyTypes);
+            body = entry.GetILGenerator();
+            body.Emit(OpCodes.Newobj, nestedCtor);
+            body.Emit(OpCodes.Dup);
+            body.Emit(OpCodes.Ldarg_0);
+            body.Emit(OpCodes.Stfld, field);
+            body.Emit(OpCodes.Call, invoke);
+            body.Emit(OpCodes.Ret);
+            nested.CreateType();
+        }
+        else if (caller != WidgetCaller.Unrelated)
         {
             var alsoOtherReceiver = caller is WidgetCaller.DescendantThisAndOther or WidgetCaller.DescendantBranchesPastThis;
             var callX = myWidget.DefineMethod("CallX", MethodAttributes.Public, typeof(void), alsoOtherReceiver ? [widget] : []);
@@ -199,6 +232,18 @@ public static class SyntheticAssemblies
             body.Emit(OpCodes.Ret);
         }
         myWidget.CreateType();
+
+        var genericBase = game.GetType(Ns + ".GenericBase`1", throwOnError: true)!;
+        var derived = module.DefineType(PluginName + ".GenericDerived", TypeAttributes.Public, genericBase.MakeGenericType(typeof(int)));
+        var derivedConstructor = derived.DefineConstructor(MethodAttributes.Public, CallingConventions.Standard, [typeof(int)]);
+        var constructorTarget = genericBase.MakeGenericType(mismatchedGenericBase ? typeof(string) : typeof(int))
+            .GetConstructor(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance, [typeof(int)])!;
+        var constructorBody = derivedConstructor.GetILGenerator();
+        constructorBody.Emit(OpCodes.Ldarg_0);
+        constructorBody.Emit(OpCodes.Ldarg_1);
+        constructorBody.Emit(OpCodes.Call, constructorTarget);
+        constructorBody.Emit(OpCodes.Ret);
+        derived.CreateType();
 
         return Save(assembly);
     }

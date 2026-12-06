@@ -31,10 +31,12 @@ there is at least one. Bad input, such as no game build or a missing DLL, stops 
 
 The check covers the binary contract only: names, signatures, accessibility and inheritance. It cannot see
 behaviour changes, renamed content or definitions, or members we reach by reflection. A pass covers the metadata checks the tool performs; run the usual playtests after a pass.
-Protected member access requires a proven descendant caller and, for instance access, a direct argument-free use
-on that caller's own instance. The checker can reject other valid protected access patterns when it cannot
-prove the receiver. A required member not found before an unresolved game ancestor fails the check; a matching
-member found on a known ancestor is still accepted.
+Protected access requires a proven descendant and receiver. The checker recognizes argument-free uses on
+the caller's own instance, calls that forward arguments to the exact direct base constructor, and argument-free
+uses from a nested type through a field typed as the enclosing descendant. Other valid protected access patterns
+can fail when the checker cannot prove the receiver. Constructors must resolve on their declaring type. For
+other members, lookup can resolve a match on a known ancestor and fails if it cannot resolve a required member
+before reaching an unknown ancestor.
 
 ## Usage
 
