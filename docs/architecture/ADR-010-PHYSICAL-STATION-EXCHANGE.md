@@ -111,11 +111,16 @@ ledger stores neither positions nor distances.
 
 ### 7. Economy tick
 
-One tick per **60 s of game (simulation) time**, at most **10 catch-up
-ticks** per call, and **no ticking while the game is paused**. Stored as
-`Exchange.Clock` (`EconomyClock`, default `60000` ms and `10`). The ledger's
-`Tick` stays the only clock state, so reload and rollback never apply
-consumption twice. `Exchange.Paused` also stops ticks.
+One tick per **60 s of game (simulation) time**, and **no ticking while the
+game is paused**. Catch-up is **at most 10 ticks total after any gap; the
+excess is skipped** (owner default, R01 E4): the tick consumes at most
+`MaxCatchUpTicks` and moves `Tick` past the rest without consumption
+(`FrontierMarket.SkipAhead`, `EconomyClock.TicksSkipped`) in the same
+publish. That covers a long pause, an untested-build pause, an unreadable
+clock and an Exchange set up in an old world; nothing is drained later.
+Stored as `Exchange.Clock` (`EconomyClock`, default `60000` ms and `10`). The
+ledger's `Tick` stays the only clock state, so reload and rollback never
+apply consumption twice. `Exchange.Paused` also stops ticks.
 
 ### 8. Receipt journal: a ring of 1,024
 

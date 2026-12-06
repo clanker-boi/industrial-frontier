@@ -128,7 +128,7 @@ public sealed class EconomySchedulerTests
         var result = scheduler.TryTick();
         Assert.Equal(EconomyTickOutcome.Advanced, result.Outcome);
         Assert.True(result.Published);
-        Assert.Equal((1L, 0L, 1L, 0L), (result.TicksApplied, result.TickBefore, result.TickAfter, result.Backlog));
+        Assert.Equal((1L, 0L, 1L, 0L), (result.TicksApplied, result.TickBefore, result.TickAfter, result.TicksSkipped));
         Assert.Equal(2 * Period, result.NextDueAt);
         var after = session.Capture();
         Assert.Same(after, result.Snapshot);
@@ -145,19 +145,29 @@ public sealed class EconomySchedulerTests
     }
 
     [Fact]
-    public void CatchUpIsBoundedToTenTicksPerCallAndReportsTheBacklog()
+    public void CatchUpIsCappedAtTenTicksTotalAndTheExcessIsSkippedInOnePublish()
     {
         var (session, host, scheduler) = Setup(elapsed: 25 * Period + 5);
+        var before = session.Capture().Ledger!.State;
         var first = scheduler.TryTick();
-        Assert.Equal((10L, 10L, 15L), (first.TicksApplied, first.TickAfter, first.Backlog));
-        Assert.Equal(6, session.Capture().Revision);
-        var second = scheduler.TryTick();
-        Assert.Equal((10L, 20L, 5L), (second.TicksApplied, second.TickAfter, second.Backlog));
-        var third = scheduler.TryTick();
-        Assert.Equal((5L, 25L, 0L), (third.TicksApplied, third.TickAfter, third.Backlog));
+        Assert.Equal((10L, 25L, 15L), (first.TicksApplied, first.TickAfter, first.TicksSkipped));
+        Assert.Equal(6, session.Capture().Revision); // one revision, one encode
+        var after = session.Capture().Ledger!.State;
+        // Consumption is exactly ten ticks' worth; the skipped fifteen consumed nothing.
+        var ten = FrontierMarket.Advance(before, 10).State;
+        Assert.Equal(ten.Consumed, after.Consumed);
+        Assert.Equal(ten.Stations.Select(s => s.Stock), after.Stations.Select(s => s.Stock));
+        // Nothing is drained later.
         Assert.Equal(EconomyTickOutcome.NotDue, scheduler.TryTick().Outcome);
-        Assert.Equal(8, session.Capture().Revision);
-        Assert.Equal(25, session.Capture().Ledger!.State.Tick);
+        Assert.Equal(6, session.Capture().Revision);
+    }
+
+    [Fact]
+    public void AGapOfExactlyTheCapSkipsNothing()
+    {
+        var (session, host, scheduler) = Setup(elapsed: 10 * Period);
+        var result = scheduler.TryTick();
+        Assert.Equal((10L, 10L, 0L), (result.TicksApplied, result.TickAfter, result.TicksSkipped));
     }
 
     [Fact]
@@ -166,7 +176,7 @@ public sealed class EconomySchedulerTests
         var exchange = WorldExchange.Create(Item, new EconomyClock(1_000, 3));
         var (session, host, scheduler) = Setup(V3(exchange: exchange), elapsed: 7_500);
         var result = scheduler.TryTick();
-        Assert.Equal((3L, 4L), (result.TicksApplied, result.Backlog));
+        Assert.Equal((3L, 4L, 7L), (result.TicksApplied, result.TicksSkipped, result.TickAfter));
         Assert.Equal(1_000, result.PeriodMilliseconds);
     }
 
@@ -202,9 +212,9 @@ public sealed class EconomySchedulerTests
         Assert.Equal(EconomyTickOutcome.NotDue, restartedScheduler.TryTick().Outcome);
         Assert.Equal(2, restarted.Capture().Ledger!.State.Tick);
 
-        restartedHost.Elapsed = 100 * Period; // a long jump is still bounded per call
+        restartedHost.Elapsed = 100 * Period; // a long jump consumes at most ten ticks; the rest is skipped
         var catchUp = restartedScheduler.TryTick();
-        Assert.Equal((10L, 12L, 88L), (catchUp.TicksApplied, catchUp.TickAfter, catchUp.Backlog));
+        Assert.Equal((10L, 100L, 88L), (catchUp.TicksApplied, catchUp.TickAfter, catchUp.TicksSkipped));
     }
 
     [Fact]
@@ -312,7 +322,7 @@ public sealed class EconomySchedulerTests
         var before = session.Capture();
         var result = new EconomyScheduler(session, new FakeHost { Elapsed = 10 * Period }).TryTick();
         Assert.Equal((EconomyTickRefusal.Ledger, LedgerCommandRefusal.PayloadTooLarge), (result.Refusal, result.LedgerRefusal));
-        Assert.Equal(1, result.Backlog);
+        Assert.Equal(0, result.TicksSkipped);
         AssertUnchanged(before, session);
     }
 
@@ -408,18 +418,18 @@ public sealed class EconomySchedulerTests
     }
 
     [Fact]
-    public void ThePeriodicDriverDrainsABacklogOneBoundedPublishPerPeriod()
+    public void ThePeriodicDriverCatchesUpAGapInOnePublishThenTicksNormally()
     {
         var (session, host, scheduler) = Setup(elapsed: 35 * Period);
         var driver = new PeriodicEconomyTickDriver(scheduler, host);
         var first = driver.OnCallback()!;
-        Assert.Equal((10L, 25L), (first.TicksApplied, first.Backlog));
+        Assert.Equal((10L, 25L, 35L), (first.TicksApplied, first.TicksSkipped, first.TickAfter));
         for (var i = 0; i < 100; i++) Assert.Null(driver.OnCallback()); // same instant, many frames: one encode
         Assert.Equal(6, session.Capture().Revision);
 
         host.Elapsed = 36 * Period;
         var second = driver.OnCallback()!;
-        Assert.Equal((10L, 20L, 16L), (second.TicksApplied, second.TickAfter, second.Backlog));
+        Assert.Equal((1L, 0L, 36L), (second.TicksApplied, second.TicksSkipped, second.TickAfter));
         host.Elapsed = 36 * Period + Period / 2;
         Assert.Null(driver.OnCallback());
         Assert.Equal(7, session.Capture().Revision);
@@ -500,7 +510,7 @@ public sealed class EconomySchedulerTests
         Assert.True(driver.Request(EconomyTickTrigger.PanelOpened, results.Add));
         Assert.True(driver.Request(EconomyTickTrigger.PanelOpened));
         Assert.True(driver.IsPending);
-        Assert.Single(host.Posted);
+        Assert.Equal(3, host.Posted.Count); // every request posts; waiters share the first attempt
         Assert.Empty(results);
         Assert.Equal(5, session.Capture().Revision); // nothing ran off the server scene
 
@@ -508,13 +518,14 @@ public sealed class EconomySchedulerTests
         Assert.False(driver.IsPending);
         Assert.Equal(2, results.Count);
         Assert.Same(results[0], results[1]);
-        Assert.Equal((10L, 50L), (results[0].TicksApplied, results[0].Backlog)); // still bounded
-        Assert.Equal(6, session.Capture().Revision);
+        Assert.Equal((10L, 50L), (results[0].TicksApplied, results[0].TicksSkipped)); // capped, excess skipped
+        Assert.Equal(6, session.Capture().Revision); // the duplicate posted attempts published nothing
 
-        // The next open is a new request.
+        // The next open after another minute is a new request.
+        host.Elapsed = 61 * Period;
         Assert.True(driver.Request(EconomyTickTrigger.PanelOpened, results.Add));
         host.Drain();
-        Assert.Equal(20, session.Capture().Ledger!.State.Tick);
+        Assert.Equal(61, session.Capture().Ledger!.State.Tick);
     }
 
     [Fact]
@@ -584,9 +595,9 @@ public sealed class EconomySchedulerTests
     // ----- Review follow-ups -----
 
     [Fact]
-    public void TimeDuringAPauseIsDeferredNotForfeitedPerAdr010()
+    public void TimeDuringAPauseIsCappedAtTenTicksAndTheRestSkipped()
     {
-        // ADR-010 decision 7 bounds catch-up per CALL. Forfeiting the excess is an open owner decision (E4 PR).
+        // ADR-010 decision 7 (owner default): at most ten ticks total after any gap; the excess is skipped.
         var paused = true;
         var session = Loaded(V3(), paused: () => paused);
         var host = new FakeHost { Elapsed = 30 * Period };
@@ -594,16 +605,18 @@ public sealed class EconomySchedulerTests
         Assert.Equal(LedgerCommandRefusal.UntestedGameBuild, scheduler.TryTick().LedgerRefusal);
         paused = false; // "Allow on untested build"
         var resumed = scheduler.TryTick();
-        Assert.Equal((10L, 20L), (resumed.TicksApplied, resumed.Backlog));
+        Assert.Equal((10L, 20L, 30L), (resumed.TicksApplied, resumed.TicksSkipped, resumed.TickAfter));
+        Assert.Equal(EconomyTickOutcome.NotDue, scheduler.TryTick().Outcome); // nothing drains afterwards
     }
 
     [Fact]
-    public void SettingUpTheExchangeInAnOldWorldStartsWithABoundedBacklog()
+    public void SettingUpTheExchangeInAnOldWorldConsumesAtMostTenTicks()
     {
-        // Tick 0 but five hours of simulation time: catch-up is bounded per call, the backlog is visible.
+        // Tick 0 but five hours of simulation time: the first tick after setup consumes ten and skips the rest.
         var (session, host, scheduler) = Setup(elapsed: 300 * Period);
         var first = scheduler.TryTick();
-        Assert.Equal((10L, 290L), (first.TicksApplied, first.Backlog));
+        Assert.Equal((10L, 290L, 300L), (first.TicksApplied, first.TicksSkipped, first.TickAfter));
+        Assert.Equal(EconomyTickOutcome.NotDue, scheduler.TryTick().Outcome);
     }
 
     [Fact]
@@ -668,14 +681,12 @@ public sealed class EconomySchedulerTests
         var driver = new LazyEconomyTickDriver(scheduler, host);
         var results = new List<EconomyTickResult>();
         driver.Request(EconomyTickTrigger.PanelOpened, results.Add);
-        host.Posted.Clear(); // the host dropped the accepted work (teardown)
-        for (var i = 0; i < LazyEconomyTickDriver.RepostAfterCoalesced - 1; i++)
-            driver.Request(EconomyTickTrigger.PanelOpened, results.Add);
-        Assert.Empty(host.Posted);
+        host.Posted.Clear(); // the host dropped the accepted work mid-session
+        Assert.True(driver.IsPending);
         driver.Request(EconomyTickTrigger.PanelOpened, results.Add);
-        Assert.Single(host.Posted); // re-posted
+        Assert.Single(host.Posted); // the next request posts again
         host.Drain();
-        Assert.Equal(LazyEconomyTickDriver.RepostAfterCoalesced + 1, results.Count);
+        Assert.Equal(2, results.Count);
         Assert.All(results, r => Assert.Same(results[0], r));
         Assert.Equal(2, session.Capture().Ledger!.State.Tick);
 
@@ -688,6 +699,75 @@ public sealed class EconomySchedulerTests
         host.Drain();
         Assert.Single(results);
         Assert.Equal(2, session.Capture().Ledger!.State.Tick);
+    }
+
+    [Fact]
+    public void ARequestThatLosesTheRaceWithStopCompletesStopped()
+    {
+        var (session, host, scheduler) = Setup(elapsed: 2 * Period);
+        host.IsServerScene = false;
+        host.AcceptPosts = false; // its post would be dropped
+        EconomyTickResult? seen = null;
+        // Stop lands after Request read the flag but before it parks its waiter (simulated through the host).
+        var raced = new FakeRaceHost(host);
+        var racing = new LazyEconomyTickDriver(scheduler, raced);
+        raced.Target = racing;
+        Assert.True(racing.Request(EconomyTickTrigger.PanelOpened, r => seen = r));
+        Assert.Equal(EconomyTickRefusal.Stopped, seen!.Refusal);
+        Assert.False(racing.IsPending);
+        Assert.Equal(5, session.Capture().Revision);
+    }
+
+    // Calls Stop on the target from inside IsServerScene, i.e. between Request's stopped check and its lock.
+    private sealed class FakeRaceHost(FakeHost inner) : IEconomyTickHost
+    {
+        public LazyEconomyTickDriver? Target { get; set; }
+
+        public bool IsServerScene
+        {
+            get
+            {
+                Target?.Stop();
+                return inner.IsServerScene;
+            }
+        }
+
+        public bool TryReadElapsedSimulationMilliseconds(out long elapsedMilliseconds) =>
+            inner.TryReadElapsedSimulationMilliseconds(out elapsedMilliseconds);
+
+        public bool TryPostToServerScene(Action work) => inner.TryPostToServerScene(work);
+    }
+
+    [Fact]
+    public void WithoutAClockThePeriodicDriverDoesNoSchedulerWorkPerFrame()
+    {
+        var (session, host, scheduler) = Setup(elapsed: null);
+        var driver = new PeriodicEconomyTickDriver(scheduler, host);
+        Assert.Equal(EconomyTickRefusal.ClockUnavailable, driver.OnCallback()!.Refusal); // one attempt
+        var readsAfterAttempt = host.Reads;
+        // Warm the gated path, then measure: the callbacks in between are O(1) and allocate nothing.
+        for (var i = 0; i < 10; i++) Assert.Null(driver.OnCallback());
+        var frames = PeriodicEconomyTickDriver.NoClockRetryCallbacks - 10;
+        var allocated = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < frames; i++)
+        {
+            if (driver.OnCallback() is not null) throw new InvalidOperationException("gate opened early");
+        }
+        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - allocated);
+        // Only the driver's own clock read per frame: the scheduler (which would read it again) never ran.
+        Assert.Equal(readsAfterAttempt + PeriodicEconomyTickDriver.NoClockRetryCallbacks, host.Reads);
+        // The next callback retries.
+        Assert.Equal(EconomyTickRefusal.ClockUnavailable, driver.OnCallback()!.Refusal);
+        // A ledger refusal while the clock is missing is gated the same way (previously the gate reset to 0).
+        var quarantined = Loaded(V3(mode: WorldLedgerMode.Quarantined));
+        var noClock = new FakeHost { Elapsed = null };
+        var gated = new PeriodicEconomyTickDriver(new EconomyScheduler(quarantined, noClock), noClock);
+        Assert.NotNull(gated.OnCallback());
+        Assert.Null(gated.OnCallback());
+        // A clock that appears resumes normal gating at once.
+        host.Elapsed = Period;
+        Assert.Equal(1, driver.OnCallback()!.TicksApplied);
+        Assert.Equal(6, session.Capture().Revision);
     }
 
     [Fact]

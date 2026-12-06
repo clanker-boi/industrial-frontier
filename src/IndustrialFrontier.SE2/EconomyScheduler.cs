@@ -24,7 +24,7 @@ public interface IEconomyTickHost
     /// <summary>
     /// Queue work onto the server scene (lazy driver only). Return false when it cannot be queued; the work is
     /// then never run. Accepted work should run exactly once; a host that may drop accepted work (teardown) is
-    /// tolerated: the driver re-posts after a few coalesced requests and Stop completes stranded requests.
+    /// tolerated: the driver posts again on the next request and Stop completes stranded requests.
     /// </summary>
     bool TryPostToServerScene(Action work);
 }
@@ -44,14 +44,15 @@ public enum EconomyTickOutcome { Advanced, NotDue, Refused, Failed }
 public enum EconomyTickRefusal { None, Stopped, NotServerScene, Ledger, NoExchange, ExchangePaused, ClockUnavailable }
 
 /// <summary>
-/// TickBefore/TickAfter are the ledger Tick around the call. Backlog is the number of ticks still due after
-/// this call (non-zero only when catch-up hit Exchange.Clock.MaxCatchUpTicks). ClockBehindLedger means the
+/// TickBefore/TickAfter are the ledger Tick around the call. TicksApplied were consumed; TicksSkipped moved the
+/// clock past the excess of a gap without consumption (total catch-up cap, ADR-010 decision 7). On a ledger
+/// refusal, TicksSkipped is what the refused write would have skipped. ClockBehindLedger means the
 /// ledger Tick is ahead of the host clock (for example simulated Travel, or a host time that restarted at
 /// zero on load): nothing is due, and nothing is applied twice, until the clock catches up.
 /// </summary>
 public sealed record EconomyTickResult(
     EconomyTickOutcome Outcome, EconomyTickRefusal Refusal, LedgerCommandRefusal LedgerRefusal,
-    long TicksApplied, long TickBefore, long TickAfter, long Backlog, long? ElapsedMilliseconds, long? NextDueAt,
+    long TicksApplied, long TickBefore, long TickAfter, long TicksSkipped, long? ElapsedMilliseconds, long? NextDueAt,
     bool ClockBehindLedger, LedgerSnapshot? Snapshot, string? Error = null, long? PeriodMilliseconds = null)
 {
     public bool Published => Outcome == EconomyTickOutcome.Advanced;
@@ -62,8 +63,8 @@ public sealed record EconomyTickResult(
 ///
 /// One call: on the server scene only, read the published snapshot once, refuse unless the ledger is Active,
 /// ready, not paused for an untested build, has an Exchange and the Exchange is not Paused; read the host
-/// clock; ask Exchange.Clock.TicksDue (at most MaxCatchUpTicks); then call LedgerSessionState.Advance with the
-/// authenticated SERVER caller, the live session generation and the snapshot's revision. The write therefore
+/// clock; ask Exchange.Clock for TicksDue (at most MaxCatchUpTicks) and TicksSkipped (the excess); then call
+/// LedgerSessionState.AdvanceEconomy (consume, then skip, one revision) with the authenticated SERVER caller, the live session generation and the snapshot's revision. The write therefore
 /// goes through the same writer lock, authority gate and revision check as every other command, and publishes
 /// one revision with one encode. Because the tick count was computed from that exact revision, a write that
 /// lands in between is refused StaleRevision (retried once from the new snapshot), never applied on top.
@@ -72,11 +73,11 @@ public sealed record EconomyTickResult(
 /// target tick is a pure function of (saved Tick, saved elapsed time). A reload or a rollback re-derives it
 /// and finds nothing due twice; a crash loses the unsaved revisions and the unsaved time together.
 ///
-/// Catch-up (ADR-010 decision 7, as written): at most MaxCatchUpTicks per CALL. Time that passes while the
-/// Exchange is paused, commands are paused for an untested build, or the clock is unreadable is DEFERRED, not
-/// forfeited: when the refusal clears it is reported as Backlog and drains MaxCatchUpTicks per call. The same
-/// holds for a world whose elapsed time is far ahead of its Tick when the Exchange is set up. Forfeiting the
-/// excess needs a Core operation that moves Tick without consumption (an owner decision; see the E4 PR).
+/// Catch-up (ADR-010 decision 7, owner default): at most MaxCatchUpTicks TOTAL after any gap. Time that passes
+/// while the Exchange is paused, commands are paused for an untested build, the clock is unreadable, or before
+/// the Exchange was set up in an old world is consumed for at most MaxCatchUpTicks ticks when ticking resumes;
+/// the excess is skipped in the same publish, never drained later. Every successful call leaves the ledger
+/// Tick at the clock's target.
 /// </summary>
 public sealed class EconomyScheduler
 {
@@ -119,19 +120,19 @@ public sealed class EconomyScheduler
 
         var target = elapsed / clock.PeriodMilliseconds;
         var due = clock.TicksDue(tick, elapsed);
+        var skip = clock.TicksSkipped(tick, elapsed);
         if (due == 0)
             return new(EconomyTickOutcome.NotDue, EconomyTickRefusal.None, LedgerCommandRefusal.None, 0, tick, tick, 0,
                 elapsed, clock.NextDueAt(tick), target < tick, snapshot, null, clock.PeriodMilliseconds);
 
         var context = new LedgerCommandContext(LedgerCaller.AuthenticatedServer, state.SessionGeneration, snapshot.Revision);
-        var result = state.Advance(context, due);
+        var result = state.AdvanceEconomy(context, due, skip);
         if (!result.Accepted)
             return new(EconomyTickOutcome.Refused, EconomyTickRefusal.Ledger, result.Refusal, 0, tick, tick,
-                target - tick, elapsed, null, false, result.Snapshot ?? snapshot, result.Error, clock.PeriodMilliseconds);
+                skip, elapsed, null, false, result.Snapshot ?? snapshot, result.Error, clock.PeriodMilliseconds);
         var after = result.Snapshot!.Ledger!.State.Tick;
-        return new(EconomyTickOutcome.Advanced, EconomyTickRefusal.None, LedgerCommandRefusal.None, after - tick, tick,
-            after, Math.Max(0, target - after), elapsed, clock.NextDueAt(after), false, result.Snapshot, null,
-            clock.PeriodMilliseconds);
+        return new(EconomyTickOutcome.Advanced, EconomyTickRefusal.None, LedgerCommandRefusal.None, due, tick,
+            after, skip, elapsed, clock.NextDueAt(after), false, result.Snapshot, null, clock.PeriodMilliseconds);
     }
 
     // Lifecycle, untested-build pause and mode checks, before the clock is read, so quarantine and pauses are
@@ -174,15 +175,18 @@ public sealed class EconomyScheduler
 /// <summary>
 /// Driver for the S3 pass case: a host periodic callback on the server scene. Each callback is O(1) until a
 /// tick can be due: it reads the host clock and returns before touching the ledger while elapsed time is below
-/// the next attempt time. Publishing is rate-limited to one attempt per clock period of simulation time, so a
-/// backlog drains MaxCatchUpTicks per period (one encode per period) instead of one encode per callback, and a
-/// refusal (paused, quarantined, no Exchange) is re-checked once per period; call Wake after a change the gate
-/// cannot see. The gate is in memory only: the ledger and the saved time decide what is due, so a reload starts
+/// the next attempt time, so a tick publishes at most once per period (one encode). A refusal (paused,
+/// quarantined, no Exchange) is re-checked once per period; call Wake after a change the gate cannot see.
+/// Without a host clock reading the gate counts callbacks instead: the scheduler is asked once every
+/// NoClockRetryCallbacks callbacks, and the callbacks in between are O(1) and allocation-free. The gate is in memory only: the ledger and the saved time decide what is due, so a reload starts
 /// a fresh driver safely. OnCallback is meant for the server scene thread only; it never throws.
 /// </summary>
 public sealed class PeriodicEconomyTickDriver
 {
     private static readonly EconomyTickResult NotServerScene = EconomyScheduler.Refuse(EconomyTickRefusal.NotServerScene, null);
+
+    /// <summary>Callbacks between scheduler attempts while the host clock cannot be read (about 1 s at 60 Hz).</summary>
+    public const int NoClockRetryCallbacks = 60;
 
     private readonly EconomyScheduler scheduler;
     private readonly IEconomyTickHost host;
@@ -190,6 +194,7 @@ public sealed class PeriodicEconomyTickDriver
     private IDisposable? subscription;
     private long nextAttemptAt;
     private long lastElapsed = -1;
+    private int noClockSkips;
     private volatile bool stopped;
 
     public PeriodicEconomyTickDriver(EconomyScheduler scheduler, IEconomyTickHost host,
@@ -224,7 +229,11 @@ public sealed class PeriodicEconomyTickDriver
     /// Re-open the gate so the next callback asks the scheduler at once. Call after the Exchange is set up,
     /// unpaused or reconfigured, or after "Allow on untested build", which the in-memory gate cannot observe.
     /// </summary>
-    public void Wake() => Volatile.Write(ref nextAttemptAt, 0);
+    public void Wake()
+    {
+        Volatile.Write(ref nextAttemptAt, 0);
+        Volatile.Write(ref noClockSkips, 0);
+    }
 
     /// <summary>
     /// The periodic callback. Returns the attempt's result, or null when gated or stopped (no ledger access).
@@ -238,22 +247,32 @@ public sealed class PeriodicEconomyTickDriver
         {
             // Allocation-free on the wrong thread: a source wired to the client must not make garbage per frame.
             if (!host.IsServerScene) return Last = NotServerScene;
-            if (!host.TryReadElapsedSimulationMilliseconds(out var elapsed) || elapsed < 0) elapsed = -1;
+            if (!host.TryReadElapsedSimulationMilliseconds(out var elapsed) || elapsed < 0)
+            {
+                // No clock: count callbacks instead of time, so the steady state does no scheduler work.
+                if (noClockSkips > 0)
+                {
+                    noClockSkips--;
+                    return null;
+                }
+                noClockSkips = NoClockRetryCallbacks;
+                Volatile.Write(ref nextAttemptAt, 0);
+                return Last = scheduler.TryTick();
+            }
+            noClockSkips = 0;
             // A clock that moved backwards (should not happen within a session) re-opens the gate.
-            if (elapsed >= 0 && elapsed < lastElapsed) Volatile.Write(ref nextAttemptAt, 0);
-            if (elapsed >= 0) lastElapsed = elapsed;
-            if (elapsed >= 0 && elapsed < Volatile.Read(ref nextAttemptAt)) return null;
+            if (elapsed < lastElapsed) Volatile.Write(ref nextAttemptAt, 0);
+            lastElapsed = elapsed;
+            if (elapsed < Volatile.Read(ref nextAttemptAt)) return null;
 
             var result = scheduler.TryTick();
             Last = result;
             var now = result.ElapsedMilliseconds ?? elapsed;
-            var retry = now < 0 ? 0 : SaturatingAdd(now, result.PeriodMilliseconds ?? retryMilliseconds);
+            var retry = SaturatingAdd(now, result.PeriodMilliseconds ?? retryMilliseconds);
             Volatile.Write(ref nextAttemptAt, result switch
             {
-                // Backlog: one bounded catch-up (one encode) per period, not one per callback.
-                { Outcome: EconomyTickOutcome.Advanced, Backlog: > 0 } => retry,
                 { Outcome: EconomyTickOutcome.Advanced or EconomyTickOutcome.NotDue } => result.NextDueAt ?? long.MaxValue,
-                // No clock reading: nothing to gate on, so the next callback asks again (prechecks only, no write).
+                // The clock vanished between our read and the scheduler's: re-check on the next callback.
                 { Refusal: EconomyTickRefusal.ClockUnavailable } => 0,
                 // Refused or failed: re-check once per period.
                 _ => retry
@@ -274,10 +293,10 @@ public enum EconomyTickTrigger { PanelOpened, StationTrade }
 
 /// <summary>
 /// Driver for the S3 fallback: tick only when the player opens the panel or after a station trade (lazy
-/// catch-up), still bounded by MaxCatchUpTicks per request. Requests may come from any thread (the panel runs
-/// on the UI thread): off the server scene they are posted to it, and at most one posted request is pending at
-/// a time, so repeated panel opens coalesce into one attempt. On the server scene (a trade continuation) the
-/// attempt runs inline.
+/// catch-up), still capped at MaxCatchUpTicks of consumption after any gap. Requests may come from any thread
+/// (the panel runs on the UI thread): off the server scene each request is posted to it, and the waiters that
+/// gather before the first posted attempt runs share its one result; later posted attempts find nothing due
+/// and publish nothing. On the server scene (a trade continuation) the attempt runs inline.
 ///
 /// Completion callbacks run on ANY thread: the server scene for an attempt, the caller's thread for an inline
 /// refusal (stopped, or the post was refused), and the thread that calls Stop for requests still pending then.
@@ -286,16 +305,12 @@ public enum EconomyTickTrigger { PanelOpened, StationTrade }
 /// </summary>
 public sealed class LazyEconomyTickDriver
 {
-    /// <summary>Coalesced requests after which a pending post is presumed dropped and posted again.</summary>
-    public const int RepostAfterCoalesced = 4;
-
     private static readonly EconomyTickResult Stopped = EconomyScheduler.Refuse(EconomyTickRefusal.Stopped, null);
 
     private readonly EconomyScheduler scheduler;
     private readonly IEconomyTickHost host;
     private readonly object sync = new();
     private List<Action<EconomyTickResult>>? waiting;
-    private int coalesced;
     private volatile bool stopped;
     private int callbackFaults;
 
@@ -345,21 +360,22 @@ public sealed class LazyEconomyTickDriver
             Complete(completed, scheduler.TryTick());
             return true;
         }
+        var stoppedMeanwhile = false;
         lock (sync)
         {
-            if (waiting is not null)
-            {
-                if (completed is not null) waiting.Add(completed);
-                // Coalesce, unless the pending post looks lost: then post again. A duplicate run is harmless
-                // (each attempt is bounded and idempotent; the second finds its waiters already taken).
-                if (++coalesced < RepostAfterCoalesced) return true;
-                coalesced = 0;
-            }
-            else
-            {
-                waiting = completed is null ? [] : [completed];
-                coalesced = 0;
-            }
+            // Stop sets the flag before it takes the waiters under this lock, so a Request that loses the race
+            // sees the flag here and completes Stopped instead of parking a waiter nobody will complete.
+            if (stopped) stoppedMeanwhile = true;
+            // Waiters share one result. Every request posts, so a post the host dropped strands its waiters only
+            // until the next request (or Stop); a duplicate run is harmless (each attempt is capped and
+            // idempotent, and finds its waiters already taken).
+            else if (waiting is not null) { if (completed is not null) waiting.Add(completed); }
+            else waiting = completed is null ? [] : [completed];
+        }
+        if (stoppedMeanwhile)
+        {
+            Complete(completed, Stopped);
+            return true;
         }
         bool posted;
         try { posted = host.TryPostToServerScene(RunPosted); }
@@ -384,7 +400,6 @@ public sealed class LazyEconomyTickDriver
         {
             var taken = waiting ?? [];
             waiting = null;
-            coalesced = 0;
             return taken;
         }
     }

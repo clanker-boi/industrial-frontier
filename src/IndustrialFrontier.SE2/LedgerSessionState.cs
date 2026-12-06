@@ -214,6 +214,17 @@ public sealed partial class LedgerSessionState
     public LedgerCommandResult Advance(LedgerCommandContext context, long ticks) =>
         Execute(context, state => FrontierMarket.Advance(state, ticks));
 
+    /// <summary>
+    /// R01 E4, the economy tick: consume `applied` ticks, then skip `skipped` more without consumption (the excess
+    /// over the catch-up cap), as ONE revision through the same gate. Used by EconomyScheduler only.
+    /// </summary>
+    internal LedgerCommandResult AdvanceEconomy(LedgerCommandContext context, long applied, long skipped) =>
+        Execute(context, state =>
+        {
+            var advanced = FrontierMarket.Advance(state, applied);
+            return advanced.Success ? FrontierMarket.SkipAhead(advanced.State, skipped) : advanced;
+        });
+
     private LedgerCommandResult Execute(LedgerCommandContext context, Func<FrontierState, FrontierResult> transition)
     {
         lock (writer)

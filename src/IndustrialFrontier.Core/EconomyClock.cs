@@ -5,8 +5,11 @@ namespace IndustrialFrontier.Core;
 /// the host passes the world's elapsed SIMULATION milliseconds, which pause with the game and travel in the
 /// same save as the ledger (to be proven, R01 spike S3). Tick n is due once elapsed reaches n * period.
 /// The ledger's own Tick is the only state, so a save and reload, or a rollback to an older save, never
-/// double-applies or skips consumption: an older elapsed time simply makes nothing due until it catches up.
-/// MaxCatchUpTicks bounds the work of one call; any remainder is due on the next call.
+/// double-applies consumption: an older elapsed time simply makes nothing due until it catches up.
+/// MaxCatchUpTicks is a TOTAL cap after any gap (owner default, ADR-010 decision 7): the host applies TicksDue
+/// with consumption and moves the ledger Tick past the excess with FrontierMarket.SkipAhead (TicksSkipped), in
+/// the same publish, so a long pause, an untested-build pause or an Exchange set up in an old world consumes at
+/// most MaxCatchUpTicks ticks of stock and never drains the excess later.
 /// </summary>
 public sealed record EconomyClock(long PeriodMilliseconds, long MaxCatchUpTicks)
 {
@@ -33,6 +36,16 @@ public sealed record EconomyClock(long PeriodMilliseconds, long MaxCatchUpTicks)
         ArgumentOutOfRangeException.ThrowIfNegative(elapsedSimulationMilliseconds);
         var target = elapsedSimulationMilliseconds / PeriodMilliseconds;
         return target <= currentTick ? 0 : Math.Min(target - currentTick, MaxCatchUpTicks);
+    }
+
+    /// <summary>
+    /// Ticks beyond the catch-up cap that are due now: the host skips them (FrontierMarket.SkipAhead) in the same
+    /// publish as TicksDue, so the ledger reaches the clock. Zero when the ledger is at or ahead of the clock.
+    /// </summary>
+    public long TicksSkipped(long currentTick, long elapsedSimulationMilliseconds)
+    {
+        var due = TicksDue(currentTick, elapsedSimulationMilliseconds);
+        return due == 0 ? 0 : elapsedSimulationMilliseconds / PeriodMilliseconds - currentTick - due;
     }
 
     /// <summary>Elapsed simulation time at which the next tick after currentTick becomes due; null past the range.</summary>

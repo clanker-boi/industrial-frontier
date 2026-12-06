@@ -178,6 +178,18 @@ public static class FrontierMarket
         return new(state with { Tick = state.Tick + ticks, Consumed = state.Consumed + consumed, Stations = stations }, null, null);
     }
 
+    /// <summary>
+    /// Moves the economy clock (Tick) forward WITHOUT consumption: the excess of a gap beyond the catch-up cap
+    /// (EconomyClock.TicksSkipped, ADR-010 decision 7). Zero ticks returns the same state, so nothing publishes.
+    /// </summary>
+    public static FrontierResult SkipAhead(FrontierState state, long ticks)
+    {
+        Validate(state);
+        if (ticks < 0) return new(state, null, "Ticks must be nonnegative.");
+        if (ticks > long.MaxValue - state.Tick) return new(state, null, "Tick capacity exceeded.");
+        return ticks == 0 ? new(state, null, null) : new(state with { Tick = state.Tick + ticks }, null, null);
+    }
+
     public static FrontierResult Travel(FrontierState state, string destination)
     {
         Validate(state);
