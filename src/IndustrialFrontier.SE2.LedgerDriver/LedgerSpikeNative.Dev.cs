@@ -6,6 +6,7 @@ using Keen.Game2.Simulation.WorldObjects.Items;
 using Keen.VRage.Core.Game.Definitions;
 using Keen.VRage.Core.Game.Systems;
 using Keen.VRage.DCS.Components;
+using Keen.VRage.DCS.ObjectBuilders;
 using Keen.VRage.Library.Mathematics;
 using Keen.VRage.Physics.Data;
 
@@ -13,9 +14,10 @@ namespace IndustrialFrontier.SE2.LedgerDriver;
 
 // DEV/TEST ONLY (R01 W1 spike window, docs/integration/R01-SPIKES.md). The ledger driver project builds only with
 // -c Dev and is never part of the Player package. This file is the ONLY spike file that names a native world write
-// (the one exception is the W1b-T character move in DevCharacterPlacement.Dev.cs); the contract test
+// (the one exception is the W1b-T and W2 character move in DevCharacterPlacement.Dev.cs); the contract test
 // OnlyTheTestDriverAdapterNamesNativeInventoryMutation pins its exact inventory call set. Every caller runs on the
-// server scene thread of a disposable SurvivalNOFTUE run (LedgerDriverConfig.IsValidSpike: Survey only). No Harmony,
+// server scene thread of a disposable SurvivalNOFTUE run (LedgerDriverConfig.IsValidSpike: Survey only; R01 W2's
+// SpawnBlocks adds multi-block fixture grids with set build and health ratios, also Survey only). No Harmony,
 // no patching, no reflection.
 internal static class LedgerSpikeNative
 {
@@ -75,17 +77,34 @@ internal static class LedgerSpikeNative
     /// spaces the cells by at least the block's measured extent, so no two blocks share a cell. Dev probes only, in a
     /// disposable fixture world.</summary>
     public static Entity SpawnOrientedGrid(Session server, PrefabDefinition gridPrefab, PrefabDefinition cargoBlock, Vector3D position,
-        Vector3 forward, Vector3 up, string debugName, IReadOnlyList<(Vector3I Cell, string BlockName)> blocks)
+        Vector3 forward, Vector3 up, string debugName, IReadOnlyList<(Vector3I Cell, string BlockName)> blocks) =>
+        SpawnBlocks(server, gridPrefab, position, forward, up, debugName, BodyArgs.Motion.Static,
+            blocks.Select(b => new SpawnBlock(b.Cell, cargoBlock, b.BlockName)).ToArray());
+
+    /// <summary>R01 W2: one block of a <see cref="SpawnBlocks"/> grid. BuildProgress and HealthIntegrity (both 0..1, the
+    /// block object builder's own fields) are left at the prefab's values when null.</summary>
+    public readonly record struct SpawnBlock(Vector3I Cell, PrefabDefinition Prefab, string BlockName, float? BuildProgress = null,
+        float? HealthIntegrity = null);
+
+    /// <summary>R01 W2: one rotated grid of several blocks (any prefab, for example a cargo container or a conveyor sorter)
+    /// built in ONE GridBuilder pass, static or dynamic, with an optional build progress or health per block so the probe
+    /// can place an unbuilt or damaged block. The caller spaces the cells by at least each block's extent. Dev probes
+    /// only, in a disposable fixture world.</summary>
+    public static Entity SpawnBlocks(Session server, PrefabDefinition gridPrefab, Vector3D position, Vector3 forward, Vector3 up,
+        string debugName, BodyArgs.Motion motion, IReadOnlyList<SpawnBlock> blocks)
     {
         var builder = new GridBuilder(server, gridPrefab.Get());
         builder.SetDebugName(debugName);
         builder.SetPosition(position);
         builder.SetRotation(forward, up);
-        builder.SetMotionType(BodyArgs.Motion.Static);
-        foreach (var (cell, blockName) in blocks)
+        builder.SetMotionType(motion);
+        foreach (var (cell, prefab, blockName, buildProgress, healthIntegrity) in blocks)
         {
-            var block = cargoBlock.Get();
+            var block = prefab.Get();
             block.DebugName = blockName;
+            ref var state = ref block.OB<CubeBlockComponent, CubeBlockObjectBuilder>();
+            if (buildProgress is { } progress) state.BuildProgress = progress;
+            if (healthIntegrity is { } health) state.HealthIntegrity = health;
             builder.AddBlock(cell, IntegerOrientation.Identity, block);
         }
         return builder.BuildOne();

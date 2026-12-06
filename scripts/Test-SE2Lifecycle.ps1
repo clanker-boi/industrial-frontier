@@ -39,7 +39,11 @@ param(
     # W1b (R01 W1b follow-up window, docs/integration/R01-SPIKES.md) re-checks S1-S3 and records the key stability, stack
     # limit, isolation, single-writer, presence and test-placement facts in a fresh disposable SurvivalNOFTUE world, then
     # reloads its save and loads a copy; writes only in that fresh world, never in the default set.
-    [ValidateSet('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad', 'Rollback', 'DebugPanel', 'UiProbe', 'LedgerPanel', 'Performance', 'Mutation', 'PhysicalRoundtrip', 'Untouched', 'NeverInitialized', 'Withheld', 'LateDeclare', 'PlayerFresh', 'EnableFlow', 'V1Load', 'CompatPause', 'V2InV1', 'PlayerLateDeclare', 'PanelVisual', 'PanelInput', 'Spikes', 'AnchoredPort', 'EconomyTick', 'W1b')][string[]]$LedgerCase = @('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'),
+    # W2 (R01 W2 integration window, docs/releases/R01.md "W2 must verify") turns IFExchangeTrading on in the run's own
+    # settings.json, drives the product Exchange (set up, bind, buy, sell, retry, trade-time refusals, survey cost, presence)
+    # in a fresh disposable SurvivalNOFTUE world, saves, then reloads that save and trades inside and after the settle window
+    # (never saving it); never in the default set.
+    [ValidateSet('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad', 'Rollback', 'DebugPanel', 'UiProbe', 'LedgerPanel', 'Performance', 'Mutation', 'PhysicalRoundtrip', 'Untouched', 'NeverInitialized', 'Withheld', 'LateDeclare', 'PlayerFresh', 'EnableFlow', 'V1Load', 'CompatPause', 'V2InV1', 'PlayerLateDeclare', 'PanelVisual', 'PanelInput', 'Spikes', 'AnchoredPort', 'EconomyTick', 'W1b', 'W2')][string[]]$LedgerCase = @('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'),
     [switch]$LedgerDebug,
     [string]$PlayerBuildDir,
     # R00.5 phase 6 V1Load/V2InV1: import a ledger save written by another build; V2InV1 also loads the older (v1) build named here.
@@ -1131,6 +1135,56 @@ if ($Mode -eq 'Ledger') {
                         # String verdicts only: a [bool] true on the left would coerce 'inconclusive' to true and match.
                         foreach ($entry in $launch.w1b.GetEnumerator()) { if ($entry.Value -is [string] -and $entry.Value -ceq 'inconclusive') { $launch.label + ':' + $entry.Key } }
                     })
+            }
+        }
+        if ($LedgerCase -contains 'W2') {
+            Invoke-SE2LedgerCase 'W2' {
+                param($case)
+                # R01 W2 integration window: the hidden Dev build drives the product ExchangeHost over the retail provider. The
+                # run's own settings.json turns IFExchangeTrading on (the opt-in the host checks); nothing else is set. Survey:
+                # a fresh SurvivalNOFTUE world (the probe's spawns, ore seeds and teleports happen only there), saved under this
+                # run's IF-R00 name. Verify: that save, trading through the host only, never saved. Facts only: a launch fails
+                # only when the probe did not finish (no spikeDone, no w2Summary, or no survey save); each item's verdict is
+                # recorded from the w2Summary for docs/releases/R01.md.
+                function Set-SE2W2Settings {
+                    $dir = Join-Path $appData 'IndustrialFrontier'
+                    New-Item -ItemType Directory -Path $dir -Force | Out-Null
+                    '{"IFExchangeTrading":true}' | Set-Content -LiteralPath (Join-Path $dir 'settings.json') -Encoding ascii
+                }
+                function Invoke-SE2W2Launch([string]$Label, $Probe, [string]$Start, [string]$Close, [int]$Cap) {
+                    Set-SE2W2Settings
+                    $read = Invoke-SE2LedgerLaunch $Label $Probe $Start $Close @{ MinWorldSeconds = 60; CloseCapSeconds = $Cap; LaunchTimeoutSeconds = $Cap + 200 }
+                    $gate = @(Get-SE2LedgerLaunchFailures -Check $read.Check -Events $read.Events -RunId $runId | Where-Object { $_ -cne 'loggedWarningsOrErrors' })
+                    $phases = @($read.Events | ForEach-Object { [string](Get-SE2EventValue $_ 'phase') })
+                    if ($phases -cnotcontains 'spikeDone') { $gate += 'noSpikeDone' }
+                    if ($Probe.Contains('SaveName') -and -not $read.Check.saveContainerOnDisk) { $gate += 'noSave' }
+                    $summary = @($read.Events | Where-Object { [string](Get-SE2EventValue $_ 'phase') -ceq 'w2Summary' } | Select-Object -Last 1)
+                    if (-not $summary.Count) { $gate += 'noW2Summary' }
+                    $read.Check['failures'] = @($gate)
+                    $read.Check['spikePhases'] = @($phases | Where-Object { $_ -clike 'spike*' })
+                    $read.Check['spikeStepErrors'] = @($phases | Where-Object { $_ -ceq 'spikeStepError' }).Count
+                    $verdicts = [ordered]@{}
+                    if ($summary.Count) {
+                        foreach ($property in $summary[0].PSObject.Properties) {
+                            # The short verdict fields only; the detail stays in the run's ledger-observations.jsonl.
+                            if ($null -eq $property.Value -or $property.Value -is [string] -or $property.Value -is [ValueType]) {
+                                if ($property.Name -cnotin 'phase', 'runId', 'utc') { $verdicts[$property.Name] = $property.Value }
+                            }
+                        }
+                    }
+                    $read.Check['w2'] = $verdicts
+                    $case.launches += $read.Check
+                    return @($gate)
+                }
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case.runId = $runId
+                $save = 'IF-R00-' + $runId
+                $survey = @(Invoke-SE2W2Launch 'survey' (New-SE2LedgerProbe -RunId $runId -Initialize -SaveName $save -Spike W2Survey) `
+                    '-startContent:SurvivalNOFTUE' '"phase":"(save(Completed|Failed)|spikeFailed|ledgerFailed)"' 480)
+                if ($survey.Count) { $case.failure = 'survey: ' + ($survey -join ', '); return }
+                $verify = @(Invoke-SE2W2Launch 'verify' (New-SE2LedgerProbe -RunId $runId -Spike W2Verify) ('-start:' + $save) `
+                    '"phase":"(spikeDone|spikeFailed|ledgerFailed)"' 300)
+                if ($verify.Count) { $case.failure = 'verify: ' + ($verify -join ', '); return }
             }
         }
         if ($LedgerCase -contains 'EconomyTick') {
