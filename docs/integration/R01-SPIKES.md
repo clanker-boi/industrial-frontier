@@ -362,3 +362,14 @@ Pass signals, each across survey, reload and copy:
 
 Only the two spawns and the one attach write to the world; no inventory and
 no world setting change.
+
+#### Follow-up 2 batch 1: aborted by a focus violation (no data)
+
+Source `802823c`, after two pe-reviewer rounds and green local checks, no
+foreign SE2 running. The survey launch failed the focus monitor: an owned
+SpaceEngineers2 window was in the foreground for 1 of 46 samples, 11 s
+after start, while the game was still starting up (only `pluginLoaded` had
+been written; the world never loaded). The harness stopped its own two
+processes, and the reload and copy launches never ran. Nothing was spawned,
+attached or saved, and there is no A or B result. Per the rules there was no
+rerun; a retry needs a new game slot.
