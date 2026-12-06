@@ -140,10 +140,9 @@ public static class PortPreflight
         if (stacks.Any(s => s.HasMetadata)) return (PortRefusal.Metadata, -1);
         if (stacks.Any(s => !item.OnQuantum(s.Amount))) return (PortRefusal.FractionalQuantity, -1);
         if (!item.FitsFilter) return (PortRefusal.FilterRejects, -1);
-        var amount = observation.Amount(move.ItemDefinitionId);
-        if (amount > FrontierMarket.MaxQuantity) return (PortRefusal.InvalidObservation, -1);
         // Whole units only: a Divisible item's fraction is never traded and stays in the port.
-        var before = (long)decimal.Floor(amount);
+        if (WholeUnits(observation.Amount(move.ItemDefinitionId)) is not { } before)
+            return (PortRefusal.InvalidObservation, -1);
         if (before != expectedBeforeUnits) return (PortRefusal.StaleInventory, before);
         // A known stack limit must be sane for both sides: verification checks every item stack against it after the
         // move, so a stack already over it would quarantine a correct sell.
@@ -168,6 +167,9 @@ public static class PortPreflight
         var needed = (move.Units + stackMax - 1) / stackMax;
         return decimal.Truncate(needed) > free ? (PortRefusal.InsufficientSlots, before) : (PortRefusal.None, before);
     }
+
+    internal static long? WholeUnits(decimal amount) => amount is >= 0 and <= FrontierMarket.MaxQuantity
+        ? (long)decimal.Floor(amount) : null;
 
     internal static PortStack[] Stacks(PortObservation observation, string definitionId) =>
         observation.Stacks.Where(s => string.Equals(s.DefinitionId, definitionId, StringComparison.Ordinal)).ToArray();
@@ -293,4 +295,17 @@ public sealed record StationTradeResult(LedgerCommandRefusal Refusal, string? Er
     StationAdmissionKind? Admission = null)
 {
     public bool Accepted => Refusal == LedgerCommandRefusal.None;
+}
+
+/// <summary>
+/// Outcome of "Acknowledge and resume" (LedgerSessionState.AcknowledgeUncertain, R01 N1e). Receipt is the acknowledged
+/// Uncertain receipt with its resolution. Replayed: it already carried that resolution, so nothing was published.
+/// Resumed: the published ledger is Active again; false when another witness or a recovery journal keeps the quarantine.
+/// It never refunds or compensates: CanCommitPayment is always false.
+/// </summary>
+public sealed record StationAcknowledgeResult(LedgerCommandRefusal Refusal, string? Error, LedgerSnapshot? Snapshot,
+    StationReceipt? Receipt, bool Replayed, bool Resumed)
+{
+    public bool Accepted => Refusal == LedgerCommandRefusal.None;
+    public bool CanCommitPayment => false;
 }

@@ -100,7 +100,9 @@ An explicit **"Acknowledge and resume"** action. It records a resolution
 receipt, refunds or replaces nothing automatically, and offers "Save bug
 report" first. Its receipt type and command are later R01 work (E3 or N1)
 and are not part of schema v3 as frozen here. Adding them is an optional
-member or a new receipt kind, decided with that task.
+member or a new receipt kind, decided with that task. **Decided in
+[amendment 3](#amendment-3-the-resolution-receipt-r01-n1e):** an optional
+`Resolution` member on the Uncertain `StationReceipt`, with no version bump.
 
 ### 6. Presence and distance
 
@@ -172,7 +174,9 @@ WorldLedger v3 = the v2 members, then
     Paused: bool,                               // "disable for new actions"
     Receipts?: StationReceipt[]                 // ring of 1,024; omitted while null, never empty
   }
-StationReceipt = { Order, Outcome, BeforeUnits, AfterUnits, Total, Tick, Revision, AccountId }
+StationReceipt = { Order, Outcome, BeforeUnits, AfterUnits, Total, Tick, Revision, AccountId,
+                   Resolution? }               // amendment 3 (N1e); omitted while null
+StationResolution = { Revision, Tick, AccountId }
 StationOrder   = { OrderId, StationId, Side, Units, LimitTotal, PortKey,
                    ItemDefinitionId, ExpectedBeforeUnits, ExpectedRevision }
                  // OrderId = 16 hex of ExpectedRevision + 16 hex of a non-zero nonce
@@ -273,9 +277,121 @@ proved an exact 1e-6 quantum for ore, so decision 2's condition holds.
 - A leftover fraction makes the port non-empty, so amendment 1's rebind
   refuses until the player removes it.
 
+## Amendment 3: the resolution receipt (R01 N1e)
+
+December 6, 2026. Lead decision D7 (R01 N1e task): record the resolution of
+an Uncertain station trade as an optional member of the existing
+`StationReceipt`, so schema v3 is not bumped. Implements decision 5 in
+`LedgerSessionState.AcknowledgeUncertain`
+(`src/IndustrialFrontier.SE2/LedgerSessionState.Station.cs`) and
+`StationExchange.Acknowledge` (`src/IndustrialFrontier.Core/StationExchange.cs`).
+
+- **The member.** `StationReceipt.Resolution` is
+  `{ Revision, Tick, AccountId }`: the ledger revision that published the
+  acknowledgement, the economy tick at that revision, and the host-stamped
+  account (`"host"` in single player). It is the receipt's last member and is
+  omitted while null. An explicit `null` is not canonical, so it is Corrupt.
+- **Codec rules.** A resolution may sit only on an `Uncertain` receipt. Its
+  revision is after the receipt's and at most the ledger's, its tick is
+  between the receipt's and the ledger's, and its account is a valid key. No
+  two resolutions share a revision, and no retained receipt was published at
+  a resolution's revision: one acknowledgement per publish.
+- **The command.** `AcknowledgeUncertain(context, stationId, orderId)`.
+  `orderId` names the Uncertain receipt the player was shown. A station is
+  quarantined when the ledger is `Quarantined` and the journal holds an
+  unacknowledged Uncertain receipt of that station. The checks run in this
+  order:
+  1. Lifecycle, session generation, caller, environment and the untested
+     build. A quarantined, decoded ledger may continue; an Oversize one may
+     not.
+  2. The Exchange must be set up and the station known.
+  3. A receipt that already carries its resolution is an idempotent replay
+     at any revision, while the receipt is still in the ring. It publishes
+     nothing and returns the receipt, so a retry after a lost response is
+     answered. Once an acknowledged receipt has left a full ring, a retry is
+     refused instead (`StaleRevision`, or at the current revision
+     `StationNotQuarantined` or `DomainRejected`), still publishing nothing;
+     the panel re-reads.
+  4. A new acknowledgement then needs the current revision (`StaleRevision`).
+     A station that is not quarantined is refused with the distinct
+     `StationNotQuarantined`. An order that is not one of the station's
+     unacknowledged witnesses is `DomainRejected`. Then come
+     `RevisionExhausted` and the trial encode.
+  Every refusal leaves the published snapshot unchanged. No port I/O or
+  presence is needed, and it is allowed while the Exchange is paused.
+- **What it changes.** Only the receipt's resolution, at revision + 1. There
+  is no refund, compensation, stock or credit change. The `Outcome` stays
+  `Uncertain`, so replaying the original order still returns
+  `StationUncertain` and never re-runs. The ledger returns to `Active` only
+  when no unacknowledged Uncertain station receipt, Uncertain fixture receipt
+  or recovery journal is left. Otherwise the resolution is recorded and the
+  quarantine stays.
+- **The ring.** While quarantined, `StationExchange.Append` pins only an
+  *unacknowledged* Uncertain receipt (decision 8's exception). An
+  acknowledged one is ordinary history and may leave a full ring.
+- **Older readers.** No released build reads schema v3. Every `v0.1.x`
+  (schema v2) reader checks `Kind` and then `Version > 2` before the body, so
+  it reports any v3 world as FutureVersion: read-only, saved unchanged,
+  "Please update the mod". A payload without a resolution is byte-identical
+  to before, so every frozen v3 golden is unchanged and an unreleased v3
+  reader from before N1e decodes it. That reader disallows unknown members,
+  as ADR-008's `FixtureReceipts` precedent records, so it reports a payload
+  that carries a resolution as Corrupt. The tests check this against a model
+  of that reader's receipt members and strict rules, not the old build itself. Its session holds such a world
+  read-only and captures the bytes unchanged; it never drops the member
+  silently. A new frozen golden, `world-ledger-v3-acknowledged.json`, pins the
+  member's bytes.
+- **Size.** A full ring of 1,024 acknowledged Uncertain receipts with every
+  key at its maximum, on the largest test ledger, encodes to 3.45 MB, under
+  the 4 MiB cap (`AFullRingOfResolvedUncertainReceiptsWithMaximumKeysEncodesUnderTheCap`).
+- **The panel (N2b, not built here).** The Acknowledge button offers "Save
+  bug report" first. See [R01](../releases/R01.md#acknowledge-and-resume-phase-n1e).
+
+## Amendment 4: the bind flow (R01 N1 binding)
+
+December 6, 2026. Implements owner design calls D1, D2 and D4 (signed lan-mail
+REF 20261206-0343-r01-trading-in-game-ok-with-my-4-recomme,
+0002-user.windows-tui) as the player-facing bind flow, engine-free, in
+`src/IndustrialFrontier.SE2/ExchangeBinding.cs`,
+`LedgerSessionState.BindStationPort` and the `IExchangeBindHost` seam
+(`ExchangeBindHost.cs`).
+
+- **D1, the list.** The host reports every container within 50 m of the
+  player (`PortBindSurvey`). Per container: `PortKey`, distance, and static
+  grid, cargo block, conveyor connected and loot container (each yes, no or
+  unknown), its stacks (display only) and its distance to each bound port.
+  It also reports each bound port's state (empty, missing, occupied, unknown).
+- **D2, strict isolation at bind time.** A port must be a cargo block on a
+  static grid, with no connected conveyor and not a loot container. Any
+  unknown fact refuses. The trade still asks the port
+  adapter for its own isolation verdict in the trade's continuation (decision
+  4); passing D2 at bind time authorizes nothing at trade time.
+- **D4, rebind.** The player's intent is explicit: Bind for a station with no
+  port, Rebind naming the current port the player saw. A rebind needs the
+  current port empty or missing; occupied or unknown refuses.
+- **The command.** `BindStationPort(context, stationId, portKey,
+  replacesPortKey, survey)` runs the usual ledger gate first (lifecycle,
+  generation, caller, environment, untested build, revision, quarantine, the
+  same checks as `SetUpExchange` and `BindPort`), then `PortBindRules.Evaluate`
+  on the host's fresh survey, then amendment 1's checks again. A rules
+  refusal is `PortIneligible` with a typed `PortBindRefusal`; each has a
+  player message. Binding is allowed while the Exchange is paused.
+- **Schema.** None. Schema v3's `Exchange.Ports` already holds the binding,
+  and a rebind replaces it with a new `BoundAtRevision`. No new member, no
+  golden change.
+- **Economy tick.** Set-up creates the Exchange, which the tick needs, so the
+  panel calls `LedgerRuntime.WakeEconomy()` after an accepted set-up. A bind
+  or rebind does not change the tick and does not wake it.
+- **Seam and gating.** The production default `UnavailableExchangeBindHost`
+  lists nothing and refuses every submission, so the Player build shows no
+  set-up section until N1c installs the retail adapter after the W1b probes.
+  Set-up and binding are gated like trading: `IFExchangeTrading`, the
+  untested-build pause and the host's availability. They create Exchange
+  state that only the opted-in, in-development Exchange uses, so a player who
+  has not opted in never writes it.
+
 ## Not decided here
 
-- The resolution receipt for "Acknowledge and resume" (decision 5).
 - Whether S7 or S8 replaces or supplements binding (decision 1).
 - Multiplayer attribution and permission facts beyond the `AccountId` field
   (ADR-009).

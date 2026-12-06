@@ -313,12 +313,14 @@ public sealed class ExchangeSetupTests
                 Good(FakePort.FoundryPort, 5_000, otherKey: FakePort.QuarryPort)));
             inside.Add(session.SetExchangePaused(context, true));
             inside.Add(session.SetUpExchange(context, Item));
+            inside.Add(Wrap(session.BindStationPort(context, "foundry", FakePort.FoundryPort, null,
+                ExchangeBindingTests.Survey(ExchangeBindingTests.Candidate(FakePort.FoundryPort, (FakePort.QuarryPort, 5_000))))));
         };
         var order = new StationOrder(StationExchange.NewOrderId(revision, 0x5eed), "quarry", TradeSide.Buy, 5, 500m,
             FakePort.QuarryPort, Item, 0, revision);
         var trade = session.ApplyStationTrade(Context(session), order, new(FakePort.QuarryPort, 10), port);
         Assert.True(trade.Accepted, trade.Error);
-        Assert.Equal(6, inside.Count); // two reads, three commands each
+        Assert.Equal(8, inside.Count); // two reads, four commands each
         Assert.All(inside, r => Assert.Equal(LedgerCommandRefusal.NativeEffectInProgress, r.Refusal));
         var ledger = session.Capture().Ledger!;
         Assert.Equal(revision + 1, ledger.Revision);
@@ -328,14 +330,24 @@ public sealed class ExchangeSetupTests
 
     // ---- The gate: quarantine, untested build, stale revision, authority ------------------------------------------
 
-    public static TheoryData<string> Commands => new() { "setup", "bind", "pause" };
+    public static TheoryData<string> Commands => new() { "setup", "bind", "pause", "bindStation" };
 
     private static LedgerCommandResult Run(string command, LedgerSessionState session, LedgerCommandContext context) => command switch
     {
         "setup" => session.SetUpExchange(context, Item),
         "bind" => session.BindPort(context, "quarry", FakePort.QuarryPort, Good()),
+        // R01 N1 binding: the player's Bind through the bind-time rules keeps the same gate.
+        "bindStation" => Wrap(session.BindStationPort(context, "quarry", FakePort.QuarryPort, null,
+            ExchangeBindingTests.Survey(ExchangeBindingTests.Candidate(FakePort.QuarryPort)))),
         _ => session.SetExchangePaused(context, true)
     };
+
+    private static LedgerCommandResult Wrap(PortBindResult result)
+    {
+        Assert.Equal(PortBindRefusal.None, result.BindRefusal);
+        if (!result.Accepted) Assert.Null(result.Binding);
+        return new(result.Refusal, result.Error, result.Snapshot, null);
+    }
 
     // "setup" needs a world without an Exchange to pass its own check, the others one with an Exchange.
     private static WorldLedger Ledger(string command, long revision = 3, WorldLedgerMode mode = WorldLedgerMode.Active) =>
@@ -400,7 +412,7 @@ public sealed class ExchangeSetupTests
     [Fact]
     public void EveryExchangeCommandRefusesAtTheLastRevision()
     {
-        foreach (var command in new[] { "setup", "bind", "pause" })
+        foreach (var command in new[] { "setup", "bind", "pause", "bindStation" })
         {
             var session = Session(Ledger(command, revision: long.MaxValue));
             var before = session.Capture();

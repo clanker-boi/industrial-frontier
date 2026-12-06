@@ -19,7 +19,7 @@ docs/releases/R00.5-INSTALLABLE.md ("Release flow").
      IF.SteamBuild equal to the install, and the release-readiness guard (IF.PlayerLedgerDeclare=on-saved-entry,
      set by phase 4; Get-IFReleaseReadinessViolations). The guard is never skipped or relaxed.
   5. Stages the package, writes build-info.json (retailCompile passed, playerSmoke not-run) and SHA256SUMS.txt,
-     zips it and writes <zip>.sha256.
+     zips it reproducibly (entry times = the commit's committer time) and writes <zip>.sha256.
   6. Runs the fresh tree's tests/scripts/Test-PlayerBuild.ps1 and Test-PlayerPackage.ps1 -Package <zip> -Release.
   7. gh release create <tag> <zip> <zip>.sha256 --draft --verify-tag. Nothing else is uploaded.
 
@@ -158,7 +158,8 @@ try {
     # owner-run step (docs/releases/R00.5-INSTALLABLE.md, phase 7), so playerSmoke is not-run here.
     $checks = [ordered]@{ packagePolicy = 'passed'; retailCompile = 'passed'; playerSmoke = 'not-run' }
     $package = New-IFPlayerReleasePackage -RepositoryRoot $src -BuildDir $build -TemplateDir $PackageTemplateDir -StageDir (Join-Path $work 'package') -OutDir $OutDir `
-        -ModVersion $modVersion -Tag $Tag -SourceCommit $sourceCommit -SteamBuildId $steamBuildId -GameVersion $gameVersion -Checks $checks -DryRun:$WhatIf
+        -ModVersion $modVersion -Tag $Tag -SourceCommit $sourceCommit -SteamBuildId $steamBuildId -GameVersion $gameVersion -Checks $checks `
+        -SourceDateEpoch (Get-IFSourceDateEpoch $src $sourceCommit) -DryRun:$WhatIf
 
     # ---- 6. Player checks (the fresh tree's own tests) ----------------------------------------------------------
     & (Join-Path $src 'tests/scripts/Test-PlayerBuild.ps1') -DotNet $DotNet
