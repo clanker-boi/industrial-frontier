@@ -89,6 +89,13 @@ internal sealed class TimerPeriodicSource : IEconomyPeriodicSource
     /// <summary>The S3 sampling interval.</summary>
     internal static readonly TimeSpan Interval = TimeSpan.FromSeconds(2);
 
+    /// <summary>
+    /// PeriodicEconomyTickDriver's no-clock retry count for this source. Its default (60) assumes about 60 callbacks a
+    /// second; at one callback per 2 s that would be a 2 minute retry, so every callback asks. A no-clock attempt only
+    /// reads a snapshot and refuses with ClockUnavailable; it never writes.
+    /// </summary>
+    internal const int NoClockRetryCallbacks = 0;
+
     private readonly Session server;
     private readonly TimeSpan interval;
 

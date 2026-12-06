@@ -371,7 +371,8 @@ public sealed partial class LedgerSessionComponent : SessionComponent
             {
                 var host = new EconomyTickHost(server);
                 var scheduler = new EconomyScheduler(current, host, diagnostic: LedgerRuntime.Report);
-                driver = new PeriodicEconomyTickDriver(scheduler, host);
+                driver = new PeriodicEconomyTickDriver(scheduler, host,
+                    noClockRetryCallbacks: TimerPeriodicSource.NoClockRetryCallbacks);
                 driver.Start(CreatePeriodicSource(server));
                 economyScheduler = scheduler;
                 economyDriver = driver;

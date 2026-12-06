@@ -518,6 +518,35 @@ public sealed class EconomyTickHostTests : IDisposable
         Assert.Equal(advanced, state.Capture().Ledger!.State.Tick);
     }
 
+    [Fact]
+    public void TheTwoSecondSourceRetriesAMissingClockOnEveryCallback()
+    {
+        // The driver's default no-clock retry (60 callbacks) assumes about 60 Hz; at 2 s per callback it would be 2 min.
+        Assert.Equal(0, TimerPeriodicSource.NoClockRetryCallbacks);
+        Assert.Contains("noClockRetryCallbacks: TimerPeriodicSource.NoClockRetryCallbacks", PluginSource("LedgerSessionComponent.cs"));
+
+        var bare = new Session(); // no IGameTime: no clock
+        var state = new LedgerSessionState(true, WorldLedgerCodec.MaxPayloadBytes, LedgerAuthorityEnvironment.SinglePlayer);
+        state.Init(ExchangePayload());
+        state.MarkReady();
+        var host = new EconomyTickHost(bare);
+        var driver = new PeriodicEconomyTickDriver(new EconomyScheduler(state, host), host,
+            noClockRetryCallbacks: TimerPeriodicSource.NoClockRetryCallbacks);
+        var periodic = new FakePeriodic();
+        driver.Start(periodic);
+        var results = new List<EconomyTickResult?>();
+        for (var i = 0; i < 3; i++)
+        {
+            bare.Scene.MoveToDCS().OnCompleted(() => results.Add(driver.OnCallback()));
+            bare.Scene.Pump();
+        }
+        Assert.All(results, r => Assert.Equal(EconomyTickRefusal.ClockUnavailable, r?.Refusal));
+        Assert.Equal(0, state.Capture().Revision);
+        driver.Stop();
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => new PeriodicEconomyTickDriver(new EconomyScheduler(state, host), host, noClockRetryCallbacks: -1));
+    }
+
     // ---------- the Dev EconomyTick case: driver config guard ----------
 
     [Fact]

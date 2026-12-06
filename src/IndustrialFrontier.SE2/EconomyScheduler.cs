@@ -335,12 +335,16 @@ public sealed class PeriodicEconomyTickDriver
 {
     private static readonly EconomyTickResult NotServerScene = EconomyScheduler.Refuse(EconomyTickRefusal.NotServerScene, null);
 
-    /// <summary>Callbacks between scheduler attempts while the host clock cannot be read (about 1 s at 60 Hz).</summary>
+    /// <summary>
+    /// Default callbacks between scheduler attempts while the host clock cannot be read (about 1 s at 60 Hz). A slower
+    /// source passes its own count to the constructor (the 2 s retail timer passes 0: every callback asks).
+    /// </summary>
     public const int NoClockRetryCallbacks = 60;
 
     private readonly EconomyScheduler scheduler;
     private readonly IEconomyTickHost host;
     private readonly long retryMilliseconds;
+    private readonly int noClockRetryCallbacks;
     private IDisposable? subscription;
     private long nextAttemptAt;
     private long lastElapsed = -1;
@@ -348,13 +352,15 @@ public sealed class PeriodicEconomyTickDriver
     private volatile bool stopped;
 
     public PeriodicEconomyTickDriver(EconomyScheduler scheduler, IEconomyTickHost host,
-        long retryMilliseconds = 60_000)
+        long retryMilliseconds = 60_000, int noClockRetryCallbacks = NoClockRetryCallbacks)
     {
         this.scheduler = scheduler ?? throw new ArgumentNullException(nameof(scheduler));
         this.host = host ?? throw new ArgumentNullException(nameof(host));
         if (retryMilliseconds is < EconomyClock.MinPeriodMilliseconds or > EconomyClock.MaxPeriodMilliseconds)
             throw new ArgumentOutOfRangeException(nameof(retryMilliseconds));
         this.retryMilliseconds = retryMilliseconds;
+        if (noClockRetryCallbacks is < 0 or > 3_600) throw new ArgumentOutOfRangeException(nameof(noClockRetryCallbacks));
+        this.noClockRetryCallbacks = noClockRetryCallbacks;
     }
 
     /// <summary>Last attempt's result, for diagnostics. Null until the first attempt.</summary>
@@ -405,7 +411,7 @@ public sealed class PeriodicEconomyTickDriver
                     noClockSkips--;
                     return null;
                 }
-                noClockSkips = NoClockRetryCallbacks;
+                noClockSkips = noClockRetryCallbacks;
                 Volatile.Write(ref nextAttemptAt, 0);
                 return Last = scheduler.TryTick();
             }
