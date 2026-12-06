@@ -1128,7 +1128,8 @@ if ($Mode -eq 'Ledger') {
                     sameAfterCopy = [bool]$keyFinal -and $case.launches[2].w1b['KkeyNow'] -ceq $keyFinal
                 }
                 $case['w1bInconclusive'] = @(foreach ($launch in $case.launches) {
-                        foreach ($entry in $launch.w1b.GetEnumerator()) { if ($entry.Value -ceq 'inconclusive') { $launch.label + ':' + $entry.Key } }
+                        # String verdicts only: a [bool] true on the left would coerce 'inconclusive' to true and match.
+                        foreach ($entry in $launch.w1b.GetEnumerator()) { if ($entry.Value -is [string] -and $entry.Value -ceq 'inconclusive') { $launch.label + ':' + $entry.Key } }
                     })
             }
         }
