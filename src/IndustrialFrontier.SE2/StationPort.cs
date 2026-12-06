@@ -130,8 +130,11 @@ public static class PortPreflight
         // A buy adds units: mass, volume and free slots.
         if (!Product(move.Units, item.UnitMass, out var mass) || !Product(move.Units, item.UnitVolume, out var volume))
             return (PortRefusal.InvalidObservation, before);
-        if (mass > observation.MassMax - observation.MassCurrent) return (PortRefusal.InsufficientMass, before);
-        if (volume > observation.VolumeMax - observation.VolumeCurrent) return (PortRefusal.InsufficientVolume, before);
+        // Exact sums: a total rounded past 28 significant digits is an invalid read, not a fit.
+        if (!Sum(observation.MassCurrent, mass, out var massAfter) || !Sum(observation.VolumeCurrent, volume, out var volumeAfter))
+            return (PortRefusal.InvalidObservation, before);
+        if (massAfter > observation.MassMax) return (PortRefusal.InsufficientMass, before);
+        if (volumeAfter > observation.VolumeMax) return (PortRefusal.InsufficientVolume, before);
         if (item.MaxStackAmount is not { } stackMax || observation.SlotLimit is not { } slots) return (PortRefusal.StackLimitUnknown, before);
         var free = slots - observation.Stacks.Count;
         var needed = (move.Units + stackMax - 1) / stackMax;
@@ -148,6 +151,15 @@ public static class PortPreflight
         try { product = checked(units * per); }
         catch (OverflowException) { return false; }
         return ExactTransferArithmetic.Product(units, per, product);
+    }
+
+    // checked and exact, as TransferPreflight does: decimal + rounds silently once the result needs more than 28 digits.
+    internal static bool Sum(decimal left, decimal right, out decimal sum)
+    {
+        sum = 0m;
+        try { sum = checked(left + right); }
+        catch (OverflowException) { return false; }
+        return ExactTransferArithmetic.Sum(left, right, sum);
     }
 
     private static bool Sane(PortObservation o) =>
@@ -187,9 +199,13 @@ public static class PortVerification
         if (!Others(before, item).SequenceEqual(Others(after, item))) failures.Add("otherStacks");
         var unitMass = before.Item?.UnitMass ?? 0m;
         var unitVolume = before.Item?.UnitVolume ?? 0m;
-        if (!PortPreflight.Product(move.Signed, unitMass, out var mass) || after.MassCurrent != before.MassCurrent + mass)
+        // Exact: the after value must equal before + delta with no rounding (ExactTransferArithmetic), not merely compare
+        // equal to a rounded decimal sum.
+        if (!PortPreflight.Product(move.Signed, unitMass, out var mass) ||
+            !ExactTransferArithmetic.Sum(before.MassCurrent, mass, after.MassCurrent))
             failures.Add("massDelta");
-        if (!PortPreflight.Product(move.Signed, unitVolume, out var volume) || after.VolumeCurrent != before.VolumeCurrent + volume)
+        if (!PortPreflight.Product(move.Signed, unitVolume, out var volume) ||
+            !ExactTransferArithmetic.Sum(before.VolumeCurrent, volume, after.VolumeCurrent))
             failures.Add("volumeDelta");
         if (after.MassMax != before.MassMax || after.VolumeMax != before.VolumeMax || after.SlotLimit != before.SlotLimit)
             failures.Add("capacity");

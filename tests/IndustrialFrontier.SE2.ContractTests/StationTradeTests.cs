@@ -42,6 +42,8 @@ internal sealed class FakePort : IPortInventory
     /// <summary>Runs after the native move: a writer the isolation fact failed to exclude.</summary>
     public Action<FakePort>? Concurrent { get; set; }
     public Func<PortObservation, PortObservation>? Tamper { get; set; }
+    /// <summary>Runs at the start of every Observe: an engine callback during the read.</summary>
+    public Action<FakePort>? OnObserve { get; set; }
     public int Applies { get; private set; }
     public int Observes { get; private set; }
 
@@ -58,6 +60,7 @@ internal sealed class FakePort : IPortInventory
     public PortRead Observe(string portKey, string itemDefinitionId)
     {
         Observes++;
+        OnObserve?.Invoke(this);
         if (ThrowOnObserve || (ThrowOnSecondObserve && Applies > 0)) throw new InvalidOperationException("native");
         if (Unavailable is not null) return PortRead.Unavailable(Unavailable);
         var traits = TraitsKnown
@@ -1033,6 +1036,113 @@ public sealed class StationTradeTests
         Assert.NotEqual(LedgerCommandRefusal.NativeEffectInProgress, session.Advance(Context(session), 1).Refusal);
     }
 
+
+    // Re-review A: a write that re-entered during the FIRST read used to be accepted and then silently overwritten by
+    // the trade's snapshot (Advance(3) published rev 2 with Tick 3; the trade published rev 2 with Tick 0).
+    public static TheoryData<string> ReentryPoints => new() { "firstRead", "effect", "secondRead" };
+
+    [Theory]
+    [MemberData(nameof(ReentryPoints))]
+    public void AWriteReEnteringDuringAnyPortCallIsRefusedAndNoUpdateIsLost(string point)
+    {
+        var session = Active();
+        var tick = session.Capture().Ledger!.State.Tick;
+        var nested = new List<LedgerCommandResult>();
+        var port = new FakePort();
+        void Reenter() => nested.Add(session.Advance(Context(session), 3));
+        if (point == "effect") port.Fault = m => { Reenter(); return port.Move(m.Signed); };
+        else port.OnObserve = p => { if ((p.Applies == 0) == (point == "firstRead")) Reenter(); };
+        var result = Trade(session, Buy(session), port);
+        Assert.True(result.Accepted, result.Error);
+        var refused = Assert.Single(nested);
+        Assert.Equal(LedgerCommandRefusal.NativeEffectInProgress, refused.Refusal);
+        // Nothing was accepted and then overwritten: the published ledger is exactly the trade on top of the start.
+        var published = session.Capture().Ledger!;
+        Assert.Equal((2L, tick), (published.Revision, published.State.Tick));
+        Assert.Same(result.Snapshot, session.Capture());
+        // Afterwards the same write applies on top of the trade.
+        var later = session.Advance(Context(session), 3);
+        Assert.True(later.Accepted);
+        Assert.Equal((3L, tick + 3), (session.Capture().Revision, session.Capture().Ledger!.State.Tick));
+        Assert.Single(session.Capture().Ledger!.Exchange!.Receipts!);
+    }
+
+    [Fact]
+    public void ARefusedOrUnreadablePortClearsTheInProgressGuard()
+    {
+        var session = Active();
+        Assert.Equal(PortRefusal.WritersUnknown,
+            Trade(session, Buy(session), new FakePort { Writers = PortWriters.Unknown }).PortRefusal);
+        Assert.Equal(LedgerCommandRefusal.PortUnavailable, Trade(session, Buy(session), new FakePort { ThrowOnObserve = true }).Refusal);
+        Assert.True(session.Advance(Context(session), 1).Accepted);
+    }
+
+    [Fact]
+    public void AFixtureOperationAlsoRefusesReEntrantWrites()
+    {
+        var session = Active(fixtureReceipts: null);
+        var fixture = new FakeFixture();
+        var nested = new List<LedgerCommandRefusal>();
+        fixture.Fault = intent =>
+        {
+            nested.Add(session.Advance(Context(session), 3).Refusal);
+            return fixture.Move(intent.Units);
+        };
+        var grant = FixtureWriteGrant.TryCreate(FakeFixture.Key, session.SessionGeneration)!;
+        var intent = new FixtureIntent(Guid.NewGuid(), FakeFixture.Key, FakeFixture.Item, FixtureDirection.Deposit, 5, 12.50m, 1);
+        var result = session.ApplyFixture(Context(session), grant, intent, fixture);
+        Assert.True(result.Accepted, result.Error);
+        Assert.Equal([LedgerCommandRefusal.NativeEffectInProgress], nested);
+        Assert.True(session.Advance(Context(session), 1).Accepted);
+    }
+
+    // Re-review C: one ID, one operation, across the fixture and station journals.
+    [Fact]
+    public void AFixtureOperationUnderAStationOrderIdConflictsCleanly()
+    {
+        var (ledger, orders) = FullRing(2);
+        var session = Session(ledger);
+        var fixture = new FakeFixture();
+        var grant = FixtureWriteGrant.TryCreate(FakeFixture.Key, session.SessionGeneration)!;
+        var intent = new FixtureIntent(orders[1].OrderId, FakeFixture.Key, FakeFixture.Item, FixtureDirection.Deposit, 5, 12.50m, 1);
+        var before = session.Capture();
+        var result = session.ApplyFixture(Context(session), grant, intent, fixture);
+        Assert.Equal(LedgerCommandRefusal.OperationConflict, result.Refusal);
+        Assert.Same(before, session.Capture());
+        Assert.Equal((0, 0), (fixture.Observes, fixture.Applies));
+    }
+
+    // Re-review B: decimal + rounds silently past 28 significant digits. A delta that only matches after rounding is
+    // not an exact delta.
+    [Theory]
+    [InlineData("mass")]
+    [InlineData("volume")]
+    public void VerificationRefusesADeltaThatOnlyMatchesAfterRounding(string quantity)
+    {
+        const decimal precise = 1.2345678901234567890123456789m; // 29 significant digits: + 70 must round
+        var port = new FakePort { UnitMass = 7m, UnitVolume = 7m };
+        var move = new PortMove(FakePort.QuarryPort, Item, 10, true);
+        var before = port.Observe(FakePort.QuarryPort, Item).Observation!;
+        port.Move(10);
+        var after = port.Observe(FakePort.QuarryPort, Item).Observation!;
+        Assert.Empty(PortVerification.Check(before, after, move, 10));
+        var rounded = precise + 70m;
+        (before, after) = quantity == "mass"
+            ? (before with { MassCurrent = precise }, after with { MassCurrent = rounded })
+            : (before with { VolumeCurrent = precise }, after with { VolumeCurrent = rounded });
+        Assert.Equal([quantity + "Delta"], PortVerification.Check(before, after, move, 10));
+    }
+
+    [Fact]
+    public void PreflightRefusesABuyWhoseNewTotalWouldRound()
+    {
+        var session = Active();
+        var port = new FakePort { UnitMass = 7m, Tamper = o => o with { MassCurrent = 1.2345678901234567890123456789m } };
+        var before = session.Capture();
+        var result = Trade(session, Buy(session, units: 10), port);
+        Assert.Equal(PortRefusal.InvalidObservation, result.PortRefusal);
+        Unchanged(session, before, result, port, observes: 1);
+    }
 
     // ---- Source policy ------------------------------------------------------------------------------------------
 

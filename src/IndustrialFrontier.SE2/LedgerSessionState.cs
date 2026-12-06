@@ -277,7 +277,7 @@ public sealed partial class LedgerSessionState
         if (!server) return LedgerCommandRefusal.NotServer;
         if (ended) return LedgerCommandRefusal.StaleSessionGeneration;
         if (!ready) return LedgerCommandRefusal.NotReady;
-        if (portEffectInProgress) return LedgerCommandRefusal.NativeEffectInProgress;
+        if (nativeEffectInProgress) return LedgerCommandRefusal.NativeEffectInProgress;
         var authority = checkRevision
             ? LedgerCommandAuthority.Check(context, authorityEnvironment(), SessionGeneration, snapshot.Revision)
             : LedgerCommandAuthority.CheckCaller(context, authorityEnvironment(), SessionGeneration);

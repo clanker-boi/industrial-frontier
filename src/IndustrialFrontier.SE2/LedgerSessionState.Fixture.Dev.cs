@@ -43,52 +43,63 @@ public sealed partial class LedgerSessionState
                         snapshot, previous, true, false, null, null, [])
                     : new(LedgerCommandRefusal.None, null, snapshot, previous, true, false, null, null, []);
             if (replay == FixtureReplay.Conflict) return Refused(LedgerCommandRefusal.OperationConflict);
+            // One ID, one operation: the codec refuses a fixture operation ID that matches a station order, so refuse
+            // here rather than throw from the trial encode's validation.
+            if (ledger.Exchange?.Receipts?.Any(r => r.Order.OrderId == intent.OperationId) == true)
+                return Refused(LedgerCommandRefusal.OperationConflict, "Operation ID already belongs to a station order.");
             if (ledger.Revision == long.MaxValue) return Refused(LedgerCommandRefusal.RevisionExhausted);
 
-            var read = inventory.Observe(intent.ItemDefinitionId);
-            if (read.Observation is not { } before) return Refused(LedgerCommandRefusal.FixtureUnavailable, read.Failure);
-            var (check, beforeUnits) = FixturePreflight.Check(before, intent);
-            if (check != FixtureRefusal.None)
-                return Refused(LedgerCommandRefusal.FixtureRejected, check.ToString(), before, check);
-            var next = ledger.Revision + 1;
-            var settled = FixtureExchange.Settle(ledger.State, ledger.FixtureReceipts, intent, beforeUnits, next);
-            if (!settled.Success) return Refused(LedgerCommandRefusal.DomainRejected, settled.Error, before);
-            var journal = ledger.FixtureReceipts ?? [];
-            var applied = TryEncode(ledger with { Revision = next, State = settled.State, FixtureReceipts = [.. journal, settled.Receipt!] },
-                snapshot.InitStatus);
-            var uncertain = TryEncode(ledger with
-            {
-                Revision = next, Mode = WorldLedgerMode.Quarantined,
-                FixtureReceipts = [.. journal, FixtureExchange.Uncertain(intent, beforeUnits, next)]
-            }, snapshot.InitStatus);
-            if (applied is null || uncertain is null) return Refused(LedgerCommandRefusal.PayloadTooLarge, null, before);
-
-            // Point of no return: from here on exactly one of the two pre-encoded snapshots is published, unless the
-            // engine verifiably moved nothing (NothingMoved), which publishes neither.
-            decimal? moved = null;
-            FixtureObservation? after = null;
-            IReadOnlyList<string> failures;
+            // As for station trades: every other command is refused while the fixture's native calls run, so a re-entrant
+            // engine callback cannot publish a snapshot this operation then overwrites.
+            nativeEffectInProgress = true;
             try
             {
-                moved = inventory.Apply(intent);
-                after = inventory.Observe(intent.ItemDefinitionId).Observation;
-                failures = FixtureVerification.Check(before, after, intent, moved);
+                var read = inventory.Observe(intent.ItemDefinitionId);
+                if (read.Observation is not { } before) return Refused(LedgerCommandRefusal.FixtureUnavailable, read.Failure);
+                var (check, beforeUnits) = FixturePreflight.Check(before, intent);
+                if (check != FixtureRefusal.None)
+                    return Refused(LedgerCommandRefusal.FixtureRejected, check.ToString(), before, check);
+                var next = ledger.Revision + 1;
+                var settled = FixtureExchange.Settle(ledger.State, ledger.FixtureReceipts, intent, beforeUnits, next);
+                if (!settled.Success) return Refused(LedgerCommandRefusal.DomainRejected, settled.Error, before);
+                var journal = ledger.FixtureReceipts ?? [];
+                var applied = TryEncode(ledger with { Revision = next, State = settled.State, FixtureReceipts = [.. journal, settled.Receipt!] },
+                    snapshot.InitStatus);
+                var uncertain = TryEncode(ledger with
+                {
+                    Revision = next, Mode = WorldLedgerMode.Quarantined,
+                    FixtureReceipts = [.. journal, FixtureExchange.Uncertain(intent, beforeUnits, next)]
+                }, snapshot.InitStatus);
+                if (applied is null || uncertain is null) return Refused(LedgerCommandRefusal.PayloadTooLarge, null, before);
+
+                // Point of no return: from here on exactly one of the two pre-encoded snapshots is published, unless the
+                // engine verifiably moved nothing (NothingMoved), which publishes neither.
+                decimal? moved = null;
+                FixtureObservation? after = null;
+                IReadOnlyList<string> failures;
+                try
+                {
+                    moved = inventory.Apply(intent);
+                    after = inventory.Observe(intent.ItemDefinitionId).Observation;
+                    failures = FixtureVerification.Check(before, after, intent, moved);
+                }
+                catch (Exception ex)
+                {
+                    failures = ["nativeException:" + ex.GetType().Name];
+                }
+                if (failures.Count != 0 && FixtureVerification.NothingMoved(before, after, moved))
+                    return new(LedgerCommandRefusal.FixtureRejected, FixtureRefusal.NothingMoved.ToString(), snapshot, null, false, true,
+                        before, after, failures, FixtureRefusal.NothingMoved);
+                if (failures.Count == 0)
+                {
+                    current = applied;
+                    return new(LedgerCommandRefusal.None, null, applied, settled.Receipt, false, true, before, after, []);
+                }
+                current = uncertain;
+                return new(LedgerCommandRefusal.FixtureUncertain, "Fixture effect could not be verified; ledger quarantined.", uncertain,
+                    uncertain.Ledger!.FixtureReceipts![^1], false, true, before, after, failures);
             }
-            catch (Exception ex)
-            {
-                failures = ["nativeException:" + ex.GetType().Name];
-            }
-            if (failures.Count != 0 && FixtureVerification.NothingMoved(before, after, moved))
-                return new(LedgerCommandRefusal.FixtureRejected, FixtureRefusal.NothingMoved.ToString(), snapshot, null, false, true,
-                    before, after, failures, FixtureRefusal.NothingMoved);
-            if (failures.Count == 0)
-            {
-                current = applied;
-                return new(LedgerCommandRefusal.None, null, applied, settled.Receipt, false, true, before, after, []);
-            }
-            current = uncertain;
-            return new(LedgerCommandRefusal.FixtureUncertain, "Fixture effect could not be verified; ledger quarantined.", uncertain,
-                uncertain.Ledger!.FixtureReceipts![^1], false, true, before, after, failures);
+            finally { nativeEffectInProgress = false; }
         }
     }
 }

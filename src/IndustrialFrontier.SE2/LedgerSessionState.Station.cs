@@ -10,7 +10,7 @@ public sealed partial class LedgerSessionState
     // True while a station trade's native effect and second read run. The writer lock is re-entrant (Monitor), so a
     // synchronous engine callback on the same thread could otherwise reach a command, publish, and then be
     // overwritten by the outer trade's pre-encoded snapshot. Gate refuses every command while it is set.
-    private bool portEffectInProgress;
+    private bool nativeEffectInProgress;
 
     /// <summary>
     /// One station order through a bound port, under the writer lock and inside the caller's ONE synchronous
@@ -94,66 +94,101 @@ public sealed partial class LedgerSessionState
             if (presence.DistanceMeters > StationPresence.MaxTradeDistanceMeters) return Refused(LedgerCommandRefusal.OutOfRange);
             if (ledger.Revision == long.MaxValue) return Refused(LedgerCommandRefusal.RevisionExhausted);
 
-            // 3. Native read and exact preflight.
-            var move = PortMove.For(order);
-            PortRead read;
-            try { read = port.Observe(order.PortKey, order.ItemDefinitionId); }
-            catch (Exception ex) { return Refused(LedgerCommandRefusal.PortUnavailable, "nativeException:" + ex.GetType().Name); }
-            if (read?.Observation is not { } before) return Refused(LedgerCommandRefusal.PortUnavailable, read?.Failure);
-            var (check, beforeUnits) = PortPreflight.Check(before, move, order.ExpectedBeforeUnits);
-            if (check != PortRefusal.None) return Refused(LedgerCommandRefusal.PortRejected, check.ToString(), before, check);
-
-            // 4. Settlement, the ring, and both possible next snapshots.
-            var next = ledger.Revision + 1;
-            var settled = StationExchange.Settle(ledger.State, exchange.Receipts, order, beforeUnits, next);
-            if (!settled.Success) return Refused(LedgerCommandRefusal.DomainRejected, settled.Error, before);
-            var witness = StationExchange.Uncertain(settled.Receipt!);
-            var (appliedJournal, appliedError) = StationExchange.Append(exchange.Receipts, settled.Receipt!, ledger.Mode);
-            // Appended under the CURRENT mode: the new witness is the newest receipt and is never dropped, and an Active
-            // ledger may let an older, already resolved Uncertain receipt leave a full ring.
-            var (uncertainJournal, uncertainError) = StationExchange.Append(exchange.Receipts, witness, ledger.Mode);
-            if (appliedError is not null || uncertainError is not null)
-                return Refused(LedgerCommandRefusal.DomainRejected, appliedError ?? uncertainError, before);
-            var applied = TryEncode(ledger with
-            {
-                Revision = next, State = settled.State, Exchange = exchange with { Receipts = appliedJournal }
-            }, snapshot.InitStatus);
-            var uncertain = TryEncode(ledger with
-            {
-                Revision = next, Mode = WorldLedgerMode.Quarantined, Exchange = exchange with { Receipts = uncertainJournal }
-            }, snapshot.InitStatus);
-            if (applied is null || uncertain is null) return Refused(LedgerCommandRefusal.PayloadTooLarge, null, before);
-
-            // 5. Point of no return: exactly one of the two snapshots is published, unless the engine verifiably moved
-            // nothing (NothingMoved), which publishes neither.
-            decimal? moved = null;
-            PortObservation? after = null;
-            IReadOnlyList<string> failures;
-            portEffectInProgress = true;
+            // From the first native read to the end, every other command is refused (Gate): an engine callback during
+            // ANY port call would otherwise publish a snapshot that this trade then overwrites.
+            nativeEffectInProgress = true;
             try
             {
-                moved = port.Apply(move);
-                after = port.Observe(order.PortKey, order.ItemDefinitionId)?.Observation;
-                failures = PortVerification.Check(before, after, move, moved);
+                // 3. Native read and exact preflight.
+                var move = PortMove.For(order);
+                PortRead read;
+                try { read = port.Observe(order.PortKey, order.ItemDefinitionId); }
+                catch (Exception ex) { return Refused(LedgerCommandRefusal.PortUnavailable, "nativeException:" + ex.GetType().Name); }
+                // Defence in depth: nothing may have published during the read. If something did, nothing has moved yet,
+                // so refuse cleanly rather than settle against a snapshot that is no longer current.
+                if (!ReferenceEquals(current, snapshot))
+                    return Refused(LedgerCommandRefusal.StaleRevision, "The ledger changed during the port read.");
+                if (read?.Observation is not { } before) return Refused(LedgerCommandRefusal.PortUnavailable, read?.Failure);
+                var (check, beforeUnits) = PortPreflight.Check(before, move, order.ExpectedBeforeUnits);
+                if (check != PortRefusal.None) return Refused(LedgerCommandRefusal.PortRejected, check.ToString(), before, check);
+
+                // 4. Settlement, the ring, and both possible next snapshots.
+                var next = ledger.Revision + 1;
+                var settled = StationExchange.Settle(ledger.State, exchange.Receipts, order, beforeUnits, next);
+                if (!settled.Success) return Refused(LedgerCommandRefusal.DomainRejected, settled.Error, before);
+                var witness = StationExchange.Uncertain(settled.Receipt!);
+                var (appliedJournal, appliedError) = StationExchange.Append(exchange.Receipts, settled.Receipt!, ledger.Mode);
+                // Appended under the CURRENT mode: the new witness is the newest receipt and is never dropped, and an Active
+                // ledger may let an older, already resolved Uncertain receipt leave a full ring.
+                var (uncertainJournal, uncertainError) = StationExchange.Append(exchange.Receipts, witness, ledger.Mode);
+                if (appliedError is not null || uncertainError is not null)
+                    return Refused(LedgerCommandRefusal.DomainRejected, appliedError ?? uncertainError, before);
+                var applied = TryEncode(ledger with
+                {
+                    Revision = next, State = settled.State, Exchange = exchange with { Receipts = appliedJournal }
+                }, snapshot.InitStatus);
+                var uncertain = TryEncode(ledger with
+                {
+                    Revision = next, Mode = WorldLedgerMode.Quarantined, Exchange = exchange with { Receipts = uncertainJournal }
+                }, snapshot.InitStatus);
+                if (applied is null || uncertain is null) return Refused(LedgerCommandRefusal.PayloadTooLarge, null, before);
+
+                // 5. Point of no return: exactly one of the two snapshots is published, unless the engine verifiably moved
+                // nothing (NothingMoved), which publishes neither.
+                decimal? moved = null;
+                PortObservation? after = null;
+                List<string> failures;
+                try
+                {
+                    moved = port.Apply(move);
+                    after = port.Observe(order.PortKey, order.ItemDefinitionId)?.Observation;
+                    failures = [.. PortVerification.Check(before, after, move, moved)];
+                }
+                catch (Exception ex)
+                {
+                    // ADR-008: an exception is never NothingMoved, even if a later read looked unchanged.
+                    failures = ["nativeException:" + ex.GetType().Name];
+                }
+                // Defence in depth: both pre-encoded snapshots extend the snapshot this trade started from. If anything
+                // published meanwhile, the effect may have run but cannot be recorded as Applied over it: quarantine.
+                var lostUpdate = !ReferenceEquals(current, snapshot);
+                if (lostUpdate) failures.Add("ledgerChanged");
+                else if (failures.Count != 0 && PortVerification.NothingMoved(before, after, moved))
+                    return new(LedgerCommandRefusal.PortRejected, PortRefusal.NothingMoved.ToString(), snapshot, null, false, true,
+                        before, after, failures, PortRefusal.NothingMoved, admitted);
+                if (failures.Count == 0)
+                {
+                    current = applied;
+                    return new(LedgerCommandRefusal.None, null, applied, settled.Receipt, false, true, before, after, [],
+                        PortRefusal.None, admitted);
+                }
+                if (lostUpdate) uncertain = QuarantineOver(current, witness) ?? uncertain;
+                current = uncertain;
+                return new(LedgerCommandRefusal.StationUncertain, "Port effect could not be verified; ledger quarantined.", uncertain,
+                    witness, false, true, before, after, failures, PortRefusal.None, admitted);
             }
-            catch (Exception ex)
-            {
-                // ADR-008: an exception is never NothingMoved, even if a later read looked unchanged.
-                failures = ["nativeException:" + ex.GetType().Name];
-            }
-            finally { portEffectInProgress = false; }
-            if (failures.Count != 0 && PortVerification.NothingMoved(before, after, moved))
-                return new(LedgerCommandRefusal.PortRejected, PortRefusal.NothingMoved.ToString(), snapshot, null, false, true,
-                    before, after, failures, PortRefusal.NothingMoved, admitted);
-            if (failures.Count == 0)
-            {
-                current = applied;
-                return new(LedgerCommandRefusal.None, null, applied, settled.Receipt, false, true, before, after, [],
-                    PortRefusal.None, admitted);
-            }
-            current = uncertain;
-            return new(LedgerCommandRefusal.StationUncertain, "Port effect could not be verified; ledger quarantined.", uncertain,
-                witness, false, true, before, after, failures, PortRefusal.None, admitted);
+            finally { nativeEffectInProgress = false; }
         }
+    }
+
+    // The quarantine built on whatever is current, so an intervening write is kept beside the witness. Null when it
+    // cannot be built; the caller then publishes the pre-encoded quarantine, losing the intervening write but never the
+    // witness of goods that may have moved.
+    private LedgerSnapshot? QuarantineOver(LedgerSnapshot? latest, StationReceipt witness)
+    {
+        if (latest?.Ledger is not { Exchange: { } exchange } ledger || ledger.Revision == long.MaxValue) return null;
+        if (exchange.Receipts?.Any(r => r.Order.OrderId == witness.Order.OrderId) == true) return null;
+        var revision = ledger.Revision + 1;
+        var (journal, error) = StationExchange.Append(exchange.Receipts, witness,
+            WorldLedgerMode.Quarantined);
+        if (error is not null) return null;
+        try
+        {
+            return TryEncode(ledger with
+            {
+                Revision = revision, Mode = WorldLedgerMode.Quarantined, Exchange = exchange with { Receipts = journal }
+            }, latest.InitStatus);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or ArgumentException) { return null; }
     }
 }
