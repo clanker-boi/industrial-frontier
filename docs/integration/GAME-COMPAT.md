@@ -17,7 +17,7 @@ number of types and members it checked. It reports these breaks:
 
 | Kind | Meaning |
 | --- | --- |
-| `MissingAssembly` | A referenced assembly is not in the game build, the framework or the plugin's folder. |
+| `MissingAssembly` | A referenced assembly is not in the game build, the framework or the plugin's folder, or a referenced first-party assembly (below) is not beside the checked DLL. |
 | `MissingType` | A referenced game type is gone, and no type forwarder points to it. |
 | `MissingMember` | No field or method of that name exists on the type or its game base types. |
 | `SignatureMismatch` | The name exists, but with different parameter, return or field types (the old and new signatures are both printed), or a field switched between static and instance (the plugin's IL opcodes show which one it uses), or a game type switched between class and struct (every plugin signature records which one it expects). |
@@ -46,10 +46,19 @@ framework type as the argument of a constrained game or plugin parameter cannot 
 reject) unless the constraint is trivially met. The constraints of framework generics are not read, so a game type
 that stops satisfying one (other than by a class/struct switch, which is reported) is a known gap.
 
+### First-party assemblies
+
+Our own assemblies, `IndustrialFrontier.SE2.Plugin` and `IndustrialFrontier.Core` (plus any `-FirstParty` /
+`--first-party` names), are first-party. When a checked DLL references one (the Dev LedgerDriver references the
+plugin), it is read from beside the checked DLL. A game constraint such as `Entity.TryGet<T>() where T : Component`,
+instantiated with a plugin type, is then proved through that type's game base types. The first-party assembly's own
+members are not game members and are not verified, and a game build assembly of the same name is always checked as
+the game's. A referenced first-party assembly that is missing from beside the checked DLL fails the check.
+
 ## Usage
 
 ```powershell
-# Build the Player and Dev plugins against the installed game, then check them (no game launch):
+# Build the Player and Dev plugins (and, against an installed game, the Dev LedgerDriver), then check them (no game launch):
 pwsh ./scripts/Test-GameCompat.ps1
 
 # Check DLLs you already have, against the install or a reference-stub folder:

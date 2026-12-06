@@ -2,18 +2,22 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using IndustrialFrontier.CompatCheck;
 
-// Usage: IndustrialFrontier.CompatCheck --game <folder> [--json <report.json>] <plugin.dll> [<plugin.dll>...]
-//   --game  a retail Game2 folder or a reference-stub folder (scripts/Publish-RefStubs.ps1 layout)
-//   --json  also write a machine-readable report (file names only, no local paths)
+// Usage: IndustrialFrontier.CompatCheck --game <folder> [--json <report.json>] [--first-party <name>]... <plugin.dll> [<plugin.dll>...]
+//   --game         a retail Game2 folder or a reference-stub folder (scripts/Publish-RefStubs.ps1 layout)
+//   --json         also write a machine-readable report (file names only, no local paths)
+//   --first-party  another of our own assembly names (besides IndustrialFrontier.SE2.Plugin and IndustrialFrontier.Core)
+//                  that must be beside each checked DLL that references it; it is resolved but not checked as the game
 // Exit: 0 every reference resolves, 1 at least one break, 2 bad usage or unreadable input.
 string? game = null, json = null;
 var plugins = new List<string>();
+var firstParty = new List<string>(CompatChecker.DefaultFirstParty);
 for (var i = 0; i < args.Length; i++)
 {
     switch (args[i])
     {
         case "--game" when i + 1 < args.Length: game = args[++i]; break;
         case "--json" when i + 1 < args.Length: json = args[++i]; break;
+        case "--first-party" when i + 1 < args.Length: firstParty.Add(args[++i]); break;
         default:
             if (args[i].StartsWith("--", StringComparison.Ordinal)) return Usage("Unknown option " + args[i]);
             plugins.Add(args[i]);
@@ -28,7 +32,7 @@ foreach (var plugin in plugins)
 Console.WriteLine("Industrial Frontier offline compatibility check (metadata only; nothing is loaded or run)");
 Console.WriteLine("Game build: " + Describe(game));
 var reports = new List<CompatReport>();
-using (var checker = new CompatChecker(game))
+using (var checker = new CompatChecker(game, firstParty))
 {
     foreach (var plugin in plugins)
     {
@@ -55,7 +59,7 @@ if (json is not null)
         plugins = reports.Select(r => new
         {
             plugin = r.Plugin, version = r.PluginVersion, passed = r.Passed,
-            assemblies = r.Assemblies, problems = r.Problems, warnings = r.Warnings
+            assemblies = r.Assemblies, firstParty = r.FirstParty, problems = r.Problems, warnings = r.Warnings
         })
     }, options));
 }
@@ -72,6 +76,8 @@ static void Print(CompatReport report)
         var version = a.FoundVersion is null ? "missing" : a.FoundVersion == a.ReferencedVersion ? a.FoundVersion : $"{a.ReferencedVersion} -> {a.FoundVersion}";
         Console.WriteLine($"  {a.Name} ({version}): {a.TypesChecked} types, {a.MembersChecked} members, {(count == 0 ? "ok" : count + " break(s)")}");
     }
+    foreach (var name in report.FirstParty)
+        Console.WriteLine($"  {name} (first-party, beside the DLL): resolved, not checked as the game");
     foreach (var group in report.Problems.GroupBy(p => p.Assembly))
     {
         Console.WriteLine($"  -- {group.Key}");
@@ -113,6 +119,6 @@ static string Describe(string dir)
 static int Usage(string? error)
 {
     if (error is not null) Console.Error.WriteLine(error);
-    Console.Error.WriteLine("Usage: IndustrialFrontier.CompatCheck --game <folder> [--json <report.json>] <plugin.dll> [<plugin.dll>...]");
+    Console.Error.WriteLine("Usage: IndustrialFrontier.CompatCheck --game <folder> [--json <report.json>] [--first-party <name>]... <plugin.dll> [<plugin.dll>...]");
     return 2;
 }
