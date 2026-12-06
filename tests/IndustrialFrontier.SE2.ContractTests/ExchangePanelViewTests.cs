@@ -115,6 +115,27 @@ public sealed class ExchangePanelViewTests
     }
 
     [Fact]
+    public void PortViewAndHostUseTheSameWholeUnitsForFractionalStacks()
+    {
+        var observation = new PortObservation(Quarry.PortKey,
+            [new(Commodity, 10m, false), new(Commodity, 6.999999m, false)],
+            16.999999m, 100m, null, null, 4,
+            new(Commodity, true, true, 1m, null, 20m, true, PortItemTraits.ProvenQuantum),
+            PortWriters.Isolated, OnServerScene: true, MassOnly: true);
+        var port = ExchangePortView.FromObservation(Quarry.StationId, Commodity, observation, Quarry.DistanceMeters);
+        var ledger = Ledger(FrontierState.Fixture());
+        var preview = ExchangePanelView.Preview(ledger, Quarry.StationId, TradeSide.Sell, 16, port, Generation, Nonce);
+        var order = Assert.IsType<ExchangeConfirmation>(preview.Confirmation).Order;
+
+        Assert.Equal(16, port.ObservedUnits);
+        Assert.Equal(Quarry.DistanceMeters, port.DistanceMeters);
+        Assert.Equal((PortRefusal.None, 16L),
+            PortPreflight.Check(observation, PortMove.For(order), order.ExpectedBeforeUnits));
+        Assert.Null(ExchangePanelView.Preview(ledger, Quarry.StationId, TradeSide.Sell, 17, port, Generation, Nonce).Confirmation);
+        Assert.Null(ExchangePortView.FromObservation(Quarry.StationId, "other-item", observation).ObservedUnits);
+    }
+
+    [Fact]
     public void StaleTradeOffersFreshConfirmationWithoutResubmittingTheOldOrder()
     {
         var ledger = Ledger(FrontierState.Fixture());
@@ -134,6 +155,10 @@ public sealed class ExchangePanelViewTests
         Assert.NotEqual(original.Order.LimitTotal, order.LimitTotal);
         Assert.Equal(24, order.ExpectedRevision);
         Assert.Equal(16, order.ExpectedBeforeUnits);
+        var refused = Assert.IsType<ExchangeQuoteView>(ExchangePanelView.RequoteAfterStale(stale, original,
+            advanced, Quarry with { ObservedUnits = null }, Generation, Nonce + 1));
+        Assert.Equal(ExchangeRefusalMessages.PortUnavailable, refused.Refusal);
+        Assert.Null(refused.Notice);
         Assert.Null(ExchangePanelView.RequoteAfterStale(null, original, advanced, Quarry, Generation, Nonce + 1));
         Assert.Null(ExchangePanelView.RequoteAfterStale(stale with { NativeInvoked = true }, original,
             advanced, Quarry, Generation, Nonce + 1));

@@ -3,7 +3,21 @@ using IndustrialFrontier.Core;
 namespace IndustrialFrontier.SE2;
 
 /// <summary>Display facts captured by the host. A null quantity or distance means it was not observed.</summary>
-public sealed record ExchangePortView(string StationId, string PortKey, long? ObservedUnits, double? DistanceMeters);
+public sealed record ExchangePortView(string StationId, string PortKey, long? ObservedUnits, double? DistanceMeters)
+{
+    /// <summary>Convert the exact native quantity using the same whole-unit policy as host preflight.</summary>
+    public static ExchangePortView FromObservation(string stationId, string itemDefinitionId, PortObservation observation,
+        double? distanceMeters = null)
+    {
+        var view = new ExchangePortView(stationId, observation.PortKey, null, distanceMeters);
+        if (observation.Item?.DefinitionId != itemDefinitionId ||
+            observation.Stacks is null || observation.Stacks.Any(stack => stack is null))
+            return view;
+
+        try { return view with { ObservedUnits = PortPreflight.WholeUnits(observation.Amount(itemDefinitionId)) }; }
+        catch (OverflowException) { return view; }
+    }
+}
 
 public sealed record ExchangeBoardRow(StationView Station, string Bid, string Ask, string Port, string Distance);
 
@@ -103,6 +117,7 @@ public sealed record ExchangePanelView(long Tick, decimal Credits, IReadOnlyList
     /// Re-preview an order the host refused as stale, using a fresh ledger and port observation.
     /// The caller must show the new quote and wait for explicit confirmation before submitting it.
     /// Returns null for other results, including a lost response, which must retry the original order.
+    /// When the ledger has not advanced and the result contains only a notice, rerun Preview after refreshing the facts.
     /// </summary>
     public static ExchangeQuoteView? RequoteAfterStale(StationTradeResult? result, ExchangeConfirmation previous,
         WorldLedger ledger, ExchangePortView? port, Guid sessionGeneration, ulong nonce)
@@ -127,10 +142,8 @@ public sealed record ExchangePanelView(long Tick, decimal Credits, IReadOnlyList
         if (admission.Kind != StationAdmissionKind.Stale)
             return Refused(ExchangeRefusalMessages.ForDomain(admission.Error ?? "Order ID already has a receipt."));
 
-        return Preview(ledger, order.StationId, order.Side, order.Units, port, sessionGeneration, nonce) with
-        {
-            Notice = ExchangeRefusalMessages.PricesUpdated
-        };
+        var preview = Preview(ledger, order.StationId, order.Side, order.Units, port, sessionGeneration, nonce);
+        return preview.Refusal is null ? preview with { Notice = ExchangeRefusalMessages.PricesUpdated } : preview;
     }
 
     private static ExchangeQuoteView Refused(string message) => new(null, string.Empty, null, null, message);
