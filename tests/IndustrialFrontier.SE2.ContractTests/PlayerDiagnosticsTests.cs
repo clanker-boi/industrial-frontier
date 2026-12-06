@@ -570,6 +570,7 @@ public sealed class LedgerDiagnosticsViewTests
     }
 }
 
+[Collection("Isolated ledger runtime")]
 public sealed class PlayerDiagnosticsAdapterTests
 {
     [Theory]

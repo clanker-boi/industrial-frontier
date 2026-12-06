@@ -69,6 +69,7 @@ internal sealed class FakeFixture : IFixtureInventory
     }
 }
 
+[Collection("Isolated ledger runtime")]
 public sealed class FixtureCommandTests
 {
     private static readonly Guid OpA = new("a0000000-0000-4000-8000-00000000000a");
