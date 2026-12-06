@@ -92,6 +92,7 @@ internal sealed class LedgerW1bProbe(LedgerDriverConfig cfg, Session server, Act
     private const int MaxGrids = 512;
     private const int MaxBlocks = 40_000;
     private const int MaxRows = 16;
+    private const int MaxDefinitionRows = 48;
     // After the split the new grid enters the scene and gets the engine's one-shot anchor test (worst case 5 + 29 + 5 s,
     // R01 S8 follow-up); the key must still resolve after it, plus a margin.
     internal const int SplitWatchSeconds = 5 + 29 + 5 + 15;
@@ -460,6 +461,11 @@ internal sealed class LedgerW1bProbe(LedgerDriverConfig cfg, Session server, Act
             ["items"] = inventory is null ? null : Stacks(inventory),
             ["ore"] = Traits(ore),
             ["steel"] = Traits(steel),
+            // N1 binding (D5): the Exchange is set up with the live iron-ore definition GUID ("D" format). The probe looks it
+            // up by the W1 GUID; oreCandidates lists every item definition whose name has "iron" and "ore", so a GUID that
+            // changed in a game update shows here instead of only as a missing definition.
+            ["oreResolves"] = ore is not null,
+            ["oreCandidates"] = OreCandidates(),
             // ItemDefinition exposes Flags (Stackable, Divisible), MassPerUnit, Type and IsRareLoot; no per-definition
             // maximum stack amount exists in the public API (static read, R01-SPIKES.md W1b plan).
             ["perDefinitionMaxStackMember"] = false
@@ -477,6 +483,13 @@ internal sealed class LedgerW1bProbe(LedgerDriverConfig cfg, Session server, Act
             var conveyor = inventory.ConveyorSystem;
             var ownGrid = inventory.Entity.TryGet<CubeBlockComponent>()?.Grid?.Entity;
             detail["block"] = inventory.Entity.TryGet<CubeBlockComponent>()?.Definition.DebugNameShort;
+            // N1 binding (ExchangeBindHost PortBindCandidate): the block definition (the input for a cargo-block whitelist,
+            // since no cargo-container component type exists), the grid's static flag (IsStatic), and the distance from
+            // this container to Iso, both measured at the block's AABB.Min cell like PortKey (BoundPortDistances).
+            detail["blockDefinitionId"] = inventory.Entity.TryGet<CubeBlockComponent>()?.Definition.Guid.ToString("D");
+            detail["gridStatic"] = ownGrid?.TryGet<GridPhysicsComponent>()?.GridMotionType == BodyArgs.Motion.Static;
+            detail["toIsoBlockMeters"] = BlockWorld(inventory) is { } here && BlockWorld(PortInventory(isoGrid ?? FindNamedGrid(IsoName))) is { } iso
+                ? Math.Round(Distance(here, iso), 3) : null;
             detail["gridDebugName"] = ownGrid?.DebugName;
             detail["conveyorSystem"] = conveyor is not null;
             detail["hasConnectedSystems"] = conveyor?.HasConnectedSystems;
@@ -517,6 +530,9 @@ internal sealed class LedgerW1bProbe(LedgerDriverConfig cfg, Session server, Act
         var connectors = new List<Dictionary<string, object?>>();
         var loot = new List<(double Meters, Dictionary<string, object?> Row, string Key, decimal Total)>();
         InventoryComponent? docked = null;
+        // N1 binding: every block definition that carries an inventory, with counts, so N1c can build its cargo-block
+        // whitelist (IsCargoBlock) from what the world really holds. Keyed by definition GUID; capped.
+        var containerDefinitions = new Dictionary<Guid, (string? Block, int Count, int Static, int Loot, double? Nearest)>();
         int grids = 0, blocks = 0, lootCount = 0;
         foreach (Entity grid in server.GetEntitiesOfType<CubeGridComponent>())
         {
@@ -544,6 +560,14 @@ internal sealed class LedgerW1bProbe(LedgerDriverConfig cfg, Session server, Act
                     if (component is not InventoryComponent inventory) continue;
                     var inventorySlot = slot++;
                     if (linked && docked is null && inventory.ConveyorSystem is not null) docked = inventory;
+                    if (inventorySlot == 0 && (containerDefinitions.Count < MaxDefinitionRows || containerDefinitions.ContainsKey(block.Definition.Guid)))
+                    {
+                        (string? Block, int Count, int Static, int Loot, double? Nearest) known = containerDefinitions.TryGetValue(block.Definition.Guid, out var d) ? d : (block.Definition.DebugNameShort, 0, 0, 0, (double?)null);
+                        var isStatic = grid.TryGet<GridPhysicsComponent>()?.GridMotionType == BodyArgs.Motion.Static;
+                        containerDefinitions[block.Definition.Guid] = (known.Block, known.Count + 1, known.Static + (isStatic ? 1 : 0),
+                            known.Loot + (inventory.IsLootGenerated ? 1 : 0),
+                            meters is { } m && (known.Nearest is null || m < known.Nearest) ? m : known.Nearest);
+                    }
                     if (!inventory.IsLootGenerated) continue;
                     lootCount++;
                     var min = block.AABB.Min;
@@ -553,9 +577,11 @@ internal sealed class LedgerW1bProbe(LedgerDriverConfig cfg, Session server, Act
                     {
                         ["key"] = key,
                         ["block"] = block.Definition.DebugNameShort,
+                        ["blockDefinitionId"] = block.Definition.Guid.ToString("D"),
                         ["gridDebugName"] = grid.DebugName,
                         ["static"] = grid.TryGet<GridPhysicsComponent>()?.GridMotionType == BodyArgs.Motion.Static,
                         ["meters"] = meters,
+                        ["blockMeters"] = around is { } c && grid.TryGet<CubeGridComponent>()?.GetWorldTransform(min).Position is { } bw ? Math.Round(Distance(c, bw), 1) : null,
                         ["stacks"] = inventory.Items.Length,
                         ["total"] = total,
                         ["conveyorSystem"] = inventory.ConveyorSystem is not null,
@@ -589,6 +615,16 @@ internal sealed class LedgerW1bProbe(LedgerDriverConfig cfg, Session server, Act
             ["connectedConnectors"] = connectors,
             ["dockedContainerFound"] = docked is not null,
             ["lootContainers"] = lootCount,
+            ["containerDefinitions"] = containerDefinitions.OrderByDescending(kv => kv.Value.Count).Select(kv => new Dictionary<string, object?>
+            {
+                ["id"] = kv.Key.ToString("D"),
+                ["block"] = kv.Value.Block,
+                ["count"] = kv.Value.Count,
+                ["onStaticGrids"] = kv.Value.Static,
+                ["loot"] = kv.Value.Loot,
+                ["nearestGridMeters"] = kv.Value.Nearest
+            }).ToArray(),
+            ["containerDefinitionsCapped"] = containerDefinitions.Count >= MaxDefinitionRows,
             ["loot"] = nearest.Select(l => l.Row).ToArray(),
             ["lootTotalsChanged"] = changed,
             ["lootLeftScene"] = gone
@@ -1175,6 +1211,8 @@ internal sealed class LedgerW1bProbe(LedgerDriverConfig cfg, Session server, Act
         detail["LmaxStacks"] = stackFacts?["maxStacks"];
         detail["LmaxMass"] = stackFacts?["maxMass"];
         detail["LperDefinitionMaxStackMember"] = false;
+        detail["LoreId"] = (stackFacts?["ore"] as Dictionary<string, object?>)?["id"];
+        detail["LoreResolves"] = stackFacts?["oreResolves"];
         detail["Ia"] = portFactsA?["present"] is true && portFactsA.GetValueOrDefault("reachable") is Dictionary<string, object?> ? "answered" : "inconclusive";
         detail["Ib"] = portFactsB?["present"] is true && portFactsB.GetValueOrDefault("reachable") is Dictionary<string, object?> ? "answered" : "inconclusive";
         detail["Ic"] = portFactsC?["present"] is true && portFactsC.GetValueOrDefault("reachable") is Dictionary<string, object?> ? "answered" : "inconclusive";
@@ -1312,6 +1350,17 @@ internal sealed class LedgerW1bProbe(LedgerDriverConfig cfg, Session server, Act
         return definitions is not null && definitions.TryGetDefinition<ItemDefinition>(id, out var item) ? item : null;
     }
 
+    private static Dictionary<string, object?>[] OreCandidates()
+    {
+        var definitions = Singleton<DefinitionManager>.Instance;
+        if (definitions is null) return [];
+        return definitions.GetDefinitionsOfType<ItemDefinition>()
+            .Where(d => d.DebugNameShort is { } n && n.Contains("iron", StringComparison.OrdinalIgnoreCase) && n.Contains("ore", StringComparison.OrdinalIgnoreCase))
+            .Take(8)
+            .Select(d => new Dictionary<string, object?> { ["id"] = d.Guid.ToString("D"), ["name"] = d.DebugNameShort })
+            .ToArray();
+    }
+
     private static Dictionary<string, object?>? Traits(ItemDefinition? item) => item is null ? null : new Dictionary<string, object?>
     {
         ["id"] = item.Guid.ToString("D"),
@@ -1343,6 +1392,11 @@ internal sealed class LedgerW1bProbe(LedgerDriverConfig cfg, Session server, Act
     }
 
     private static Vector3D? Position(Entity? entity) => Transform(entity)?.Position;
+
+    /// <summary>World position of a container's block at its AABB.Min cell (the cell PortKey uses). Block entities carry
+    /// no world transform (W1 S4), so this is the only source.</summary>
+    private static Vector3D? BlockWorld(InventoryComponent? inventory) =>
+        inventory?.Entity.TryGet<CubeBlockComponent>() is { } block ? block.Grid?.GetWorldTransform(block.AABB.Min).Position : null;
 
     private static (double X, double Y, double Z) Unit(Vector3 v) => Unit((v.X, v.Y, v.Z));
 
