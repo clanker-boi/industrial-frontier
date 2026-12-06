@@ -26,6 +26,14 @@ public sealed class LedgerW2GuardTests
                 null, false, fixture, declare);
 
         Assert.True(Valid(LedgerDriverConfig.FixtureContentStart, LedgerDriverConfig.SpikeW2Survey, initialize: true));
+        // A spike saves exactly when it is a survey: the trading W2Verify never overwrites the survey's save.
+        var save = "IF-R00-" + run.ToString("N");
+        Assert.True(LedgerDriverConfig.IsValidSpikeSave(LedgerDriverConfig.SpikeW2Survey, save));
+        Assert.True(LedgerDriverConfig.IsValidSpikeSave(LedgerDriverConfig.SpikeW2Verify, null));
+        Assert.True(LedgerDriverConfig.IsValidSpikeSave(null, save));
+        Assert.False(LedgerDriverConfig.IsValidSpikeSave(LedgerDriverConfig.SpikeW2Verify, save));
+        Assert.False(LedgerDriverConfig.IsValidSpikeSave(LedgerDriverConfig.SpikeW1bVerify, save));
+        Assert.False(LedgerDriverConfig.IsValidSpikeSave(LedgerDriverConfig.SpikeW2Survey, null));
         Assert.True(Valid(own, LedgerDriverConfig.SpikeW2Verify, initialize: false));
         // The survey always initializes the fresh world's ledger; the verify never does; no other spike may.
         Assert.False(Valid(LedgerDriverConfig.FixtureContentStart, LedgerDriverConfig.SpikeW2Survey, initialize: false));
@@ -108,7 +116,7 @@ public sealed class LedgerW2GuardTests
         var region = probe[start..end];
         foreach (Match write in Regex.Matches(probe, @"(LedgerSpikeNative|DevCharacterPlacement)\.\w+\("))
             Assert.InRange(write.Index, start, end);
-        string[] writers = ["SurveyTimeline", "Spawn", "BlocksFor", "TeleportNearIso", "TeleportToLargeBase"];
+        string[] writers = ["SurveyTimeline", "Spawn", "BlocksFor", "TeleportNearIso", "TeleportToLargeBase", "Seed"];
         var declared = Regex.Matches(region, @"\n    private [\w<>?.,\s]+? (\w+)\([^)]*\)\n    \{");
         var guarded = Regex.Matches(region, @"\n    private [\w<>?.,\s]+? (\w+)\([^)]*\)\n    \{\n\s*if \(!Survey\b[^)]*\) return( null)?;");
         Assert.Equal(writers, declared.Select(m => m.Groups[1].Value).ToArray());

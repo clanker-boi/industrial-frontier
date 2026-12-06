@@ -81,7 +81,7 @@ internal sealed class LedgerW2Probe(LedgerDriverConfig cfg, LedgerSessionState s
     private static readonly TimeSpan MinSettle = TimeSpan.FromSeconds(10);
     private const double SettleMeters = 0.05;
     private const int SettleTicks = 3;
-    private const int RayWaitTicks = 3;
+    private const int DynamicSettleTicks = 10;
     private const double RayAbove = 10;
     private const double RayLength = 30;
     // Cells (0.25 m) between neighbouring blocks: the Cargo150 and the Sorter150 both span six cells (-2..3), so blocks six
@@ -139,7 +139,6 @@ internal sealed class LedgerW2Probe(LedgerDriverConfig cfg, LedgerSessionState s
     private Vector3D? lastCharacter;
     private int stableTicks;
     private int rayState; // 0 not requested, 1 requested, 2 done
-    private int rayRequestTick;
     private (double X, double Y, double Z) frameUp = (0, 1, 0);
     private (double X, double Y, double Z)[] frameForwards = [];
     private Vector3D frameCharacter;
@@ -163,6 +162,11 @@ internal sealed class LedgerW2Probe(LedgerDriverConfig cfg, LedgerSessionState s
     private string? isoKey;
     private string? linkKey;
     private string? dynamicKey;
+    private string? dynamicKeyPrevious;
+    private int dynamicWaitTicks;
+    private int dynamicKeyDrifts;
+    private bool? dynamicKeyStable;
+    private readonly System.Collections.Concurrent.ConcurrentQueue<string> completedOffScene = new();
     private decimal? isoOreBefore;
     private readonly Dictionary<string, Dictionary<string, object?>> results = new(StringComparer.Ordinal);
     private readonly List<Dictionary<string, object?>> surveyTimes = [];
@@ -171,6 +175,7 @@ internal sealed class LedgerW2Probe(LedgerDriverConfig cfg, LedgerSessionState s
     private readonly List<Dictionary<string, object?>> linkSamples = [];
     private readonly List<string> hostReports = [];
     private Dictionary<string, object?>? spawnDetail;
+    private Dictionary<string, object?>? seedDetail;
     private Dictionary<string, object?>? surveyListing;
     private Dictionary<string, object?>? largeBase;
     private Dictionary<string, object?>? verifyFirstRead;
@@ -262,7 +267,8 @@ internal sealed class LedgerW2Probe(LedgerDriverConfig cfg, LedgerSessionState s
                 var settled = character is not null && stableTicks >= SettleTicks && wall.Elapsed >= MinSettle;
                 if (!timedOut && !settled) return;
                 if (Volatile.Read(ref rayState) == 0 && Frame(character)) { RequestRays(); return; }
-                if (Volatile.Read(ref rayState) == 1 && ticks - rayRequestTick < RayWaitTicks) return;
+                // Never ready while the physics-scene rays are still writing (Spawn reads their results), unless timed out.
+                if (Volatile.Read(ref rayState) == 1 && !timedOut) return;
             }
             else if (!timedOut && (character is null || FindPort(IsoPort) is null)) return;
             readyTick = ticks;
@@ -291,7 +297,8 @@ internal sealed class LedgerW2Probe(LedgerDriverConfig cfg, LedgerSessionState s
         }
         var since = ticks - readyTick;
         if (Survey || since <= VerifyLinkWatchTicks) Step("links", LinkSample);
-        if (stage >= 2) Step("surveyTime", () => TimeSurvey(surveyTimes, "fixture"));
+        // Fixture samples only while the character is at the fixtures (stages 14 and 15 are at the large base).
+        if (stage >= 2 && stage is not (14 or 15)) Step("surveyTime", () => TimeSurvey(surveyTimes, "fixture"));
         if (Survey) SurveyTimeline();
         else VerifyTimeline();
         if (Volatile.Read(ref finished) == 0 && since >= (Survey ? SurveyMaxTicks : VerifyMaxTicks))
@@ -571,6 +578,28 @@ internal sealed class LedgerW2Probe(LedgerDriverConfig cfg, LedgerSessionState s
         pendingTick = ticks;
     }
 
+    /// <summary>
+    /// Host completions run on the server scene, except an early refusal, which completes synchronously on the engine
+    /// queue: hop it to the server scene, so it neither reads an inventory off the scene thread nor waits on the gate there.
+    /// </summary>
+    private void OnServerScene(string label, Action run)
+    {
+        void Guarded()
+        {
+            try { run(); }
+            catch (Exception ex)
+            {
+                cfg.WriteEvent("spikeStepError", ex.GetType().Name, new Dictionary<string, object?> { ["spike"] = "W2-completion-" + label, ["message"] = Trim(ex.Message) });
+            }
+        }
+        if (server.Scene.IsCurrentThreadDCS()) Guarded();
+        else
+        {
+            completedOffScene.Enqueue(label);
+            server.Scene.MoveToDCS().OnCompleted(Guarded);
+        }
+    }
+
     private void Completed(string label, Dictionary<string, object?> detail, string? error)
     {
         lock (gate)
@@ -588,14 +617,14 @@ internal sealed class LedgerW2Probe(LedgerDriverConfig cfg, LedgerSessionState s
     {
         if (host is null) { results["setUp"] = new() { ["outcome"] = "noHost" }; return; }
         Pending("setUp");
-        host.SubmitSetUp(new ExchangeSetUpRequest(state.SessionGeneration, state.Capture().Revision), () => true, result =>
+        host.SubmitSetUp(new ExchangeSetUpRequest(state.SessionGeneration, state.Capture().Revision), () => true, result => OnServerScene("setUp", () =>
             Completed("setUp", new Dictionary<string, object?>
             {
                 ["outcome"] = result is null ? "unknown" : result.Accepted ? "accepted" : "refused",
                 ["refusal"] = result?.Refusal.ToString(),
                 ["error"] = result?.Error,
                 ["item"] = result?.Snapshot?.Ledger?.Exchange?.ItemDefinitionId
-            }, result is { Accepted: false } ? result.Refusal.ToString() : null));
+            }, result is { Accepted: false } ? result.Refusal.ToString() : null)));
     }
 
     private void Bind(string label, string stationId, string? portKey)
@@ -612,7 +641,7 @@ internal sealed class LedgerW2Probe(LedgerDriverConfig cfg, LedgerSessionState s
             ["settleSeconds"] = providerFirstTick < 0 ? null : (ticks - providerFirstTick) * 2
         };
         Pending(label);
-        host.SubmitBind(new PortBindRequest(state.SessionGeneration, state.Capture().Revision, stationId, portKey, null), () => true, result =>
+        host.SubmitBind(new PortBindRequest(state.SessionGeneration, state.Capture().Revision, stationId, portKey, null), () => true, result => OnServerScene(label, () =>
         {
             facts["outcome"] = result is null ? "unknown" : result.Accepted ? "accepted" : "refused";
             facts["refusal"] = result?.Refusal.ToString();
@@ -620,7 +649,7 @@ internal sealed class LedgerW2Probe(LedgerDriverConfig cfg, LedgerSessionState s
             facts["error"] = result?.Error;
             facts["bound"] = result?.Binding?.PortKey;
             Completed(label, facts, result is { Accepted: false } ? result.Refusal.ToString() : null);
-        });
+        }));
     }
 
     /// <summary>
@@ -708,7 +737,7 @@ internal sealed class LedgerW2Probe(LedgerDriverConfig cfg, LedgerSessionState s
         var before = port?.Inventory is { } inv && ore is not null ? (decimal)inv.CountItem(ore) : (decimal?)null;
         var creditsBefore = state.Capture().Ledger?.State.Credits;
         Pending(label);
-        host!.Submit(confirmation, () => true, result =>
+        host!.Submit(confirmation, () => true, result => OnServerScene(label, () =>
         {
             var after = port?.Inventory is { } i && ore is not null ? (decimal)i.CountItem(ore) : (decimal?)null;
             Completed(label, new Dictionary<string, object?>
@@ -735,7 +764,7 @@ internal sealed class LedgerW2Probe(LedgerDriverConfig cfg, LedgerSessionState s
                 ["creditsBefore"] = creditsBefore,
                 ["creditsAfter"] = result?.Snapshot?.Ledger?.State.Credits
             }, result is null ? "Unknown" : result.Receipt is null && !result.Replayed ? result.Refusal.ToString() : null);
-        });
+        }));
     }
 
     private PortHit? FindPortByKey(string key) => Ports().Values.Where(p => p.Key == key).Select(p => (PortHit?)p).FirstOrDefault();
@@ -799,7 +828,6 @@ internal sealed class LedgerW2Probe(LedgerDriverConfig cfg, LedgerSessionState s
 
     private void RequestRays()
     {
-        rayRequestTick = ticks;
         Volatile.Write(ref rayState, 1);
         var physics = server.TryGet<IPhysics>();
         if (physics is null) { rayError = "NoPhysics"; Volatile.Write(ref rayState, 2); return; }
@@ -873,13 +901,19 @@ internal sealed class LedgerW2Probe(LedgerDriverConfig cfg, LedgerSessionState s
                 stage = 1;
                 break;
             case 1:
+                Step("seed", Seed);
                 Step("teleport", TeleportNearIso);
                 Step("presence", () => Presence("afterTeleport"));
                 Step("setUp", SetUp);
                 stage = 2;
                 break;
             case 2:
-                if (Exchange is null) { if (since > 12) { Fail(new InvalidOperationException("Exchange not set up."), "setUp"); } break; }
+                if (Exchange is null)
+                {
+                    // Complete (not Fail) so the w2Summary carries the setUp refusal; the runner sees setUp != accepted.
+                    if (since > 12) { cfg.WriteEvent("w2Timeline", "ExchangeNotSetUp", null); Complete(); }
+                    break;
+                }
                 isoKey = FindPort(IsoPort)?.Key;
                 Step("listing", () => SurveyListing("settleWindow"));
                 Step("earlyBind", () => Bind("bindInsideSettleWindow", Quarry, isoKey));
@@ -929,14 +963,21 @@ internal sealed class LedgerW2Probe(LedgerDriverConfig cfg, LedgerSessionState s
                 stage = 12;
                 break;
             case 12:
-                dynamicKey = FindPort(DynamicPort)?.Key ?? dynamicKey;
+            {
+                // The dynamic grid falls after its spawn and its key follows its position: wait (at most DynamicSettleTicks)
+                // until two reads agree, then force-bind and trade in the same tick so the bound key still resolves.
+                var now = FindPort(DynamicPort)?.Key;
+                var stable = now is not null && now == dynamicKeyPrevious;
+                if (now != dynamicKeyPrevious) dynamicKeyDrifts++;
+                dynamicKeyPrevious = now;
+                if (!stable && ++dynamicWaitTicks < DynamicSettleTicks) break;
+                dynamicKeyStable = stable;
+                dynamicKey = now ?? dynamicKey;
                 Step("forcedDynamic", () => ForcedBind("forcedBindDynamic", Foundry, dynamicKey));
-                stage = 13;
-                break;
-            case 13:
                 Step("sellDynamic", () => Trade("sellDynamic", Foundry, TradeSide.Sell, 1, directRead: false, knownUnits: SeedOre));
                 stage = 14;
                 break;
+            }
             case 14:
                 Step("presence", () => Presence("beforeLargeBase"));
                 Step("largeBase", TeleportToLargeBase);
@@ -971,15 +1012,16 @@ internal sealed class LedgerW2Probe(LedgerDriverConfig cfg, LedgerSessionState s
             detail["cargoPrefabFound"] = cargoFound;
             detail["sorterPrefabFound"] = sorterFound;
             detail["rayState"] = Volatile.Read(ref rayState);
-            detail["rayError"] = rayError;
-            detail["rays"] = rayRows;
-            detail["chosenFrame"] = chosenFrame;
-            detail["surfaces"] = surfaces.Keys.Order(StringComparer.Ordinal).ToArray();
+            // The ray results are written on the physics scene; read them only once it published rayState 2.
             if (Volatile.Read(ref rayState) != 2 || prefabs?.GridPrefab is null || !cargoFound || cargo is null || chosenFrame < 0)
             {
                 detail["prerequisite"] = false;
                 return;
             }
+            detail["rayError"] = rayError;
+            detail["rays"] = rayRows;
+            detail["chosenFrame"] = chosenFrame;
+            detail["surfaces"] = surfaces.Keys.Order(StringComparer.Ordinal).ToArray();
             var forward = frameForwards[chosenFrame];
             var spawned = new List<string>();
             foreach (var fixture in Fixtures)
@@ -999,13 +1041,6 @@ internal sealed class LedgerW2Probe(LedgerDriverConfig cfg, LedgerSessionState s
                 spawned.Add(fixture.Name + (server.IsEntityInScene(grid) ? "" : "(notInScene)"));
             }
             detail["spawned"] = spawned;
-            // Ore seeds: the linked and the dynamic port each hold SeedOre, so a sell there is a valid order the host must refuse.
-            var ore = Item(IronOre);
-            var ports = Ports();
-            foreach (var name in new[] { LinkPort, DynamicPort })
-                if (ore is not null && ports.TryGetValue(name, out var hit))
-                    detail["seed:" + name] = (decimal?)LedgerSpikeNative.Deposit(hit.Inventory, ore, SeedOre);
-            detail["ports"] = ports.Keys.Order(StringComparer.Ordinal).ToArray();
         }
         finally
         {
@@ -1074,6 +1109,25 @@ internal sealed class LedgerW2Probe(LedgerDriverConfig cfg, LedgerSessionState s
         cfg.WriteEvent("w2Teleport", null, new Dictionary<string, object?>(largeBase) { ["to"] = "largeBase" });
     }
 
+    /// <summary>
+    /// One tick after the spawn (the new grids are then in the scene): the linked and the dynamic port each get SeedOre, so a
+    /// sell there is a valid order the host must refuse. A missing port is recorded as "missing".
+    /// </summary>
+    private void Seed()
+    {
+        if (!Survey) return;
+        var detail = new Dictionary<string, object?>();
+        var ore = Item(IronOre);
+        var ports = Ports();
+        foreach (var name in new[] { LinkPort, DynamicPort })
+            detail["seed:" + name] = ore is not null && ports.TryGetValue(name, out var hit)
+                ? LedgerSpikeNative.Deposit(hit.Inventory, ore, SeedOre)
+                : "missing";
+        detail["ports"] = ports.Keys.Order(StringComparer.Ordinal).ToArray();
+        seedDetail = detail;
+        cfg.WriteEvent("w2Seed", null, detail);
+    }
+
     // ==== END SURVEY WRITES ==========================================================================================
 
     // ---- completion -------------------------------------------------------------------------------------------------
@@ -1123,7 +1177,12 @@ internal sealed class LedgerW2Probe(LedgerDriverConfig cfg, LedgerSessionState s
             ["results"] = results.Values.ToArray(),
             ["listing"] = surveyListing,
             ["verifyFirstRead"] = verifyFirstRead,
-            ["spawnPorts"] = Field(spawnDetail, "ports"),
+            ["spawnPorts"] = Field(seedDetail, "ports"),
+            ["seed"] = seedDetail,
+            ["dynamicKeyStable"] = dynamicKeyStable,
+            ["dynamicKeyDrifts"] = dynamicKeyDrifts,
+            ["dynamicWaitTicks"] = dynamicWaitTicks,
+            ["completedOffScene"] = completedOffScene.ToArray(),
             ["linkSamples"] = linkSamples.Count,
             ["firstLinks"] = linkSamples.FirstOrDefault(),
             ["lastLinks"] = linkSamples.LastOrDefault()

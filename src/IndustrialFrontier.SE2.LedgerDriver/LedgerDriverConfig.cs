@@ -91,6 +91,8 @@ internal sealed class LedgerDriverConfig
     public const string SpikeW2Verify = "W2Verify";
     internal static bool IsSurveySpike(string? spike) => spike is SpikeSurvey or SpikeAnchorSurvey or SpikeW1bSurvey or SpikeW2Survey;
     internal static bool IsW2Spike(string? spike) => spike is SpikeW2Survey or SpikeW2Verify;
+    /// <summary>A spike saves exactly when it is a survey: a Verify (W2Verify trades) must never overwrite the survey's save.</summary>
+    internal static bool IsValidSpikeSave(string? spike, string? saveName) => spike is null || IsSurveySpike(spike) == saveName is not null;
     internal static bool IsAnchorSpike(string? spike) => spike is SpikeAnchorSurvey or SpikeAnchorVerify;
     internal static bool IsW1bSpike(string? spike) => spike is SpikeW1bSurvey or SpikeW1bVerify;
     public string? Economy { get; }
@@ -176,6 +178,7 @@ internal sealed class LedgerDriverConfig
         if (!IsValidFrameHistory(input.Ui, input.FrameHistory)) return null;
         if (!IsValidSpike(args, input.Spike, input.RunId, input.Steps, input.Fill, input.Initialize, input.Plant, input.Panel, input.Ui,
                 input.Perf, input.Fixture is not null, input.Declare)) return null;
+        if (!IsValidSpikeSave(input.Spike, input.SaveName)) return null;
         if (!IsValidEconomy(args, input.Economy, input.RunId, input.Steps, input.Fill, input.Initialize, input.SaveName, input.Plant,
                 input.Panel, input.Ui, input.Perf, input.Fixture is not null, input.Declare, input.Spike)) return null;
         return new LedgerDriverConfig(input, reportFile, appData);
