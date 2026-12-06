@@ -1,0 +1,210 @@
+# Foreground guard for owned hidden launches (Test-SE2Lifecycle.ps1). Kept apart from SE2.FocusMonitor.ps1, which stays
+# read-only and remains the check: an owned foreground sample still fails the launch and stops the batch. The guard
+# only makes a steal rarer and shorter. It never touches a game window: no style, z-order, show or close calls.
+#
+# How the hidden game takes the foreground (verified locally, no game launch, December 5): with -hiddenWindow the game
+# never calls Show, but when the swap chain is created GameWindow.OnModeChanged sets Form.TopMost, and WinForms
+# implements that with a window-position call (HWND_TOPMOST/NOTOPMOST, SWP_NOMOVE | SWP_NOSIZE) without SWP_NOACTIVATE. That
+# activates the hidden window (the "[GameWindow] OnActivated" engine line in every launch). Windows moves the
+# foreground to it only when the game process may set the foreground; otherwise the activation stays inside the game.
+# The deactivate handler sets TopMost again, so a game that got the foreground tries again when it loses it.
+# WS_EX_NOACTIVATE does not help: that call still activates a window with the style, and the
+# FormBorderStyle assignment made just before TopMost (UpdateStyles) rewrites the extended style anyway.
+#
+# So the guard works on the foreground right instead, from just before Process.Start until the launch's finally block:
+#   1. LockSetForegroundWindow(LSFW_LOCK) right before the start (as since PR #71) and again on every poll (25 ms).
+#      The lock is refused (error 5) while this runner may not set the foreground itself, which is the usual case; but
+#      whenever a right opens that the game could use too (no foreground window, a lock timeout, an inherited start
+#      right), the runner holds the same right and the next poll takes the lock, which refuses the game.
+#   2. It remembers the last foreground window that is not an owned process. If an owned window is ever in the
+#      foreground, it calls SetForegroundWindow on that window at once (allowed whenever the right the game used is
+#      still open), then takes the lock again, and records what happened.
+# Every lock it takes is released in Stop. It changes no system setting, registry value or window style.
+$script:SE2ForegroundGuardIntervalMs = 25
+$script:SE2ForegroundGuardRestoreCap = 50
+$script:SE2ForegroundGuardDetectionCap = 200
+
+function Initialize-SE2ForegroundGuard {
+    if ('IFForegroundGuard' -as [type]) { return }
+    # C# 5 only: Windows PowerShell 5.1 compiles this too.
+    Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Threading;
+public sealed class IFForegroundRestore
+{
+    public long ms { get; set; }
+    public int pid { get; set; }
+    public bool targetPresent { get; set; }
+    public bool setForegroundOk { get; set; }
+    public bool foregroundReturned { get; set; }
+    public int lockError { get; set; }
+}
+public sealed class IFForegroundDetection
+{
+    public long ms { get; set; }
+    public int pid { get; set; }
+}
+public sealed class IFForegroundGuard : IDisposable
+{
+    public const uint Lock = 1;
+    public const uint Unlock = 2;
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool LockSetForegroundWindow(uint code);
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+    [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
+    private readonly object gate = new object();
+    private readonly HashSet<int> owned = new HashSet<int>();
+    private readonly List<IFForegroundRestore> restores = new List<IFForegroundRestore>();
+    private readonly List<IFForegroundDetection> detections = new List<IFForegroundDetection>();
+    private readonly ManualResetEvent stopping = new ManualResetEvent(false);
+    private readonly Stopwatch clock = Stopwatch.StartNew();
+    private readonly int intervalMs, restoreCap, detectionCap;
+    private Thread thread;
+    private IntPtr lastForeign = IntPtr.Zero;
+    private int ownedDetections, lockAttempts, lockSuccesses, lastLockError;
+    private long firstLockMs = -1;
+    private bool everLocked, released;
+    public IFForegroundGuard(int intervalMs, int restoreCap, int detectionCap)
+    {
+        this.intervalMs = intervalMs; this.restoreCap = restoreCap; this.detectionCap = detectionCap;
+    }
+    public int IntervalMs { get { return intervalMs; } }
+    public void AddOwned(int pid) { if (pid > 0) lock (gate) owned.Add(pid); }
+    private bool IsOwned(int pid) { lock (gate) return pid > 0 && owned.Contains(pid); }
+    private static int PidOf(IntPtr window)
+    {
+        if (window == IntPtr.Zero) return 0;
+        uint pid; GetWindowThreadProcessId(window, out pid); return (int)pid;
+    }
+    // 0 when locked, otherwise the Win32 error.
+    public int TryLock()
+    {
+        bool ok = LockSetForegroundWindow(Lock);
+        int error = ok ? 0 : Marshal.GetLastWin32Error();
+        lock (gate)
+        {
+            lockAttempts++;
+            if (ok) { lockSuccesses++; everLocked = true; if (firstLockMs < 0) firstLockMs = clock.ElapsedMilliseconds; }
+            else lastLockError = error;
+        }
+        return ok ? 0 : (error == 0 ? -1 : error);
+    }
+    public void Start()
+    {
+        if (thread != null) return;
+        IntPtr first = GetForegroundWindow();
+        if (first != IntPtr.Zero && !IsOwned(PidOf(first))) lastForeign = first;
+        thread = new Thread(Run);
+        thread.IsBackground = true;
+        thread.Name = "IF foreground guard";
+        thread.Start();
+    }
+    private void Run()
+    {
+        while (!stopping.WaitOne(intervalMs))
+        {
+            IntPtr window = GetForegroundWindow();
+            int pid = PidOf(window);
+            if (!IsOwned(pid))
+            {
+                if (window != IntPtr.Zero) lastForeign = window;
+                TryLock();
+                continue;
+            }
+            long ms = clock.ElapsedMilliseconds;
+            bool restore;
+            lock (gate)
+            {
+                ownedDetections++;
+                if (detections.Count < detectionCap) detections.Add(new IFForegroundDetection { ms = ms, pid = pid });
+                restore = restores.Count < restoreCap;
+            }
+            if (!restore) continue;
+            IntPtr target = lastForeign;
+            bool present = target != IntPtr.Zero && IsWindow(target);
+            bool setOk = present && SetForegroundWindow(target);
+            // Lock after giving it back: a lock taken first would refuse this runner's own SetForegroundWindow too.
+            int lockError = TryLock();
+            IntPtr after = GetForegroundWindow();
+            var record = new IFForegroundRestore { ms = ms, pid = pid, targetPresent = present, setForegroundOk = setOk,
+                foregroundReturned = after != IntPtr.Zero && !IsOwned(PidOf(after)), lockError = lockError };
+            lock (gate) restores.Add(record);
+        }
+    }
+    public int OwnedDetections { get { lock (gate) return ownedDetections; } }
+    public int LockAttempts { get { lock (gate) return lockAttempts; } }
+    public int LockSuccesses { get { lock (gate) return lockSuccesses; } }
+    public long FirstLockMs { get { lock (gate) return firstLockMs; } }
+    public int LastLockError { get { lock (gate) return lastLockError; } }
+    public bool Released { get { lock (gate) return released; } }
+    public IFForegroundRestore[] Restores() { lock (gate) return restores.ToArray(); }
+    public IFForegroundDetection[] Detections() { lock (gate) return detections.ToArray(); }
+    public void Stop()
+    {
+        stopping.Set();
+        if (thread != null) thread.Join(5000);
+        bool unlock;
+        lock (gate) unlock = everLocked && !released;
+        if (unlock)
+        {
+            bool ok = LockSetForegroundWindow(Unlock);
+            lock (gate) released = ok;
+        }
+    }
+    public void Dispose() { Stop(); }
+}
+'@
+}
+
+# Creates the guard and takes the lock once, right before the game starts. Returns $null off Windows.
+function Start-SE2ForegroundGuard {
+    if ($env:OS -ne 'Windows_NT') { return $null }
+    Initialize-SE2ForegroundGuard
+    $guard = New-Object IFForegroundGuard $script:SE2ForegroundGuardIntervalMs, $script:SE2ForegroundGuardRestoreCap, $script:SE2ForegroundGuardDetectionCap
+    $guard.Start()
+    return $guard
+}
+
+# The initial lock outcome, recorded as since PR #71 (foregroundLock*).
+function Lock-SE2Foreground {
+    param($Guard)
+    $record = [ordered]@{ foregroundLockRequested = $true; foregroundLocked = $false; foregroundLockError = $null }
+    if ($null -eq $Guard) { $record.foregroundLockError = $(if ($env:OS -ne 'Windows_NT') { 'NotWindows' } else { 'NoGuard' }); return $record }
+    try {
+        $result = $Guard.TryLock()
+        if ($result -eq 0) { $record.foregroundLocked = $true } else { $record.foregroundLockError = $result }
+    } catch { $record.foregroundLockError = $_.Exception.GetType().Name }
+    if (-not $record.foregroundLocked) {
+        Write-Host ('Foreground lock refused (' + $record.foregroundLockError + '); the guard retries every ' +
+            $script:SE2ForegroundGuardIntervalMs + ' ms and the focus monitor still fails the launch on any focus steal.') -ForegroundColor Yellow
+    }
+    return $record
+}
+
+# Stops the guard, releases every lock it took and returns its record for the controller result.
+function Stop-SE2ForegroundGuard {
+    param($Guard, $LockRecord)
+    $record = [ordered]@{}
+    if ($LockRecord) { foreach ($key in @($LockRecord.Keys)) { $record[$key] = $LockRecord[$key] } }
+    if ($null -eq $Guard) {
+        $record['foregroundLockReleased'] = $false
+        $record['foregroundGuardOwnedDetections'] = 0
+        return $record
+    }
+    $Guard.Stop()
+    $record['foregroundLockReleased'] = $Guard.Released
+    $record['foregroundGuardIntervalMs'] = $Guard.IntervalMs
+    $record['foregroundGuardLockAttempts'] = $Guard.LockAttempts
+    $record['foregroundGuardLockSuccesses'] = $Guard.LockSuccesses
+    $record['foregroundGuardFirstLockMs'] = $(if ($Guard.FirstLockMs -ge 0) { $Guard.FirstLockMs } else { $null })
+    $record['foregroundGuardLastLockError'] = $Guard.LastLockError
+    $record['foregroundGuardOwnedDetections'] = $Guard.OwnedDetections
+    $record['foregroundGuardDetections'] = @($Guard.Detections() | ForEach-Object { [ordered]@{ ms = $_.ms; pid = $_.pid } })
+    $record['foregroundGuardRestores'] = @($Guard.Restores() | ForEach-Object { [ordered]@{ ms = $_.ms; pid = $_.pid
+        targetPresent = $_.targetPresent; setForegroundOk = $_.setForegroundOk; foregroundReturned = $_.foregroundReturned; lockError = $_.lockError } })
+    return $record
+}

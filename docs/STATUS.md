@@ -1,5 +1,50 @@
 # Industrial Frontier — DEV-003 native marker compile checkpoint
 
+## Hidden-harness focus guard and focus diagnostics, December 5
+
+The PR #71 lock is taken once, before `Process.Start`, and is refused (error 5)
+whenever the runner may not set the foreground, which is the usual case. A
+later hidden run had the game window in the foreground for one 250 ms sample,
+about 4 s after "Creating Window".
+
+- Cause, verified locally without a game launch:
+  - With `-hiddenWindow` the game never calls Show. When the swap chain is
+    created, `GameWindow.OnModeChanged` sets `Form.TopMost`. WinForms 9 makes
+    that a window-position call without `SWP_NOACTIVATE`.
+  - That activates the hidden window, which is the "[GameWindow] OnActivated"
+    line in every launch. The foreground moves only if the game process may set
+    it at that moment. The deactivate handler sets `TopMost` again.
+  - A hidden test form showed it: `TopMost = false` activated it, but the
+    foreground did not move, because the process had no right.
+  - `WS_EX_NOACTIVATE` did not stop the activation. The `FormBorderStyle`
+    assignment just before it (UpdateStyles) also rewrites the extended style.
+    So a style watcher cannot help, and the harness never touches game windows.
+  - Under PS7 the game already starts with `SW_HIDE` in STARTUPINFO. That
+    matters only for ShowWindow, which a hidden launch never calls.
+- Prevention: `scripts/SE2.ForegroundGuard.ps1` (replaces
+  `SE2.ForegroundLock.ps1`).
+  - It still takes the lock just before the start.
+  - It retries `LockSetForegroundWindow` every 25 ms, so any foreground right
+    the game could use is locked within one poll.
+  - It remembers the last foreground window not owned by the launch. If an
+    owned window takes the foreground, it gives the foreground back to that
+    window, locks again and records the attempt.
+  - It releases every lock it took.
+  - A guard detection counts as a focus violation, like an owned sample, so
+    the launch and the batch still stop.
+- Diagnostics: `SE2.FocusMonitor.ps1` now samples every 25 ms and logs each
+  foreground change: time, sample index, PID, process name and window class,
+  never titles. At owned samples it also records the window class,
+  `IsWindowVisible` and `IsIconic`.
+  - The change log, owned details and guard record go only into the
+    controller result.
+  - An over-cap or malformed log counts as incomplete evidence and fails the
+    launch.
+- Tests: `Test-LedgerEdge017Policy.ps1` covers the synthetic summary and detail
+  parsing, guard wiring (with mutation checks), the import allowlist and live
+  sampler and guard round trips. Every tests/scripts check passed under PS7 and
+  PS5.1.
+
 ## Hidden-harness focus steal: foreground lock, December 5
 
 On December 5, PanelVisual and the v0.1.0 PlayerFresh smoke both failed the

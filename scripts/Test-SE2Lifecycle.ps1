@@ -1,5 +1,6 @@
 # Optional retail-only fixture. Own hidden process, fresh data, no external UI automation, no desktop
-# capture; a read-only focus monitor fails any launch whose game window reaches the foreground.
+# capture; a read-only focus monitor fails any launch whose game window reaches the foreground, and a
+# foreground guard (SE2.ForegroundGuard.ps1) makes that rarer and gives the foreground straight back.
 # Save flows are test-only. LoadSave requires accepted, unchanged evidence and file hashes.
 param(
     [string]$Game2Dir = $env:SE2_GAME2_DIR,
@@ -53,7 +54,7 @@ param(
 . (Join-Path $PSScriptRoot 'SE2.LedgerFixture.ps1')
 . (Join-Path $PSScriptRoot 'SE2.LedgerPerformance.ps1')
 . (Join-Path $PSScriptRoot 'SE2.FocusMonitor.ps1')
-. (Join-Path $PSScriptRoot 'SE2.ForegroundLock.ps1')
+. (Join-Path $PSScriptRoot 'SE2.ForegroundGuard.ps1')
 . (Join-Path $PSScriptRoot 'SE2.FrameHistory.ps1')
 $repo = Split-Path $PSScriptRoot -Parent
 if ($env:OS -ne 'Windows_NT') { throw 'The retail lifecycle fixture requires Windows.' }
@@ -321,19 +322,25 @@ function Invoke-SE2OwnedLaunch {
     # EDGE-017: read-only foreground sampling for the whole owned launch (see SE2.FocusMonitor.ps1).
     $focusMonitor = Start-SE2FocusMonitor
     $focus = $null
+    $focusDetail = $null
     $focusHit = $false
+    $foregroundGuard = $null
     $foregroundLock = $null
+    $foregroundRecord = $null
     $started = [DateTimeOffset]::UtcNow
     try {
         if ($Mode -eq 'Ledger' -and @(Get-Process SpaceEngineers2* -ErrorAction SilentlyContinue).Count) {
             throw 'A foreign SpaceEngineers2 process is running. Ledger launch cancelled.'
         }
-        # The game must not inherit this runner's right to take the foreground (see SE2.FocusMonitor.ps1).
-        $foregroundLock = Lock-SE2Foreground
+        # The game must not take the foreground: lock it, keep retrying, give it back (see SE2.ForegroundGuard.ps1).
+        $foregroundGuard = Start-SE2ForegroundGuard
+        $foregroundLock = Lock-SE2Foreground $foregroundGuard
         $process = [Diagnostics.Process]::Start($start)
-    } catch { Unlock-SE2Foreground $foregroundLock; $null = $focusMonitor.Stop(); throw }
+    } catch { $null = Stop-SE2ForegroundGuard $foregroundGuard $foregroundLock; $focusMonitor.Stop(); throw }
     $owned = [Collections.Generic.HashSet[int]]::new()
     $null = $owned.Add($process.Id)
+    $focusMonitor.AddOwned($process.Id)
+    if ($foregroundGuard) { $foregroundGuard.AddOwned($process.Id) }
     $foreign = [Collections.Generic.HashSet[int]]::new()
     $reporters = [Collections.Generic.HashSet[int]]::new()
     $reporterImages = [Collections.Generic.HashSet[string]]::new()
@@ -365,10 +372,12 @@ function Invoke-SE2OwnedLaunch {
                 $_.CommandLine -and $_.CommandLine.IndexOf($root, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
                 ($owned.Contains([int]$_.ProcessId) -or $owned.Contains([int]$_.ParentProcessId))
             })
-            foreach ($child in $running) { $null = $owned.Add([int]$child.ProcessId) }
-            foreach ($foregroundPid in $focusMonitor.Snapshot()) {
-                if ($owned.Contains($foregroundPid)) { $focusHit = $true; break }
+            foreach ($child in $running) {
+                $null = $owned.Add([int]$child.ProcessId)
+                $focusMonitor.AddOwned([int]$child.ProcessId)
+                if ($foregroundGuard) { $foregroundGuard.AddOwned([int]$child.ProcessId) }
             }
+            if ($focusMonitor.AnyForeground([int[]]@($owned)) -or ($foregroundGuard -and $foregroundGuard.OwnedDetections -gt 0)) { $focusHit = $true }
             if ($focusHit) { break }
             foreach ($other in $all) {
                 $otherId = [int]$other.ProcessId
@@ -493,8 +502,12 @@ function Invoke-SE2OwnedLaunch {
             }
         }
         if ($process.HasExited) { $exitCode = $process.ExitCode }
-        Unlock-SE2Foreground $foregroundLock
-        $focus = Get-SE2FocusSummary -Samples $focusMonitor.Stop() -OwnedPids @($owned)
+        $foregroundRecord = Stop-SE2ForegroundGuard $foregroundGuard $foregroundLock
+        $focusRaw = Stop-SE2FocusMonitor $focusMonitor
+        $focus = Get-SE2FocusSummary -Events $focusRaw.events -SampleCount $focusRaw.sampleCount -OwnedPids @($owned) `
+            -IntervalMs $focusRaw.intervalMs -LiveOwnedSamples $focusRaw.liveOwnedSamples `
+            -GuardOwnedDetections $foregroundRecord['foregroundGuardOwnedDetections'] -EventsTruncated:$focusRaw.eventsTruncated
+        $focusDetail = Get-SE2FocusDetail $focusRaw
         $controllerResult = [ordered]@{ runId = $runId; mode = $Mode; timedOut = $timedOut; finished = $loopFinished; exitCode = $exitCode
             processId = $process.Id; loadedEnginePid = $loadedEnginePid; worldLoadObserved = ($null -ne $worldLoadedAt); closeWindowCount = $closedWindowCount
             noLoadClose = ($null -ne $noLoadClosedAt)
@@ -506,9 +519,10 @@ function Invoke-SE2OwnedLaunch {
             frameHistoryEnd = $gifEndState
             frameHistoryEndSeconds = $(if ($gifEndAt -and $closeRequestedAt) { [Math]::Round(($closeRequestedAt - $gifEndAt).TotalSeconds, 1) } else { $null }) }
         foreach ($key in @($focus.Keys)) { $controllerResult[$key] = $focus[$key] }
-        foreach ($key in @($foregroundLock.Keys)) { $controllerResult[$key] = $foregroundLock[$key] }
+        foreach ($key in @($focusDetail.Keys)) { $controllerResult[$key] = $focusDetail[$key] }
+        foreach ($key in @($foregroundRecord.Keys)) { $controllerResult[$key] = $foregroundRecord[$key] }
         if ($MeasurePerformance) { $controllerResult['performanceSamples'] = @($perfSamples.ToArray()) }
-        $controllerResult | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $root $ControllerResultName) -Encoding utf8
+        $controllerResult | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $root $ControllerResultName) -Encoding utf8
     }
     $focusViolation = Get-SE2FocusViolationMessage $focus
     if ($focusViolation) {
