@@ -7,6 +7,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using IndustrialFrontier.Core;
 using Keen.VRage.Input;
 using Keen.VRage.UI.Screens;
 using Keen.VRage.UI.Shared.ViewModels;
@@ -14,7 +15,7 @@ using Keen.VRage.UI.Shared.ViewModels;
 namespace IndustrialFrontier.SE2.Plugin;
 
 /// <summary>
-/// The panel screen: Ledger (state, commands, and Enable for a world without the ledger), Diagnostics (a
+/// The panel screen: Ledger (state, commands, and Enable for a world without the ledger), Exchange, Diagnostics (a
 /// read-only ledger view, verbose logging, Save bug report) and Settings (hotkey, Allow on untested build).
 /// Each tab scrolls inside a height-bounded ScrollViewer, and the screen turns any mouse wheel event over the panel
 /// that no ScrollViewer consumed into a scroll of the open tab. Buttons are padded, size to their label with a
@@ -32,6 +33,40 @@ public sealed class LedgerPanelScreen : ScreenView
     private readonly Button advance = ActionButton(LedgerPanelView.AdvanceName, LedgerPanelView.AdvanceLabel);
     private readonly Button close = ActionButton(LedgerPanelView.CloseName, LedgerPanelView.CloseLabel);
     private readonly StackPanel ledgerSection = new() { Spacing = 12 };
+
+    private readonly TextBlock exchangeBoard = Field(LedgerPanelView.ExchangeBoardName);
+    private readonly TextBlock exchangeReceipts = Field(LedgerPanelView.ExchangeReceiptsName);
+    private readonly TextBlock exchangeAccess = Field("IfPanelExchangeAccess");
+    private readonly TextBlock exchangeQuote = Field("IfPanelExchangeQuote");
+    private readonly TextBlock exchangeFeedback = Field("IfPanelExchangeFeedback");
+    private readonly ComboBox exchangeStation = new() { Name = "IfPanelExchangeStation" };
+    private readonly ComboBox exchangeSide = new()
+    {
+        Name = "IfPanelExchangeSide", ItemsSource = new[] { "Buy", "Sell" }, SelectedIndex = 0
+    };
+    private readonly TextBox exchangeQuantity = new()
+    {
+        Name = "IfPanelExchangeQuantity", MaxLength = 20, Text = "1"
+    };
+    private readonly Button exchangePreview = ActionButton(LedgerPanelView.ExchangePreviewName, LedgerPanelView.ExchangePreviewLabel);
+    private readonly Button exchangeConfirm = ActionButton(LedgerPanelView.ExchangeConfirmName, LedgerPanelView.ExchangeConfirmLabel);
+    private readonly StackPanel exchangeEditor = new() { Spacing = 6, IsVisible = false };
+    private readonly StackPanel acknowledgement = new() { Spacing = 6, IsVisible = false };
+    private readonly ComboBox uncertainOrder = new() { Name = "IfPanelExchangeUncertainOrder" };
+    private readonly TextBlock uncertainReceipt = Field("IfPanelExchangeUncertainReceipt");
+    private readonly TextBlock acknowledgementPrompt = Field("IfPanelExchangeAcknowledgementPrompt");
+    private readonly TextBlock acknowledgementFeedback = Field("IfPanelExchangeAcknowledgementFeedback");
+    private readonly Button acknowledge = ActionButton(LedgerPanelView.ExchangeAcknowledgeName, LedgerPanelView.ExchangeAcknowledgeLabel);
+    private readonly Button acknowledgeSave = ActionButton(LedgerPanelView.ExchangeSaveReportName, LedgerPanelView.SaveReportLabel);
+    private readonly Button acknowledgeReview = ActionButton(LedgerPanelView.ExchangeReviewAcknowledgementName,
+        LedgerPanelView.ExchangeReviewAcknowledgementLabel);
+    private readonly Button acknowledgeConfirm = ActionButton(LedgerPanelView.ExchangeConfirmAcknowledgementName,
+        LedgerPanelView.ExchangeConfirmAcknowledgementLabel);
+    private readonly Button acknowledgeCancel = ActionButton(LedgerPanelView.ExchangeCancelAcknowledgementName, LedgerPanelView.EnableCancelLabel);
+    private ExchangePanelView? renderedExchange;
+    private IReadOnlyList<ExchangeBoardRow> exchangeRows = [];
+    private IReadOnlyList<ExchangeUncertainReceipt> unresolved = [];
+    private bool savingReport;
 
     private readonly StackPanel notEnabledSection = new() { Spacing = 12 };
     private readonly TextBlock notEnabled = Field(LedgerPanelView.NotEnabledName);
@@ -81,6 +116,43 @@ public sealed class LedgerPanelScreen : ScreenView
         ledgerSection.Children.Add(status);
         ledgerSection.Children.Add(buttons);
 
+        exchangeStation.SelectionChanged += (_, _) => ExchangeEdited();
+        exchangeSide.SelectionChanged += (_, _) => ExchangeEdited();
+        exchangeQuantity.TextChanged += (_, _) => ExchangeEdited();
+        exchangePreview.Click += (_, _) =>
+        {
+            var index = exchangeStation.SelectedIndex;
+            if (index >= 0 && index < exchangeRows.Count)
+                model?.PreviewExchange(exchangeRows[index].Station.Id,
+                    exchangeSide.SelectedIndex == 1 ? TradeSide.Sell : TradeSide.Buy, exchangeQuantity.Text);
+        };
+        exchangeConfirm.Click += (_, _) => model?.ConfirmExchange();
+        exchangeEditor.Children.Add(Heading("Station"));
+        exchangeEditor.Children.Add(exchangeStation);
+        exchangeEditor.Children.Add(Heading("Order side"));
+        exchangeEditor.Children.Add(exchangeSide);
+        exchangeEditor.Children.Add(Heading("Whole units"));
+        exchangeEditor.Children.Add(exchangeQuantity);
+        exchangeEditor.Children.Add(Buttons(exchangePreview, exchangeConfirm));
+
+        uncertainOrder.SelectionChanged += (_, _) =>
+        {
+            if (!applying) uncertainReceipt.Text = SelectedUncertain()?.Text ?? string.Empty;
+        };
+        acknowledge.Click += (_, _) =>
+        {
+            if (SelectedUncertain() is { } receipt) model?.OfferAcknowledgement(receipt.OrderId);
+        };
+        acknowledgeSave.Click += (_, _) => model?.SaveBugReport("Uncertain Exchange trade.");
+        acknowledgeReview.Click += (_, _) => model?.ReviewAcknowledgement();
+        acknowledgeConfirm.Click += (_, _) => model?.ConfirmAcknowledgement();
+        acknowledgeCancel.Click += (_, _) => model?.CancelAcknowledgement();
+        acknowledgement.Children.Add(Heading("Uncertain trade"));
+        acknowledgement.Children.Add(uncertainOrder);
+        acknowledgement.Children.Add(uncertainReceipt);
+        acknowledgement.Children.Add(acknowledgementPrompt);
+        acknowledgement.Children.Add(Buttons(acknowledge, acknowledgeSave, acknowledgeReview, acknowledgeConfirm, acknowledgeCancel));
+
         notEnabled.Text = LedgerPanelView.NotEnabledText;
         confirm.Children.Add(new TextBlock { Text = LedgerEnableFlow.ConfirmTitle, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap });
         confirm.Children.Add(new TextBlock { Text = LedgerEnableFlow.ConfirmText, TextWrapping = TextWrapping.Wrap });
@@ -110,6 +182,16 @@ public sealed class LedgerPanelScreen : ScreenView
             Items =
             {
                 Tab("Ledger", new StackPanel { Spacing = 12, Children = { compatibility, notEnabledSection, ledgerSection } }),
+                Tab("Exchange", new StackPanel
+                {
+                    Spacing = 10,
+                    Children =
+                    {
+                        exchangeAccess, exchangeBoard, exchangeEditor, exchangeQuote, exchangeFeedback,
+                        acknowledgement, acknowledgementFeedback,
+                        Heading("Recent receipts"), exchangeReceipts
+                    }
+                }),
                 Tab("Diagnostics", new StackPanel
                 {
                     Spacing = 10,
@@ -169,6 +251,7 @@ public sealed class LedgerPanelScreen : ScreenView
         // that size, so "What happened? (optional)" rendered larger than the text around it. A local binding to a body
         // text field's inherited size outranks the style and keeps the note and its watermark in the same style.
         note.Bind(TemplatedControl.FontSizeProperty, reportStatus.GetObservable(TextBlock.FontSizeProperty));
+        exchangeQuantity.Bind(TemplatedControl.FontSizeProperty, exchangeQuote.GetObservable(TextBlock.FontSizeProperty));
         // Both passes see handled events too: the tunnel pass records where the open tab was, and the bubble pass
         // scrolls it only when nothing below (the tab's own ScrollViewer) already did.
         AddHandler(PointerWheelChangedEvent, OnWheelTunnel, RoutingStrategies.Tunnel, handledEventsToo: true);
@@ -180,6 +263,99 @@ public sealed class LedgerPanelScreen : ScreenView
             initial.InitializeControls();
             initial.AttachScreen(this);
         }
+    }
+
+    internal void ApplyExchange(ExchangeTabModel exchange)
+    {
+        applying = true;
+        try
+        {
+            if (!ReferenceEquals(renderedExchange, exchange.Board))
+                RenderExchangeBoard(exchange.Board);
+            exchangeAccess.Text = exchange.ReadOnlyReason ?? string.Empty;
+            exchangeAccess.IsVisible = exchange.ReadOnlyReason is not null;
+            exchangeEditor.IsVisible = exchange.ReadOnlyReason is null;
+            exchangeStation.IsEnabled = exchangeSide.IsEnabled = exchangeQuantity.IsEnabled = exchange.CanEdit;
+            exchangePreview.IsEnabled = exchange.CanEdit && exchangeStation.SelectedIndex >= 0;
+            exchangeConfirm.IsEnabled = exchange.CanConfirm;
+
+            var quote = exchange.Quote;
+            exchangeQuote.Text = string.Join(Environment.NewLine,
+                new[] { quote?.ConfirmText ?? quote?.QuoteText, quote?.Notice, exchange.LimitChange?.Text, quote?.Refusal }
+                    .Where(text => !string.IsNullOrWhiteSpace(text)));
+            exchangeFeedback.Text = exchange.Status;
+            RenderAcknowledgement(exchange);
+        }
+        finally { applying = false; }
+    }
+
+    private void RenderExchangeBoard(ExchangePanelView? board)
+    {
+        renderedExchange = board;
+        var oldIndex = exchangeStation.SelectedIndex;
+        var selectedId = oldIndex >= 0 && oldIndex < exchangeRows.Count ? exchangeRows[oldIndex].Station.Id : null;
+        var previousRows = exchangeRows;
+        exchangeRows = board?.Rows ?? [];
+        if (!previousRows.Select(row => (row.Station.Id, row.Station.Name))
+            .SequenceEqual(exchangeRows.Select(row => (row.Station.Id, row.Station.Name))))
+        {
+            exchangeStation.ItemsSource = exchangeRows.Select(row => row.Station.Name).ToArray();
+            exchangeStation.SelectedIndex = exchangeRows.Count == 0 ? -1 : exchangeRows
+                .Select((row, index) => (row.Station.Id, index)).FirstOrDefault(row => row.Id == selectedId).index;
+        }
+        exchangeBoard.Text = board is null ? string.Empty : string.Join(Environment.NewLine,
+            new[] { FormattableString.Invariant($"Tick {board.Tick} · Player credits {board.Credits:N2} cr") }.Concat(
+                board.Rows.Select(row => FormattableString.Invariant(
+                    $"{row.Station.Name} · {row.Station.Demand} · Wants {row.Station.WantedUnits:N0} units · Bid {row.Bid} · Ask {row.Ask}{Environment.NewLine}{row.Port} · {row.Distance}"))));
+        exchangeReceipts.Text = board?.Receipts is { Count: > 0 } receipts
+            ? string.Join(Environment.NewLine, receipts) : "No station receipts.";
+    }
+
+    private ExchangeUncertainReceipt? SelectedUncertain()
+    {
+        var index = uncertainOrder.SelectedIndex;
+        return index >= 0 && index < unresolved.Count ? unresolved[index] : null;
+    }
+
+    private void RenderAcknowledgement(ExchangeTabModel exchange)
+    {
+        if (!unresolved.SequenceEqual(exchange.UncertainReceipts))
+        {
+            var selected = SelectedUncertain()?.OrderId;
+            unresolved = exchange.UncertainReceipts;
+            uncertainOrder.ItemsSource = unresolved.Select(receipt =>
+                $"{receipt.StationId} [{receipt.OrderId.ToString("N")[16..24]}]").ToArray();
+            uncertainOrder.SelectedIndex = unresolved.Count == 0 ? -1 : unresolved
+                .Select((receipt, index) => (receipt.OrderId, index)).FirstOrDefault(item => item.OrderId == selected).index;
+        }
+
+        var stage = exchange.AcknowledgementStage;
+        var offeringReport = stage == ExchangeAcknowledgementStage.OfferReport;
+        var confirming = stage == ExchangeAcknowledgementStage.Confirm;
+        acknowledgement.IsVisible = unresolved.Count > 0;
+        uncertainOrder.IsVisible = unresolved.Count > 1 && stage == ExchangeAcknowledgementStage.None;
+        uncertainReceipt.Text = (exchange.SelectedUncertainReceipt ?? SelectedUncertain())?.Text ?? string.Empty;
+        acknowledgementPrompt.Text = stage switch
+        {
+            ExchangeAcknowledgementStage.OfferReport => string.Join(Environment.NewLine,
+                "The port change could not be verified. Save a bug report to preserve the evidence before continuing.",
+                reportStatus.Text),
+            ExchangeAcknowledgementStage.Confirm =>
+                "Acknowledge this trade and allow the ledger to resume when safe? No goods or credits will be refunded or replaced.",
+            ExchangeAcknowledgementStage.Submitting => string.Empty,
+            _ => "The port change could not be verified."
+        };
+        acknowledge.IsVisible = exchange.CanAcknowledge && stage == ExchangeAcknowledgementStage.None;
+        acknowledgeSave.IsVisible = acknowledgeReview.IsVisible = offeringReport;
+        acknowledgeSave.IsEnabled = acknowledgeReview.IsEnabled = !savingReport;
+        acknowledgeConfirm.IsVisible = confirming;
+        acknowledgeCancel.IsVisible = offeringReport || confirming;
+        acknowledgementFeedback.Text = exchange.AcknowledgementStatus;
+    }
+
+    private void ExchangeEdited()
+    {
+        if (!applying) model?.EditExchange();
     }
 
     internal bool WasDisposed => Volatile.Read(ref wasDisposed) != 0;
@@ -213,6 +389,7 @@ public sealed class LedgerPanelScreen : ScreenView
             keepVerbose.IsChecked = extras.KeepVerboseOn;
             keepVerbose.IsEnabled = extras.VerboseLogging;
             saveReport.IsEnabled = !extras.ReportBusy;
+            savingReport = extras.ReportBusy;
             reportStatus.Text = extras.ReportStatus;
 
             hotkey.Text = $"{extras.Hotkey} opens and closes this panel. To change it, set \"hotkey\": {{ \"togglePanel\": \"Ctrl+Alt+P\" }} " +
@@ -346,11 +523,15 @@ internal sealed class LedgerPanelViewModel : ScreenViewModel
     private LedgerPanel.Presentation displayed;
     private LedgerPanelScreen? screen;
     private int closeRequested;
+    private readonly ExchangeTabModel exchange;
 
-    internal LedgerPanelViewModel(IViewModelFactory factory, LedgerPanel.Presentation initial, LedgerPanelActions actions)
+    internal LedgerPanelViewModel(IViewModelFactory factory, LedgerPanel.Presentation initial, ExchangeTabModel exchange,
+        LedgerPanelActions actions)
         : base(factory)
     {
         displayed = initial;
+        this.exchange = exchange;
+        exchange.Apply(initial.Exchange);
         this.actions = actions;
         NeedsGeneralUIInput = true;
         AllowsInputBelowUI = false;
@@ -366,6 +547,7 @@ internal sealed class LedgerPanelViewModel : ScreenViewModel
     {
         screen = view;
         screen.Apply(displayed);
+        screen.ApplyExchange(exchange);
     }
 
     // The screen's own input context. The panel hotkey is read from the raw keyboard by LedgerPanel, so this
@@ -381,6 +563,8 @@ internal sealed class LedgerPanelViewModel : ScreenViewModel
     {
         displayed = updated;
         screen?.Apply(updated);
+        exchange.Apply(updated.Exchange);
+        screen?.ApplyExchange(exchange);
     }
 
     internal void RequestClose() => SignalWantsClose();
@@ -410,6 +594,71 @@ internal sealed class LedgerPanelViewModel : ScreenViewModel
     internal void SetAllowUntestedBuild(bool allow)
     {
         if (!IsClosing) actions.SetAllowUntestedBuild(allow);
+    }
+
+    internal void EditExchange()
+    {
+        if (IsClosing) return;
+        exchange.Edit();
+        screen?.ApplyExchange(exchange);
+    }
+
+    internal void PreviewExchange(string stationId, TradeSide side, string? quantity)
+    {
+        if (IsClosing) return;
+        exchange.Preview(stationId, side, quantity, NewNonce());
+        screen?.ApplyExchange(exchange);
+    }
+
+    internal void ConfirmExchange()
+    {
+        if (IsClosing) return;
+        var confirmation = exchange.BeginConfirm();
+        screen?.ApplyExchange(exchange);
+        if (confirmation is not null) actions.SubmitExchange(this, confirmation);
+    }
+
+    internal void OfferAcknowledgement(Guid orderId)
+    {
+        if (IsClosing) return;
+        exchange.OfferAcknowledgement(orderId);
+        RenderExchange();
+    }
+
+    internal void ReviewAcknowledgement()
+    {
+        if (IsClosing || displayed.Extras.ReportBusy) return;
+        exchange.ReviewAcknowledgement();
+        RenderExchange();
+    }
+
+    internal void CancelAcknowledgement()
+    {
+        if (IsClosing) return;
+        exchange.CancelAcknowledgement();
+        RenderExchange();
+    }
+
+    internal void ConfirmAcknowledgement()
+    {
+        if (IsClosing) return;
+        var acknowledgement = exchange.BeginAcknowledgement();
+        RenderExchange();
+        if (acknowledgement is not null) actions.AcknowledgeExchange(this, acknowledgement);
+    }
+
+    internal void RenderExchange() => screen?.ApplyExchange(exchange);
+
+    internal static ulong NewNonce()
+    {
+        Span<byte> bytes = stackalloc byte[sizeof(ulong)];
+        ulong nonce;
+        do
+        {
+            System.Security.Cryptography.RandomNumberGenerator.Fill(bytes);
+            nonce = BitConverter.ToUInt64(bytes);
+        } while (nonce == 0);
+        return nonce;
     }
 
     protected override void SignalWantsClose()

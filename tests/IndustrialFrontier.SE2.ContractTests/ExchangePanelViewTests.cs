@@ -177,7 +177,7 @@ public sealed class ExchangePanelViewTests
         var replay = Assert.IsType<ExchangeQuoteView>(ExchangePanelView.RequoteAfterStale(stale, original,
             posted, Quarry, Generation, Nonce + 1));
         Assert.Null(replay.Confirmation);
-        Assert.Contains("may already have been applied", replay.Refusal);
+        Assert.Equal(ExchangeRefusalMessages.OrderAlreadyRecorded, replay.Refusal);
     }
 
     [Fact]

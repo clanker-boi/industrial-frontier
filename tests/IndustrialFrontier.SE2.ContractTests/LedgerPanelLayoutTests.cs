@@ -48,9 +48,9 @@ public sealed class LedgerPanelLayoutTests
         // The only Button is constructed inside ActionButton; every Button field comes from ActionButton.
         Assert.Contains("private static Button ActionButton(string name, string label) => new()", Screen);
         Assert.DoesNotMatch(@"\bnew\s+Button\b|\bButton\s+\w+\s*=\s*new\b", Screen);
-        Assert.Equal(8, Regex.Matches(Screen, @"\bActionButton\(").Count); // seven buttons and the helper itself
+        Assert.Equal(15, Regex.Matches(Screen, @"\bActionButton\(").Count); // fourteen buttons and the helper itself
         var calls = Regex.Matches(Screen, @"=\s*ActionButton\(([^,()]+),\s*([^()]+?)\)");
-        Assert.Equal(7, calls.Count);
+        Assert.Equal(14, calls.Count);
         var listed = LedgerPanelView.ButtonLabels.ToHashSet(StringComparer.Ordinal);
         foreach (Match call in calls)
         {
@@ -103,7 +103,7 @@ public sealed class LedgerPanelLayoutTests
         Assert.Contains("HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled", tab);
         Assert.Contains("AllowAutoHide = false", tab);
         var tabs = Regex.Matches(Screen, @"\bTab\(""(\w+)""").Select(m => m.Groups[1].Value).ToArray();
-        Assert.Equal(["Ledger", "Diagnostics", "Settings"], tabs);
+        Assert.Equal(["Ledger", "Exchange", "Diagnostics", "Settings"], tabs);
         // The tabs fill a DockPanel inside a border with a bounded height, so each ScrollViewer gets a finite height
         // and overflows (scrolls) instead of growing past the panel and being clipped.
         Assert.Contains("MaxHeight = LedgerPanelLayout.PanelMaxHeight", Screen);
