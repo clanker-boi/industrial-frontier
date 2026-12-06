@@ -7,9 +7,14 @@ public static class ExchangeRefusalMessages
 {
     public const string PortNotBound = "Bind a port to this station before confirming an order.";
     public const string PortUnavailable = "The port quantity could not be read. Check the port and refresh the Exchange.";
+    public const string PortBindingChanged = "The port binding changed. Select the station and review a new quote.";
+    public const string ExchangeNotSetUp = "Set up the Frontier Exchange for this world before placing an order.";
+    public const string ExchangePaused = "The Exchange is paused. Resume trading before placing an order.";
+    public const string PendingRecovery = "The ledger has an operation pending recovery. Save a bug report and do not place another order.";
+    public const string PricesUpdated = "Exchange prices may have changed. Review a new quote and confirm it again.";
 
     private const string Unknown = "The Exchange could not complete the order. Check recent receipts and refresh the Exchange.";
-    private const string Refresh = "The Exchange changed. Refresh it and review a new quote.";
+    private const string PreflightRejected = "The port did not pass the transfer checks. Check the binding, filter and contents.";
     private const string CheckReceipts = "This order may already have been applied. Check the balance and recent receipts before placing another order.";
     private const string Quarantined = "The Exchange is quarantined. Save a bug report for review before resuming trades.";
     private const string Uncertain = "The port transfer could not be verified. No credits moved and the Exchange is quarantined. Save a bug report and do not retry this order.";
@@ -37,7 +42,7 @@ public static class ExchangeRefusalMessages
         LedgerCommandRefusal.MultiplayerUnsupported => "Trading is unavailable in multiplayer. Use a single-player world.",
         LedgerCommandRefusal.UnknownAuthorityEnvironment => "The Exchange could not verify a single-player host. Trading is unavailable.",
         LedgerCommandRefusal.StaleSessionGeneration => "The world session changed. Reopen the Exchange and review a new quote.",
-        LedgerCommandRefusal.StaleRevision => Refresh,
+        LedgerCommandRefusal.StaleRevision => PricesUpdated,
         LedgerCommandRefusal.FixtureWritesDisabled => "This port is not authorized for trading. Check the Exchange binding.",
         LedgerCommandRefusal.FixtureUnavailable => PortUnavailable,
         LedgerCommandRefusal.FixtureRejected => ForPreflight(detail),
@@ -48,23 +53,53 @@ public static class ExchangeRefusalMessages
         _ => Unknown
     };
 
-    /// <summary>Accepts the ADR-008 preflight reason name without linking the Dev-only fixture writer into Player.</summary>
-    public static string ForPreflight(string? reason) => reason switch
+    /// <summary>Player-side transfer preflight guidance. Success has no refusal message.</summary>
+    public static string? ForTransfer(TransferRefusal reason) => reason switch
     {
-        "Unavailable" => PortUnavailable,
-        "WrongFixture" => "The port binding changed. Select the station and review a new quote.",
-        "TargetMissing" => "The expected commodity could not be found in the port. Check its contents.",
-        "NotStackable" => "The selected item cannot stack. Choose a supported commodity.",
-        "Metadata" => "The port contains customized items. Use items without custom data.",
-        "MultipleStacks" => "The port has multiple stacks of this item. Combine them before trading.",
-        "FilterRejects" => "The port filter does not accept this commodity. Check the port settings.",
-        "FractionalQuantity" => "The port quantity or capacity could not be verified in whole units. Check the port contents.",
-        "StaleInventory" => PortChanged,
-        "InsufficientUnits" => PortShort,
-        "InsufficientCapacity" => PortFull,
-        "NothingMoved" => "Nothing moved and no credits changed. Check the port before placing a new order.",
-        _ => "The port did not pass the transfer checks. Check the binding, filter and contents."
+        TransferRefusal.None => null,
+        TransferRefusal.MissingQuantity or TransferRefusal.InvalidQuantity => "Enter a valid quantity before reviewing the order.",
+        TransferRefusal.InvalidObservation or TransferRefusal.IncompleteObservation => PortUnavailable,
+        TransferRefusal.StaleObservation => PortChanged,
+        TransferRefusal.SameInventory => "The transfer needs two different inventories. Check the port binding.",
+        TransferRefusal.DefinitionMismatch => "The port item does not match the station's commodity. Check its contents.",
+        TransferRefusal.UnknownRepresentation or TransferRefusal.UnrepresentableQuantity => "The port could not verify an exact quantity for this commodity. Try a different quantity or item.",
+        TransferRefusal.NonStackableNotSupported => "The selected item cannot stack. Choose a supported commodity.",
+        TransferRefusal.UnknownPermission => "The Exchange could not verify inventory access. Check the port permissions.",
+        TransferRefusal.AccessDenied => "You do not have access to both inventories. Check the port permissions.",
+        TransferRefusal.UnknownItemFilter => "The Exchange could not verify the item filter. Check the port settings.",
+        TransferRefusal.ItemFilterDenied => "The item filter does not accept this commodity. Check the port settings.",
+        TransferRefusal.InsufficientSource => "The source inventory does not hold enough units. Trade fewer units or check its contents.",
+        TransferRefusal.InsufficientMass => "The destination cannot hold that much mass. Make room or trade fewer units.",
+        TransferRefusal.UnknownSlotLimit => "The Exchange could not verify the destination's free slots. Check the port and refresh the Exchange.",
+        TransferRefusal.InsufficientSlots => "The destination does not have enough free slots. Make room or trade fewer units.",
+        TransferRefusal.ArithmeticFailure => "The Exchange could not verify the transfer quantity or mass. Review a new quote.",
+        _ => PreflightRejected
     };
+
+    /// <summary>Accepts Player preflight names and legacy fixture diagnostics without a Dev-source dependency.</summary>
+    public static string ForPreflight(string? reason)
+    {
+        if (Enum.TryParse<TransferRefusal>(reason, out var refusal) && reason == refusal.ToString() &&
+            ForTransfer(refusal) is { } guidance)
+            return guidance;
+
+        return reason switch
+        {
+            "Unavailable" => PortUnavailable,
+            "WrongFixture" => PortBindingChanged,
+            "TargetMissing" => "The expected commodity could not be found in the port. Check its contents.",
+            "NotStackable" => "The selected item cannot stack. Choose a supported commodity.",
+            "Metadata" => "The port contains customized items. Use items without custom data.",
+            "MultipleStacks" => "The port has multiple stacks of this item. Combine them before trading.",
+            "FilterRejects" => "The port filter does not accept this commodity. Check the port settings.",
+            "FractionalQuantity" => "The port quantity or capacity could not be verified in whole units. Check the port contents.",
+            "StaleInventory" => PortChanged,
+            "InsufficientUnits" => PortShort,
+            "InsufficientCapacity" => PortFull,
+            "NothingMoved" => "Nothing moved and no credits changed. Check the port before placing a new order.",
+            _ => PreflightRejected
+        };
+    }
 
     /// <summary>Translate the Core domain refusals without exposing raw exception or native diagnostic text.</summary>
     public static string ForDomain(string? reason) => reason switch
@@ -81,8 +116,11 @@ public static class ExchangeRefusalMessages
         "Price limit must be positive whole cents." or "Unit price must be positive whole cents." => "Use a positive price in whole cents. Review the quote again.",
         "A port key is required." or "A fixture key is required." => PortNotBound,
         "An item definition ID is required." => "The Exchange commodity could not be identified. Check the station setup.",
+        "The order is not for the Exchange's commodity." => "The Exchange commodity changed. Select the station and review a new quote.",
+        "Invalid exchange." => "The Exchange settings could not be read. Check the station setup and save a bug report if the problem persists.",
+        "Invalid port binding." => PortBindingChanged,
         "Expected quantity is out of range." => PortUnavailable,
-        "Expected revision is out of range." or "The ledger changed since this order was made." or "Receipt revision must increase." => Refresh,
+        "Expected revision is out of range." or "The ledger changed since this order was made." or "Receipt revision must increase." => PricesUpdated,
         "Order ID already has a receipt." or "Operation ID already has a receipt." or "Order ID already belongs to a simulated trade." or
             "This order is older than the receipt history, so it may already have applied. Check the account and receipts." => CheckReceipts,
         "Order ID already names a different order." => ForLedger(LedgerCommandRefusal.OperationConflict)!,

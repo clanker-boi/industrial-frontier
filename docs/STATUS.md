@@ -1,18 +1,20 @@
 # Industrial Frontier — DEV-003 native marker compile checkpoint
 
-## R01 E5 Exchange tab presentation
+## R01 E5 Exchange tab presentation and schema v3 review
 
-The SE2 assembly now formats Exchange board rows, exact marginal quotes,
-buy and sell confirmation limits, and the newest station receipts. A
-confirmation captures the session generation, observed ledger revision and
-port quantity from the preview. The host still validates and executes the
-order. Player messages cover the market, ledger and ADR-008 refusal paths.
+The SE2 assembly formats board rows and receipts from one v3 ledger snapshot.
+A quote checks its persisted port binding and dry-runs Core settlement before
+offering confirmation. The confirmation retains the session generation and
+exact revision-bound order for a retry after a lost response. The host still
+validates and executes the order. Stale quotes tell the player to review and
+confirm the new price. Player guidance covers the current transfer preflight
+enum and the market, ledger and receipt refusal paths.
 
-Local `Test-Headless.ps1 -Publish` passed with 257 core and 577 contract
-tests. The development, packaging, lifecycle and prepared-build policy
-scripts passed. Retail UI and inventory behavior were not exercised. Next,
-N2 can consume the read model once the E3 command and live port observations
-are available.
+Local `Test-Headless.ps1 -Publish` passed with 301 Core and 595 contract
+tests. The eight development, package, lifecycle, shutdown, playtest, device,
+save and prepared-build policy scripts passed. Next, add typed coverage for
+the E3 port and ledger refusals when #74 lands, then wire the model into the
+Exchange tab in N2. Retail UI and inventory behavior are pending N2.
 
 ## Hidden-harness focus steal: foreground lock, December 5
 

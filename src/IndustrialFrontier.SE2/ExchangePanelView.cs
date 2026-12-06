@@ -7,9 +7,8 @@ public sealed record ExchangePortView(string StationId, string PortKey, long? Ob
 
 public sealed record ExchangeBoardRow(StationView Station, string Bid, string Ask, string Port, string Distance);
 
-/// <summary>Exactly what the player confirmed. The host must still verify the binding, inventory and authority.</summary>
-public sealed record ExchangeConfirmation(Guid SessionGeneration, long ExpectedRevision, string StationId,
-    string PortKey, TradeSide Side, long Units, long ExpectedBeforeUnits, decimal LimitTotal);
+/// <summary>The exact order to submit or retry. The host still verifies the binding, inventory and authority.</summary>
+public sealed record ExchangeConfirmation(Guid SessionGeneration, StationOrder Order);
 
 public sealed record ExchangeQuoteView(decimal? Total, string QuoteText, string? ConfirmText,
     ExchangeConfirmation? Confirmation, string? Refusal);
@@ -21,34 +20,54 @@ public sealed record ExchangePanelView(long Tick, decimal Credits, IReadOnlyList
     public const int MaxDisplayedReceipts = 50;
 
     /// <summary>Formats station rows and the newest receipts from the revision-ordered station journal.</summary>
-    public static ExchangePanelView Format(FrontierState state, IReadOnlyList<ExchangePortView> ports,
-        IReadOnlyList<StationReceipt>? receipts)
+    public static ExchangePanelView Format(WorldLedger ledger, IReadOnlyList<ExchangePortView> ports)
     {
-        var board = MarketBoard.View(state);
+        var board = MarketBoard.View(ledger.State);
         var rows = board.Stations.Select(station =>
         {
-            var port = ports.FirstOrDefault(p => p.StationId == station.Id);
+            var binding = ledger.Exchange?.Ports.FirstOrDefault(candidate => candidate.StationId == station.Id);
             var display = station with { Name = StationLabel(station.Name, station.Id) };
-            return new ExchangeBoardRow(display, Price(station.Bid), Price(station.Ask), PortLabel(port), Distance(port?.DistanceMeters));
+            if (binding is null)
+                return new ExchangeBoardRow(display, Price(station.Bid), Price(station.Ask), "No port bound", Distance(null));
+
+            // A binding is unique in the ledger. Multiple observations of it are ambiguous, so show no live facts.
+            var observations = ports.Where(port => port.StationId == station.Id && port.PortKey == binding.PortKey)
+                .Take(2).ToArray();
+            var port = observations.Length == 1 ? observations[0] : null;
+            return new ExchangeBoardRow(display, Price(station.Bid), Price(station.Ask), PortLabel(port?.ObservedUnits),
+                Distance(port?.DistanceMeters));
         }).ToArray();
-        var names = board.Stations.ToDictionary(station => station.Id, station => station.Name, StringComparer.Ordinal);
-        var journal = receipts ?? [];
-        var lines = journal.Skip(Math.Max(0, journal.Count - MaxDisplayedReceipts)).Reverse()
-            .Select(receipt => ReceiptText.Line(receipt, names.GetValueOrDefault(receipt.Order.StationId, receipt.Order.StationId)))
+        var names = rows.ToDictionary(row => row.Station.Id, row => row.Station.Name, StringComparer.Ordinal);
+        var journal = ledger.Exchange?.Receipts ?? [];
+        var lines = journal.TakeLast(MaxDisplayedReceipts).Reverse()
+            .Select(receipt => ReceiptText.Line(receipt, names.GetValueOrDefault(receipt.Order.StationId,
+                receipt.Order.StationId)))
             .ToArray();
         return new(board.Tick, board.Credits, Array.AsReadOnly(rows), Array.AsReadOnly(lines));
     }
 
     /// <summary>
-    /// Preview the exact marginal quote. Confirmation retains the quoted maximum (buy) or minimum (sell),
-    /// along with the observed quantity and snapshot identity. A later snapshot requires a new confirmation.
+    /// Preview against one ledger snapshot. Supply a new nonzero nonce for a new proposal. A retry after a lost
+    /// response must submit the original order instead of generating another preview.
     /// </summary>
-    public static ExchangeQuoteView Preview(FrontierState state, string stationId, TradeSide side, long units,
-        ExchangePortView? port, Guid sessionGeneration, long revision, LedgerCommandRefusal blocked = LedgerCommandRefusal.None)
+    public static ExchangeQuoteView Preview(WorldLedger ledger, string stationId, TradeSide side, long units,
+        ExchangePortView? port, Guid sessionGeneration, ulong nonce, LedgerCommandRefusal blocked = LedgerCommandRefusal.None)
     {
+        if (ExchangeRefusalMessages.ForLedger(blocked) is { } reason) return Refused(reason);
+        if (ledger.Mode == WorldLedgerMode.Quarantined)
+            return Refused(ExchangeRefusalMessages.ForLedger(LedgerCommandRefusal.Quarantined)!);
+        if (ledger.Pending is not null) return Refused(ExchangeRefusalMessages.PendingRecovery);
+        if (sessionGeneration == Guid.Empty || ledger.Revision < 0)
+            return Refused(ExchangeRefusalMessages.ForLedger(LedgerCommandRefusal.NotReady)!);
+        if (ledger.Revision == long.MaxValue)
+            return Refused(ExchangeRefusalMessages.ForLedger(LedgerCommandRefusal.RevisionExhausted)!);
+        if (ledger.Exchange is not { } exchange) return Refused(ExchangeRefusalMessages.ExchangeNotSetUp);
+        if (exchange.Paused) return Refused(ExchangeRefusalMessages.ExchangePaused);
+
+        var state = ledger.State;
         var quote = FrontierMarket.Quote(state, stationId, side, units);
         if (quote.Error is { } error)
-            return new(null, string.Empty, null, null, ExchangeRefusalMessages.ForDomain(error));
+            return Refused(ExchangeRefusalMessages.ForDomain(error));
 
         var station = state.Stations.First(candidate => candidate.Id == stationId);
         var buying = side == TradeSide.Buy;
@@ -56,33 +75,34 @@ public sealed record ExchangePanelView(long Tick, decimal Credits, IReadOnlyList
         var direction = buying ? "from" : "to";
         var amount = Price(quote.Total);
         var quoteText = FormattableString.Invariant($"{label} {units:N0} units {direction} {StationLabel(station.Name, station.Id)} for {amount}.");
-        ExchangeQuoteView Refused(string message) => new(quote.Total, quoteText, null, null, message);
+        ExchangeQuoteView CannotConfirm(string message) => new(quote.Total, quoteText, null, null, message);
 
-        if (ExchangeRefusalMessages.ForLedger(blocked) is { } reason) return Refused(reason);
-        if (sessionGeneration == Guid.Empty || revision < 0)
-            return Refused(ExchangeRefusalMessages.ForLedger(LedgerCommandRefusal.NotReady)!);
-        if (revision == long.MaxValue)
-            return Refused(ExchangeRefusalMessages.ForLedger(LedgerCommandRefusal.RevisionExhausted)!);
         if (port is null || port.StationId != stationId || port.PortKey is not { Length: > 0 and <= StationExchange.MaxKeyLength } ||
-            port.PortKey.Any(character => char.IsControl(character) || char.IsWhiteSpace(character)))
-            return Refused(ExchangeRefusalMessages.PortNotBound);
+            port.PortKey.Any(character => char.IsControl(character) || char.IsWhiteSpace(character)) ||
+            !exchange.Ports.Any(binding => binding.StationId == stationId && binding.PortKey == port.PortKey))
+            return CannotConfirm(ExchangeRefusalMessages.PortNotBound);
         if (port.ObservedUnits is not long observedUnits || observedUnits is < 0 or > FrontierMarket.MaxQuantity)
-            return Refused(ExchangeRefusalMessages.PortUnavailable);
+            return CannotConfirm(ExchangeRefusalMessages.PortUnavailable);
+        if (nonce == 0) return CannotConfirm(ExchangeRefusalMessages.ForDomain("An order ID is required."));
+
+        var order = new StationOrder(StationExchange.NewOrderId(ledger.Revision, nonce), stationId, side, units,
+            quote.Total, port.PortKey, exchange.ItemDefinitionId, observedUnits, ledger.Revision);
+        if (ledger.FixtureReceipts?.Any(receipt => receipt.Intent.OperationId == order.OrderId) == true)
+            return CannotConfirm(ExchangeRefusalMessages.ForLedger(LedgerCommandRefusal.OperationConflict)!);
+        var settlement = StationExchange.Settle(state, exchange.Receipts, order, observedUnits, ledger.Revision + 1);
+        if (settlement.Error is { } refusal) return CannotConfirm(ExchangeRefusalMessages.ForDomain(refusal));
 
         var limit = buying ? $"Pay at most {amount}." : $"Receive at least {amount}.";
-        return new(quote.Total, quoteText, $"{quoteText} {limit}",
-            new(sessionGeneration, revision, stationId, port.PortKey, side, units, observedUnits, quote.Total), null);
+        return new(quote.Total, quoteText, $"{quoteText} {limit}", new(sessionGeneration, order), null);
     }
+
+    private static ExchangeQuoteView Refused(string message) => new(null, string.Empty, null, null, message);
 
     private static string Price(decimal? value) => value is { } amount
         ? FormattableString.Invariant($"{amount:N2} cr") : "Unavailable";
 
-    private static string PortLabel(ExchangePortView? port)
-    {
-        if (port is null) return "No port bound";
-        return port.ObservedUnits is long units && units is >= 0 and <= FrontierMarket.MaxQuantity
-            ? FormattableString.Invariant($"Port holds {units:N0} units") : "Port quantity unavailable";
-    }
+    private static string PortLabel(long? units) => units is >= 0 and <= FrontierMarket.MaxQuantity
+        ? FormattableString.Invariant($"Port holds {units:N0} units") : "Port quantity unavailable";
 
     private static string StationLabel(string name, string stationId)
     {
@@ -92,8 +112,8 @@ public sealed record ExchangePanelView(long Tick, decimal Credits, IReadOnlyList
 
     private static string Distance(double? meters) => meters switch
     {
-        >= 0 and < 1_000 => FormattableString.Invariant($"{meters:N0} m"),
-        >= 1_000 and < double.PositiveInfinity => FormattableString.Invariant($"{meters / 1_000:N1} km"),
+        >= 0 and < 999.5 => FormattableString.Invariant($"{meters:N0} m"),
+        >= 999.5 and < double.PositiveInfinity => FormattableString.Invariant($"{meters / 1_000:N1} km"),
         _ => "Distance unavailable"
     };
 }
