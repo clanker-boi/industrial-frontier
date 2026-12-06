@@ -33,7 +33,10 @@ param(
     # the layout at each point; read-only, never in the default set, and it needs -FrameHistoryGif.
     # PanelInput checks the open panel turns the HUD toolbar input context off (it takes the mouse wheel) and back on
     # when it closes, and that the hotkey's toggle path closes it; read-only, never in the default set.
-    [ValidateSet('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad', 'Rollback', 'DebugPanel', 'UiProbe', 'LedgerPanel', 'Performance', 'Mutation', 'PhysicalRoundtrip', 'Untouched', 'NeverInitialized', 'Withheld', 'LateDeclare', 'PlayerFresh', 'EnableFlow', 'V1Load', 'CompatPause', 'V2InV1', 'PlayerLateDeclare', 'PanelVisual', 'PanelInput', 'Spikes', 'AnchoredPort')][string[]]$LedgerCase = @('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'),
+    # EconomyTick (R01 N2a) plants a ledger with an Exchange in a fresh disposable EmptyWorld, samples the PRODUCT economy
+    # tick against FrameTime, saves, reloads that save and samples again (scripts/SE2.EconomyTick.ps1 judges it). It issues
+    # no ledger command and touches no inventory; never in the default set.
+    [ValidateSet('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad', 'Rollback', 'DebugPanel', 'UiProbe', 'LedgerPanel', 'Performance', 'Mutation', 'PhysicalRoundtrip', 'Untouched', 'NeverInitialized', 'Withheld', 'LateDeclare', 'PlayerFresh', 'EnableFlow', 'V1Load', 'CompatPause', 'V2InV1', 'PlayerLateDeclare', 'PanelVisual', 'PanelInput', 'Spikes', 'AnchoredPort', 'EconomyTick')][string[]]$LedgerCase = @('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'),
     [switch]$LedgerDebug,
     [string]$PlayerBuildDir,
     # R00.5 phase 6 V1Load/V2InV1: import a ledger save written by another build; V2InV1 also loads the older (v1) build named here.
@@ -56,6 +59,7 @@ param(
 . (Join-Path $PSScriptRoot 'SE2.FocusMonitor.ps1')
 . (Join-Path $PSScriptRoot 'SE2.ForegroundGuard.ps1')
 . (Join-Path $PSScriptRoot 'SE2.FrameHistory.ps1')
+. (Join-Path $PSScriptRoot 'SE2.EconomyTick.ps1')
 $repo = Split-Path $PSScriptRoot -Parent
 if ($env:OS -ne 'Windows_NT') { throw 'The retail lifecycle fixture requires Windows.' }
 $installation = Resolve-SE2Installation -Game2Dir $Game2Dir -SteamDir $SteamDir
@@ -1057,6 +1061,40 @@ if ($Mode -eq 'Ledger') {
                 $copy = @(Invoke-SE2AnchorLaunch 'copy' (New-SE2LedgerProbe -RunId $runId -Spike AnchorVerify) ('-start:' + $copied) `
                     '"phase":"(spikeDone|spikeFailed|ledgerFailed)"' 240)
                 if ($copy.Count) { $case.failure = 'copy: ' + ($copy -join ', ') }
+            }
+        }
+        if ($LedgerCase -contains 'EconomyTick') {
+            Invoke-SE2LedgerCase 'EconomyTick' {
+                param($case)
+                # R01 N2a: the product economy tick in game. Fresh: a disposable EmptyWorld whose Missing payload is replaced
+                # by the Exchange plant (Tick 0, default 60 s clock); the Dev probe samples FrameTime, Tick and revision every
+                # 2 s for 200 s of FrameTime, then saves this run's own save. Reload: that save, sampled for 140 s, unsaved.
+                # Read-only probe: no ledger command, no inventory. Both launches must pass the full launch gate.
+                function Invoke-SE2EconomyLaunch([string]$Label, $Probe, [string]$Start, [string]$Close, [int]$Cap) {
+                    $read = Invoke-SE2LedgerLaunch $Label $Probe $Start $Close @{ CloseCapSeconds = $Cap; LaunchTimeoutSeconds = [Math]::Min(600, $Cap + 200) }
+                    $gate = @(Get-SE2LedgerLaunchFailures -Check $read.Check -Events $read.Events -RunId $runId)
+                    $phases = @($read.Events | ForEach-Object { [string](Get-SE2EventValue $_ 'phase') })
+                    if ($phases -cnotcontains 'economyDone') { $gate += 'noEconomyDone' }
+                    if ($Probe.Contains('SaveName') -and -not $read.Check.saveContainerOnDisk) { $gate += 'noSave' }
+                    $read.Check['failures'] = @($gate)
+                    $read.Check['economySamples'] = @($phases | Where-Object { $_ -ceq 'economySample' }).Count
+                    $case.launches += $read.Check
+                    return @{ Gate = @($gate); Events = @($read.Events) }
+                }
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case.runId = $runId
+                $save = 'IF-R00-' + $runId
+                $fresh = Invoke-SE2EconomyLaunch 'fresh' (New-SE2LedgerProbe -RunId $runId -SaveName $save -Plant 'Exchange' -Economy Fresh) `
+                    '-startContent:EmptyWorld' '"phase":"(save(Completed|Failed)|economyFailed|ledgerFailed)"' 420
+                if (@($fresh.Gate).Count) { $case.failure = 'fresh: ' + (@($fresh.Gate) -join ', '); return }
+                $case['saveCopy'] = Copy-SE2LedgerSave -Source (Get-SE2LedgerSaveDir $save) -Destination (Join-Path $root 'saves/fresh')
+                $reload = Invoke-SE2EconomyLaunch 'reload' (New-SE2LedgerProbe -RunId $runId -Economy Reload) ('-start:' + $save) `
+                    '"phase":"(economyDone|economyFailed|ledgerFailed)"' 360
+                if (@($reload.Gate).Count) { $case.failure = 'reload: ' + (@($reload.Gate) -join ', '); return }
+                $verdict = Get-SE2EconomyTickVerdict -Fresh $fresh.Events -Reload $reload.Events
+                $case['economy'] = $verdict.facts
+                $case['economyFailures'] = @($verdict.failures)
+                if (-not $verdict.ok) { $case.failure = 'economy: ' + (@($verdict.failures) -join ', ') }
             }
         }
         if ($LedgerCase -contains 'Rollback') {

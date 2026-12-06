@@ -46,12 +46,17 @@ internal sealed class LedgerDriverConfig
     // Initialize, plant, panel, UI, performance, fixture or declare), single-player, on a fresh SurvivalNOFTUE world
     // (Survey only, the disposable world it may mutate) or this run's own save (Verify only, read-only).
     // AnchorSurvey and AnchorVerify (R01 S8 follow-up) follow the same rules as Survey and Verify.
+    // Economy (R01 N2a, the EconomyTick case): optional, Fresh or Reload. Runs alone (Steps 0, no Fill, Initialize, panel,
+    // UI, performance, fixture, declare or spike), single-player, and issues no ledger command: it only samples the
+    // product economy tick (FrameTime, Tick, revision, the driver's last result) on the server scene. Fresh needs the
+    // Exchange plant on a fresh EmptyWorld and this run's own save; Reload loads that save, unplanted and unsaved.
+    // The Exchange plant exists only for Fresh.
     // FrameHistory (opt-in, Test-SE2Lifecycle.ps1 -FrameHistoryGif): turn on the renderer's own frame-history ring at world
     // load and dump it as a GIF into this run's -appData Temp/FrameHistory on request (LedgerFrameHistory). It reads only
     // the game's render target, never the desktop. Ui "Visual" (the PanelVisual case) requires it.
     private sealed record Input(Guid RunId, int Steps, bool Fill, bool Initialize, string? SaveName = null,
         string? Plant = null, string? Panel = null, string? Ui = null, bool Perf = false, FixtureScriptInput? Fixture = null,
-        string? Declare = null, bool FrameHistory = false, string? Spike = null);
+        string? Declare = null, bool FrameHistory = false, string? Spike = null, string? Economy = null);
     private static readonly JsonSerializerOptions Strict = new()
     {
         RespectRequiredConstructorParameters = true,
@@ -78,6 +83,9 @@ internal sealed class LedgerDriverConfig
     public const string SpikeAnchorVerify = "AnchorVerify";
     internal static bool IsSurveySpike(string? spike) => spike is SpikeSurvey or SpikeAnchorSurvey;
     internal static bool IsAnchorSpike(string? spike) => spike is SpikeAnchorSurvey or SpikeAnchorVerify;
+    public string? Economy { get; }
+    public const string EconomyFresh = "Fresh";
+    public const string EconomyReload = "Reload";
     public const string DeclareWithhold = "Withhold";
     public const string DeclareOnSavedEntry = "OnSavedEntry";
     // R00.5 phase 4: observe the product's "Enable Industrial Frontier for this world" flow on this run's own save.
@@ -105,6 +113,7 @@ internal sealed class LedgerDriverConfig
         Declare = input.Declare;
         FrameHistory = input.FrameHistory;
         Spike = input.Spike;
+        Economy = input.Economy;
         AppData = appData;
         this.reportFile = reportFile;
     }
@@ -157,6 +166,8 @@ internal sealed class LedgerDriverConfig
         if (!IsValidFrameHistory(input.Ui, input.FrameHistory)) return null;
         if (!IsValidSpike(args, input.Spike, input.RunId, input.Steps, input.Fill, input.Initialize, input.Plant, input.Panel, input.Ui,
                 input.Perf, input.Fixture is not null, input.Declare)) return null;
+        if (!IsValidEconomy(args, input.Economy, input.RunId, input.Steps, input.Fill, input.Initialize, input.SaveName, input.Plant,
+                input.Panel, input.Ui, input.Perf, input.Fixture is not null, input.Declare, input.Spike)) return null;
         return new LedgerDriverConfig(input, reportFile, appData);
     }
 
@@ -329,6 +340,29 @@ internal sealed class LedgerDriverConfig
             : starts[0] == "-start:IF-R00-" + runId.ToString("N");
     }
 
+    /// <summary>
+    /// R01 N2a EconomyTick probe: read-only sampling of the product economy tick. Fresh: the Exchange plant on a fresh
+    /// EmptyWorld, saving this run's own save. Reload: that save, with no plant and no save. Runs alone, single-player.
+    /// The Exchange plant is admitted only here.
+    /// </summary>
+    internal static bool IsValidEconomy(IReadOnlyList<string> args, string? economy, Guid runId, int steps, bool fill,
+        bool initialize, string? saveName, string? plant, string? panel, string? ui, bool perf, bool fixture, string? declare,
+        string? spike)
+    {
+        if (economy is null) return plant != LedgerDriverPlants.Exchange;
+        if (economy is not (EconomyFresh or EconomyReload)) return false;
+        if (steps != 0 || fill || initialize || panel is not null || ui is not null || perf || fixture || declare is not null ||
+            spike is not null) return false;
+        if (args.Contains("-enableMultiplayer", StringComparer.OrdinalIgnoreCase)) return false;
+        var own = "IF-R00-" + runId.ToString("N");
+        var starts = args.Where(a => a.StartsWith("-startContent:", StringComparison.Ordinal) ||
+            a.StartsWith("-start:", StringComparison.Ordinal)).ToArray();
+        if (starts.Length != 1) return false;
+        return economy == EconomyFresh
+            ? plant == LedgerDriverPlants.Exchange && saveName == own && starts[0] == "-startContent:EmptyWorld"
+            : plant is null && saveName is null && starts[0] == "-start:" + own;
+    }
+
     public const int MaxFixtureOperations = 16;
 
     /// <summary>
@@ -366,8 +400,8 @@ internal sealed class LedgerDriverConfig
     internal static LedgerDriverConfig ForContract(string reportFile, int steps, bool fill = false,
         bool initialize = true, string? saveName = null, string? plant = null, Guid? runId = null, string? panel = null,
         string? ui = null, string? appData = null, FixtureScriptInput? fixture = null, string? declare = null, bool frameHistory = false,
-        string? spike = null) =>
-        new(new Input(runId ?? Guid.NewGuid(), steps, fill, initialize, saveName, plant, panel, ui, false, fixture, declare, frameHistory, spike), reportFile,
+        string? spike = null, string? economy = null) =>
+        new(new Input(runId ?? Guid.NewGuid(), steps, fill, initialize, saveName, plant, panel, ui, false, fixture, declare, frameHistory, spike, economy), reportFile,
             appData ?? Path.Combine(Path.GetDirectoryName(reportFile)!, "appdata"));
 
     internal static LedgerDriverConfig? ParseForContract(string json, string reportFile)
