@@ -234,7 +234,26 @@ try {
             @('IndustrialFrontier.SE2.PlayerSettings', 'LoadForLaunch'),
             @('IndustrialFrontier.SE2.SettingsFile', 'WriteAtomic'),
             @('IndustrialFrontier.SE2.PanelHotkey', 'TryParse'),
-            @('IndustrialFrontier.SE2.PanelHotkey', 'Choose'))) {
+            @('IndustrialFrontier.SE2.PanelHotkey', 'Choose'),
+            # R01 E3 (ADR-010 decision 4): the station-trade write path ships in Player, behind the port seam, with its
+            # exact preflight, verification and refusals. The Dev fixture path stays out (checked above).
+            @('IndustrialFrontier.SE2.LedgerSessionState', 'ApplyStationTrade'),
+            @('IndustrialFrontier.SE2.PortPreflight', 'Check'),
+            @('IndustrialFrontier.SE2.PortVerification', 'Check'),
+            @('IndustrialFrontier.SE2.PortVerification', 'NothingMoved'),
+            @('IndustrialFrontier.SE2.LedgerCommandAuthority', 'CheckCaller'),
+            @('IndustrialFrontier.SE2.LedgerCommandRefusal', 'ExchangePaused'),
+            @('IndustrialFrontier.SE2.LedgerCommandRefusal', 'StationUncertain'),
+            # R01 N1a: Exchange setup, port binding and pause ship in Player, engine-free, with the bind refusals.
+            @('IndustrialFrontier.SE2.LedgerSessionState', 'SetUpExchange'),
+            @('IndustrialFrontier.SE2.LedgerSessionState', 'BindPort'),
+            @('IndustrialFrontier.SE2.LedgerSessionState', 'SetExchangePaused'),
+            @('IndustrialFrontier.SE2.LedgerCommandRefusal', 'PortNotIsolated'),
+            @('IndustrialFrontier.SE2.LedgerCommandRefusal', 'PortTooClose'),
+            @('IndustrialFrontier.SE2.LedgerCommandRefusal', 'PortNotEmpty'),
+            # R01 N1b: the port key codec ships in Player.
+            @('IndustrialFrontier.SE2.PortKey', 'TryFormat'),
+            @('IndustrialFrontier.SE2.PortKey', 'TryParse'))) {
         AssertTrue (Has $p $required[0] $required[1]) "Player lost a required player member: $($required -join '::')"
     }
     AssertTrue (@($p.assemblyReferences) -contains 'IndustrialFrontier.Core') 'Player references Core (the 4 MiB codec cap lives there).'

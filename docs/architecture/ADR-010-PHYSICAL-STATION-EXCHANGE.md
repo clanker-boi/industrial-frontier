@@ -111,11 +111,16 @@ ledger stores neither positions nor distances.
 
 ### 7. Economy tick
 
-One tick per **60 s of game (simulation) time**, at most **10 catch-up
-ticks** per call, and **no ticking while the game is paused**. Stored as
-`Exchange.Clock` (`EconomyClock`, default `60000` ms and `10`). The ledger's
-`Tick` stays the only clock state, so reload and rollback never apply
-consumption twice. `Exchange.Paused` also stops ticks.
+One tick per **60 s of game (simulation) time**, and **no ticking while the
+game is paused**. Catch-up is **at most 10 ticks total after any gap; the
+excess is skipped** (owner default, R01 E4): the tick consumes at most
+`MaxCatchUpTicks` and moves `Tick` past the rest without consumption
+(`FrontierMarket.SkipAhead`, `EconomyClock.TicksSkipped`) in the same
+publish. That covers a long pause, an untested-build pause, an unreadable
+clock and an Exchange set up in an old world; nothing is drained later.
+Stored as `Exchange.Clock` (`EconomyClock`, default `60000` ms and `10`). The
+ledger's `Tick` stays the only clock state, so reload and rollback never
+apply consumption twice. `Exchange.Paused` also stops ticks.
 
 ### 8. Receipt journal: a ring of 1,024
 
@@ -209,6 +214,64 @@ StationOrder   = { OrderId, StationId, Side, Units, LimitTotal, PortKey,
 - S7 and S8 may later move stations onto native or spawned entities. The
   ledger side (profiles, receipts, ring, clock) does not depend on how a
   port is found.
+
+## Amendment 1: binding and rebinding (R01 N1a)
+
+December 6, 2026. Owner decision: signed lan-mail
+REF 20261206-0343-r01-trading-in-game-ok-with-my-4-recomme,
+0002-user.windows-tui, accepting design calls D1 (bind from a list of static
+containers within 50 m), D2 (strict isolation: no conveyor connections, not a
+loot container, a cargo-container block; unknown refuses), D4 (rebind when
+the port is empty or missing; a missing port refuses trades) and D5 (iron
+ore, with the divisible amendment in R01 N1b). Implements the bind-time half
+of decisions 1 and 6 in
+`LedgerSessionState.BindPort` (`src/IndustrialFrontier.SE2/LedgerSessionState.Exchange.cs`),
+with the host's measurements passed in as `PortBindFacts`. The ledger stores
+none of them.
+
+- **Rebinding is allowed when the station's current port is empty OR
+  missing** (no item stacks, or the container can no longer be found).
+  Otherwise the rebind is refused (`PortNotEmpty`), including when the host
+  cannot tell. The host names the current port it measured, and that key
+  must equal the current binding. The new binding replaces the old one and
+  records the new `BoundAtRevision`.
+- A bind or rebind is refused unless the port's grid is static, its
+  isolation verdict is `Isolated` (`Shared` and `Unknown` refuse), the player
+  is within 50 m, and the port is at least 2 km from every port bound to
+  another station (the host passes one distance per bound port, by key). No
+  other station bound: no separation check. Any other station's port missing:
+  refused (`OtherPortMissing`), because the separation cannot be measured. A
+  key that is already a binding is refused. Binding is allowed while the
+  Exchange is paused.
+- **Codec rule (deferred from E3).** A station receipt published at or after
+  its station's `BoundAtRevision` must name that binding's `PortKey`; a receipt
+  from before a rebind keeps the key it was made under, which the ledger no
+  longer holds, so only its station is checked. Every station with a receipt
+  must be bound. A receipt at or after its station's binding that names
+  another key is Corrupt. The rule cannot catch every edit: only the current
+  binding is stored, so an older receipt's key, or a binding's revision raised
+  above every receipt together with a new key, is not checked. A save is not
+  authenticated (ADR-007). The frozen goldens already satisfy the rule and
+  are unchanged.
+
+## Amendment 2: the commodity is iron ore (R01 N1b)
+
+December 6, 2026. Owner decision D5 in signed lan-mail
+REF 20261206-0343-r01-trading-in-game-ok-with-my-4-recomme,
+0002-user.windows-tui: iron ore, with this divisible amendment. Spike S2
+proved an exact 1e-6 quantum for ore, so decision 2's condition holds.
+
+- The port preflight allows a Divisible item only when its quantum is
+  exactly 1e-6. Any other or unknown quantum still refuses.
+- Orders, receipts and the ledger stay in whole units. The port may hold a
+  fraction; the port quantity an order is checked against is the floor of
+  the exact total, and the fraction is never traded.
+- S2 also found SE2 capacity is mass only, so a port may report no volume,
+  but only with the adapter's positive mass-only fact: a volume it cannot
+  read is unknown and refuses. Verification still requires the exact mass
+  delta, and a masked or partial effect still quarantines.
+- A leftover fraction makes the port non-empty, so amendment 1's rebind
+  refuses until the player removes it.
 
 ## Not decided here
 

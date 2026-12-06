@@ -280,6 +280,11 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
     // Engine queue only. No screen is constructed until there is a client factory and route.
     internal bool Toggle() => Toggle(fromHotkey: false);
 
+#if IF_DEV_HOOKS
+    // DEV BUILD ONLY: the toggle the hotkey runs once it has read the chord (OnInput), text-box focus check included.
+    internal bool ToggleAsHotkey() => Toggle(fromHotkey: true);
+#endif
+
     private bool Toggle(bool fromHotkey)
     {
         if (Volatile.Read(ref disposed) != 0 || route is not { } selected) return false;

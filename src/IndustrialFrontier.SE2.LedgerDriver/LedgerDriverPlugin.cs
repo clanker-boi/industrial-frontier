@@ -57,10 +57,14 @@ internal static class LedgerDriverRuntime
                 ["ui"] = cfg.Ui,
                 ["perf"] = cfg.Perf,
                 ["fixture"] = cfg.Fixture is not null,
-                ["fixtureAllowWrites"] = cfg.Fixture?.AllowWrites
+                ["fixtureAllowWrites"] = cfg.Fixture?.AllowWrites,
+                ["frameHistory"] = cfg.FrameHistory,
+                ["spike"] = cfg.Spike,
+                ["economy"] = cfg.Economy
             });
             if (!enabled) return false;
             active = driver;
+            driver.StartFrameHistory();
             // ADR-008: the default-off write grant is requested only on the explicit opt-in, for the one exact key.
             if (cfg.Fixture is { AllowWrites: true } fixture)
             {
@@ -92,10 +96,12 @@ internal static class LedgerDriverRuntime
             ["withheld"] = armed && cfg.Declare == LedgerDriverConfig.DeclareWithhold,
             ["observing"] = armed && cfg.Declare == LedgerDriverConfig.DeclareEnableFlow,
             ["steps"] = cfg.Steps,
-            ["saveName"] = cfg.SaveName
+            ["saveName"] = cfg.SaveName,
+            ["frameHistory"] = cfg.FrameHistory
         });
         if (!ok) return false;
         active = driver;
+        driver.StartFrameHistory();
         if (cfg.Declare == LedgerDriverConfig.DeclareWithhold) driver.StartWithheldSave();
         if (cfg.Declare == LedgerDriverConfig.DeclareEnableFlow) driver.StartEnableFlow();
         return true;
@@ -132,6 +138,9 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
     private LedgerPanelProbe? panelProbe;
     private ILedgerUiProbe? uiProbe;
     private ILedgerUiProbe? fixtureProbe;
+    private ILedgerUiProbe? frameHistory;
+    private ILedgerUiProbe? spikeProbe;
+    private ILedgerUiProbe? economyProbe;
     private int ready;
     private int planted;
 
@@ -163,7 +172,8 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
             ["bytes"] = bytes,
             ["chars"] = snapshot.Text?.Length,
             ["sha256"] = sha,
-            ["worldId"] = snapshot.Ledger?.WorldBindingId.ToString("N")
+            ["worldId"] = snapshot.Ledger?.WorldBindingId.ToString("N"),
+            ["tick"] = snapshot.Ledger?.State.Tick
         });
         if (LedgerMessages.For(snapshot) is { } message)
             cfg.WriteEvent("userMessage", null, new Dictionary<string, object?>
@@ -223,6 +233,25 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
                 ["bytes"] = state.Capture().Payload?.Length
             });
         }
+        if (cfg.Economy is not null)
+        {
+            // R01 N2a: the guard makes the economy probe run alone and command-free; it only samples the product tick.
+            // Fresh saves after economyDone.
+            ILedgerUiProbe? probe;
+            lock (gate) probe = economyProbe ??= LedgerEconomyProbes.Create(cfg, state, server, () => StartSave(server));
+            if (probe is null) cfg.WriteEvent("economyFailed", "Unavailable");
+            else probe.Start();
+            return;
+        }
+        if (cfg.Spike is not null)
+        {
+            // R01 W1: the guard makes the spike probe run alone; any save happens after spikeDone.
+            ILedgerUiProbe? probe;
+            lock (gate) probe = spikeProbe ??= LedgerSpikeProbes.Create(cfg, server, () => StartSave(server));
+            if (probe is null) cfg.WriteEvent("spikeFailed", "Unavailable");
+            else probe.Start();
+            return;
+        }
         if (cfg.Fixture is not null)
         {
             // The guard forbids Steps alongside a fixture script; any save happens after fixtureDone.
@@ -273,6 +302,7 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
             ["chars"] = snapshot.Text?.Length ?? -1,
             ["sha256"] = sha,
             ["worldId"] = snapshot.Ledger?.WorldBindingId.ToString("N"),
+            ["tick"] = snapshot.Ledger?.State.Tick,
             ["fixtureReceipts"] = snapshot.Ledger?.FixtureReceipts?.Length ?? 0,
             ["threadName"] = thread.Name,
             ["managedThreadId"] = thread.ManagedThreadId,
@@ -285,6 +315,16 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
                 ["managedThreadId"] = thread.ManagedThreadId,
                 ["threadName"] = thread.Name
             });
+    }
+
+    /// <summary>Opt-in (FrameHistory): records the renderer's frame history from world load; dumps GIFs on request.</summary>
+    public void StartFrameHistory()
+    {
+        if (!cfg.FrameHistory) return;
+        ILedgerUiProbe? recorder;
+        lock (gate) recorder = frameHistory ??= LedgerFrameHistories.Create(cfg);
+        if (recorder is null) cfg.WriteEvent("frameHistoryError", "Unavailable");
+        else recorder.Start();
     }
 
     /// <summary>
@@ -439,11 +479,20 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
         SessionMarkerSaveTrigger? trigger;
         ILedgerUiProbe? ui;
         ILedgerUiProbe? fixture;
+        ILedgerUiProbe? recorder;
+        ILedgerUiProbe? spike;
+        ILedgerUiProbe? economy;
         LedgerPanelProbe? probe;
         lock (gate)
         {
+            recorder = frameHistory;
+            frameHistory = null;
             fixture = fixtureProbe;
             fixtureProbe = null;
+            spike = spikeProbe;
+            spikeProbe = null;
+            economy = economyProbe;
+            economyProbe = null;
             trigger = saveTrigger;
             saveTrigger = null;
             probe = panelProbe;
@@ -457,6 +506,9 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
         probe?.Dispose();
         ui?.Dispose();
         fixture?.Dispose();
+        recorder?.Dispose();
+        spike?.Dispose();
+        economy?.Dispose();
     }
 }
 
@@ -464,6 +516,18 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
 internal interface ILedgerUiProbe : IDisposable
 {
     void Start();
+}
+
+/// <summary>The retail frame-history recorder needs the render API, so the contract tests compile a replaceable factory.</summary>
+internal static class LedgerFrameHistories
+{
+#if IF_CONTRACT_TESTS
+    public static Func<LedgerDriverConfig, ILedgerUiProbe?> Factory { get; set; } = _ => null;
+
+    public static ILedgerUiProbe? Create(LedgerDriverConfig cfg) => Factory(cfg);
+#else
+    public static ILedgerUiProbe? Create(LedgerDriverConfig cfg) => new LedgerFrameHistory(cfg);
+#endif
 }
 
 internal static class LedgerPerformanceProbes
@@ -496,6 +560,40 @@ internal static class LedgerFixtureProbes
 }
 
 /// <summary>
+/// R01 N2a: the retail economy-tick probe is never linked into the contract tests; they compile a replaceable factory.
+/// </summary>
+internal static class LedgerEconomyProbes
+{
+#if IF_CONTRACT_TESTS
+    public static Func<LedgerDriverConfig, LedgerSessionState, Action, ILedgerUiProbe?> Factory { get; set; } = (_, _, _) => null;
+
+    public static ILedgerUiProbe? Create(LedgerDriverConfig cfg, LedgerSessionState state, Session? server, Action done) =>
+        Factory(cfg, state, done);
+#else
+    public static ILedgerUiProbe? Create(LedgerDriverConfig cfg, LedgerSessionState state, Session? server, Action done) =>
+        server is null ? null : new LedgerEconomyProbe(cfg, state, server, done);
+#endif
+}
+
+/// <summary>
+/// R01 W1: the retail spike probe and its native helpers are never linked into the contract tests; they compile a
+/// replaceable factory instead.
+/// </summary>
+internal static class LedgerSpikeProbes
+{
+#if IF_CONTRACT_TESTS
+    public static Func<LedgerDriverConfig, Action, ILedgerUiProbe?> Factory { get; set; } = (_, _) => null;
+
+    public static ILedgerUiProbe? Create(LedgerDriverConfig cfg, Session? server, Action done) => Factory(cfg, done);
+#else
+    public static ILedgerUiProbe? Create(LedgerDriverConfig cfg, Session? server, Action done) =>
+        server is null ? null
+            : LedgerDriverConfig.IsAnchorSpike(cfg.Spike) ? new LedgerAnchorProbe(cfg, server, done)
+            : new LedgerSpikeProbe(cfg, server, done);
+#endif
+}
+
+/// <summary>
 /// The UI probe needs the retail Avalonia and render assemblies, so the contract tests compile a
 /// replaceable factory instead of linking LedgerUiProbe.
 /// </summary>
@@ -506,6 +604,9 @@ internal static class LedgerUiProbes
 
     public static ILedgerUiProbe? Create(LedgerDriverConfig cfg, LedgerSessionState state, Session? server) => Factory(cfg, state);
 #else
-    public static ILedgerUiProbe? Create(LedgerDriverConfig cfg, LedgerSessionState state, Session? server) => new LedgerUiProbe(cfg, state, server);
+    public static ILedgerUiProbe? Create(LedgerDriverConfig cfg, LedgerSessionState state, Session? server) =>
+        cfg.Ui == LedgerDriverConfig.UiVisual ? new LedgerVisualProbe(cfg, state)
+        : cfg.Ui == LedgerDriverConfig.UiInput ? new LedgerInputProbe(cfg, state)
+        : new LedgerUiProbe(cfg, state, server);
 #endif
 }

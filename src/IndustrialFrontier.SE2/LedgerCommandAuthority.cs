@@ -20,6 +20,19 @@ public static class LedgerCommandAuthority
     public static LedgerCommandRefusal Check(LedgerCommandContext context, LedgerAuthorityEnvironment environment,
         Guid sessionGeneration, long currentRevision)
     {
+        var caller = CheckCaller(context, environment, sessionGeneration);
+        if (caller != LedgerCommandRefusal.None) return caller;
+        return context.ExpectedRevision == currentRevision ? LedgerCommandRefusal.None : LedgerCommandRefusal.StaleRevision;
+    }
+
+    /// <summary>
+    /// Every check of <see cref="Check"/> except the revision: session generation, caller source, environment and
+    /// authentication. A station order (ADR-010 admission order) resolves replay and conflict from its journal
+    /// AFTER this and BEFORE any revision check, so an identical retry after a lost response gets its receipt back.
+    /// </summary>
+    public static LedgerCommandRefusal CheckCaller(LedgerCommandContext context, LedgerAuthorityEnvironment environment,
+        Guid sessionGeneration)
+    {
         if (sessionGeneration == Guid.Empty || context.SessionGeneration != sessionGeneration)
             return LedgerCommandRefusal.StaleSessionGeneration;
         if (context.Caller.Source == LedgerCallerSource.RemoteClient)
@@ -36,6 +49,6 @@ public static class LedgerCommandAuthority
         if (!context.Caller.Authenticated ||
             (context.Caller.Source == LedgerCallerSource.LocalHost && (context.Caller.LocalIdentity is null or 0)))
             return LedgerCommandRefusal.UnauthenticatedCaller;
-        return context.ExpectedRevision == currentRevision ? LedgerCommandRefusal.None : LedgerCommandRefusal.StaleRevision;
+        return LedgerCommandRefusal.None;
     }
 }

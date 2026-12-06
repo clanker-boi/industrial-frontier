@@ -174,6 +174,10 @@ public sealed class WorldLedgerExchangeTests(ITestOutputHelper output)
         { "receipt at another revision", "\"ExpectedRevision\":6}|\"ExpectedRevision\":5}" },
         { "order ID not bound to its revision", BuyId + "|e2b84f07-6c1a-4d93-a5e8-1f70c9d3b624" },
         { "simulated trade reusing a station order ID", Simulated + "|" + SellId },
+        // R01 N1a: a receipt's PortKey must be its station's binding at the receipt's revision.
+        { "receipt naming another station's port", "\"PortKey\":\"foundry-port\",\"ItemDefinitionId\"|\"PortKey\":\"quarry-port\",\"ItemDefinitionId\"" },
+        { "receipt naming an unbound port", "\"PortKey\":\"quarry-port\",\"ItemDefinitionId\"|\"PortKey\":\"quarry-port-2\",\"ItemDefinitionId\"" },
+        { "receipt for an unbound station", ",{\"StationId\":\"foundry\",\"PortKey\":\"foundry-port\",\"BoundAtRevision\":5}]|]" },
     };
 
     [Theory]
@@ -198,6 +202,23 @@ public sealed class WorldLedgerExchangeTests(ITestOutputHelper output)
         }
         Assert.NotEqual(json, edited);
         Assert.True(WorldLedgerDecodeStatus.Corrupt == Status(edited), why);
+    }
+
+    [Fact]
+    public void AReceiptOlderThanItsStationsBindingKeepsTheKeyItWasMadeUnder()
+    {
+        // R01 N1a: a rebind publishes a new BoundAtRevision; receipts before it name the earlier binding's key, which the
+        // ledger no longer holds. Rebinding the foundry at revision 7 leaves its revision-6 receipt valid.
+        var ledger = ExchangeLedger();
+        var exchange = ledger.Exchange!;
+        var rebound = ledger with
+        {
+            Exchange = exchange with { Ports = [exchange.Ports[0], new("foundry", "foundry-port-2", 7)] }
+        };
+        Assert.Equal(WorldLedgerDecodeStatus.Valid, WorldLedgerCodec.Decode(WorldLedgerCodec.Encode(rebound)).Status);
+        // At or after the binding's revision the receipt must name the current key.
+        var forged = rebound with { Exchange = rebound.Exchange! with { Ports = [exchange.Ports[0], new("foundry", "foundry-port-2", 6)] } };
+        Assert.Throws<InvalidDataException>(() => WorldLedgerCodec.Validate(forged));
     }
 
     [Fact]

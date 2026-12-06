@@ -44,6 +44,32 @@ public sealed class EconomyClockTests
         Assert.Equal(1, Clock.TicksDue(30, Clock.NextDueAt(30)!.Value));
     }
 
+    [Theory]
+    [InlineData(0L, 0L, 0L)] [InlineData(0L, 600_000L, 0L)] [InlineData(0L, 660_000L, 1L)] [InlineData(0L, 6_000_000L, 90L)]
+    [InlineData(3L, 300_000L, 0L)] [InlineData(5L, 120_000L, 0L)] [InlineData(5L, 1_200_000L, 5L)]
+    public void TicksSkippedIsTheExcessOverTheCatchUpCap(long tick, long elapsed, long expected)
+    {
+        Assert.Equal(expected, Clock.TicksSkipped(tick, elapsed));
+        // Applying TicksDue and skipping TicksSkipped always lands on the clock's target when one is due.
+        var due = Clock.TicksDue(tick, elapsed);
+        if (due > 0) Assert.Equal(elapsed / Clock.PeriodMilliseconds, tick + due + Clock.TicksSkipped(tick, elapsed));
+    }
+
+    [Fact]
+    public void SkipAheadMovesTheClockWithoutConsumption()
+    {
+        var state = FrontierState.Fixture();
+        var skipped = FrontierMarket.SkipAhead(state, 90);
+        Assert.True(skipped.Success, skipped.Error);
+        Assert.Equal(90, skipped.State.Tick);
+        Assert.Equal(state.Consumed, skipped.State.Consumed);
+        Assert.Equal(state.Stations, skipped.State.Stations);
+        Assert.Null(skipped.Receipt);
+        Assert.Same(state, FrontierMarket.SkipAhead(state, 0).State); // nothing to publish
+        Assert.False(FrontierMarket.SkipAhead(state, -1).Success);
+        Assert.False(FrontierMarket.SkipAhead(state with { Tick = long.MaxValue - 1 }, 2).Success);
+    }
+
     [Fact]
     public void RejectsInvalidInputsAndSettings()
     {

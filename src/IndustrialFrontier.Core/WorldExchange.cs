@@ -50,7 +50,18 @@ public sealed record WorldExchange(
                 throw new InvalidDataException("Invalid port binding.");
         }
         StationExchange.Validate(exchange.Receipts, state, ledgerRevision);
-        if (exchange.Receipts?.Any(r => r.Order.ItemDefinitionId != exchange.ItemDefinitionId) == true)
+        if (exchange.Receipts?.Any(r => r.Order.ItemDefinitionId != exchange.ItemDefinitionId || !BoundAt(exchange.Ports, r)) == true)
             throw new InvalidDataException("Invalid station receipt.");
+    }
+
+    // R01 N1a (deferred from E3): a receipt's PortKey must be its station's binding at the receipt's revision. Bindings are
+    // never removed, so a station with a receipt is bound. Only the current binding is stored: a receipt published at or
+    // after BoundAtRevision must name it; an older receipt was made under an earlier binding of the same station (a
+    // rebind publishes a new BoundAtRevision) whose key the ledger no longer holds, so only its station is checked.
+    private static bool BoundAt(PortBinding[] ports, StationReceipt receipt)
+    {
+        var binding = ports.FirstOrDefault(p => p.StationId == receipt.Order.StationId);
+        return binding is not null &&
+            (receipt.Revision < binding.BoundAtRevision || string.Equals(binding.PortKey, receipt.Order.PortKey, StringComparison.Ordinal));
     }
 }

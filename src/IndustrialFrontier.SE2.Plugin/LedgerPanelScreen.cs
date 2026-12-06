@@ -165,6 +165,10 @@ public sealed class LedgerPanelScreen : ScreenView
                 }
             }
         };
+        // The theme's TextBox style sets a larger FontSize than the panel's body text, and its watermark template binds to
+        // that size, so "What happened? (optional)" rendered larger than the text around it. A local binding to a body
+        // text field's inherited size outranks the style and keeps the note and its watermark in the same style.
+        note.Bind(TemplatedControl.FontSizeProperty, reportStatus.GetObservable(TextBlock.FontSizeProperty));
         // Both passes see handled events too: the tunnel pass records where the open tab was, and the bubble pass
         // scrolls it only when nothing below (the tab's own ScrollViewer) already did.
         AddHandler(PointerWheelChangedEvent, OnWheelTunnel, RoutingStrategies.Tunnel, handledEventsToo: true);
@@ -350,6 +354,10 @@ internal sealed class LedgerPanelViewModel : ScreenViewModel
         this.actions = actions;
         NeedsGeneralUIInput = true;
         AllowsInputBelowUI = false;
+        // AllowsInputBelowUI only blocks input layers below the UI layer. The HUD toolbar screen's input context sits on
+        // a higher layer and claims the mouse wheel (next/previous tile) before Avalonia sees it, so the screen manager
+        // must deactivate the input contexts of the screens below this one while it is open, as Keen's Options screen does.
+        AllowsInputFromLowerScreens = false;
         KeepsOtherScreensVisible = true;
         DisposeOnClosingAction = true;
     }
