@@ -424,7 +424,7 @@ samples and 0 guard detections across all three launches (25 ms sampling).
 | Variant | Survey | Reload | Copy |
 | --- | --- | --- | --- |
 | A `Surface` (centred on the voxel surface hit, 1.2 m below the character) | Static, 0 m from spawn in all 19 samples | Static, 0 m in all 19 | Static, 0 m in all 19 |
-| A `Buried` (control, 2 m below the surface) | Static until 5 to 8 s of the window (16 to 19 s after spawn), then **Dynamic** and falling | Dynamic, falling | Dynamic, falling |
+| A `Buried` (control, 2 m below the surface) | Static at 10 s after spawn, **Dynamic** by 16 s, then falling | Dynamic, falling | Dynamic, falling |
 | B `StationPort` (Cargo150 on the 324-block static station 67 m away) | Attached at cell `114,-1,-79`, box `112,-3,-81..117,2,-76`, face to face with the station's +X face. The overlap check passed (extent measured on an A port: `-2..3`, the same as the default). The block is in the station grid with an inventory | Same block, same cells, inventory | Same |
 | Station itself | Static, 0 m from its position, 324 own blocks, own cells `-6,-11,-111..111,32,59`, identical before and after the add | Identical | Identical |
 
