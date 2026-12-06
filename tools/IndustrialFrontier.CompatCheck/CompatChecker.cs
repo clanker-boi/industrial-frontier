@@ -79,6 +79,8 @@ public sealed class CompatReport
     public List<AssemblySummary> Assemblies { get; } = [];
     public List<CompatProblem> Problems { get; } = [];
     public List<CompatWarning> Warnings { get; } = [];
+    /// <summary>First-party assemblies the plugin references, found beside it: resolved, but not game members to verify.</summary>
+    public List<string> FirstParty { get; } = [];
     public bool Passed => Problems.Count == 0;
 }
 
@@ -93,10 +95,21 @@ public sealed class CompatChecker : IDisposable
 
     private readonly GameBuild _game;
 
-    public CompatChecker(string gameDir)
+    /// <summary>
+    /// Our own assemblies that ship beside the plugin. A checked DLL may reference them (the Dev LedgerDriver references
+    /// the plugin and Core). They are read beside the checked DLL so the game types their types derive from or implement
+    /// can be followed, but their own members are not game members and are not verified. One that is referenced but
+    /// not beside the checked DLL is a missing assembly. A game build assembly of the same name is always the game's.
+    /// </summary>
+    public static readonly IReadOnlyList<string> DefaultFirstParty = ["IndustrialFrontier.SE2.Plugin", "IndustrialFrontier.Core"];
+
+    private readonly HashSet<string> _firstParty;
+
+    public CompatChecker(string gameDir, IEnumerable<string>? firstParty = null)
     {
         if (!Directory.Exists(gameDir)) throw new DirectoryNotFoundException("Game build folder not found: " + gameDir);
         _game = new GameBuild(gameDir);
+        _firstParty = new HashSet<string>(firstParty ?? DefaultFirstParty, StringComparer.OrdinalIgnoreCase);
     }
 
     public void Dispose() => _game.Dispose();
@@ -116,7 +129,8 @@ public sealed class CompatChecker : IDisposable
         var dir = Path.GetDirectoryName(Path.GetFullPath(pluginPath))!;
         // Label: parent folder and file name only (e.g. "Player/IndustrialFrontier.SE2.Plugin.dll"), never a full path.
         var label = Path.GetFileName(dir) is { Length: > 0 } parent ? parent + "/" + Path.GetFileName(pluginPath) : Path.GetFileName(pluginPath);
-        return new Run(this, pe, md, dir).Execute(label);
+        using var run = new Run(this, pe, md, dir);
+        return run.Execute(label);
     }
 
     private readonly record struct Target(GameAssembly Asm, TypeDefinitionHandle Handle, ImmutableArray<string> Context)
@@ -131,9 +145,11 @@ public sealed class CompatChecker : IDisposable
 
     private enum Lookup { Found, Mismatch, Missing, Unverifiable }
 
-    private sealed class Run(CompatChecker owner, PEReader pe, MetadataReader md, string pluginDir)
+    private sealed class Run(CompatChecker owner, PEReader pe, MetadataReader md, string pluginDir) : IDisposable
     {
         private readonly GameBuild _game = owner._game;
+        // First-party assemblies read beside the checked DLL (null: not there, or not a managed assembly of that name).
+        private readonly Dictionary<string, GameAssembly?> _firstParty = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<TypeReferenceHandle, Target> _resolved = [];
         private readonly Dictionary<string, (string Version, int Types, int Members)> _stats = new(StringComparer.Ordinal);
         private readonly HashSet<string> _ignoresAccessChecksTo = new(StringComparer.OrdinalIgnoreCase);
@@ -182,11 +198,59 @@ public sealed class CompatChecker : IDisposable
                         Problem(ProblemKind.MissingAssembly, name, name, "the game build's " + name + ".dll is not a managed assembly", []);
                     _stats[name] = (version, 0, 0);
                 }
+                else if (IsFirstPartyName(name))
+                {
+                    if (FirstParty(name) is null)
+                        Problem(ProblemKind.MissingAssembly, name, name, File.Exists(Path.Combine(pluginDir, name + ".dll"))
+                            ? "the first-party " + name + ".dll beside the plugin is not a managed assembly of that name"
+                            : "first-party assembly not beside the plugin", []);
+                    else if (!_report.FirstParty.Contains(name)) _report.FirstParty.Add(name);
+                }
                 else if (!IsFramework(name) && !File.Exists(Path.Combine(pluginDir, name + ".dll")))
                 {
                     Problem(ProblemKind.MissingAssembly, name, name, "not in the game build, the framework or beside the plugin", []);
                 }
             }
+        }
+
+        /// <summary>A first-party name the game build does not claim (a game assembly is always checked as the game's).</summary>
+        private bool IsFirstPartyName(string name) => owner._firstParty.Contains(name) && !_game.Has(name) && !IsFramework(name);
+
+        /// <summary>A first-party assembly read from beside the checked DLL, or null when it is not there.</summary>
+        private GameAssembly? FirstParty(string name)
+        {
+            if (!IsFirstPartyName(name)) return null;
+            if (_firstParty.TryGetValue(name, out var cached)) return cached;
+            var path = Path.Combine(pluginDir, name + ".dll");
+            GameAssembly? assembly = null;
+            if (File.Exists(path))
+            {
+                try { assembly = GameAssembly.TryOpen(path); }
+                catch (IOException) { assembly = null; }
+                if (assembly is not null && !string.Equals(assembly.Name, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    assembly.Dispose();
+                    assembly = null;
+                }
+            }
+            _firstParty[name] = assembly;
+            return assembly;
+        }
+
+        /// <summary>A plugin TypeRef into a first-party assembly, resolved there (to follow its game base types and interfaces).</summary>
+        private Target? FirstPartyType(EntityHandle handle)
+        {
+            if (handle.Kind != HandleKind.TypeReference) return null;
+            var typeRef = (TypeReferenceHandle)handle;
+            var scope = Names.ScopeAssembly(md, typeRef);
+            if (scope is null || FirstParty(scope) is null) return null;
+            return Resolve(scope, Names.Of(md, typeRef), default).Target;
+        }
+
+        public void Dispose()
+        {
+            foreach (var assembly in _firstParty.Values) assembly?.Dispose();
+            _firstParty.Clear();
         }
 
         private bool IsGame(string? assembly) => assembly is not null && _stats.ContainsKey(assembly) && _game.Get(assembly) is not null;
@@ -220,10 +284,14 @@ public sealed class CompatChecker : IDisposable
             }
         }
 
-        /// <summary>Finds a type by full name in a game assembly, following type forwarders.</summary>
+        /// <summary>
+        /// Finds a type by full name in a game assembly, following type forwarders. A first-party assembly beside the
+        /// checked DLL (never one the game build has) is searched too, so base chains can pass through our own types.
+        /// Plugin TypeRefs into first-party assemblies are never in _resolved, so their members are not verified.
+        /// </summary>
         private (Target? Target, string? MissingAssembly) Resolve(string assembly, string fullName, ImmutableArray<string> context, int depth = 0)
         {
-            var asm = _game.Get(assembly);
+            var asm = _game.Get(assembly) ?? FirstParty(assembly);
             if (asm is null) return (null, assembly);
             if (asm.Types.TryGetValue(fullName, out var handle)) return (new Target(asm, handle, context), null);
             if (depth < 8 && asm.Exported.TryGetValue(fullName, out var exported))
@@ -1215,6 +1283,9 @@ public sealed class CompatChecker : IDisposable
             }
             if (InvolvesGame(argument)) return true;
             if (!argument.Arguments.IsDefaultOrEmpty && argument.Arguments.Any(a => ReachesGame(a, depth + 1))) return true;
+            // A first-party type (or an unreadable one): its bases may be game types, so a game change can matter.
+            if (argument.Handle.Kind == HandleKind.TypeReference && Names.ScopeAssembly(md, (TypeReferenceHandle)argument.Handle) is { } scope
+                && IsFirstPartyName(scope)) return true;
             if (argument.Handle.Kind != HandleKind.TypeDefinition) return false;
             var type = md.GetTypeDefinition((TypeDefinitionHandle)argument.Handle);
             if (!type.BaseType.IsNil && (GameType(type.BaseType) is not null || ReachesGame(ArgOf(type.BaseType), depth + 1))) return true;
@@ -1382,7 +1453,8 @@ public sealed class CompatChecker : IDisposable
                 var baseName = definition.BaseType.IsNil ? "" : TokenText(definition.BaseType);
                 return !definition.BaseType.IsNil && baseName is not ("System.ValueType" or "System.Enum");
             }
-            if (type.Handle.Kind == HandleKind.TypeReference && _resolved.TryGetValue((TypeReferenceHandle)type.Handle, out var target))
+            if (type.Handle.Kind == HandleKind.TypeReference
+                && (_resolved.TryGetValue((TypeReferenceHandle)type.Handle, out var resolved) ? resolved : FirstPartyType(type.Handle)) is { } target)
                 return (target.Definition.Attributes & TypeAttributes.Interface) == 0 && !target.Definition.BaseType.IsNil && !IsValueType(target);
             return false;
         }
@@ -1402,7 +1474,8 @@ public sealed class CompatChecker : IDisposable
                 return false;
             }
             if (argument.Handle.Kind == HandleKind.TypeDefinition) return Has(md, md.GetTypeDefinition((TypeDefinitionHandle)argument.Handle));
-            if (argument.Handle.Kind == HandleKind.TypeReference && _resolved.TryGetValue((TypeReferenceHandle)argument.Handle, out var target))
+            if (argument.Handle.Kind == HandleKind.TypeReference
+                && (_resolved.TryGetValue((TypeReferenceHandle)argument.Handle, out var resolved) ? resolved : FirstPartyType(argument.Handle)) is { } target)
                 return Has(target.Asm.Md, target.Definition);
             return false;
         }
@@ -1433,12 +1506,15 @@ public sealed class CompatChecker : IDisposable
                 {
                     names.Add(TokenText(type.BaseType));
                     if (GameType(type.BaseType) is { } gameBase) AddGameHierarchy(names, gameBase.Target);
+                    else if (FirstPartyType(type.BaseType) is { } ownBase) AddGameHierarchy(names, ownBase);
                     return names;
                 }
                 handle = type.BaseType;
             }
             if (handle.Kind == HandleKind.TypeReference && _resolved.TryGetValue((TypeReferenceHandle)handle, out var target))
                 AddGameHierarchy(names, target);
+            else if (FirstPartyType(handle) is { } own)
+                AddGameHierarchy(names, own);
             return names;
         }
 
@@ -1449,8 +1525,15 @@ public sealed class CompatChecker : IDisposable
             {
                 var levelMd = level.Asm.Md;
                 names.Add(level.Context.IsDefaultOrEmpty ? level.Name : level.Name + "<" + string.Join(",", level.Context) + ">");
+                // A first-party level's interfaces were compiled against an older game: a name counts only if it
+                // still resolves (in the game, a first-party assembly or the framework).
+                var firstPartyLevel = _firstParty.ContainsValue(level.Asm);
                 foreach (var i in level.Definition.GetInterfaceImplementations())
-                    names.Add(TypeText(levelMd, levelMd.GetInterfaceImplementation(i).Interface, level.Context));
+                {
+                    var iface = levelMd.GetInterfaceImplementation(i).Interface;
+                    if (firstPartyLevel && Step(level.Asm, iface, level.Context) is { Next: null, Stop: not (Stop.Framework or Stop.Root) }) continue;
+                    names.Add(TypeText(levelMd, iface, level.Context));
+                }
             }
             if (chain.Stop is Stop.Framework or Stop.Root) names.Add(chain.StopName);
         }

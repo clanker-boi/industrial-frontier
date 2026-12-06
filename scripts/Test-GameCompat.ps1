@@ -13,7 +13,13 @@ sealed base type, new abstract or interface members, overrides of removed or sea
 layout scripts/Publish-RefStubs.ps1 writes (one stub per GameAssembly plus ref-stubs.json).
 
 Without -Plugin, the script first builds the Player and Dev plugins against -GameDir into the git-ignored
-.local/compat-check/<Configuration>/ folder and checks those. On update day, check the DLLs built BEFORE the update
+.local/compat-check/<Configuration>/ folder and checks those. Against an installed game it also builds and checks the
+test-only Dev LedgerDriver (it builds only against an installed game, never reference stubs).
+
+Our own assemblies beside a checked DLL (IndustrialFrontier.SE2.Plugin and IndustrialFrontier.Core, plus any
+-FirstParty names) are first-party: a reference to one resolves there, so the game types its types derive from are
+still followed and checked, but its own members are not game members. A referenced first-party DLL that is not beside
+the checked DLL fails the check. On update day, check the DLLs built BEFORE the update
 instead (pass them with -Plugin), because DLLs freshly built against the new build trivially match it.
 
 Exit code: 0 every reference resolves; 1 at least one break. Bad input (no game build, missing DLL) throws.
@@ -43,6 +49,8 @@ param(
     [string]$DotNet = 'dotnet',
     # Optional machine-readable report (file names only, no local paths).
     [string]$JsonReport,
+    # More first-party assembly names (simple names) besides IndustrialFrontier.SE2.Plugin and IndustrialFrontier.Core.
+    [string[]]$FirstParty,
     [switch]$SkipIfNoGame
 )
 $ErrorActionPreference = 'Stop'
@@ -153,6 +161,17 @@ if ($plugins.Count -eq 0) {
         Invoke-CompatNative "$configuration plugin build" { & $DotNet build $project -c $configuration @properties -o $out --no-incremental -nologo -v q }
         $plugins += (Join-Path $out 'IndustrialFrontier.SE2.Plugin.dll')
     }
+    if ($stubs) {
+        Write-Host 'Not checking the Dev LedgerDriver: it builds only against an installed game, not reference stubs.'
+    } else {
+        # Test-only, Dev only. Built next to the Dev plugin, so the plugin and Core it references are beside it. Its
+        # project reference rebuilds the Dev plugin into the same folder with the same settings, before the check runs.
+        $driver = Join-Path $repo 'src/IndustrialFrontier.SE2.LedgerDriver/IndustrialFrontier.SE2.LedgerDriver.csproj'
+        $out = Join-Path $work 'Dev'
+        Write-Host 'Building the Dev LedgerDriver against this game build.'
+        Invoke-CompatNative 'Dev LedgerDriver build' { & $DotNet build $driver -c Dev "-p:Game2Dir=$folder" -o $out --no-incremental -nologo -v q }
+        $plugins += (Join-Path $out 'IndustrialFrontier.SE2.LedgerDriver.dll')
+    }
 }
 foreach ($dll in $plugins) {
     if (-not (Test-Path -LiteralPath $dll -PathType Leaf)) { throw "Plugin DLL not found: $dll" }
@@ -161,6 +180,9 @@ foreach ($dll in $plugins) {
 # ---- Run ------------------------------------------------------------------------------------------------------
 $arguments = @($tool, '--game', $folder)
 if ($JsonReport) { $arguments += @('--json', [IO.Path]::GetFullPath($JsonReport)) }
+foreach ($name in @(@($FirstParty) | Where-Object { $_ } | ForEach-Object { $_ -split ',' } | Where-Object { $_.Trim() })) {
+    $arguments += @('--first-party', $name.Trim())
+}
 $arguments += $plugins
 & $DotNet @arguments
 $code = $LASTEXITCODE
