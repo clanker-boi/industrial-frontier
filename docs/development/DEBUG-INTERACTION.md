@@ -52,6 +52,43 @@ and inspects the game's own rendered frames and control tree. The launcher
 requires a hidden window, a clean exit, zero foreground samples and a saved
 world whose metadata records `UsedDebugMenu=false`.
 
+## Frame-history GIFs
+
+`-FrameHistoryGif` (`-Mode Ledger` only) is off by default. With it, the
+guarded Dev driver calls `RenderSystem.SetFrameHistoryEnabled(true)` when the
+world loads. That keeps the renderer's own ring of downsampled frames, about
+10 s at 512x288. These are frames of the game's final render target, so a GIF
+never shows the desktop or another window. A dump goes through
+`DumpFrameHistoryAnim` into the run's own `-appData`, at
+`Temp/FrameHistory/if-<pid>-<name>.gif`. The engine logs
+`[FrameHistory] Wrote N-frame GIF (WxH) to <path>` in the process's Render12 log
+when the file is finished.
+
+When a launch is ready to close, the runner writes
+`frame-history-end.request`, which holds the run id, next to the observations.
+The driver then dumps `end`. The runner waits up to 20 s for the Wrote line or
+a refusal, then closes the window as usual. The runner copies every written
+GIF to `<run>/evidence/frame-history/<launch>/` under the git-ignored
+`artifacts/` and records it in the case summary. A Wrote line outside the run's
+appdata fails the launch. The option cannot be combined with `Performance`.
+
+`-LedgerCase PanelVisual -FrameHistoryGif` opens the mod panel through the Dev
+seam (`Ui: Visual`, both panel flags, EmptyWorld, no save). It selects each tab
+through its automation peer and sends three wheel notches to Diagnostics. At
+each point (`ledger`, `diagnostics`, `diagnostics-scrolled`, `settings`) it
+records:
+
+- the button text layout: lines, ellipsis trimming, overflow, theme scale and
+  whether the button is in the viewport;
+- a 1280x720 still of the game's own render target, copied to
+  `evidence/stills/panel-visual`;
+- a GIF.
+
+The case passes when this evidence is complete. What the evidence shows, for
+example trimmed text or a wheel that did not scroll, is printed and stored as
+findings. Findings do not fail the case. Synthetic coverage is in
+`tests/scripts/Test-FrameHistoryPolicy.ps1`.
+
 ## Other candidates considered
 
 Static observations from installed retail API metadata and XML documentation.

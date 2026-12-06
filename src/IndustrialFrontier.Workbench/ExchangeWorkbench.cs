@@ -339,7 +339,10 @@ internal static class ExchangeWorkbench
         return next;
     }
 
-    /// <summary>Host simulation time passes; EconomyClock decides the due ticks, bounded per call.</summary>
+    /// <summary>
+    /// Host simulation time passes; EconomyClock decides the due ticks. At most MaxCatchUpTicks are consumed after
+    /// any gap and the excess is skipped without consumption in the same revision (ADR-010 decision 7).
+    /// </summary>
     private static ExchangeLab Wait(ExchangeLab lab, long seconds)
     {
         if (seconds is < 0 or > 315_360_000) return Refuse(lab, "Seconds must be 0..315360000.");
@@ -352,15 +355,15 @@ internal static class ExchangeWorkbench
             return next;
         }
         var due = lab.Clock.TicksDue(lab.Market.Tick, elapsed);
+        var skipped = lab.Clock.TicksSkipped(lab.Market.Tick, elapsed);
         if (due > 0)
         {
             var advanced = FrontierMarket.Advance(lab.Market, due);
+            if (advanced.Success) advanced = FrontierMarket.SkipAhead(advanced.State, skipped);
             if (!advanced.Success) return Refuse(lab, advanced.Error!);
             next = next with { Market = advanced.State, Revision = checked(lab.Revision + 1) };
         }
-        // TicksDue is capped per call; the backlog shown is the uncapped remainder.
-        var remaining = Math.Max(0L, elapsed / next.Clock.PeriodMilliseconds - next.Market.Tick);
-        Console.WriteLine(Inv($"CLOCK +{seconds}s: {due} tick(s) applied{(remaining > 0 ? $", {remaining} more due (catch-up bound {lab.Clock.MaxCatchUpTicks})" : "")}."));
+        Console.WriteLine(Inv($"CLOCK +{seconds}s: {due} tick(s) applied{(skipped > 0 ? $", {skipped} skipped (catch-up cap {lab.Clock.MaxCatchUpTicks})" : "")}."));
         Status(next);
         return next;
     }

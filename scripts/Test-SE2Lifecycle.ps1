@@ -1,5 +1,6 @@
 # Optional retail-only fixture. Own hidden process, fresh data, no external UI automation, no desktop
-# capture; a read-only focus monitor fails any launch whose game window reaches the foreground.
+# capture; a read-only focus monitor fails any launch whose game window reaches the foreground, and a
+# foreground guard (SE2.ForegroundGuard.ps1) makes that rarer and gives the foreground straight back.
 # Save flows are test-only. LoadSave requires accepted, unchanged evidence and file hashes.
 param(
     [string]$Game2Dir = $env:SE2_GAME2_DIR,
@@ -28,12 +29,23 @@ param(
     # PlayerLateDeclare (v0.1.0 release check) seeds ledger saves with the Dev pair (Active, and a FutureVersion plant),
     # then loads each with the PLAYER plugin alone, saves it with the Player plugin plus the standalone save probe,
     # reloads it with the Player plugin alone, and verifies the payload bytes with the Dev pair. Needs -PlayerBuildDir.
-    [ValidateSet('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad', 'Rollback', 'DebugPanel', 'UiProbe', 'LedgerPanel', 'Performance', 'Mutation', 'PhysicalRoundtrip', 'Untouched', 'NeverInitialized', 'Withheld', 'LateDeclare', 'PlayerFresh', 'EnableFlow', 'V1Load', 'CompatPause', 'V2InV1', 'PlayerLateDeclare')][string[]]$LedgerCase = @('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'),
+    # PanelVisual opens the mod panel, visits each tab and wheel-scrolls Diagnostics, with a frame-history GIF, a still and
+    # the layout at each point; read-only, never in the default set, and it needs -FrameHistoryGif.
+    # PanelInput checks the open panel turns the HUD toolbar input context off (it takes the mouse wheel) and back on
+    # when it closes, and that the hotkey's toggle path closes it; read-only, never in the default set.
+    # EconomyTick (R01 N2a) plants a ledger with an Exchange in a fresh disposable EmptyWorld, samples the PRODUCT economy
+    # tick against FrameTime, saves, reloads that save and samples again (scripts/SE2.EconomyTick.ps1 judges it). It issues
+    # no ledger command and touches no inventory; never in the default set.
+    [ValidateSet('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad', 'Rollback', 'DebugPanel', 'UiProbe', 'LedgerPanel', 'Performance', 'Mutation', 'PhysicalRoundtrip', 'Untouched', 'NeverInitialized', 'Withheld', 'LateDeclare', 'PlayerFresh', 'EnableFlow', 'V1Load', 'CompatPause', 'V2InV1', 'PlayerLateDeclare', 'PanelVisual', 'PanelInput', 'Spikes', 'AnchoredPort', 'EconomyTick')][string[]]$LedgerCase = @('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'),
     [switch]$LedgerDebug,
     [string]$PlayerBuildDir,
     # R00.5 phase 6 V1Load/V2InV1: import a ledger save written by another build; V2InV1 also loads the older (v1) build named here.
     [string]$ImportLedgerSave, [string]$ImportLedgerSha, [long]$ImportLedgerRevision = -1, [string]$ImportLedgerWorldId,
     [string]$OldLedgerBuildInfo, [string]$OldLedgerSource,
+    # -Mode Ledger only, off by default: every driver launch records the renderer's own frame history (game frames only,
+    # never the desktop) from world load and dumps it as GIFs inside the run's -appData; the runner waits for each GIF,
+    # copies it to <case run>/evidence/frame-history/<launch>/ (git-ignored) and records it. See SE2.FrameHistory.ps1.
+    [switch]$FrameHistoryGif,
     [switch]$Run,
     [switch]$AllowExistingInstances
 )
@@ -45,7 +57,9 @@ param(
 . (Join-Path $PSScriptRoot 'SE2.LedgerFixture.ps1')
 . (Join-Path $PSScriptRoot 'SE2.LedgerPerformance.ps1')
 . (Join-Path $PSScriptRoot 'SE2.FocusMonitor.ps1')
-. (Join-Path $PSScriptRoot 'SE2.ForegroundLock.ps1')
+. (Join-Path $PSScriptRoot 'SE2.ForegroundGuard.ps1')
+. (Join-Path $PSScriptRoot 'SE2.FrameHistory.ps1')
+. (Join-Path $PSScriptRoot 'SE2.EconomyTick.ps1')
 $repo = Split-Path $PSScriptRoot -Parent
 if ($env:OS -ne 'Windows_NT') { throw 'The retail lifecycle fixture requires Windows.' }
 $installation = Resolve-SE2Installation -Game2Dir $Game2Dir -SteamDir $SteamDir
@@ -72,6 +86,9 @@ if (($ImportLedgerSave -or $ImportLedgerSha -or $ImportLedgerWorldId -or $Import
 if (($OldLedgerBuildInfo -or $OldLedgerSource) -and ($Mode -ne 'Ledger' -or $LedgerCase -notcontains 'V2InV1')) {
     throw '-OldLedgerBuildInfo and -OldLedgerSource are only for the V2InV1 ledger case.'
 }
+if ($FrameHistoryGif -and $Mode -ne 'Ledger') { throw '-FrameHistoryGif requires -Mode Ledger.' }
+if ($FrameHistoryGif -and $LedgerCase -contains 'Performance') { throw '-FrameHistoryGif would skew the Performance case; run it without GIFs.' }
+if ($Mode -eq 'Ledger' -and $LedgerCase -contains 'PanelVisual' -and -not $FrameHistoryGif) { throw 'The PanelVisual case records GIFs: add -FrameHistoryGif.' }
 if ($LedgerDebug -and ($Mode -ne 'Ledger' -or $LedgerCase -notcontains 'DebugPanel')) {
     throw '-LedgerDebug requires -Mode Ledger and the DebugPanel case.'
 }
@@ -275,7 +292,10 @@ function Invoke-SE2OwnedLaunch {
         [ValidateRange(10, 560)][int]$CloseCapSeconds = 100, [ValidateRange(0, 600)][int]$LaunchTimeoutSeconds = 0,
         [ValidateRange(0, 600)][int]$NoLoadCloseSeconds = 0, [switch]$EnableLedgerDebug, [switch]$EnableLedgerPanel,
         [switch]$MeasurePerformance, [string]$KillAfterObservation, [ValidateRange(10, 300)][int]$MinWorldSeconds = 10,
-        [string]$SaveProbeConfigPath)
+        [string]$SaveProbeConfigPath, [switch]$FrameHistoryEnd)
+    # -FrameHistoryEnd (Ledger -FrameHistoryGif only): when the launch is ready to close, ask the driver for the
+    # end-of-case GIF first and close once the engine logged it written or refused, or after $frameHistoryEndSeconds.
+    if ($FrameHistoryEnd -and ($Mode -ne 'Ledger' -or -not $LedgerConfigPath)) { throw '-FrameHistoryEnd needs a Ledger driver launch.' }
     # -KillAfterObservation (ADR-008 interruption only): once the world loaded and the pattern appears in
     # this launch's observations, the owned processes are force-stopped instead of window-closed.
     if ($KillAfterObservation -and ($Mode -ne 'Ledger' -or $CloseAfterObservation -or $Observe -or $MeasurePerformance)) {
@@ -306,19 +326,25 @@ function Invoke-SE2OwnedLaunch {
     # EDGE-017: read-only foreground sampling for the whole owned launch (see SE2.FocusMonitor.ps1).
     $focusMonitor = Start-SE2FocusMonitor
     $focus = $null
+    $focusDetail = $null
     $focusHit = $false
+    $foregroundGuard = $null
     $foregroundLock = $null
+    $foregroundRecord = $null
     $started = [DateTimeOffset]::UtcNow
     try {
         if ($Mode -eq 'Ledger' -and @(Get-Process SpaceEngineers2* -ErrorAction SilentlyContinue).Count) {
             throw 'A foreign SpaceEngineers2 process is running. Ledger launch cancelled.'
         }
-        # The game must not inherit this runner's right to take the foreground (see SE2.FocusMonitor.ps1).
-        $foregroundLock = Lock-SE2Foreground
+        # The game must not take the foreground: lock it, keep retrying, give it back (see SE2.ForegroundGuard.ps1).
+        $foregroundGuard = Start-SE2ForegroundGuard -Exclude @($protected)
+        $foregroundLock = Lock-SE2Foreground $foregroundGuard
         $process = [Diagnostics.Process]::Start($start)
-    } catch { Unlock-SE2Foreground $foregroundLock; $null = $focusMonitor.Stop(); throw }
+    } catch { $null = Stop-SE2ForegroundGuard $foregroundGuard $foregroundLock; $focusMonitor.Stop(); throw }
     $owned = [Collections.Generic.HashSet[int]]::new()
     $null = $owned.Add($process.Id)
+    $focusMonitor.AddOwned($process.Id)
+    if ($foregroundGuard) { $foregroundGuard.AddOwned($process.Id) }
     $foreign = [Collections.Generic.HashSet[int]]::new()
     $reporters = [Collections.Generic.HashSet[int]]::new()
     $reporterImages = [Collections.Generic.HashSet[string]]::new()
@@ -338,6 +364,10 @@ function Invoke-SE2OwnedLaunch {
     $perfClock = $null
     $perfSamples = [Collections.Generic.List[object]]::new()
     $forcedStopAt = $null
+    $frameHistoryEndSeconds = 20
+    $gifEndAt = $null
+    $gifEndBefore = $null
+    $gifEndState = $null
     try {
         try { $process.PriorityClass = [Diagnostics.ProcessPriorityClass]::BelowNormal } catch { }
         do {
@@ -346,10 +376,12 @@ function Invoke-SE2OwnedLaunch {
                 $_.CommandLine -and $_.CommandLine.IndexOf($root, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
                 ($owned.Contains([int]$_.ProcessId) -or $owned.Contains([int]$_.ParentProcessId))
             })
-            foreach ($child in $running) { $null = $owned.Add([int]$child.ProcessId) }
-            foreach ($foregroundPid in $focusMonitor.Snapshot()) {
-                if ($owned.Contains($foregroundPid)) { $focusHit = $true; break }
+            foreach ($child in $running) {
+                $null = $owned.Add([int]$child.ProcessId)
+                $focusMonitor.AddOwned([int]$child.ProcessId)
+                if ($foregroundGuard) { $foregroundGuard.AddOwned([int]$child.ProcessId) }
             }
+            if ($focusMonitor.AnyForeground([int[]]@($owned)) -or ($foregroundGuard -and $foregroundGuard.OwnedDetections -gt 0)) { $focusHit = $true }
             if ($focusHit) { break }
             foreach ($other in $all) {
                 $otherId = [int]$other.ProcessId
@@ -426,34 +458,67 @@ function Invoke-SE2OwnedLaunch {
                     }
                 } elseif ($null -eq $closeRequestedAt -and ([DateTimeOffset]::UtcNow - $worldLoadedAt).TotalSeconds -ge $MinWorldSeconds -and
                     (-not $MeasurePerformance -or ($null -ne $perfClock -and ($LedgerConfigPath -or $perfClock.Elapsed.TotalSeconds -ge 16))) -and
-                    (Test-SE2CloseReady $CloseAfterObservation $worldLoadedAt $CloseCapSeconds $CloseAfterEngineLog $loadedEngineLog)) {
-                    $closedWindowCount = [IFWindowClose]::CloseGameWindows($loadedEnginePid)
-                    if ($closedWindowCount -gt 0) { $closeRequestedAt = [DateTimeOffset]::UtcNow }
+                    ($null -ne $gifEndAt -or (Test-SE2CloseReady $CloseAfterObservation $worldLoadedAt $CloseCapSeconds $CloseAfterEngineLog $loadedEngineLog))) {
+                    $closeNow = $true
+                    if ($FrameHistoryEnd) {
+                        $endLines = @(Get-SE2FrameHistoryLogLines -LogsDir $isolatedLogs -ProcessId $loadedEnginePid)
+                        if ($null -eq $gifEndAt) {
+                            # The driver dumps "end" once it sees this run's id in the signal file beside its observations.
+                            $gifEndBefore = Get-SE2FrameHistoryRefusals -Lines $endLines
+                            $gifSignal = Join-Path $root $script:SE2FrameHistorySignal
+                            Assert-SE2NoReparseAncestor $gifSignal
+                            Assert-SE2SaveCondition (-not (Test-Path -LiteralPath $gifSignal)) 'stale frame-history signal'
+                            [IO.File]::WriteAllText($gifSignal, $runId)
+                            $gifEndAt = [DateTimeOffset]::UtcNow
+                            $closeNow = $false
+                        } else {
+                            $gifEndState = Get-SE2FrameHistoryFileState -Lines $endLines -FileName ('if-' + $loadedEnginePid + '-end.gif') -Before $gifEndBefore
+                            if ($gifEndState -ceq 'pending') {
+                                if (([DateTimeOffset]::UtcNow - $gifEndAt).TotalSeconds -lt $frameHistoryEndSeconds) { $closeNow = $false }
+                                else { $gifEndState = 'timeout' }
+                            }
+                        }
+                    }
+                    if ($closeNow) {
+                        $closedWindowCount = [IFWindowClose]::CloseGameWindows($loadedEnginePid)
+                        if ($closedWindowCount -gt 0) { $closeRequestedAt = [DateTimeOffset]::UtcNow }
+                    }
                 }
             }
             if ($running.Count -eq 0 -and $process.HasExited -and
                 ([DateTimeOffset]::UtcNow - $lastOwnedSeen).TotalSeconds -ge 10) { $loopFinished = $true; break }
             if ([DateTimeOffset]::UtcNow -ge $deadline) { $timedOut = $true; break }
-            Start-Sleep -Milliseconds 500
+            # The guard wakes this loop on its first owned detection: fail the launch and stop the game at once.
+            if ($foregroundGuard) {
+                if ($foregroundGuard.WaitDetection(500)) { $focusHit = $true; break }
+            } else { Start-Sleep -Milliseconds 500 }
         } while ($true)
     } finally {
-        if (-not $loopFinished) {
-            $remaining = @(Get-CimInstance Win32_Process -Filter "Name = 'SpaceEngineers2.exe'" | Where-Object {
-                $owned.Contains([int]$_.ProcessId) -and $_.CommandLine -and
-                $_.CommandLine.IndexOf($root, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
-                -not ($protected -contains [int]$_.ProcessId)
-            })
-            foreach ($child in $remaining) {
-                Stop-Process -Id $child.ProcessId -ErrorAction SilentlyContinue
-                $stoppedCount++
+        try {
+            if (-not $loopFinished) {
+                $remaining = @(Get-CimInstance Win32_Process -Filter "Name = 'SpaceEngineers2.exe'" | Where-Object {
+                    $owned.Contains([int]$_.ProcessId) -and $_.CommandLine -and
+                    $_.CommandLine.IndexOf($root, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
+                    -not ($protected -contains [int]$_.ProcessId)
+                })
+                foreach ($child in $remaining) {
+                    Stop-Process -Id $child.ProcessId -ErrorAction SilentlyContinue
+                    $stoppedCount++
+                }
+                foreach ($child in $remaining) {
+                    try { $null = (Get-Process -Id $child.ProcessId -ErrorAction Stop).WaitForExit(15000) } catch { }
+                }
             }
-            foreach ($child in $remaining) {
-                try { $null = (Get-Process -Id $child.ProcessId -ErrorAction Stop).WaitForExit(15000) } catch { }
-            }
+            if ($process.HasExited) { $exitCode = $process.ExitCode }
+        } finally {
+            # Both threads stop on every path, after the owned processes were stopped.
+            $foregroundRecord = Stop-SE2ForegroundGuard $foregroundGuard $foregroundLock
+            $focusRaw = Stop-SE2FocusMonitor $focusMonitor
         }
-        if ($process.HasExited) { $exitCode = $process.ExitCode }
-        Unlock-SE2Foreground $foregroundLock
-        $focus = Get-SE2FocusSummary -Samples $focusMonitor.Stop() -OwnedPids @($owned)
+        $focus = Get-SE2FocusSummary -Events $focusRaw.events -SampleCount $focusRaw.sampleCount -OwnedPids @($owned) `
+            -IntervalMs $focusRaw.intervalMs -LiveOwnedSamples $focusRaw.liveOwnedSamples `
+            -GuardOwnedDetections $foregroundRecord['foregroundGuardOwnedDetections'] -EventsTruncated:$focusRaw.eventsTruncated
+        $focusDetail = Get-SE2FocusDetail $focusRaw
         $controllerResult = [ordered]@{ runId = $runId; mode = $Mode; timedOut = $timedOut; finished = $loopFinished; exitCode = $exitCode
             processId = $process.Id; loadedEnginePid = $loadedEnginePid; worldLoadObserved = ($null -ne $worldLoadedAt); closeWindowCount = $closedWindowCount
             noLoadClose = ($null -ne $noLoadClosedAt)
@@ -461,11 +526,14 @@ function Invoke-SE2OwnedLaunch {
             closeAfterLoadSeconds = $(if ($closeRequestedAt -and $worldLoadedAt) { [Math]::Round(($closeRequestedAt - $worldLoadedAt).TotalSeconds, 1) } else { $null })
             ownedProcessCount = $owned.Count; stoppedProcessCount = $stoppedCount
             foreignProcessCount = $foreign.Count; crashReporterCount = $reporters.Count
-            crashReporterImages = @($reporterImages); protectedProcessCount = $protected.Count }
+            crashReporterImages = @($reporterImages); protectedProcessCount = $protected.Count
+            frameHistoryEnd = $gifEndState
+            frameHistoryEndSeconds = $(if ($gifEndAt -and $closeRequestedAt) { [Math]::Round(($closeRequestedAt - $gifEndAt).TotalSeconds, 1) } else { $null }) }
         foreach ($key in @($focus.Keys)) { $controllerResult[$key] = $focus[$key] }
-        foreach ($key in @($foregroundLock.Keys)) { $controllerResult[$key] = $foregroundLock[$key] }
+        foreach ($key in @($focusDetail.Keys)) { $controllerResult[$key] = $focusDetail[$key] }
+        foreach ($key in @($foregroundRecord.Keys)) { $controllerResult[$key] = $foregroundRecord[$key] }
         if ($MeasurePerformance) { $controllerResult['performanceSamples'] = @($perfSamples.ToArray()) }
-        $controllerResult | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $root $ControllerResultName) -Encoding utf8
+        $controllerResult | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $root $ControllerResultName) -Encoding utf8
     }
     $focusViolation = Get-SE2FocusViolationMessage $focus
     if ($focusViolation) {
@@ -516,6 +584,7 @@ function Invoke-SE2OwnedLaunch {
     return [pscustomobject](@{ Process = $process; ExitCode = $exitCode; Owned = $owned; StoppedCount = $stoppedCount
         Focus = $focus; ClosedWindowCount = $closedWindowCount; DriverResult = $driverResult; EnginePid = $enginePid
         ForcedStop = ($null -ne $forcedStopAt -and $forcedStopAt -ne [DateTimeOffset]::MinValue)
+        FrameHistoryEnd = $gifEndState
         PerformanceSamples = @($perfSamples.ToArray())
         GameLog = $gameLog; GameLines = @(Get-Content -LiteralPath $gameLog[0].FullName) } + $observed)
 }
@@ -630,11 +699,13 @@ if ($Mode -eq 'Ledger') {
         $probePath = Join-Path $root 'ledger-probe.json'
         $observed = Join-Path $root 'ledger-observations.jsonl'
         $saveProbePath = Join-Path $root 'save-probe.json'
+        $gifSignalPath = Join-Path $root $script:SE2FrameHistorySignal
         Assert-SE2NoReparseAncestor $probePath
         Assert-SE2NoReparseAncestor $observed
         Assert-SE2NoReparseAncestor $saveProbePath
+        Assert-SE2NoReparseAncestor $gifSignalPath
         Assert-SE2SaveCondition (-not (Test-Path -LiteralPath $observed) -and -not (Test-Path -LiteralPath $probePath) -and
-            -not (Test-Path -LiteralPath $saveProbePath)) 'stale ledger launch files'
+            -not (Test-Path -LiteralPath $saveProbePath) -and -not (Test-Path -LiteralPath $gifSignalPath)) 'stale ledger launch files'
         $launchArguments = @('-allowMultiple', '-hiddenWindow', '-nosplash', '-windowed', '-forceDisableCrashReporting', $Start, ('-appData:' + $appData))
         $saveProbeName = $null
         if ($Options.ContainsKey('Plugins')) {
@@ -658,6 +729,12 @@ if ($Mode -eq 'Ledger') {
         Assert-SE2SaveCondition (-not $Options.ContainsKey('SaveProbe')) 'the save probe needs the Player plugin override'
         if ($Probe) {
             $launchArguments += $pluginArgument
+            if ($FrameHistoryGif) {
+                # Opt-in: the driver records from world load; the launch asks for the end-of-case GIF before it closes.
+                $Probe['FrameHistory'] = $true
+                $Options = $Options.Clone()
+                if (-not $Options.ContainsKey('KillAfterObservation')) { $Options['FrameHistoryEnd'] = $true }
+            }
             $Probe | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $probePath -Encoding ascii
         }
         if (@($launchArguments | Where-Object { $_.Contains('"') }).Count) { throw 'Unexpected quote in launch arguments.' }
@@ -667,6 +744,7 @@ if ($Mode -eq 'Ledger') {
         if (Test-Path -LiteralPath $observed -PathType Leaf) { Move-Item -LiteralPath $observed -Destination $kept }
         if ($Probe) { Move-Item -LiteralPath $probePath -Destination (Join-Path $root ('ledger-probe-' + $Label + '.json')) }
         if ($saveProbeName) { Move-Item -LiteralPath $saveProbePath -Destination (Join-Path $root ('save-probe-' + $Label + '.json')) }
+        if (Test-Path -LiteralPath $gifSignalPath) { Move-Item -LiteralPath $gifSignalPath -Destination (Join-Path $root ('frame-history-end-' + $Label + '.request')) }
         $events = @(Get-Content -LiteralPath $kept -ErrorAction SilentlyContinue | ForEach-Object { ConvertFrom-Json -InputObject $_ })
         $lines = @($launch.GameLines)
         $check = [ordered]@{ label = $Label; runId = $runId; enginePid = $launch.EnginePid; exitCode = $launch.ExitCode
@@ -677,6 +755,15 @@ if ($Mode -eq 'Ledger') {
             closeWindowCount = $launch.ClosedWindowCount; stoppedProcessCount = $launch.StoppedCount; forcedStop = [bool]$launch.ForcedStop
             protectedProcessCount = $protected.Count; phases = @($events | ForEach-Object { Get-SE2EventValue $_ 'phase' }) }
         if ($launch.Focus) { foreach ($key in @($launch.Focus.Keys)) { $check[$key] = $launch.Focus[$key] } }
+        if ($Probe -and $Probe.Contains('FrameHistory') -and $null -ne $launch.EnginePid) {
+            # GIFs exist only inside this run's appdata until copied to its git-ignored evidence folder here.
+            $gifEvidence = Get-SE2FrameHistoryEvidence -AppData $appData -ProcessId $launch.EnginePid -Events $events `
+                -Destination (Join-Path $root ('evidence/frame-history/' + $Label))
+            $gifEvidence['endState'] = $launch.FrameHistoryEnd
+            $check['frameHistory'] = $gifEvidence
+            foreach ($gif in @($gifEvidence.gifs | Where-Object { $_.evidence })) { $script:frameHistoryPaths += $gif.evidence }
+            if (@($gifEvidence.outsideAppData).Count) { throw "Launch ${Label}: a frame-history GIF was written outside the run's own appdata." }
+        }
         if ($Options.ContainsKey('MeasurePerformance')) {
             $check['performanceNative'] = Get-SE2LedgerPerformanceNative -GameLines $lines
             $check['performanceSamples'] = @($launch.PerformanceSamples)
@@ -684,7 +771,7 @@ if ($Mode -eq 'Ledger') {
         }
         if ($Probe -and $Probe.Contains('Ui')) {
             # The probe's in-process frames and tree dumps, by path relative to this run's appdata.
-            $check['uiFiles'] = @(Get-SE2LedgerUiFiles -AppData $appData -ModPanel:($Probe.Ui -cin 'Panel', 'PanelAbsent'))
+            $check['uiFiles'] = @(Get-SE2LedgerUiFiles -AppData $appData -ModPanel:($Probe.Ui -cin 'Panel', 'PanelAbsent') -Visual:($Probe.Ui -ceq 'Visual'))
         }
         if ($Probe -and $Probe.Contains('Panel')) {
             $pluginLog = Get-SE2PluginSessionLog $pluginLogs $launch.EnginePid
@@ -748,6 +835,7 @@ if ($Mode -eq 'Ledger') {
         if (-not $case.failure -and $case.status -eq 'failed') { $case.status = 'passed' }
         Write-Host "Ledger case ${Name}: $($case.status)$(if ($case.failure) { ' - ' + $case.failure })"
     }
+    $frameHistoryPaths = @()
     $final = $null
     $mutationFinal = $null
     $fixtureOps = $null
@@ -889,6 +977,126 @@ if ($Mode -eq 'Ledger') {
                 if (-not $verify.ok) { $case.failure = 'verify: ' + ($verify.check.failures -join ', ') }
             }
         }
+        if ($LedgerCase -contains 'Spikes') {
+            Invoke-SE2LedgerCase 'Spikes' {
+                param($case)
+                # R01 W1 spike window (docs/integration/R01-SPIKES.md): survey a fresh SurvivalNOFTUE world (writes only
+                # there), reload its save, then load a copy of it in a new run folder. This case records facts; the spike
+                # verdicts are read from the observation files. A launch counts when it closed cleanly and the probe
+                # reported spikeDone; engine warnings are recorded, not fatal, because spawning a grid may log some.
+                function Invoke-SE2SpikeLaunch([string]$Label, $Probe, [string]$Start, [string]$Close, [int]$Cap) {
+                    $read = Invoke-SE2LedgerLaunch $Label $Probe $Start $Close @{ MinWorldSeconds = 60; CloseCapSeconds = $Cap; LaunchTimeoutSeconds = $Cap + 200 }
+                    $gate = @(Get-SE2LedgerLaunchFailures -Check $read.Check -Events $read.Events -RunId $runId | Where-Object { $_ -cne 'loggedWarningsOrErrors' })
+                    $phases = @($read.Events | ForEach-Object { [string](Get-SE2EventValue $_ 'phase') })
+                    if ($phases -cnotcontains 'spikeDone') { $gate += 'noSpikeDone' }
+                    if ($Probe.Contains('SaveName') -and -not $read.Check.saveContainerOnDisk) { $gate += 'noSave' }
+                    $read.Check['failures'] = @($gate)
+                    $read.Check['spikePhases'] = @($phases | Where-Object { $_ -clike 'spike*' })
+                    # A guarded step error is a spike finding, not a launch failure: recorded here, judged in R01-SPIKES.md.
+                    $read.Check['spikeStepErrors'] = @($phases | Where-Object { $_ -ceq 'spikeStepError' }).Count
+                    $case.launches += $read.Check
+                    # Callers wrap the call in @(): an empty or one-item result unrolls (StrictMode has no .Count on $null).
+                    return @($gate)
+                }
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case.runId = $runId
+                $save = 'IF-R00-' + $runId
+                $survey = @(Invoke-SE2SpikeLaunch 'survey' (New-SE2LedgerProbe -RunId $runId -SaveName $save -Spike Survey) `
+                    '-startContent:SurvivalNOFTUE' '"phase":"(save(Completed|Failed)|spikeFailed|ledgerFailed)"' 300)
+                if ($survey.Count) { $case.failure = 'survey: ' + ($survey -join ', '); return }
+                $case['saveCopy'] = Copy-SE2LedgerSave -Source (Get-SE2LedgerSaveDir $save) -Destination (Join-Path $root 'saves/survey')
+                $surveyRoot = $root
+                $reload = @(Invoke-SE2SpikeLaunch 'reload' (New-SE2LedgerProbe -RunId $runId -Spike Verify) ('-start:' + $save) `
+                    '"phase":"(spikeDone|spikeFailed|ledgerFailed)"' 240)
+                if ($reload.Count) { $case.failure = 'reload: ' + ($reload -join ', '); return }
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case['copyRunId'] = $runId
+                $copied = 'IF-R00-' + $runId
+                $case['copy'] = @(Copy-SE2LedgerSave -Source (Join-Path $surveyRoot 'saves/survey') -Destination (Get-SE2LedgerSaveDir $copied))
+                $copy = @(Invoke-SE2SpikeLaunch 'copy' (New-SE2LedgerProbe -RunId $runId -Spike Verify) ('-start:' + $copied) `
+                    '"phase":"(spikeDone|spikeFailed|ledgerFailed)"' 240)
+                if ($copy.Count) { $case.failure = 'copy: ' + ($copy -join ', ') }
+            }
+        }
+        if ($LedgerCase -contains 'AnchoredPort') {
+            Invoke-SE2LedgerCase 'AnchoredPort' {
+                param($case)
+                # R01 S8 follow-up (docs/integration/R01-SPIKES.md): spawn one-block static ports INTO the terrain beside the
+                # character (plus one floating control) in a fresh SurvivalNOFTUE world, save, reload, and load a copy in a new
+                # run folder. Facts only; which ports stay static is read from the observation files. Same launch gate as Spikes.
+                function Invoke-SE2AnchorLaunch([string]$Label, $Probe, [string]$Start, [string]$Close, [int]$Cap) {
+                    $read = Invoke-SE2LedgerLaunch $Label $Probe $Start $Close @{ MinWorldSeconds = 60; CloseCapSeconds = $Cap; LaunchTimeoutSeconds = $Cap + 200 }
+                    $gate = @(Get-SE2LedgerLaunchFailures -Check $read.Check -Events $read.Events -RunId $runId | Where-Object { $_ -cne 'loggedWarningsOrErrors' })
+                    $phases = @($read.Events | ForEach-Object { [string](Get-SE2EventValue $_ 'phase') })
+                    if ($phases -cnotcontains 'spikeDone') { $gate += 'noSpikeDone' }
+                    if ($Probe.Contains('SaveName') -and -not $read.Check.saveContainerOnDisk) { $gate += 'noSave' }
+                    # Timing check: the sample window must cover the engine's one-shot anchor test (worst case plus a
+                    # margin, computed by the probe). A short window is a failed launch, not a verdict.
+                    $doneEvent = @($read.Events | Where-Object { [string](Get-SE2EventValue $_ 'phase') -ceq 'spikeDone' } | Select-Object -Last 1)
+                    $covers = if ($doneEvent.Count) { Get-SE2EventValue $doneEvent[0] 'coversAnchorTest' } else { $null }
+                    if ($doneEvent.Count -and $covers -ne $true) { $gate += 'anchorWindowShort' }
+                    $read.Check['anchorWindowSeconds'] = if ($doneEvent.Count) { Get-SE2EventValue $doneEvent[0] 'anchorWindowSeconds' } else { $null }
+                    $read.Check['failures'] = @($gate)
+                    $read.Check['spikePhases'] = @($phases | Where-Object { $_ -clike 'spike*' })
+                    $read.Check['spikeStepErrors'] = @($phases | Where-Object { $_ -ceq 'spikeStepError' }).Count
+                    $case.launches += $read.Check
+                    # Callers wrap the call in @(): an empty or one-item result unrolls (StrictMode has no .Count on $null).
+                    return @($gate)
+                }
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case.runId = $runId
+                $save = 'IF-R00-' + $runId
+                $survey = @(Invoke-SE2AnchorLaunch 'survey' (New-SE2LedgerProbe -RunId $runId -SaveName $save -Spike AnchorSurvey) `
+                    '-startContent:SurvivalNOFTUE' '"phase":"(save(Completed|Failed)|spikeFailed|ledgerFailed)"' 300)
+                if ($survey.Count) { $case.failure = 'survey: ' + ($survey -join ', '); return }
+                $case['saveCopy'] = Copy-SE2LedgerSave -Source (Get-SE2LedgerSaveDir $save) -Destination (Join-Path $root 'saves/survey')
+                $surveyRoot = $root
+                $reload = @(Invoke-SE2AnchorLaunch 'reload' (New-SE2LedgerProbe -RunId $runId -Spike AnchorVerify) ('-start:' + $save) `
+                    '"phase":"(spikeDone|spikeFailed|ledgerFailed)"' 240)
+                if ($reload.Count) { $case.failure = 'reload: ' + ($reload -join ', '); return }
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case['copyRunId'] = $runId
+                $copied = 'IF-R00-' + $runId
+                $case['copy'] = @(Copy-SE2LedgerSave -Source (Join-Path $surveyRoot 'saves/survey') -Destination (Get-SE2LedgerSaveDir $copied))
+                $copy = @(Invoke-SE2AnchorLaunch 'copy' (New-SE2LedgerProbe -RunId $runId -Spike AnchorVerify) ('-start:' + $copied) `
+                    '"phase":"(spikeDone|spikeFailed|ledgerFailed)"' 240)
+                if ($copy.Count) { $case.failure = 'copy: ' + ($copy -join ', ') }
+            }
+        }
+        if ($LedgerCase -contains 'EconomyTick') {
+            Invoke-SE2LedgerCase 'EconomyTick' {
+                param($case)
+                # R01 N2a: the product economy tick in game. Fresh: a disposable EmptyWorld whose Missing payload is replaced
+                # by the Exchange plant (Tick 0, default 60 s clock); the Dev probe samples FrameTime, Tick and revision every
+                # 2 s for 200 s of FrameTime, then saves this run's own save. Reload: that save, sampled for 140 s, unsaved.
+                # Read-only probe: no ledger command, no inventory. Both launches must pass the full launch gate.
+                function Invoke-SE2EconomyLaunch([string]$Label, $Probe, [string]$Start, [string]$Close, [int]$Cap) {
+                    $read = Invoke-SE2LedgerLaunch $Label $Probe $Start $Close @{ CloseCapSeconds = $Cap; LaunchTimeoutSeconds = [Math]::Min(600, $Cap + 200) }
+                    $gate = @(Get-SE2LedgerLaunchFailures -Check $read.Check -Events $read.Events -RunId $runId)
+                    $phases = @($read.Events | ForEach-Object { [string](Get-SE2EventValue $_ 'phase') })
+                    if ($phases -cnotcontains 'economyDone') { $gate += 'noEconomyDone' }
+                    if ($Probe.Contains('SaveName') -and -not $read.Check.saveContainerOnDisk) { $gate += 'noSave' }
+                    $read.Check['failures'] = @($gate)
+                    $read.Check['economySamples'] = @($phases | Where-Object { $_ -ceq 'economySample' }).Count
+                    $case.launches += $read.Check
+                    return @{ Gate = @($gate); Events = @($read.Events) }
+                }
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case.runId = $runId
+                $save = 'IF-R00-' + $runId
+                $fresh = Invoke-SE2EconomyLaunch 'fresh' (New-SE2LedgerProbe -RunId $runId -SaveName $save -Plant 'Exchange' -Economy Fresh) `
+                    '-startContent:EmptyWorld' '"phase":"(save(Completed|Failed)|economyFailed|ledgerFailed)"' 420
+                if (@($fresh.Gate).Count) { $case.failure = 'fresh: ' + (@($fresh.Gate) -join ', '); return }
+                $case['saveCopy'] = Copy-SE2LedgerSave -Source (Get-SE2LedgerSaveDir $save) -Destination (Join-Path $root 'saves/fresh')
+                $reload = Invoke-SE2EconomyLaunch 'reload' (New-SE2LedgerProbe -RunId $runId -Economy Reload) ('-start:' + $save) `
+                    '"phase":"(economyDone|economyFailed|ledgerFailed)"' 360
+                if (@($reload.Gate).Count) { $case.failure = 'reload: ' + (@($reload.Gate) -join ', '); return }
+                $verdict = Get-SE2EconomyTickVerdict -Fresh $fresh.Events -Reload $reload.Events
+                $case['economy'] = $verdict.facts
+                $case['economyFailures'] = @($verdict.failures)
+                if (-not $verdict.ok) { $case.failure = 'economy: ' + (@($verdict.failures) -join ', ') }
+            }
+        }
         if ($LedgerCase -contains 'Rollback') {
             Invoke-SE2LedgerCase 'Rollback' {
                 param($case)
@@ -991,6 +1199,47 @@ if ($Mode -eq 'Ledger') {
                         return
                     }
                 }
+            }
+        }
+        if ($LedgerCase -contains 'PanelVisual') {
+            # Visual evidence for the owner's panel checks (button text, tab scrolling): read-only, no command, no save.
+            Invoke-SE2LedgerCase 'PanelVisual' {
+                param($case)
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case.runId = $runId
+                $probe = New-SE2LedgerProbe -RunId $runId -Ui Visual -FrameHistory
+                $read = Invoke-SE2LedgerLaunch 'panel-visual' $probe '-startContent:EmptyWorld' '"phase":"visual(Done|Failed)"' @{
+                    EnableLedgerDebug = $true; EnableLedgerPanel = $true; CloseCapSeconds = 245; LaunchTimeoutSeconds = 300 }
+                $verdict = Test-SE2LedgerVisual -Events $read.Events -RunId $runId -Check $read.Check
+                $read.Check['visual'] = $verdict
+                $case.launches += $read.Check
+                $stills = Join-Path $root 'evidence/stills/panel-visual'
+                foreach ($still in @($read.Check.uiFiles)) {
+                    $source = Join-Path $appData $still.path
+                    Assert-SE2NoReparseAncestor $source
+                    New-Item -ItemType Directory -Path $stills -Force | Out-Null
+                    Copy-Item -LiteralPath $source -Destination (Join-Path $stills ([IO.Path]::GetFileName($source))) -ErrorAction Stop
+                }
+                $case['evidence'] = [ordered]@{ gifs = @($read.Check.frameHistory.gifs | ForEach-Object { $_.evidence }); stills = $stills }
+                $case['findings'] = $verdict.findings
+                foreach ($finding in @($verdict.findings)) { Write-Host "PanelVisual finding: $finding" }
+                if ($verdict.status -ne 'passed') { $case.failure = 'visual probe: ' + ($verdict.failures -join ', ') }
+            }
+        }
+        if ($LedgerCase -contains 'PanelInput') {
+            # Input routing of the open panel (owner check: the wheel changed the toolbar): read-only, no command, no save.
+            Invoke-SE2LedgerCase 'PanelInput' {
+                param($case)
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case.runId = $runId
+                $probe = New-SE2LedgerProbe -RunId $runId -Ui Input
+                $read = Invoke-SE2LedgerLaunch 'panel-input' $probe '-startContent:EmptyWorld' '"phase":"input(Done|Failed)"' @{
+                    EnableLedgerDebug = $true; EnableLedgerPanel = $true; CloseCapSeconds = 180; LaunchTimeoutSeconds = 300 }
+                $verdict = Test-SE2LedgerPanelInput -Events $read.Events -RunId $runId -Check $read.Check
+                $read.Check['input'] = $verdict
+                $case.launches += $read.Check
+                $case['toolbar'] = $verdict.toolbar
+                if ($verdict.status -ne 'passed') { $case.failure = 'input probe: ' + ($verdict.failures -join ', ') }
             }
         }
         if ($LedgerCase -contains 'Performance') {
@@ -1689,6 +1938,7 @@ if ($Mode -eq 'Ledger') {
         $ledgerSummary | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $suiteRoot 'ledger-smoke-summary.json') -Encoding utf8
     }
     Write-Host "Ledger smoke passed: $(@($ledgerSummary.cases.Keys) -join ', '); summary $(Join-Path $suiteRoot 'ledger-smoke-summary.json')."
+    foreach ($path in @($frameHistoryPaths)) { Write-Host "Frame-history GIF: $path" }
     return
 }
 $launch = Invoke-SE2OwnedLaunch -LaunchArguments $arguments -MarkerConfigPath ''

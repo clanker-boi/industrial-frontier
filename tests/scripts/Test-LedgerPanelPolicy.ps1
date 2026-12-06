@@ -162,3 +162,59 @@ Assert-True ($screenSource -cnotmatch '\bnew\s+Button\b|\bButton\s+\w+\s*=\s*new
 $fixedSizes = @([regex]::Matches($screenSource, '(?<![\w.])(Width|Height)\s*=\s*[^,\r\n}]+') | ForEach-Object { $_.Value.Trim() })
 Assert-True ($fixedSizes.Count -eq 1 -and $fixedSizes[0] -ceq 'Width = LedgerPanelLayout.PanelWidth') ('Fixed control sizes: ' + ($fixedSizes -join '; '))
 Write-Host 'PASS: every panel tab scrolls (wheel included), and buttons size to their labels without fixed widths.'
+
+# PanelInput (owner visible check of 8c099bf: the wheel over the panel changed the toolbar). The probe shape and verdict.
+$inputProbe = New-SE2LedgerProbe -RunId $run -Ui Input
+Assert-True ($inputProbe.Ui -ceq 'Input' -and -not $inputProbe.Contains('SaveName') -and -not $inputProbe.Contains('FrameHistory')) 'Input probe shape.'
+try { New-SE2LedgerProbe -RunId $run -Ui Input -SaveName ('IF-R00-' + $run) | Out-Null; throw 'accepted' } catch { Assert-True ($_.Exception.Message -cne 'accepted') 'Input probe with a save was accepted.' }
+function InputFixture {
+    Ev 'pluginLoaded' @{ ledgerEnabled = $true; ui = 'Input'; panel = $null }
+    Ev 'ledgerInit' @{ mode = 'Uninitialized'; status = 'Missing' }
+    Ev 'inputObserve' @{ ui = 'Input' }
+    Ev 'inputToolbar' @{ when = 'before'; toolbarActive = $true; toolbarScreens = 1; toolbarLayer = 'Toolbar'; waitedTicks = 0 }
+    Ev 'inputPanelToggle' @{ accepted = $true }
+    Ev 'inputPanelState' @{ state = 'Open'; disposed = $false; panelCreations = 1 }
+    Ev 'inputToolbar' @{ when = 'open'; toolbarActive = $false; toolbarScreens = 1; toolbarLayer = 'Toolbar'; waitedTicks = 1; matchedReads = 2 }
+    Ev 'inputHotkeyClose' @{ route = 'hotkeyToggle'; accepted = $true; panelContextActive = $true; probeInputHooked = $true; inputCallbacksWhileOpen = 120 }
+    Ev 'inputPanelState' @{ state = 'Closed'; disposed = $true; panelCreations = 1 }
+    Ev 'inputToolbar' @{ when = 'closed'; toolbarActive = $true; toolbarScreens = 1; toolbarLayer = 'Toolbar'; waitedTicks = 1 }
+    Ev 'inputDone' @{ mode = 'Uninitialized'; revision = -1 }
+    Ev 'inputDisposed' @{ finished = $true; mode = 'Uninitialized'; revision = -1 }
+}
+$inputCheck = Check
+$inputResult = Test-SE2LedgerPanelInput (InputFixture) $run $inputCheck
+Assert-True ($inputResult.status -ceq 'passed') ('Rejected a good input run: ' + ($inputResult.failures -join ', '))
+foreach ($change in @(
+    @{ index = 0; key = 'toolbarActive'; value = $false; failure = 'inputToolbar' },
+    @{ index = 1; key = 'toolbarActive'; value = $true; failure = 'inputToolbar' },
+    @{ index = 2; key = 'toolbarActive'; value = $false; failure = 'inputToolbar' },
+    @{ index = 1; key = 'toolbarScreens'; value = 0; failure = 'inputToolbar' },
+    @{ index = 1; key = 'matchedReads'; value = 1; failure = 'inputToolbar' })) {
+    $events = @(InputFixture)
+    $target = @($events | Where-Object { $_.phase -ceq 'inputToolbar' })[$change.index]
+    $target.PSObject.Properties[$change.key].Value = $change.value
+    $result = Test-SE2LedgerPanelInput $events $run $inputCheck
+    Assert-True ($result.status -ceq 'failed' -and $change.failure -in $result.failures) ('Accepted bad toolbar ' + $change.key + ' at ' + $change.index)
+}
+foreach ($change in @(
+    @{ key = 'accepted'; value = $false }, @{ key = 'panelContextActive'; value = $false },
+    @{ key = 'probeInputHooked'; value = $false }, @{ key = 'inputCallbacksWhileOpen'; value = 0 }, @{ key = 'route'; value = 'closeButton' })) {
+    $events = @(InputFixture)
+    $target = $events | Where-Object { $_.phase -ceq 'inputHotkeyClose' } | Select-Object -First 1
+    $target.PSObject.Properties[$change.key].Value = $change.value
+    $result = Test-SE2LedgerPanelInput $events $run $inputCheck
+    Assert-True ($result.status -ceq 'failed' -and 'inputHotkeyClose' -in $result.failures) ('Accepted bad hotkey ' + $change.key)
+}
+$events = @(InputFixture) + @(Ev 'saveRequested')
+Assert-True ('inputNotReadOnly' -in (Test-SE2LedgerPanelInput $events $run $inputCheck).failures) 'Accepted a save in the input run.'
+$events = @(InputFixture | Where-Object { -not ($_.phase -ceq 'inputToolbar' -and $_.when -ceq 'closed') })
+Assert-True ('inputToolbar' -in (Test-SE2LedgerPanelInput $events $run $inputCheck).failures) 'Accepted a run without the after-close toolbar check.'
+$check = Check
+$check['focusOwnedSamples'] = 1
+Assert-True ('focusOwnedSamples' -in (Test-SE2LedgerPanelInput (InputFixture) $run $check).failures) 'Accepted a focus violation.'
+$runner = Get-Content -LiteralPath (Join-Path $repo 'scripts/Test-SE2Lifecycle.ps1') -Raw
+$default = [regex]::Match($runner, '\[string\[\]\]\$LedgerCase = @\(([^)]*)\)')
+Assert-True ($default.Success -and $default.Groups[1].Value -cnotmatch 'PanelInput') 'PanelInput must never be in the default case set.'
+$panelModel = $screenSource.Substring($screenSource.IndexOf('internal LedgerPanelViewModel(', [StringComparison]::Ordinal))
+Assert-True ($panelModel -cmatch '(?m)^\s*AllowsInputFromLowerScreens\s*=\s*false\s*;') 'The panel must block lower screens'' input (the toolbar takes the wheel otherwise).'
+Write-Host 'PASS: PanelInput needs the toolbar context on, off while the panel is open, on again, a hotkey-path close, and no save.'

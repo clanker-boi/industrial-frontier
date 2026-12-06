@@ -6,6 +6,19 @@ namespace IndustrialFrontier.Core.Tests;
 public sealed class LabFilePromotionTests
 {
     private static IOException Win32(int code) => new("Injected publication failure", unchecked((int)0x80070000) | code);
+
+    // Stand-in for the successful publication step in the injected-fault policy tests below.
+    // A real File.Replace on files written a few milliseconds earlier is not deterministic on
+    // Windows: an asynchronous scanner of new files (e.g. Defender real-time protection) makes
+    // ReplaceFile fail fast with ERROR_UNABLE_TO_REMOVE_REPLACED (1175) for a few ms, while
+    // ordinary opens, writes and deletes of the same files wait and succeed. Such a refusal is
+    // correctly retried by LabFilePromotion and would add an attempt the policy tests do not
+    // inject. Real ReplaceFile behavior is covered by WindowsSharingHandleCanRelease... below.
+    private static void Publish(string source, string target)
+    {
+        File.Copy(source, target, overwrite: true);
+        File.Delete(source);
+    }
     private sealed class Files : IDisposable
     {
         internal string Root { get; } = Path.Combine(Path.GetTempPath(), "if promotion " + Guid.NewGuid().ToString("N"));
@@ -25,7 +38,7 @@ public sealed class LabFilePromotionTests
         var count = LabFilePromotion.Replace(f.Source, f.Target, new((source, target) =>
         {
             if (++calls <= 2) throw Win32(code);
-            File.Replace(source, target, null);
+            Publish(source, target);
         }, delays.Add, true));
         Assert.Equal(3, count); Assert.Equal(3, calls); Assert.Equal(new[] { 25, 50 }, delays);
         Assert.Equal("new", File.ReadAllText(f.Target)); Assert.False(File.Exists(f.Source));
@@ -86,7 +99,7 @@ public sealed class LabFilePromotionTests
     {
         using var f = new Files(); var calls = 0;
         var error = Assert.Throws<LabPromotionException>(() => LabFilePromotion.Replace(f.Source, f.Target,
-            new((source, target) => { calls++; File.Replace(source, target, null); throw Win32(1175); }, _ => { }, true)));
+            new((source, target) => { calls++; Publish(source, target); throw Win32(1175); }, _ => { }, true)));
         Assert.Equal(1, calls); Assert.Equal("FilesChangedOrUnreadable", error.Reason);
         Assert.Equal("new", File.ReadAllText(f.Target)); Assert.False(File.Exists(f.Source));
     }
@@ -97,10 +110,22 @@ public sealed class LabFilePromotionTests
         if (!OperatingSystem.IsWindows()) return; // Actual sharing behavior is covered by the Windows job.
         using var f = new Files();
         using var reader = new FileStream(f.Target, FileMode.Open, FileAccess.Read, FileShare.Read);
-        var waits = 0;
-        var attempts = LabFilePromotion.Replace(f.Source, f.Target,
-            new(Delay: _ => { waits++; reader.Dispose(); }));
-        Assert.Equal(2, attempts); Assert.Equal(1, waits); Assert.Equal("new", File.ReadAllText(f.Target));
+        var refusals = new List<IOException>();
+        // Real ReplaceFile and the production backoff. After the handle is released, Windows may
+        // still refuse a further attempt transiently (an asynchronous scanner of the new files
+        // briefly makes ReplaceFile return 32/33/1175), so the number of attempts is not fixed.
+        // The contract is: the first refusal is our sharing violation, every refusal is a
+        // classified retryable one, and only the file replacement is repeated, within budget.
+        var attempts = LabFilePromotion.Replace(f.Source, f.Target, new(Replace: (source, target) =>
+        {
+            try { File.Replace(source, target, null); }
+            catch (IOException error) { refusals.Add(error); reader.Dispose(); throw; }
+        }));
+        Assert.InRange(attempts, 2, LabFilePromotion.MaxAttempts);
+        Assert.Equal(attempts - 1, refusals.Count);
+        Assert.Equal(unchecked((int)0x80070020), refusals[0].HResult);
+        Assert.All(refusals, error => Assert.True(LabFilePromotion.Retryable(error, true), $"0x{error.HResult:X8}"));
+        Assert.Equal("new", File.ReadAllText(f.Target)); Assert.False(File.Exists(f.Source));
     }
 
     [Fact]

@@ -168,9 +168,29 @@ foreach ($bad in @({ New-SE2LedgerProbe -RunId $run -SaveName ('IF-R00-' + [Guid
 }
 Write-Host 'PASS: probes bind the save name to the run and plant only known fixtures without Fill/Initialize.'
 
+# R01 W1 spikes: Survey saves its own run, Verify never saves, and nothing else runs beside either.
+$survey = New-SE2LedgerProbe -RunId $run -SaveName ('IF-R00-' + $run) -Spike Survey
+$verify = New-SE2LedgerProbe -RunId $run -Spike Verify
+Assert-True ($survey.Spike -ceq 'Survey' -and $survey.Steps -eq 0 -and $verify.Spike -ceq 'Verify' -and -not $verify.Contains('SaveName')) 'Spike probe shape.'
+foreach ($bad in @({ New-SE2LedgerProbe -RunId $run -Spike Survey }, { New-SE2LedgerProbe -RunId $run -SaveName ('IF-R00-' + $run) -Spike Verify },
+        { New-SE2LedgerProbe -RunId $run -Spike Verify -Steps 1 }, { New-SE2LedgerProbe -RunId $run -Spike Verify -Initialize },
+        { New-SE2LedgerProbe -RunId $run -Spike Verify -Perf }, { New-SE2LedgerProbe -RunId $run -Spike Exercise })) {
+    $caught = $false
+    try { $null = & $bad } catch { $caught = $true }
+    Assert-True $caught ('Bad spike probe accepted: ' + $bad)
+}
+foreach ($bad in @({ New-SE2LedgerProbe -RunId $run -Spike AnchorSurvey }, { New-SE2LedgerProbe -RunId $run -SaveName ('IF-R00-' + $run) -Spike AnchorVerify })) {
+    $caught = $false
+    try { $null = & $bad } catch { $caught = $true }
+    Assert-True $caught ('Bad anchor probe accepted: ' + $bad)
+}
+Assert-True ((New-SE2LedgerProbe -RunId $run -SaveName ('IF-R00-' + $run) -Spike AnchorSurvey).Spike -ceq 'AnchorSurvey') 'Anchor survey probe shape.'
+Write-Host 'PASS: spike probes run alone; only the survey saves its own run.'
+
 # ---- Launcher wiring (source checks) ----
 $launcher = Get-Content -LiteralPath (Join-Path $repo 'scripts/Test-SE2Lifecycle.ps1') -Raw
 $policy = Get-Content -LiteralPath (Join-Path $repo 'scripts/SE2.PlaytestPolicy.ps1') -Raw
+Assert-True ($launcher.Contains("Get-SE2EventValue `$doneEvent[0] 'coversAnchorTest'") -and $launcher.Contains("`$gate += 'anchorWindowShort'")) 'AnchoredPort launches fail when the sample window misses the anchor test.'
 Assert-True ($launcher.Contains("'Ledger')][string]`$Mode") -and $launcher.Contains("`$Mode -eq 'SessionMarker' -or `$Mode -eq 'Ledger'")) 'Ledger must share the marker isolation rules.'
 Assert-True ($launcher.Contains('Copy-SE2LedgerSmokeBuild -ManifestPath $MarkerBuildInfo -ExpectedSource $MarkerSource')) 'Ledger manifest validation not wired.'
 Assert-True ($launcher.Contains("(Join-Path `$deploy 'IndustrialFrontier.SE2.Plugin.dll') + ';' + (Join-Path `$deploy 'IndustrialFrontier.SE2.LedgerDriver.dll')")) 'Plugin must load before the driver.'
@@ -186,8 +206,8 @@ $enters = @([regex]::Matches($launcher, 'Enter-SE2LedgerRun (\S.*)') | ForEach-O
 # Both mod panel probe variants use a fresh folder, as do the existing launcher sites.
 # The only re-entries are (f) and the opt-in spike's NeverInitialized and Withheld cases reloading their own
 # seed save in place. Eight of the fresh folders belong to the opt-in spike cases, six to phase 4's PlayerFresh and EnableFlow,
-# and eight to phase 6's V1Load (3), V2InV1 (1) and CompatPause (4), and four to PlayerLateDeclare.
-Assert-True (@($enters | Where-Object { $_ -ceq "([Guid]::NewGuid().ToString('N'))" }).Count -eq 41 -and
+# and eight to phase 6's V1Load (3), V2InV1 (1) and CompatPause (4), four to PlayerLateDeclare, one to PanelVisual, one to PanelInput, two to R01 W1's Spikes and two to S8's AnchoredPort (survey run, copied-save run each) and one to R01 N2a's EconomyTick.
+Assert-True (@($enters | Where-Object { $_ -ceq "([Guid]::NewGuid().ToString('N'))" }).Count -eq 48 -and
     (@($enters | Where-Object { $_ -cne "([Guid]::NewGuid().ToString('N'))" }) -join ';') -ceq '$seedRun -Reenter;$seed.run -Reenter;$seed.run -Reenter') 'Every ledger case must use a fresh run folder (the suite folder already exists).'
 # R00.5 phase 6 retail cases: the pause must be proven by UntestedGameBuild refusals and unchanged bytes, the opt-in only
 # through the run's own isolated settings.json, and a v2 save must read as FutureVersion in the older (v1) build.
