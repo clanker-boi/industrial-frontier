@@ -350,6 +350,10 @@ internal sealed class LedgerPanelViewModel : ScreenViewModel
         this.actions = actions;
         NeedsGeneralUIInput = true;
         AllowsInputBelowUI = false;
+        // AllowsInputBelowUI only blocks input layers below the UI layer. The HUD toolbar screen's input context sits on
+        // a higher layer and claims the mouse wheel (next/previous tile) before Avalonia sees it, so the screen manager
+        // must deactivate the input contexts of the screens below this one while it is open, as Keen's Options screen does.
+        AllowsInputFromLowerScreens = false;
         KeepsOtherScreensVisible = true;
         DisposeOnClosingAction = true;
     }
