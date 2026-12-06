@@ -75,8 +75,8 @@ appdata fails the launch. The option cannot be combined with `Performance`.
 `-LedgerCase PanelVisual -FrameHistoryGif` opens the mod panel through the Dev
 seam (`Ui: Visual`, both panel flags, EmptyWorld, no save). It selects each tab
 through its automation peer and sends three wheel notches to Diagnostics. At
-each point (`ledger`, `diagnostics`, `diagnostics-scrolled`, `settings`) it
-records:
+each point (`ledger`, `exchange`, `diagnostics`, `diagnostics-scrolled`,
+`settings`) it records:
 
 - the button text layout: lines, ellipsis trimming, overflow, theme scale and
   whether the button is in the viewport;

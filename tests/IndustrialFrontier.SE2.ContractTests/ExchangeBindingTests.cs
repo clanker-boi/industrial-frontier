@@ -441,6 +441,14 @@ public sealed class ExchangeBindingTests
             pending = () => completed(maySubmit() ? ExchangeBindCommands.Bind(Session, LedgerCaller.AuthenticatedServer, request, Survey) : null);
         }
 
+        /// <summary>The completion is lost for now; invoking the returned action runs the request and delivers it late.</summary>
+        public Action Lose()
+        {
+            var run = Assert.IsType<Action>(pending);
+            pending = null;
+            return run;
+        }
+
         public void Finish()
         {
             Assert.NotNull(pending);
@@ -455,11 +463,13 @@ public sealed class ExchangeBindingTests
         public Panel(WorldExchange? exchange)
         {
             Host = new FakeHost(Ledger(exchange));
+            Model = new(() => Now);
             Refresh();
         }
 
         public FakeHost Host { get; }
-        public ExchangeBindModel Model { get; } = new();
+        public long Now { get; set; } = 1_000;
+        public ExchangeBindModel Model { get; }
         public bool Enabled { get; set; } = true;
         public LedgerCommandRefusal Blocked { get; set; }
 
@@ -494,6 +504,65 @@ public sealed class ExchangeBindingTests
                 });
             return request;
         }
+    }
+
+    [Fact]
+    public void LostSetUpTimesOutToRefreshAndALateCompletionIsIgnored()
+    {
+        const string timedOut = "No set-up outcome was received in time. Check the refreshed Exchange.";
+        var panel = new Panel(null);
+        panel.Model.OfferSetUp();
+        Assert.NotNull(panel.ApplySetUp());
+        var late = panel.Host.Lose();
+
+        panel.Now += ExchangeTabModel.CompletionTimeoutMilliseconds - 1;
+        Assert.False(panel.Model.Expire());
+        Assert.Equal(ExchangeBindStage.Submitting, panel.Model.Stage);
+        panel.Now++;
+        Assert.True(panel.Model.Expire());
+        Assert.Equal(ExchangeBindStage.None, panel.Model.Stage);
+        Assert.Equal(timedOut, panel.Model.Status);
+        Assert.False(panel.Model.Expire());
+        Assert.Single(panel.Host.Submitted);
+
+        late(); // applied on the server after the timeout
+        Assert.Equal(timedOut, panel.Model.Status);
+        Assert.False(panel.Model.SetUpRequired);
+        Assert.False(panel.Model.CanSetUp);
+        Assert.Single(panel.Host.Submitted);
+    }
+
+    [Fact]
+    public void LostBindTimesOutToRefreshAndALateCompletionCannotSettleANewerBind()
+    {
+        var panel = new Panel(WorldExchange.Create(Item));
+        panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort) with { DistanceMeters = 20 });
+        panel.Refresh();
+        panel.Model.SelectCandidate(FakePort.QuarryPort);
+        panel.Model.OfferBind();
+        Assert.NotNull(panel.ApplyBind());
+        var late = panel.Host.Lose();
+
+        panel.Now += ExchangeTabModel.CompletionTimeoutMilliseconds;
+        Assert.True(panel.Model.Expire());
+        Assert.Equal(ExchangeBindStage.None, panel.Model.Stage);
+        Assert.Equal("No binding outcome was received in time. Check the station's port in the refreshed list.", panel.Model.Status);
+        Assert.Single(panel.Host.Submitted);
+
+        // An explicit second bind is in flight when the first one's completion arrives.
+        panel.Model.SelectCandidate(FakePort.QuarryPort);
+        panel.Model.OfferBind();
+        var second = Assert.IsType<PortBindRequest>(panel.ApplyBind());
+        late();
+        Assert.Equal(ExchangeBindStage.Submitting, panel.Model.Stage);
+        Assert.Equal(FakePort.QuarryPort, panel.Model.Stations.Single(s => s.Id == "quarry").PortKey);
+        panel.Host.Finish();
+        // The first bind already applied, so the second one is stale and nothing is bound twice.
+        Assert.Equal(ExchangeBindStage.None, panel.Model.Stage);
+        Assert.Equal("The Exchange changed. Review the port again before confirming.", panel.Model.Status);
+        Assert.Equal(2, panel.Host.Submitted.Count);
+        Assert.Same(second, panel.Host.Submitted[1]);
+        Assert.Single(panel.Host.Session.Capture().Ledger!.Exchange!.Ports, p => p.StationId == "quarry" && p.PortKey == FakePort.QuarryPort);
     }
 
     [Fact]

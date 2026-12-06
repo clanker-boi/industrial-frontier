@@ -22,8 +22,18 @@ internal enum ExchangeAcknowledgementStage { None, OfferReport, Confirm, Submitt
 internal sealed record ExchangeUncertainReceipt(Guid OrderId, string StationId, string Text);
 
 /// <summary>Exchange workflow state. The panel owns it on the UI thread and the host owns all native effects.</summary>
-internal sealed class ExchangeTabModel
+/// <param name="milliseconds">A monotonic millisecond clock for the completion timeout (default Environment.TickCount64).</param>
+internal sealed class ExchangeTabModel(Func<long>? milliseconds = null)
 {
+    /// <summary>
+    /// How long a submitted order or acknowledgement may wait for its completion. A completion can be lost (for example a
+    /// dropped server queue); after this the outcome is unknown and the panel asks for an explicit retry or a refresh.
+    /// </summary>
+    internal const long CompletionTimeoutMilliseconds = 30_000;
+
+    private readonly Func<long> clock = milliseconds ?? (static () => Environment.TickCount64);
+    private long submittedAt;
+    private long acknowledgedAt;
     private ExchangeTabInput input = ExchangeTabInput.Empty;
     private MarketBoardView? market;
     private ExchangeConfirmation? pending;
@@ -135,6 +145,7 @@ internal sealed class ExchangeTabModel
         }
         if (pending is null) return null;
         Waiting = true;
+        submittedAt = clock();
         Status = "Submitting order…";
         return pending;
     }
@@ -174,6 +185,37 @@ internal sealed class ExchangeTabModel
             : FormattableString.Invariant($"Order completed for {result.Receipt!.Total:N2} cr. See recent receipts.");
     }
 
+    /// <summary>
+    /// Called on the panel's refresh tick. A submission whose completion has not arrived within
+    /// <see cref="CompletionTimeoutMilliseconds"/> stops waiting: an order moves to the unknown-outcome state (the player
+    /// may confirm again to retry the same order; nothing is submitted automatically) and an acknowledgement to
+    /// "check the refreshed receipt". A completion that arrives later no longer matches and is ignored: a retried order
+    /// carries the same order id, so the station replays it instead of trading twice. Returns whether anything changed.
+    /// </summary>
+    public bool Expire()
+    {
+        var now = clock();
+        var changed = false;
+        if (Waiting && now - submittedAt >= CompletionTimeoutMilliseconds)
+        {
+            Waiting = false;
+            outcomeUnknown = true;
+            // The same order under a fresh reference: Complete matches by reference, so the timed-out attempt's late
+            // completion is ignored and only a retry's completion is accepted.
+            if (pending is { } timedOut) pending = timedOut with { };
+            Status = "No order outcome was received in time. The order outcome is unknown. Confirm again to retry this same order.";
+            changed = true;
+        }
+        if (AcknowledgementStage == ExchangeAcknowledgementStage.Submitting &&
+            now - acknowledgedAt >= CompletionTimeoutMilliseconds)
+        {
+            ResetAcknowledgement();
+            AcknowledgementStatus = "No acknowledgement outcome was received in time. Check the refreshed receipt.";
+            changed = true;
+        }
+        return changed;
+    }
+
     public void OfferAcknowledgement(Guid orderId)
     {
         if (!CanAcknowledge || input.Ledger is not { } ledger ||
@@ -201,6 +243,7 @@ internal sealed class ExchangeTabModel
         if (!CanAcknowledge || AcknowledgementStage != ExchangeAcknowledgementStage.Confirm) return null;
         AcknowledgementStage = ExchangeAcknowledgementStage.Submitting;
         AcknowledgementStatus = "Acknowledging receipt…";
+        acknowledgedAt = clock();
         return acknowledgement;
     }
 

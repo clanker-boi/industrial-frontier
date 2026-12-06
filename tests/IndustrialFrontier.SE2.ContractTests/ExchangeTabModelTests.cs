@@ -227,6 +227,86 @@ public sealed class ExchangeTabModelTests
         Assert.Single(panel.Host.Submitted);
     }
 
+    [Fact]
+    public void LostCompletionTimesOutToTheSameOrderRetryAndNeverResubmitsByItself()
+    {
+        var panel = new PanelFixture();
+        panel.Preview();
+        var original = Assert.IsType<ExchangeConfirmation>(panel.Confirm());
+        var late = panel.Host.Lose();
+
+        panel.Now += ExchangeTabModel.CompletionTimeoutMilliseconds - 1;
+        Assert.False(panel.Model.Expire());
+        Assert.True(panel.Model.Waiting);
+        Assert.False(panel.Model.CanConfirm);
+
+        panel.Now++;
+        Assert.True(panel.Model.Expire());
+        Assert.False(panel.Model.Waiting);
+        Assert.Contains("retry this same order", panel.Model.Status);
+        Assert.True(panel.Model.CanConfirm);
+        Assert.False(panel.Model.CanEdit);
+        panel.Now += 10 * ExchangeTabModel.CompletionTimeoutMilliseconds;
+        Assert.False(panel.Model.Expire());
+        panel.Refresh();
+        Assert.Single(panel.Host.Submitted);
+
+        // The timed-out attempt's completion arrives late: it is ignored, and the order stays held for an explicit retry.
+        var status = panel.Model.Status;
+        late(Completed(panel.Receipt(original), replayed: false));
+        Assert.Equal(status, panel.Model.Status);
+        Assert.True(panel.Model.CanConfirm);
+        Assert.False(panel.Model.CanEdit);
+        Assert.Single(panel.Host.Submitted);
+
+        // The explicit retry is the same order, so the station replays it rather than trading twice.
+        var retry = Assert.IsType<ExchangeConfirmation>(panel.Confirm());
+        Assert.Equal(original, retry);
+        Assert.Equal(original.Order.OrderId, panel.Host.Submitted[1].Order.OrderId);
+        panel.Host.Finish(Completed(panel.Receipt(original), replayed: true));
+        Assert.Equal(ExchangeRefusalMessages.OrderAlreadyRecorded, panel.Model.Status);
+        Assert.False(panel.Model.CanConfirm);
+        Assert.True(panel.Model.CanEdit);
+    }
+
+    [Fact]
+    public void ALateCompletionCannotSettleTheRetryThatReplacedIt()
+    {
+        var panel = new PanelFixture();
+        panel.Preview();
+        var original = Assert.IsType<ExchangeConfirmation>(panel.Confirm());
+        var late = panel.Host.Lose();
+        panel.Now += ExchangeTabModel.CompletionTimeoutMilliseconds;
+        Assert.True(panel.Model.Expire());
+        Assert.NotNull(panel.Confirm());
+        Assert.True(panel.Model.Waiting);
+
+        // A definite "nothing happened" for the first attempt says nothing about the retry still in flight.
+        late(Refusal(LedgerCommandRefusal.StaleRevision, StationAdmissionKind.New));
+        Assert.True(panel.Model.Waiting);
+        Assert.Equal("Submitting order…", panel.Model.Status);
+        Assert.False(panel.Model.CanEdit);
+        Assert.Null(panel.Model.LimitChange);
+
+        panel.Host.Finish(Completed(panel.Receipt(original), replayed: false));
+        Assert.False(panel.Model.Waiting);
+        Assert.Contains("Order completed", panel.Model.Status);
+        Assert.Equal(2, panel.Host.Submitted.Count);
+    }
+
+    [Fact]
+    public void ACompletionInTimeIsNotDisturbedByTheTimeout()
+    {
+        var panel = new PanelFixture();
+        panel.Preview();
+        var original = Assert.IsType<ExchangeConfirmation>(panel.Confirm());
+        panel.Now += ExchangeTabModel.CompletionTimeoutMilliseconds - 1;
+        panel.Host.Finish(Completed(panel.Receipt(original), replayed: false));
+        panel.Now += ExchangeTabModel.CompletionTimeoutMilliseconds;
+        Assert.False(panel.Model.Expire());
+        Assert.Contains("Order completed", panel.Model.Status);
+    }
+
     private static StationTradeResult Refusal(LedgerCommandRefusal refusal, StationAdmissionKind admission) =>
         new(refusal, null, null, null, false, false, null, null, [], Admission: admission);
 
@@ -238,9 +318,14 @@ public sealed class ExchangeTabModelTests
     {
         private ulong nextNonce;
 
-        public PanelFixture() => Refresh();
+        public PanelFixture()
+        {
+            Model = new(() => Now);
+            Refresh();
+        }
 
-        public ExchangeTabModel Model { get; } = new();
+        public long Now { get; set; } = 1_000;
+        public ExchangeTabModel Model { get; }
         public FakeHost Host { get; } = new();
         public FrontierState State { get; set; } = FrontierState.Fixture();
         public StationReceipt[]? Receipts { get; set; }
@@ -298,6 +383,14 @@ public sealed class ExchangeTabModelTests
             Assert.Null(completion);
             Submitted.Add(confirmation);
             completion = completed;
+        }
+
+        /// <summary>The completion is lost for now; the caller may deliver it late.</summary>
+        public Action<StationTradeResult?> Lose()
+        {
+            var complete = Assert.IsType<Action<StationTradeResult?>>(completion);
+            completion = null;
+            return complete;
         }
 
         public void Finish(StationTradeResult? result)
