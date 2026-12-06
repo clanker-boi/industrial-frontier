@@ -244,3 +244,31 @@ Pass signal: at least one sunk variant is static and within 0.1 m of its spawn
 point in every sample, after reload and after copy, while the control turns
 dynamic (proving the converter ran). If the control stays static, the result
 is inconclusive, not a pass.
+
+### AnchoredPort result
+
+One hidden batch on 2026-12-06, retail Steam build 26536832, source `20df6ef`:
+`-Mode Ledger -LedgerCase AnchoredPort`. The three launches (survey, reload,
+copy) each exited 0 with a clean engine shutdown, 0 logged warnings or errors,
+0 focus samples on an owned process, no forced stop and no step error; the
+foreground lock was refused (error 5) on every launch, as expected. The
+harness "passed" means a clean batch, not a passing spike. Raw logs,
+observations and saves stay local.
+
+The character settled after 16 s (3 still ticks). `GridsNeedSupport` read
+`true` (override present, untouched). All four grids spawned static, exactly
+where requested, one block with an inventory. Block extents along the
+character's up, measured from its origin: `Sink025` -0.75 to +0.5 m,
+`Sink100` -1.5 to -0.25 m, `Sink200` -2.5 to -1.25 m, `Float30` +29.5 to
++30.75 m.
+
+| Grid | Survey | Reload and copy |
+| --- | --- | --- |
+| `Sink025` (partly above ground) | Static until 8 to 16 s after spawn, then **Dynamic**; dropped 0.3 m and came to rest on the terrain (0.357 m from spawn) | Present, Dynamic, at rest |
+| `Sink100` (buried) | Static until 16 to 20 s, then **Dynamic**; fell through the voxels along -up, about 10 km in 40 s | Present, Dynamic, still falling at about 600 m/s |
+| `Sink200` (buried) | Same as `Sink100`, converted between 16 and 20 s | Same as `Sink100` |
+| `Float30` (control) | Still Static at 20 s, then **gone from the scene** between 20 and 24 s | Absent |
+
+| Spike | Verdict | R01 fallback now applies |
+| --- | --- | --- |
+| S8 anchored | **Fail**. Intersecting voxels does not anchor a one-block Cargo150 static grid: every sunk variant was converted to dynamic within 20 s, and once dynamic the buried ones fell through the terrain. The floating control was removed rather than converted, so the converter's exact criterion is still unknown (it is not plain voxel overlap of this block) | **Yes**: no spawned ports. Bind to existing static station containers found by S1. Next lead, needs new reviewed source and a new window: `GridBuilder.AddBlockToGrid` onto an existing static station grid, and a static read of which block or grid property the anchor test accepts |
