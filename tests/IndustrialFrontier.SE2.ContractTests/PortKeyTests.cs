@@ -70,6 +70,7 @@ public sealed class PortKeyTests
     [InlineData(0.4995)]  // within 1 mm of the edge
     [InlineData(-0.5009)]
     [InlineData(1e12 + 1)] // out of range
+    [InlineData(1000000000000.6)]
     [InlineData(-1e13)]
     public void AGridCoordinateWithoutAStableRoundingIsRefused(double coordinate)
     {
@@ -86,6 +87,9 @@ public sealed class PortKeyTests
     [InlineData(-0.0, "0")]
     [InlineData(2.4989, "2")]
     [InlineData(-2.5011, "-3")]
+    [InlineData(999999999999.4, "999999999999")]
+    [InlineData(1000000000000.4, "1000000000000")] // the range applies to the rounded metre
+    [InlineData(-1000000000000.4, "-1000000000000")]
     public void JustOutsideTheEdgeRoundsToTheNearestMetre(double coordinate, string expected)
     {
         var key = PortKey.TryFormat(coordinate, 0, 0, 0, 0, 0, Crate, 0);

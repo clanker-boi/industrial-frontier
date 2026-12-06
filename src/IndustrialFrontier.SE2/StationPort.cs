@@ -13,8 +13,9 @@ public sealed record PortStack(string DefinitionId, decimal Amount, bool HasMeta
 /// <summary>
 /// Definition facts for the Exchange's one item, read from the live definition object. Present even when the
 /// port holds none of it, so a buy into an empty port can be prechecked. MaxStackAmount is the most units one
-/// stack may hold (null: unknown). FitsFilter: the container's item filter admits the item. UnitVolume is null for a
-/// mass-only container (spike S2: SE2 capacity is mass only); the observation's volumes must then be null too.
+/// stack may hold (null: unknown). FitsFilter: the container's item filter admits the item. UnitVolume is null only
+/// for a container the adapter positively read as mass-only (PortObservation.MassOnly; spike S2: SE2 capacity is mass
+/// only); otherwise null is an unknown fact and the read is invalid.
 /// Quantum is the smallest amount of a Divisible item the engine stores (null: unknown). R01 N1b allows a Divisible
 /// item only when it is exactly ProvenQuantum, the 1e-6 FixedPoint step S2 measured for iron ore; orders stay whole
 /// units. It is ignored for an indivisible item, whose stacks must be whole.
@@ -22,11 +23,15 @@ public sealed record PortStack(string DefinitionId, decimal Amount, bool HasMeta
 public sealed record PortItemTraits(string DefinitionId, bool Stackable, bool Divisible, decimal UnitMass, decimal? UnitVolume,
     decimal? MaxStackAmount, bool FitsFilter, decimal? Quantum = null)
 {
-    /// <summary>The one Divisible quantum R01 trades: FixedPoint.PLACES = 6 (spike S2, exact for iron ore).</summary>
+    /// <summary>FixedPoint.PLACES (spike S2): the decimal places of the one Divisible quantum R01 trades.</summary>
+    public const int ProvenPlaces = 6;
+
+    /// <summary>The one Divisible quantum R01 trades, 10^-ProvenPlaces (spike S2, exact for iron ore).</summary>
     public const decimal ProvenQuantum = 0.000001m;
 
     /// <summary>True when amount is a whole number (indivisible) or a whole number of ProvenQuantum (Divisible).</summary>
-    public bool OnQuantum(decimal amount) => Divisible ? decimal.Round(amount, 6) == amount : decimal.Truncate(amount) == amount;
+    public bool OnQuantum(decimal amount) =>
+        Divisible ? decimal.Round(amount, ProvenPlaces) == amount : decimal.Truncate(amount) == amount;
 }
 
 /// <summary>
@@ -41,15 +46,14 @@ public enum PortWriters { Unknown, Isolated, Shared }
 /// The bound port container at one instant, read inside the trade's synchronous server-scene continuation.
 /// Stacks lists EVERY stack in the container, of every item. SlotLimit is the container's stack-slot count (null:
 /// unknown). OnServerScene is the adapter's own answer to "am I on the server scene thread" at read time.
-/// VolumeCurrent and VolumeMax are both null for a mass-only container (R01 N1b, spike S2), together with the item's
-/// UnitVolume; a mix of null and known volumes is an invalid read.
+/// MassOnly is the adapter's positive fact that the container has no volume limit (R01 N1b, spike S2). Then
+/// VolumeCurrent, VolumeMax and the item's UnitVolume are all null; otherwise all three must be known. A null volume
+/// without MassOnly is an unknown fact, never "no limit", so the read is invalid (AGENTS.md: unknown never authorizes).
 /// </summary>
 public sealed record PortObservation(string PortKey, IReadOnlyList<PortStack> Stacks, decimal MassCurrent, decimal MassMax,
-    decimal? VolumeCurrent, decimal? VolumeMax, int? SlotLimit, PortItemTraits? Item, PortWriters Writers, bool OnServerScene)
+    decimal? VolumeCurrent, decimal? VolumeMax, int? SlotLimit, PortItemTraits? Item, PortWriters Writers, bool OnServerScene,
+    bool MassOnly = false)
 {
-    /// <summary>No volume limit: both volumes are null. The item's UnitVolume must be null too (checked by the preflight).</summary>
-    public bool MassOnly => VolumeCurrent is null && VolumeMax is null;
-
     public decimal Amount(string definitionId) =>
         Stacks.Where(s => string.Equals(s.DefinitionId, definitionId, StringComparison.Ordinal)).Sum(s => s.Amount);
 }
@@ -191,9 +195,10 @@ public static class PortPreflight
         o.MassCurrent >= 0 && o.MassMax >= o.MassCurrent && o.Item!.UnitMass > 0 && Volumes(o) &&
         (o.SlotLimit is null || o.SlotLimit >= 0 && o.Stacks.Count <= o.SlotLimit);
 
-    // All three volume facts known and sane, or all three null (a mass-only container). A mix is an invalid read.
+    // A container read as mass-only has all three volume facts null; any other has all three known and sane. Anything
+    // else (a mix, or null volumes the adapter did not positively read as mass-only) is an invalid read.
     private static bool Volumes(PortObservation o) => o.MassOnly
-        ? o.Item!.UnitVolume is null
+        ? o.VolumeCurrent is null && o.VolumeMax is null && o.Item!.UnitVolume is null
         : o.VolumeCurrent is { } current && o.VolumeMax is { } max && o.Item!.UnitVolume is { } unit &&
           current >= 0 && max >= current && unit > 0;
 }
@@ -235,7 +240,8 @@ public static class PortVerification
             !ExactTransferArithmetic.Sum(before.MassCurrent, mass, after.MassCurrent))
             failures.Add("massDelta");
         if (!VolumeExact(before, after, move)) failures.Add("volumeDelta");
-        if (after.MassMax != before.MassMax || after.VolumeMax != before.VolumeMax || after.SlotLimit != before.SlotLimit)
+        if (after.MassMax != before.MassMax || after.VolumeMax != before.VolumeMax || after.SlotLimit != before.SlotLimit ||
+            after.MassOnly != before.MassOnly)
             failures.Add("capacity");
         if (after.SlotLimit is { } slots && after.Stacks.Count > slots) failures.Add("slots");
         return failures;
@@ -254,6 +260,7 @@ public static class PortVerification
             after.Writers == PortWriters.Isolated && before.Writers == PortWriters.Isolated && after.Item == before.Item &&
             after.MassCurrent == before.MassCurrent && after.MassMax == before.MassMax &&
             after.VolumeCurrent == before.VolumeCurrent && after.VolumeMax == before.VolumeMax && after.SlotLimit == before.SlotLimit &&
+            after.MassOnly == before.MassOnly &&
             Ordered(before.Stacks).SequenceEqual(Ordered(after.Stacks));
     }
 
@@ -261,8 +268,9 @@ public static class PortVerification
     // must read no volume after either: a volume appearing or vanishing is not a verified effect.
     private static bool VolumeExact(PortObservation before, PortObservation after, PortMove move)
     {
-        if (before.VolumeCurrent is not { } current || before.Item?.UnitVolume is not { } unitVolume)
-            return before.MassOnly && before.Item?.UnitVolume is null && after.MassOnly;
+        if (before.MassOnly || before.VolumeCurrent is not { } current || before.Item?.UnitVolume is not { } unitVolume)
+            return before.MassOnly && before.VolumeCurrent is null && before.Item?.UnitVolume is null &&
+                after.MassOnly && after.VolumeCurrent is null;
         return after.VolumeCurrent is { } next && PortPreflight.Product(move.Signed, unitVolume, out var volume) &&
             ExactTransferArithmetic.Sum(current, volume, next);
     }

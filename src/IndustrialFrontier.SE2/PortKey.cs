@@ -10,8 +10,11 @@ namespace IndustrialFrontier.SE2;
 /// <summary>
 /// The parts of a port key. GridX..GridZ: the static grid's world position rounded to whole metres. CellX..CellZ: the
 /// block's cell inside the grid. BlockDefinitionId: the block definition GUID (a TYPE, shared by every block of that
-/// type, so it is never the identity on its own). Slot: the inventory index on the block. No block count: S1 showed
-/// that a count changes when the player builds on the grid, which must not unbind the port.
+/// type, so it is never the identity on its own). Slot: the inventory index on the block. No block count: by design a
+/// count would change whenever the player builds on the grid, which must not unbind the port. Not yet proven (W1):
+/// that the grid position and block cell stay stable when the player builds, removes blocks, or splits or merges the
+/// grid, and that the raw position drifts less than EdgeMarginMeters across save and load. If either fails, the port
+/// reads as missing and trades refuse: safe, but the binding breaks.
 /// </summary>
 public readonly record struct PortAddress(long GridX, long GridY, long GridZ, int CellX, int CellY, int CellZ,
     Guid BlockDefinitionId, int Slot);
@@ -90,11 +93,14 @@ public static class PortKey
     private static bool Round(double meters, out long rounded)
     {
         rounded = 0;
-        if (!double.IsFinite(meters) || Math.Abs(meters) > MaxGridMeters) return false;
+        if (!double.IsFinite(meters)) return false;
         var fraction = Math.Abs(meters - Math.Truncate(meters));
         if (Math.Abs(fraction - 0.5) < EdgeMarginMeters) return false;
         // Away from the edge every midpoint rule agrees; AwayFromZero is explicit. -0.4 rounds to 0, never "-0".
-        rounded = (long)Math.Round(meters, MidpointRounding.AwayFromZero);
+        // The range applies to the rounded metre (the value the key holds), checked before the cast to long.
+        var whole = Math.Round(meters, MidpointRounding.AwayFromZero);
+        if (whole < -MaxGridMeters || whole > MaxGridMeters) return false;
+        rounded = (long)whole;
         return true;
     }
 }

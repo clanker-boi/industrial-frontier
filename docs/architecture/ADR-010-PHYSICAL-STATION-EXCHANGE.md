@@ -266,9 +266,12 @@ proved an exact 1e-6 quantum for ore, so decision 2's condition holds.
 - Orders, receipts and the ledger stay in whole units. The port may hold a
   fraction; the port quantity an order is checked against is the floor of
   the exact total, and the fraction is never traded.
-- S2 also found SE2 capacity is mass only, so a port may report no volume.
-  Verification still requires the exact mass delta, and a masked or partial
-  effect still quarantines.
+- S2 also found SE2 capacity is mass only, so a port may report no volume,
+  but only with the adapter's positive mass-only fact: a volume it cannot
+  read is unknown and refuses. Verification still requires the exact mass
+  delta, and a masked or partial effect still quarantines.
+- A leftover fraction makes the port non-empty, so amendment 1's rebind
+  refuses until the player removes it.
 
 ## Not decided here
 

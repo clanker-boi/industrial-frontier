@@ -32,6 +32,8 @@ internal sealed class FakePort : IPortInventory
     public bool Stackable { get; set; } = true;
     public bool Divisible { get; set; }
     public decimal? Quantum { get; set; }
+    /// <summary>The adapter's positive fact that the container has no volume limit.</summary>
+    public bool MassOnlyContainer { get; set; }
     public bool FitsFilter { get; set; } = true;
     public bool TraitsKnown { get; set; } = true;
     public PortWriters Writers { get; set; } = PortWriters.Isolated;
@@ -58,6 +60,7 @@ internal sealed class FakePort : IPortInventory
     {
         UnitVolume = null;
         VolumeMax = null;
+        MassOnlyContainer = true;
         return this;
     }
 
@@ -99,7 +102,7 @@ internal sealed class FakePort : IPortInventory
             ? new PortItemTraits(itemDefinitionId, Stackable, Divisible, UnitMass, UnitVolume, MaxStack, FitsFilter, Quantum)
             : null;
         var observation = new PortObservation(Key, Stacks.ToArray(), Mass, MassMax, Volume, VolumeMax, SlotLimit, traits, Writers,
-            OnServerScene);
+            OnServerScene, MassOnlyContainer);
         return new(Tamper is null ? observation : Tamper(observation), null);
     }
 
@@ -1198,6 +1201,10 @@ public sealed class StationTradeTests
     [InlineData("volumeCurrentOnly")]
     [InlineData("unitVolumeOnly")]
     [InlineData("noUnitVolume")]
+    [InlineData("noVolumeCurrent")]
+    [InlineData("noVolumeMax")]
+    [InlineData("unknownVolumesNotMassOnly")]
+    [InlineData("massOnlyWithAllVolumes")]
     public void AMixOfKnownAndNullVolumesIsAnInvalidRead(string name)
     {
         var session = Active();
@@ -1208,6 +1215,11 @@ public sealed class StationTradeTests
             case "volumeCurrentOnly": port.MassOnly(); port.Tamper = o => o with { VolumeCurrent = 0m }; break;
             case "unitVolumeOnly": port.MassOnly(); port.Tamper = o => o with { Item = o.Item! with { UnitVolume = 0.5m } }; break;
             case "noUnitVolume": port.Tamper = o => o with { Item = o.Item! with { UnitVolume = null } }; break;
+            case "noVolumeCurrent": port.Tamper = o => o with { VolumeCurrent = null }; break;
+            case "noVolumeMax": port.Tamper = o => o with { VolumeMax = null }; break;
+            // An adapter that failed to read volume: all three null, but no positive mass-only fact. Unknown, not "no limit".
+            case "unknownVolumesNotMassOnly": port.MassOnly(); port.MassOnlyContainer = false; break;
+            case "massOnlyWithAllVolumes": port.MassOnlyContainer = true; break;
         }
         var before = session.Capture();
         var result = Trade(session, Buy(session, units: 5, before: 3), port);
@@ -1229,13 +1241,17 @@ public sealed class StationTradeTests
     [Theory]
     [InlineData("volumeAppears", "volumeDelta")]
     [InlineData("volumeMaxAppears", "capacity")]
+    [InlineData("massOnlyFactLost", "capacity")]
     public void AMassOnlyPortThatReadsAVolumeAfterTheEffectQuarantines(string name, string token)
     {
         var session = Active();
         var port = new FakePort().MassOnly();
-        port.Concurrent = p => p.Tamper = name == "volumeAppears"
-            ? o => o with { VolumeCurrent = 0m }
-            : o => o with { VolumeMax = 100m };
+        port.Concurrent = p => p.Tamper = name switch
+        {
+            "volumeAppears" => o => o with { VolumeCurrent = 0m },
+            "volumeMaxAppears" => o => o with { VolumeMax = 100m },
+            _ => o => o with { MassOnly = false },
+        };
         var result = Trade(session, Buy(session), port);
         Assert.Equal(LedgerCommandRefusal.StationUncertain, result.Refusal);
         Assert.Contains(token, result.VerificationFailures);
@@ -1309,6 +1325,41 @@ public sealed class StationTradeTests
         var result = Trade(session, Sell(session, units: 1, before: 2), port);
         Assert.Equal(expected, result.PortRefusal);
         Unchanged(session, before, result, port, observes: 1);
+    }
+
+    [Fact]
+    public void OreTradesOnAPortWithKnownVolumes()
+    {
+        var session = Active();
+        var port = new FakePort { Divisible = true, Quantum = PortItemTraits.ProvenQuantum, UnitMass = 1m, UnitVolume = 0.37m }
+            .With((Item, 1.25m));
+        var buy = Trade(session, Buy(session, units: 2, before: 1), port);
+        Assert.True(buy.Accepted, buy.Error);
+        Assert.False(buy.After!.MassOnly);
+        Assert.Equal(3.25m * 0.37m, buy.After.VolumeCurrent);
+        var sell = Trade(session, Sell(session, units: 3, before: 3), port);
+        Assert.True(sell.Accepted, sell.Error);
+        Assert.Equal(0.25m, port.Units);
+    }
+
+    [Fact]
+    public void AQuantumChangeBetweenTheReadsQuarantines()
+    {
+        var session = Active();
+        var port = new FakePort().Ore().With((Item, 2.5m));
+        port.Concurrent = p => p.Quantum = 0.001m;
+        var result = Trade(session, Sell(session, units: 1, before: 2), port);
+        Assert.Equal(LedgerCommandRefusal.StationUncertain, result.Refusal);
+        Assert.Contains("itemTraits", result.VerificationFailures);
+        Assert.Equal(LedgerSessionMode.Quarantined, session.Mode);
+    }
+
+    [Fact]
+    public void TheProvenQuantumIsTenToTheMinusProvenPlaces()
+    {
+        var quantum = 1m;
+        for (var i = 0; i < PortItemTraits.ProvenPlaces; i++) quantum /= 10m;
+        Assert.Equal(PortItemTraits.ProvenQuantum, quantum);
     }
 
     [Theory]
