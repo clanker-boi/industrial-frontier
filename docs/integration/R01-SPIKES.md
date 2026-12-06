@@ -4,8 +4,9 @@ Status: **done.** The static part, the probes and one hidden batch (three
 launches, all clean) are complete. Verdicts are under "Results". Spike S6 (PERF-002) is
 not in W1. It runs in W3 with the full journal.
 
-The W1b follow-up window (the facts the Player port adapter still needs) is
-prepared but not run. See "W1b plan" at the end.
+The W1b follow-up window (the facts the Player port adapter still needs) ran
+on 2026-12-06 on Steam build 26536832, before Keen's 7 Dec update. See
+"W1b results" at the end; re-check them after the update.
 
 Rules for this note: signatures only, no method bodies, no game paths and no
 raw logs. "Static" means read from the local API index of retail Steam build
@@ -443,11 +444,12 @@ and no "B skipped" was logged.
 
 ## W1b plan: follow-up facts for the Player port adapter (W1b case)
 
-Status: **prepared, not run.** The probe, the harness case and the guard
-tests are in place. The window runs hidden after the 7 Dec game update, when
-the lead gives "GAME: go". Nothing below is observed yet. The "static" notes
-come from the local API index of game version 4.0.0.3169 (signatures only).
-Re-check them after the update.
+Status: **run** (2026-12-06, Steam build 26536832, game 4.0.0.3169). The
+owner chose not to wait for Keen's 7 Dec update, so the window ran on the
+current build. Results are under "W1b results" at the end. This plan is kept
+as written. The "static" notes come from the local API index of the same
+build (signatures only). Re-check both the static notes and the results after
+the update.
 
 Each case answers one fact the Player port adapter (N1c) needs and the W1
 batch did not prove. A case's verdict is a fact, not a game pass or fail:
@@ -737,3 +739,57 @@ cargo (a design call, above); a seated character's distance (needs
 | Loot refill over a long session or a sector re-entry (I d) | The window is about 80 s in one session; static read above |
 | No off-thread writer (S) | Cannot be shown by sampling; static read above |
 | "Cargo block only" | No dedicated cargo-container component type exists; N1c needs a block-definition whitelist |
+
+## W1b results
+
+One hidden batch on 2026-12-06, retail Steam build **26536832** (game
+4.0.0.3169), source `c74239e` (this branch merged with main `dba024f`):
+`-Mode Ledger -LedgerCase W1b`, isolated `-appData`, the harness defaults. The
+owner chose to run now instead of waiting for Keen's 7 Dec update, so **every
+fact below must be re-checked after that update.** Three launches: survey
+(`4dc88d47`), reload and copy (`b2010701`). Each exited 0 with a clean engine
+shutdown, 0 logged warnings or errors, no forced stop, no step error and 0
+focus samples on an owned process (25 ms sampling). No foreign SE2 was
+running before any launch. The harness verdict was **passed**. Raw logs,
+observations and saves stay local.
+
+Fixed after the run (no relaunch): the runner's `w1bInconclusive` list
+compared every summary value with `-ceq 'inconclusive'`. PowerShell turns
+the right-hand string into a bool when the left value is a bool, so every
+true fact was listed as inconclusive. It now matches string verdicts only.
+The real list for this batch is `reload:Ic` and `copy:Ic` (see I c).
+
+### Per case
+
+| Case | Verdict | What was observed |
+| --- | --- | --- |
+| R1 | **Holds** | The EDGE-003 crate resolved by its S1 key in all three launches. Survey: 79 grids, 55 static, 25 static containers within 200 m |
+| R2 | **Holds** | 2 steel in, 1 out, 1.5 ore in, 1e-6 ore out: all exact. The 1e-7 ore deposit reported 0 and changed nothing, as in S2. The crate's mass limit is 1,050 |
+| R3 | **Holds** | `FrameTime` increased strictly on the server scene thread in all three launches |
+| K | **Stable in every case** | Key0 `port1/<grid pos>/4,-2,-2/<Cargo150>/0`. After adding N, removing the leaf L, removing the origin block O, and the split, every read found exactly one match: P, static, holding the 7-steel marker. Removing the origin block did not move the grid position or renumber cells. The split left T1-T3 (3 blocks) in the original grid and moved {P, N} to a new grid `IF-W1b-K_Split`, which got **the same grid position and the same cell indices**, so the key did not change. It stayed static and resolved for 68 s after the split (past the anchor test). The key was identical after reload and after copy (`sameAfterReload`, `sameAfterCopy` true) |
+| L | **Answered** | Cargo150: `MaxStacks` null (no stack-count limit), `MaxMass` 16,800. Iron ore: stackable and divisible, 1 kg a unit. Steel plate: stackable, not divisible, 35 kg a unit. 8,400 ore went into one stack, 3 steel made a second, 1 more ore merged into the first: still 2 stacks, all exact. No per-definition maximum stack member. The iron-ore id `cb651320-…` resolves, and it is the only item whose name contains "ironore" |
+| I a | **Answered** | Iso (lone Cargo150): conveyor system present, `HasConnectedSystems` false, registered, not loot, **0 reachable** in both directions. So the reachable count does not include the start inventory. Same after reload and copy |
+| I b | **Answered** | P on the K grid: `HasConnectedSystems` false throughout, but **6 same-grid inventories reachable** before the edits (its face-to-face Cargo150 neighbours) and 1 (N) after the split. It was registered again 4 s after the split. P to Iso: 16.0 m |
+| I c | **Answered in the survey; late after load** | Survey: 16 grids with cross-grid conveyor links, 6 connected connectors, the nearest about 930 m away. The first container on a docked grid (a static Crate100) had `HasConnectedSystems` true and was registered, but **reached 0 inventories** in both directions. Reload and copy: at ready (6 s after load) **0 grids** reported `HasConnectedSystems`, though the 6 connectors read as connected. About 34 s later all 16 linked grids were back and the docked container was found. The verify verdict is taken at start, so it is inconclusive there |
+| I d | **Answered** | 63 loot containers (`IsLootGenerated`), on world station grids (all 16 nearest rows), the nearest about 374 m from the player. Their blocks were Crate100, Barrel125, Locker200, CargoContainer250 and CargoContainer150. No item total changed and none left the scene during the window (about 80 s survey, 30 s verify). Still 63 after reload and copy. No refill seen |
+| S | **Consistent with one writer** | The two back-to-back reads in one continuation were equal. 1 change signal, our own, on the server scene thread; 0 foreign signals |
+| P | **Answered** | `LocalIdentity` is a player identity and the only one. The character owned by it was found in all three launches. Not seated (a hidden run cannot seat). Its position after the teleport was saved: 3.0 m from Iso after reload and copy |
+| T | **Stays** | The teleport placed the character exactly on target (0 m). It then dropped 1.36 m to the ground and stayed there for all samples (about 34 s), 3.0 m from Iso. No pull-back |
+
+### What it means for N1c (the in-game IExchangePortProvider)
+
+| Seam | Consequence |
+| --- | --- |
+| `PortFor` (resolve a bound key) | The PortKey shape (grid position, the block's `AABB.Min` cell, block definition, slot) holds through block adds, block removes (including the origin block), a split, save, reload and copy. It names no grid entity, and that is what makes it survive a split: after a split two grids share the same position, so resolution must scan the containers in range, match the cell and definition as well as the position, and require exactly one match. Never cache the grid or the block handle across ticks |
+| `IPortInventory.Observe` | Reads are stable within one continuation, and the only change signal was our own. Observe and Apply in the same server scene continuation, as planned. Signals arrive on the scene thread |
+| `IPortInventory.Apply` | Capacity is mass only for cargo containers (`MaxStacks` null): check `MaxMass - Mass` against units x `MassPerUnit`. Keep a stack check for any definition where `MaxStacks` is not null. Steel is indivisible, so steel quantities should be whole numbers; ore keeps the 1e-6 quantum (R2). Withdrawals are clamped, not refused, so check the count first (S2, unchanged) |
+| Isolation check (`ConveyorConnected`) | Use per-container reachability (`IterateReachableInventories`, both directions; 0 means isolated). `HasConnectedSystems` misses same-grid links (I b), and a grid-level true does not mean this container is linked (I c). **New:** right after a world load, cross-grid links come back only after some seconds (none at 6 s, all by about 40 s). A "not connected" read soon after load is therefore not proof. Treat it as unknown until links settle, and re-check reachability at Apply time |
+| `MeasurePresence` | Match the character by `LocalIdentity` (single player only, AGENTS.md). Measure to the block's `AABB.Min` cell through `GetWorldTransform`. The seated case is still static only |
+| `SurveyBindCandidates` | 20 inventory-bearing block definitions exist in this world, including batteries, connectors, cockpits, weapons, drills, trash bins, generators and the trade and contract terminals. "Has an inventory" is far too broad. The cargo family is the five `*_CargoContainersFunctionalBlockDefinition` blocks seen here: CargoContainer150, CargoContainer250, Crate100, Barrel125 and Locker200. That whitelist is the design call. Loot containers are common (63) and can be told apart by `IsLootGenerated`. Static-grid filtering works (55 of 79 grids) |
+| Tests | Dev-only `DevCharacterPlacement.Teleport` is good enough to put the character next to a port in a hidden test |
+
+Limits: one world, one spawn and one split shape (the moved part touched the
+ground). The docked container was about 930 m away and had nothing
+reachable, so a docked container that does reach another grid was not seen.
+Seating, loot refill over a long session and off-thread writers stay
+static-only (see "Only visible or static").
