@@ -13,6 +13,9 @@ public sealed class ExchangeRefusalMessagesTests
     public static TheoryData<TransferRefusal> TransferRefusals =>
         new(Enum.GetValues<TransferRefusal>().Where(value => value != TransferRefusal.None));
 
+    public static TheoryData<PortRefusal> PortRefusals =>
+        new(Enum.GetValues<PortRefusal>().Where(value => value != PortRefusal.None));
+
     [Theory]
     [MemberData(nameof(LedgerRefusals))]
     public void LedgerRefusalsHavePlayerMessages(LedgerCommandRefusal refusal)
@@ -21,11 +24,26 @@ public sealed class ExchangeRefusalMessagesTests
         {
             LedgerCommandRefusal.DomainRejected => "Price rose above your limit.",
             LedgerCommandRefusal.FixtureRejected => nameof(TransferRefusal.InsufficientSource),
+            LedgerCommandRefusal.PortRejected => nameof(PortRefusal.InsufficientVolume),
             _ => null
         };
         var message = ExchangeRefusalMessages.ForLedger(refusal, detail);
         Assert.False(string.IsNullOrWhiteSpace(message));
         Assert.NotEqual(ExchangeRefusalMessages.ForLedger((LedgerCommandRefusal)(-1)), message);
+    }
+
+    [Theory]
+    [MemberData(nameof(PortRefusals))]
+    public void StationPortRefusalsHaveTypedPlayerMessages(PortRefusal refusal)
+    {
+        var message = ExchangeRefusalMessages.ForPort(refusal);
+        var result = new StationTradeResult(LedgerCommandRefusal.PortRejected, "internal detail", null,
+            null, false, false, null, null, [], refusal);
+
+        Assert.False(string.IsNullOrWhiteSpace(message));
+        Assert.NotEqual(ExchangeRefusalMessages.ForPort((PortRefusal)(-1)), message);
+        Assert.Equal(message, ExchangeRefusalMessages.ForTrade(result));
+        Assert.Equal(message, ExchangeRefusalMessages.ForLedger(LedgerCommandRefusal.PortRejected, refusal.ToString()));
     }
 
     [Theory]

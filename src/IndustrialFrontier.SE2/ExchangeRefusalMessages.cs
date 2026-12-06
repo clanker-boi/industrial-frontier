@@ -11,7 +11,7 @@ public static class ExchangeRefusalMessages
     public const string ExchangeNotSetUp = "Set up the Frontier Exchange for this world before placing an order.";
     public const string ExchangePaused = "The Exchange is paused. Resume trading before placing an order.";
     public const string PendingRecovery = "The ledger has an operation pending recovery. Save a bug report and do not place another order.";
-    public const string PricesUpdated = "Exchange prices may have changed. Review a new quote and confirm it again.";
+    public const string PricesUpdated = "Exchange prices may have changed. Review the new quote and confirm it again.";
 
     private const string Unknown = "The Exchange could not complete the order. Check recent receipts and refresh the Exchange.";
     private const string PreflightRejected = "The port did not pass the transfer checks. Check the binding, filter and contents.";
@@ -50,7 +50,54 @@ public static class ExchangeRefusalMessages
         LedgerCommandRefusal.FixtureUncertain => Uncertain,
         LedgerCommandRefusal.UpdateRequired => "Update Industrial Frontier. This world was saved by a newer version of the mod.",
         LedgerCommandRefusal.UntestedGameBuild => "Trading is paused on this untested game build. See the panel's Settings tab.",
+        LedgerCommandRefusal.ExchangeNotSetUp => ExchangeNotSetUp,
+        LedgerCommandRefusal.ExchangePaused => ExchangePaused,
+        LedgerCommandRefusal.PortNotBound => PortNotBound,
+        LedgerCommandRefusal.PortUnavailable => PortUnavailable,
+        LedgerCommandRefusal.PortRejected => Enum.TryParse<PortRefusal>(detail, out var port) && detail == port.ToString()
+            ? ForPort(port) ?? PreflightRejected : PreflightRejected,
+        LedgerCommandRefusal.PresenceUnknown => "The Exchange could not verify your distance from the port. Move closer and check again.",
+        LedgerCommandRefusal.OutOfRange or LedgerCommandRefusal.PortTooFar =>
+            FormattableString.Invariant($"Move within {StationPresence.MaxTradeDistanceMeters:G} m of the port and try again."),
+        LedgerCommandRefusal.OrderBeyondJournal => CheckReceipts,
+        LedgerCommandRefusal.StationUncertain => Uncertain,
+        LedgerCommandRefusal.NativeEffectInProgress => "Another trade is in progress. Wait for it to finish, then review a new quote.",
+        LedgerCommandRefusal.ExchangeAlreadySetUp => "This world's Exchange is already set up. Refresh the Exchange.",
+        LedgerCommandRefusal.PortFactsUnknown => PortUnavailable,
+        LedgerCommandRefusal.PortNotStatic => "Choose a container on a static grid for this station's port.",
+        LedgerCommandRefusal.PortNotIsolated => "The port must be isolated from other inventory writers. Check the container and its connections.",
+        LedgerCommandRefusal.PortTooClose => "Choose a port at least 2 km from the other station ports.",
+        LedgerCommandRefusal.OtherPortMissing => "Another station's port could not be found. Restore its binding before choosing this port.",
+        LedgerCommandRefusal.PortNotEmpty => "Empty the current port before binding a different container.",
+        LedgerCommandRefusal.PortAlreadyBound => "That container is already bound to a station. Choose a different port.",
         _ => Unknown
+    };
+
+    /// <summary>Use the typed port refusal from the trade result when available.</summary>
+    public static string? ForTrade(StationTradeResult result) => result.Refusal == LedgerCommandRefusal.PortRejected
+        ? ForPort(result.PortRefusal) ?? ForLedger(result.Refusal, result.Error)
+        : ForLedger(result.Refusal, result.Error);
+
+    public static string? ForPort(PortRefusal reason) => reason switch
+    {
+        PortRefusal.None => null,
+        PortRefusal.Unavailable or PortRefusal.InvalidObservation => PortUnavailable,
+        PortRefusal.WrongPort => PortBindingChanged,
+        PortRefusal.NotServerScene => "The port must be checked by the world host.",
+        PortRefusal.WritersUnknown or PortRefusal.NotIsolated => ForLedger(LedgerCommandRefusal.PortNotIsolated),
+        PortRefusal.ItemUnknown => "The port could not identify the Exchange commodity. Check the station setup.",
+        PortRefusal.NotStackable => "The selected item cannot stack. Choose a supported commodity.",
+        PortRefusal.Divisible or PortRefusal.FractionalQuantity => "The port could not verify the quantity for this commodity. Check the port contents and review a new quote.",
+        PortRefusal.Metadata => "The port contains customized items. Use items without custom data.",
+        PortRefusal.FilterRejects => "The port filter does not accept this commodity. Check the port settings.",
+        PortRefusal.StaleInventory => PortChanged,
+        PortRefusal.InsufficientUnits => PortShort,
+        PortRefusal.InsufficientMass => "The port cannot hold that much mass. Make room or buy fewer units.",
+        PortRefusal.InsufficientVolume => "The port cannot hold that much volume. Make room or buy fewer units.",
+        PortRefusal.StackLimitUnknown => "The Exchange could not verify the port's free slots. Check the port and refresh the Exchange.",
+        PortRefusal.InsufficientSlots => "The port does not have enough free slots. Make room or buy fewer units.",
+        PortRefusal.NothingMoved => "Nothing moved and no credits changed. Check the port before placing a new order.",
+        _ => PreflightRejected
     };
 
     /// <summary>Player-side transfer preflight guidance. Success has no refusal message.</summary>

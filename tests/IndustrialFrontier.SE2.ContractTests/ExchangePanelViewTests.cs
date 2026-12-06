@@ -115,6 +115,40 @@ public sealed class ExchangePanelViewTests
     }
 
     [Fact]
+    public void StaleTradeOffersFreshConfirmationWithoutResubmittingTheOldOrder()
+    {
+        var ledger = Ledger(FrontierState.Fixture());
+        var original = Assert.IsType<ExchangeConfirmation>(ExchangePanelView.Preview(ledger,
+            "quarry", TradeSide.Buy, 10, Quarry, Generation, Nonce).Confirmation);
+        var advanced = Ledger(FrontierMarket.Advance(ledger.State, 10).State, 24);
+        var stale = new StationTradeResult(LedgerCommandRefusal.StaleRevision, null, null, null,
+            false, false, null, null, [], Admission: StationAdmissionKind.Stale);
+
+        var fresh = Assert.IsType<ExchangeQuoteView>(ExchangePanelView.RequoteAfterStale(stale, original,
+            advanced, Quarry with { ObservedUnits = 16 }, Generation, Nonce + 1));
+        var order = Assert.IsType<ExchangeConfirmation>(fresh.Confirmation).Order;
+        Assert.Equal(ExchangeRefusalMessages.PricesUpdated, fresh.Notice);
+        Assert.Null(fresh.Refusal);
+        Assert.NotNull(fresh.ConfirmText);
+        Assert.NotEqual(original.Order.OrderId, order.OrderId);
+        Assert.NotEqual(original.Order.LimitTotal, order.LimitTotal);
+        Assert.Equal(24, order.ExpectedRevision);
+        Assert.Equal(16, order.ExpectedBeforeUnits);
+        Assert.Null(ExchangePanelView.RequoteAfterStale(stale with { NativeInvoked = true }, original,
+            advanced, Quarry, Generation, Nonce + 1));
+        Assert.Null(ExchangePanelView.RequoteAfterStale(stale, original, ledger, Quarry, Generation, Nonce + 1)!.Confirmation);
+        Assert.Null(ExchangePanelView.RequoteAfterStale(stale, original, advanced, Quarry, Guid.Empty, Nonce + 1)!.Confirmation);
+
+        var receipt = Assert.IsType<StationReceipt>(
+            StationExchange.Settle(ledger.State, null, original.Order, 12, 24).Receipt);
+        var posted = Ledger(advanced.State, 24, [receipt]);
+        var replay = Assert.IsType<ExchangeQuoteView>(ExchangePanelView.RequoteAfterStale(stale, original,
+            posted, Quarry, Generation, Nonce + 1));
+        Assert.Null(replay.Confirmation);
+        Assert.Contains("may already have been applied", replay.Refusal);
+    }
+
+    [Fact]
     public void PortObservationsMustMatchTheCurrentBinding()
     {
         var ledger = Ledger(FrontierState.Fixture());

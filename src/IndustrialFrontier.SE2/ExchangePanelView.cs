@@ -11,7 +11,10 @@ public sealed record ExchangeBoardRow(StationView Station, string Bid, string As
 public sealed record ExchangeConfirmation(Guid SessionGeneration, StationOrder Order);
 
 public sealed record ExchangeQuoteView(decimal? Total, string QuoteText, string? ConfirmText,
-    ExchangeConfirmation? Confirmation, string? Refusal);
+    ExchangeConfirmation? Confirmation, string? Refusal)
+{
+    public string? Notice { get; init; }
+}
 
 /// <summary>Engine-free read model of one published Exchange snapshot.</summary>
 public sealed record ExchangePanelView(long Tick, decimal Credits, IReadOnlyList<ExchangeBoardRow> Rows,
@@ -94,6 +97,36 @@ public sealed record ExchangePanelView(long Tick, decimal Credits, IReadOnlyList
 
         var limit = buying ? $"Pay at most {amount}." : $"Receive at least {amount}.";
         return new(quote.Total, quoteText, $"{quoteText} {limit}", new(sessionGeneration, order), null);
+    }
+
+    /// <summary>
+    /// Re-preview an order the host refused as stale, using a fresh ledger and port observation.
+    /// The caller must show the new quote and wait for explicit confirmation before submitting it.
+    /// Returns null for other results, including a lost response, which must retry the original order.
+    /// </summary>
+    public static ExchangeQuoteView? RequoteAfterStale(StationTradeResult result, ExchangeConfirmation previous,
+        WorldLedger ledger, ExchangePortView? port, Guid sessionGeneration, ulong nonce)
+    {
+        if (result.Refusal != LedgerCommandRefusal.StaleRevision || result.NativeInvoked || result.Replayed ||
+            result.Receipt is not null)
+            return null;
+
+        if (sessionGeneration != previous.SessionGeneration)
+            return Refused(ExchangeRefusalMessages.ForLedger(LedgerCommandRefusal.StaleSessionGeneration)!);
+
+        var order = previous.Order;
+        if (ledger.Revision <= order.ExpectedRevision)
+            return new(null, string.Empty, null, null, null) { Notice = ExchangeRefusalMessages.PricesUpdated };
+
+        // A newer snapshot may contain a receipt or have lost replay history. Do not offer a new order in either case.
+        var admission = StationExchange.Admit(ledger.Exchange?.Receipts, order, ledger.Revision);
+        if (admission.Kind != StationAdmissionKind.Stale)
+            return Refused(ExchangeRefusalMessages.ForDomain(admission.Error ?? "Order ID already has a receipt."));
+
+        return Preview(ledger, order.StationId, order.Side, order.Units, port, sessionGeneration, nonce) with
+        {
+            Notice = ExchangeRefusalMessages.PricesUpdated
+        };
     }
 
     private static ExchangeQuoteView Refused(string message) => new(null, string.Empty, null, null, message);

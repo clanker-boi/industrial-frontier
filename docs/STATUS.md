@@ -6,15 +6,15 @@ The SE2 assembly formats board rows and receipts from one v3 ledger snapshot.
 A quote checks its persisted port binding and dry-runs Core settlement before
 offering confirmation. The confirmation retains the session generation and
 exact revision-bound order for a retry after a lost response. The host still
-validates and executes the order. Stale quotes tell the player to review and
-confirm the new price. Player guidance covers the current transfer preflight
-enum and the market, ledger and receipt refusal paths.
+validates and executes the order. After an explicit stale-revision refusal,
+the UI can re-preview from fresh observations and request confirmation of a
+new order. A missing response still requires retrying the exact original
+order. Typed Player `PortRefusal` and all current ledger refusals have
+player-facing guidance.
 
-Local `Test-Headless.ps1 -Publish` passed with 301 Core and 595 contract
-tests. The eight development, package, lifecycle, shutdown, playtest, device,
-save and prepared-build policy scripts passed. Next, add typed coverage for
-the E3 port and ledger refusals when #74 lands, then wire the model into the
-Exchange tab in N2. Retail UI and inventory behavior are pending N2.
+Local `Test-Headless.ps1 -Publish` passed with 313 Core and 989 contract
+tests on the integrated branch. Next, wire the model into the Exchange tab
+in N2b. Retail UI and inventory behavior are pending that integration.
 ## Hidden-harness focus guard and focus diagnostics, December 5
 
 The PR #71 lock is taken once, before `Process.Start`, and is refused (error 5)
