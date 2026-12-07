@@ -59,7 +59,8 @@ namespace IndustrialFrontier.SE2.LedgerDriver;
 /// <summary>
 /// Every 2 s it queues ONE engine-queue read (the panel's CapturePorts, timed) and then ONE server-scene continuation, like
 /// the W3 probe. Host submissions complete asynchronously; the timeline waits for each before the next step. Near each
-/// economy period boundary a 50 ms poller times the product scheduler's TryTick on the server scene.
+/// economy period boundary of every other period a 50 ms poller times the product scheduler's TryTick on the server scene;
+/// the other periods are left to the shipped driver alone.
 /// </summary>
 internal sealed class LedgerW4Probe(LedgerDriverConfig cfg, LedgerSessionState state, Session server, Action done) : ILedgerUiProbe
 {
@@ -92,6 +93,8 @@ internal sealed class LedgerW4Probe(LedgerDriverConfig cfg, LedgerSessionState s
     // the voxel mesh may differ by a fraction of a metre; a short drop is harmless).
     internal const double FoundryForward = 2300;
     private const double FoundryTeleportUp = 2.5;
+    // Nudge only moves up (at most 0.3 m): the foundry starts this far below the sample, so it stays centred on it.
+    private const double NudgeCentre = 0.15;
     // Ten foundry economy ticks of consumption (5 a tick): the seed's margin over the station's room.
     private const long StationRoomMargin = 50;
     // The economy clock must be past one period before set-up, so a catch-up would show in the stock.
@@ -189,6 +192,7 @@ internal sealed class LedgerW4Probe(LedgerDriverConfig cfg, LedgerSessionState s
     private int staleRetries;
     private readonly HashSet<string> staleRetried = [];
     private int fillPortRetries;
+    private int fillPortFailStreak;
     private EconomyTickResult? lastDriverResult;
     private long pollBoundaryMs = -1;
     private long pollStartedMs;
@@ -559,9 +563,13 @@ internal sealed class LedgerW4Probe(LedgerDriverConfig cfg, LedgerSessionState s
             lastDriverResult = last;
             if (last.Outcome == EconomyTickOutcome.Advanced) Advanced(last, "driver");
         }
-        TimedTick("probeTick");
+        // Alternate periods: the probe calls the scheduler (timed) only while the next tick is odd, so every even tick is
+        // the shipped driver's alone (its 2 s timer would otherwise lose nearly every boundary to the 50 ms poller).
+        if (ProbePeriod(tick)) TimedTick("probeTick");
         ArmPoller(frameMs, ledger.State.Tick, period);
     }
+
+    private static bool ProbePeriod(long tick) => (tick + 1) % 2 == 1;
 
     private void Advanced(EconomyTickResult result, string by)
     {
@@ -606,7 +614,7 @@ internal sealed class LedgerW4Probe(LedgerDriverConfig cfg, LedgerSessionState s
     /// <summary>Starts the 50 ms boundary poller when the next period boundary is at most PollLeadMs away.</summary>
     private void ArmPoller(long frameMs, long tick, long period)
     {
-        if (poller is not null || Volatile.Read(ref finished) != 0) return;
+        if (poller is not null || Volatile.Read(ref finished) != 0 || !ProbePeriod(tick)) return;
         var boundary = (tick + 1) * period;
         var until = boundary - frameMs;
         if (until <= 0 || until > PollLeadMs) return;
@@ -1180,7 +1188,7 @@ internal sealed class LedgerW4Probe(LedgerDriverConfig cfg, LedgerSessionState s
                 if (InStage < StreamTicks) break;
                 if (InStage == StreamTicks) Step("presence", () => Presence("backAtQuarry", Quarry));
                 Step("fillRing", FillRing);
-                if (ringFillDone && !fillInFlight) Next(21);
+                if (ringFillDone && (!fillInFlight || InStage > StreamTicks + RingFillMaxTicks + PendingTimeoutTicks)) Next(21);
                 break;
             case 21:
                 Step("buyFullRing", () => Trade("buyFullRing", Quarry, TradeSide.Buy, 1));
@@ -1239,7 +1247,7 @@ internal sealed class LedgerW4Probe(LedgerDriverConfig cfg, LedgerSessionState s
                 return;
             }
             foundrySurface = site;
-            var foundry = LedgerSpikeNative.SpawnBlocks(server, prefabs.GridPrefab, Nudge(site), F(forward), F(frameUp),
+            var foundry = LedgerSpikeNative.SpawnBlocks(server, prefabs.GridPrefab, Nudge(Offset(site, frameUp, -NudgeCentre, frameUp, 0)), F(forward), F(frameUp),
                 FoundryGrid, BodyArgs.Motion.Static, BlocksFor(FoundryGrid, cargo)!);
             detail["foundryInScene"] = server.IsEntityInScene(foundry);
             detail["foundryToQuarryMeters"] = Math.Round(Distance(site, surface), 1);
@@ -1397,9 +1405,11 @@ internal sealed class LedgerW4Probe(LedgerDriverConfig cfg, LedgerSessionState s
         if (read?.Observation is not { } observation)
         {
             // FillRing calls again on the next probe tick while no trade is in flight.
-            if (++fillPortRetries > FillPortRetryTicks) EndFill("portUnavailable:" + read?.Failure);
+            if (++fillPortFailStreak > FillPortRetryTicks) EndFill("portUnavailable:" + read?.Failure);
+            fillPortRetries++;
             return;
         }
+        fillPortFailStreak = 0;
         var units = (long)observation.Amount(exchange.ItemDefinitionId);
         var side = units == 0 || lastFillSide == TradeSide.Sell ? TradeSide.Buy : TradeSide.Sell;
         var quote = FrontierMarket.Quote(ledger.State, Quarry, side, 1);
