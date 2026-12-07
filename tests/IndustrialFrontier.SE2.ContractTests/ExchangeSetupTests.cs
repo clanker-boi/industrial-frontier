@@ -63,7 +63,7 @@ public sealed class ExchangeSetupTests
     public void SetUpExchangePublishesAFreshExchangeAtTheNextRevision()
     {
         var session = Active(null);
-        var result = session.SetUpExchange(Context(session), Item);
+        var result = session.SetUpExchange(Context(session), Item, 0);
         Assert.True(result.Accepted, result.Error);
         var ledger = session.Capture().Ledger!;
         Assert.Equal(4, ledger.Revision);
@@ -80,13 +80,13 @@ public sealed class ExchangeSetupTests
     {
         var set = Active(Exchange());
         var before = set.Capture();
-        Unchanged(set, before, set.SetUpExchange(Context(set), Item), LedgerCommandRefusal.ExchangeAlreadySetUp);
-        Unchanged(set, before, set.SetUpExchange(Context(set), FakePort.Other), LedgerCommandRefusal.ExchangeAlreadySetUp);
+        Unchanged(set, before, set.SetUpExchange(Context(set), Item, 0), LedgerCommandRefusal.ExchangeAlreadySetUp);
+        Unchanged(set, before, set.SetUpExchange(Context(set), FakePort.Other, 0), LedgerCommandRefusal.ExchangeAlreadySetUp);
 
         var fresh = Active(null);
         var none = fresh.Capture();
         foreach (var item in new[] { null!, "", "not-a-guid", Guid.Empty.ToString("D"), Item.ToUpperInvariant(), "{" + Item + "}" })
-            Unchanged(fresh, none, fresh.SetUpExchange(Context(fresh), item), LedgerCommandRefusal.DomainRejected);
+            Unchanged(fresh, none, fresh.SetUpExchange(Context(fresh), item, 0), LedgerCommandRefusal.DomainRejected);
     }
 
     // ---- SetExchangePaused ----------------------------------------------------------------------------------
@@ -312,7 +312,7 @@ public sealed class ExchangeSetupTests
             inside.Add(session.BindPort(context, "foundry", FakePort.FoundryPort,
                 Good(FakePort.FoundryPort, 5_000, otherKey: FakePort.QuarryPort)));
             inside.Add(session.SetExchangePaused(context, true));
-            inside.Add(session.SetUpExchange(context, Item));
+            inside.Add(session.SetUpExchange(context, Item, 0));
             inside.Add(Wrap(session.BindStationPort(context, "foundry", FakePort.FoundryPort, null,
                 ExchangeBindingTests.Survey(ExchangeBindingTests.Candidate(FakePort.FoundryPort, (FakePort.QuarryPort, 5_000))))));
         };
@@ -334,7 +334,7 @@ public sealed class ExchangeSetupTests
 
     private static LedgerCommandResult Run(string command, LedgerSessionState session, LedgerCommandContext context) => command switch
     {
-        "setup" => session.SetUpExchange(context, Item),
+        "setup" => session.SetUpExchange(context, Item, 0),
         "bind" => session.BindPort(context, "quarry", FakePort.QuarryPort, Good()),
         // R01 N1 binding: the player's Bind through the bind-time rules keeps the same gate.
         "bindStation" => Wrap(session.BindStationPort(context, "quarry", FakePort.QuarryPort, null,

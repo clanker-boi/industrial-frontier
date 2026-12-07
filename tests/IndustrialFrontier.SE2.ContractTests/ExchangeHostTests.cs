@@ -31,7 +31,15 @@ public sealed class ExchangeHostTests : IDisposable
     private const string Item = FakePort.Item;
     private sealed record Provider(ClientId LocalClientId) : IInProcessClientProvider;
 
+    private sealed class GameTime : Keen.VRage.Core.Game.GameSystems.GameTimes.IGameTime
+    {
+        public DateTime CurrentGameTime => DateTime.UnixEpoch + FrameTime;
+        public TimeSpan DeltaTime => TimeSpan.FromMilliseconds(16);
+        public TimeSpan FrameTime { get; set; } = TimeSpan.FromMilliseconds(688_814_122);
+    }
+
     private readonly Session server = new();
+    private readonly GameTime gameTime = new();
     private readonly Session client = new();
     private readonly VRageCore engine = new();
     private readonly IdentitiesSessionComponent identities = new() { LocalIdentity = 71 };
@@ -57,6 +65,7 @@ public sealed class ExchangeHostTests : IDisposable
         server.SetService<IHostedGameSessionProvider>(new GameSessionHostComponent());
         client.SetService<IInProcessClientProvider>(new Provider(local));
         server.SetService(identities);
+        server.SetService<Keen.VRage.Core.Game.GameSystems.GameTimes.IGameTime>(gameTime);
         provider = new FakeProvider(server);
         Load(Bound());
     }
@@ -408,6 +417,8 @@ public sealed class ExchangeHostTests : IDisposable
         Assert.True(done.Single.Accepted, done.Single.Error);
         Assert.Equal(Item, State.Capture().Ledger!.Exchange!.ItemDefinitionId);
         Assert.Equal(revision + 1, State.Capture().Revision);
+        // ADR-010 amendment 7: the economy clock is anchored at the FrameTime read on the server scene.
+        Assert.Equal(688_814_122 / EconomyClock.Default.PeriodMilliseconds, State.Capture().Ledger!.State.Tick);
         Assert.Equal(1, wakes);
         Assert.Equal(["commodity"], provider.Calls.Take(1));
         Assert.All(provider.OnServerScene, Assert.True);
@@ -418,6 +429,22 @@ public sealed class ExchangeHostTests : IDisposable
         Pump();
         Assert.False(again.Single.Accepted);
         Assert.Equal(1, wakes);
+    }
+
+    [Fact]
+    public void SetUpRefusesWhenTheGameClockCannotBeRead()
+    {
+        Load(null);
+        gameTime.FrameTime = TimeSpan.FromMilliseconds(-1);
+        var host = Host();
+        var before = State.Capture();
+        var done = new Completions<LedgerCommandResult>(server);
+        host.SubmitSetUp(new ExchangeSetUpRequest(State.SessionGeneration, before.Revision), () => true, done.Add);
+        Pump();
+        Assert.Equal(LedgerCommandRefusal.NotReady, done.Single.Refusal);
+        Assert.Equal("The game clock could not be read.", done.Single.Error);
+        Assert.Same(before, State.Capture());
+        Assert.Equal(0, wakes);
     }
 
     [Fact]

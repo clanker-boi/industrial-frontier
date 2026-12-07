@@ -79,6 +79,83 @@ public sealed class LedgerPanelViewTests
     }
 
     [Fact]
+    public void InitializeIsShownOnlyWhileTheLedgerIsUninitialized()
+    {
+        // v0.2.0 hands-on check: the Ledger tab offered Initialize on an Active ledger, where it can only be refused.
+        var uninitialized = new LedgerSessionState(isServer: true);
+        uninitialized.Init(string.Empty);
+        Assert.True(LedgerPanelView.Format(uninitialized.Capture(), null, commandsAllowed: true).InitializeShown);
+        Assert.True(LedgerPanelView.Format(uninitialized.Capture(), null, commandsAllowed: false).InitializeShown);
+
+        var active = LedgerPanelView.Format(ActiveSnapshot(), null, commandsAllowed: true);
+        Assert.False(active.InitializeShown);
+        Assert.True(active.CommandsAllowed); // Advance stays available
+        Assert.False(LedgerPanelView.Format(null, null, commandsAllowed: false).InitializeShown);
+        var rejected = new LedgerSessionState(isServer: true);
+        rejected.Init("{unreadable}");
+        Assert.False(LedgerPanelView.Format(rejected.Capture(), null, commandsAllowed: true).InitializeShown);
+    }
+
+    [Fact]
+    public void AdvanceOneTickIsADevOnlyDebugControl()
+    {
+        // It consumes station stock and moves prices outside the economy clock: never offered in the Player build.
+        var player = LedgerPanelView.Format(ActiveSnapshot(), null, commandsAllowed: true, debugAdvance: false);
+        Assert.False(player.AdvanceShown);
+        Assert.True(player.CommandsAllowed);
+        Assert.True(LedgerPanelView.Format(ActiveSnapshot(), null, commandsAllowed: true, debugAdvance: true).AdvanceShown);
+        // These contract tests compile with IF_DEV_HOOKS (the Dev value); the Player value is pinned by source.
+        Assert.True(LedgerPanelView.DebugAdvance);
+        var source = File.ReadAllText(Path.Combine(ExchangeBindingTests.Repo(), "src", "IndustrialFrontier.SE2.Plugin",
+            "LedgerPanelView.cs")).Replace("\r\n", "\n");
+        Assert.Contains("#if IF_DEV_HOOKS\n    public const bool DebugAdvance = true;\n#else\n    public const bool DebugAdvance = false;\n#endif", source);
+        var screen = File.ReadAllText(Path.Combine(ExchangeBindingTests.Repo(), "src", "IndustrialFrontier.SE2.Plugin",
+            "LedgerPanelScreen.cs")).Replace("\r\n", "\n");
+        Assert.Contains("advance.IsEnabled = view.CommandsAllowed && view.AdvanceShown;\n            advance.IsVisible = view.AdvanceShown;", screen);
+        Assert.Contains("LedgerPanelView.Invoke(action, shown.View, IsClosing, allowed => actions.Command(this, allowed, shown));", screen);
+    }
+
+    [Fact]
+    public void InvokeNeverRoutesAdvanceWhenTheViewDoesNotOfferIt()
+    {
+        var sent = new List<LedgerHostAction>();
+        var player = LedgerPanelView.Format(ActiveSnapshot(), null, commandsAllowed: true, debugAdvance: false);
+        LedgerPanelView.Invoke(LedgerHostAction.Advance, player, closing: false, sent.Add);
+        Assert.Empty(sent);
+        LedgerPanelView.Invoke(LedgerHostAction.Initialize, player, closing: false, sent.Add);
+        Assert.Equal([LedgerHostAction.Initialize], sent);
+
+        var dev = LedgerPanelView.Format(ActiveSnapshot(), null, commandsAllowed: true, debugAdvance: true);
+        LedgerPanelView.Invoke(LedgerHostAction.Advance, dev, closing: false, sent.Add);
+        Assert.Equal([LedgerHostAction.Initialize, LedgerHostAction.Advance], sent);
+        // Closing, or commands off: nothing at all.
+        LedgerPanelView.Invoke(LedgerHostAction.Advance, dev, closing: true, sent.Add);
+        LedgerPanelView.Invoke(LedgerHostAction.Advance,
+            LedgerPanelView.Format(ActiveSnapshot(), null, commandsAllowed: false, debugAdvance: true), closing: false, sent.Add);
+        Assert.Equal(2, sent.Count);
+    }
+
+    [Fact]
+    public void ThePlayerBuildCannotExecuteAdvanceOnAnyPath()
+    {
+        // LedgerHostCommands.Execute is the one place an Advance reaches the ledger; in the Player build its arm refuses.
+        var source = File.ReadAllText(Path.Combine(ExchangeBindingTests.Repo(), "src", "IndustrialFrontier.SE2.Plugin",
+            "LedgerHostCommands.cs")).Replace("\r\n", "\n");
+        Assert.Contains("#if IF_DEV_HOOKS\n        // R00 debug control: consumes stock and moves prices outside the economy clock (ADR-010 amendment 7).\n" +
+            "        LedgerHostAction.Advance => state.Advance(context, 1),\n#else\n" +
+            "        LedgerHostAction.Advance => new LedgerCommandResult(LedgerCommandRefusal.Rejected, DevOnlyAdvance, null, null),\n#endif", source);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(source, @"state\.Advance\("));
+        // No other Plugin source outside *.Dev.cs calls Advance on the ledger.
+        var plugin = Path.Combine(ExchangeBindingTests.Repo(), "src", "IndustrialFrontier.SE2.Plugin");
+        foreach (var file in Directory.GetFiles(plugin, "*.cs", SearchOption.AllDirectories))
+        {
+            if (file.EndsWith(".Dev.cs", StringComparison.Ordinal) || file.Contains(Path.DirectorySeparatorChar + "obj" + Path.DirectorySeparatorChar) ||
+                file.EndsWith("LedgerHostCommands.cs", StringComparison.Ordinal)) continue;
+            Assert.DoesNotMatch(@"\.Advance\(\s*\w+\s*,", File.ReadAllText(file));
+        }
+    }
+
+    [Fact]
     public void MissingSessionHasAnExplicitReadOnlyState()
     {
         var view = LedgerPanelView.Format(null, null, commandsAllowed: false);

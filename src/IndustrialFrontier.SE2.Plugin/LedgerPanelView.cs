@@ -1,7 +1,21 @@
 namespace IndustrialFrontier.SE2.Plugin;
 
 internal sealed record PanelView(string Mode, string Revision, string Station, string Balances, string Warning,
-    string Status, bool CommandsAllowed);
+    string Status, bool CommandsAllowed)
+{
+    /// <summary>
+    /// Initialize applies only to an uninitialized ledger, so the button is shown only then. Once the ledger is Active
+    /// (or in any other mode) it would only be refused, so it is hidden rather than offered.
+    /// </summary>
+    public bool InitializeShown { get; init; }
+
+    /// <summary>
+    /// "Advance one tick" is an R00 debug control: it runs FrontierMarket.Advance(1), which consumes station stock and
+    /// moves prices outside the economy clock, so a player could drain a station and sell into the higher bid on demand.
+    /// Shown (and usable) only in the Dev build (<see cref="LedgerPanelView.DebugAdvance"/>).
+    /// </summary>
+    public bool AdvanceShown { get; init; }
+}
 
 /// <summary>Formats immutable ledger state into values the UI thread can render.</summary>
 internal static class LedgerPanelView
@@ -111,10 +125,30 @@ internal static class LedgerPanelView
         return string.Join(Environment.NewLine, lines);
     }
 
+    /// <summary>The Ledger tab's "Advance one tick" exists for the Dev build's drivers only (IF_DEV_HOOKS).</summary>
+#if IF_DEV_HOOKS
+    public const bool DebugAdvance = true;
+#else
+    public const bool DebugAdvance = false;
+#endif
+
+    /// <summary>
+    /// The Ledger tab's command gate (LedgerPanelViewModel.Invoke): nothing while closing or while commands are off, and
+    /// never Advance unless the view offers it (<see cref="PanelView.AdvanceShown"/>, Dev only).
+    /// </summary>
+    internal static void Invoke(LedgerHostAction action, PanelView view, bool closing, Action<LedgerHostAction> command)
+    {
+        if (closing || !view.CommandsAllowed) return;
+        if (action == LedgerHostAction.Advance && !view.AdvanceShown) return; // Dev-only debug control
+        command(action);
+    }
+
     /// <param name="compatibilityBanner">The untested-game-build banner (phase 6), shown first when present. When
     /// it is the reason commands are off, it replaces the generic "unavailable" text.</param>
+    /// <param name="debugAdvance">Whether "Advance one tick" is offered: <see cref="DebugAdvance"/> (the build); tests pass the
+    /// Player value.</param>
     public static PanelView Format(LedgerSnapshot? snapshot, string? feedback, bool commandsAllowed,
-        string? refusalReason = null, string? compatibilityBanner = null)
+        string? refusalReason = null, string? compatibilityBanner = null, bool debugAdvance = DebugAdvance)
     {
         var mode = snapshot?.Mode ?? LedgerSessionMode.Unloaded;
         var ledger = snapshot?.Ledger;
@@ -138,7 +172,11 @@ internal static class LedgerPanelView
             station is null ? "—" : FormattableString.Invariant($"{station.Name} · stock {station.Stock}/{station.Capacity}"),
             data is null || station is null ? "—" : FormattableString.Invariant(
                 $"Player credits {data.Credits:0.00} · cargo {data.Cargo}/{data.CargoCapacity} · station credits {station.Credits:0.00} · tick {data.Tick}"),
-            warning, feedback ?? string.Empty, commandsAllowed && mode is LedgerSessionMode.Active or LedgerSessionMode.Uninitialized);
+            warning, feedback ?? string.Empty, commandsAllowed && mode is LedgerSessionMode.Active or LedgerSessionMode.Uninitialized)
+        {
+            InitializeShown = mode == LedgerSessionMode.Uninitialized,
+            AdvanceShown = debugAdvance
+        };
     }
 }
 
@@ -155,6 +193,8 @@ internal static class LedgerPanelLayout
     public const double ThemeButtonContentMaxWidth = 256;
     public const double ThemeButtonContentMaxHeight = 64;
     public const double ButtonFontSize = 18;
+    /// <summary>A locked (not disabled) ComboBox is dimmed to this, so it still shows its value: see LedgerPanelScreen.Lock.</summary>
+    public const double LockedOpacity = 0.6;
     public const double ButtonPaddingHorizontal = 16;
     public const double ButtonPaddingVertical = 6;
     public const double ButtonMinWidth = 120;

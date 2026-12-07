@@ -40,13 +40,21 @@ public sealed record PortBindSurvey(IReadOnlyList<PortBindCandidate> Candidates,
     public static PortBindSurvey Empty { get; } = new([], null);
 
     /// <summary>
+    /// True while the session is younger than the host's settle window (ExchangePorts.SettleWindow): conveyor
+    /// connections are not trusted yet, so a container's ConveyorConnected stays unknown until then. The panel says it
+    /// is still checking instead of refusing outright. False when the session's age cannot be read: the panel then
+    /// says the conveyor status is unknown, never an endless check.
+    /// </summary>
+    public bool Settling { get; init; }
+
+    /// <summary>
     /// Whether two surveys report the same facts, compared field by field (records hold lists and dictionaries, which
     /// compare by reference). The panel keeps the previous survey when nothing changed, so it does not redraw.
     /// </summary>
     public static bool SameFacts(PortBindSurvey? a, PortBindSurvey? b)
     {
         if (ReferenceEquals(a, b)) return true;
-        if (a is null || b is null || !SameMap(a.BoundPorts, b.BoundPorts)) return false;
+        if (a is null || b is null || a.Settling != b.Settling || !SameMap(a.BoundPorts, b.BoundPorts)) return false;
         if (a.Candidates is null || b.Candidates is null) return a.Candidates is null && b.Candidates is null;
         return a.Candidates.Count == b.Candidates.Count && a.Candidates.Zip(b.Candidates).All(p => SameCandidate(p.First, p.Second));
     }

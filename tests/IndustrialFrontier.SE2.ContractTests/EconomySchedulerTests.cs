@@ -190,6 +190,100 @@ public sealed class EconomySchedulerTests
         Assert.Equal(1_000, result.PeriodMilliseconds);
     }
 
+    // ---- ADR-010 amendment 7: set-up anchors the economy clock ---------------------------------------------------
+
+    // An SE2 world's FrameTime starts far from zero (S3 sampled about 688.8M ms, 11 480 periods in).
+    private const long SetUpAt = 688_814_122;
+
+    private static long Stock(LedgerSessionState session, string station) =>
+        session.Capture().Ledger!.State.Stations.Single(s => s.Id == station).Stock;
+
+    private static LedgerSessionState SetUpAtClock(long elapsed)
+    {
+        var session = Loaded(V3(withExchange: false));
+        var result = session.SetUpExchange(Context(session), Item, elapsed);
+        Assert.True(result.Accepted, result.Error);
+        return session;
+    }
+
+    [Fact]
+    public void SetUpAnchorsTheClockSoNothingIsCaughtUpAndTheStationsKeepTheirStock()
+    {
+        // v0.2.0 hands-on check: set-up caught up 10 ticks from the world clock's epoch and emptied the Foundry.
+        var fixture = FrontierState.Fixture();
+        var session = SetUpAtClock(SetUpAt);
+        Assert.Equal(SetUpAt / Period, session.Capture().Ledger!.State.Tick);
+        Assert.Equal(fixture.Stations.Single(s => s.Id == "foundry").Stock, Stock(session, "foundry"));
+        Assert.Equal(40, Stock(session, "foundry"));
+        Assert.Equal(300, Stock(session, "quarry"));
+
+        // The tick right after set-up (the host wakes it): nothing is due until the next period boundary.
+        var host = new FakeHost { Elapsed = SetUpAt };
+        var scheduler = new EconomyScheduler(session, host, host.Wall);
+        var before = session.Capture();
+        var first = scheduler.TryTick();
+        Assert.Equal(EconomyTickOutcome.NotDue, first.Outcome);
+        Assert.Equal((SetUpAt / Period + 1) * Period, first.NextDueAt);
+        Assert.False(first.ClockBehindLedger);
+        AssertUnchanged(before, session);
+
+        // One period after set-up: exactly one tick.
+        host.Elapsed = SetUpAt + Period;
+        var one = scheduler.TryTick();
+        Assert.Equal(EconomyTickOutcome.Advanced, one.Outcome);
+        Assert.Equal(1, one.TicksApplied);
+        Assert.Equal(0, one.TicksSkipped);
+        Assert.Equal(35, Stock(session, "foundry"));
+        Assert.Equal(299, Stock(session, "quarry"));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    [InlineData(10)]
+    [InlineData(25)]
+    public void AReloadAfterNPeriodsCatchesUpAtMostTheCapAfterAnAnchoredSetUp(long periods)
+    {
+        var session = SetUpAtClock(SetUpAt);
+        var anchor = session.Capture().Ledger!.State.Tick;
+        var saved = session.Capture();
+        session.EndSession();
+
+        // Game time passed while saved (or the world was played without the mod): the E4 total cap still applies.
+        var reloaded = Loaded(saved.Text);
+        var host = new FakeHost { Elapsed = SetUpAt + periods * Period };
+        var result = new EconomyScheduler(reloaded, host, host.Wall).TryTick();
+        var applied = Math.Min(periods, EconomyClock.Default.MaxCatchUpTicks);
+        Assert.Equal(EconomyTickOutcome.Advanced, result.Outcome);
+        Assert.Equal(applied, result.TicksApplied);
+        Assert.Equal(periods - applied, result.TicksSkipped);
+        Assert.Equal(anchor + periods, reloaded.Capture().Ledger!.State.Tick);
+        Assert.Equal(Math.Max(0, 40 - 5 * applied), Stock(reloaded, "foundry"));
+    }
+
+    [Fact]
+    public void SetUpNeverMovesTheTickBackAndRefusesAnImplausibleClock()
+    {
+        // A Tick already past the clock (simulated Travel, a restored older clock) is left alone.
+        var ahead = Loaded(V3(withExchange: false, state: FrontierState.Fixture() with { Tick = 50_000 }));
+        Assert.True(ahead.SetUpExchange(Context(ahead), Item, SetUpAt).Accepted);
+        Assert.Equal(50_000, ahead.Capture().Ledger!.State.Tick);
+        Assert.Equal(40, Stock(ahead, "foundry"));
+
+        // Zero: the anchor is tick 0, as before.
+        var zero = SetUpAtClock(0);
+        Assert.Equal(0, zero.Capture().Ledger!.State.Tick);
+
+        foreach (var bad in new[] { -1, EconomyScheduler.MaxPlausibleElapsedMilliseconds + 1 })
+        {
+            var session = Loaded(V3(withExchange: false));
+            var before = session.Capture();
+            var refused = session.SetUpExchange(Context(session), Item, bad);
+            Assert.Equal(LedgerCommandRefusal.DomainRejected, refused.Refusal);
+            AssertUnchanged(before, session);
+        }
+    }
+
     [Fact]
     public void AReloadAtTheSavedTimeAppliesNothingTwice()
     {

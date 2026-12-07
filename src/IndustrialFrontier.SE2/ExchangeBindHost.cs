@@ -56,8 +56,8 @@ public interface IExchangeBindHost
 
     /// <summary>
     /// On the server scene, recheck maySubmit and the same authority and settings as a trade, then set up the Exchange
-    /// with the commodity's live item definition (D5: iron ore) at the displayed revision
-    /// (<see cref="ExchangeBindCommands.SetUp"/>). Publish the snapshot before invoking completed once, or pass null
+    /// with the commodity's live item definition (D5: iron ore) at the displayed revision, anchoring the economy clock at
+    /// the simulation time read there (<see cref="ExchangeBindCommands.SetUp"/>; no reading: refused NotReady). Publish the snapshot before invoking completed once, or pass null
     /// when the outcome is unknown. The host (R01 N1d, ExchangeHost) wakes the economy tick after an accepted set-up,
     /// before completing; the panel does not.
     /// </summary>
@@ -77,13 +77,17 @@ public interface IExchangeBindHost
 /// </summary>
 public static class ExchangeBindCommands
 {
-    /// <summary>Set up the Exchange for the commodity itemDefinitionId (the host's live iron-ore definition, D5).</summary>
+    /// <summary>
+    /// Set up the Exchange for the commodity itemDefinitionId (the host's live iron-ore definition, D5), anchoring the
+    /// economy clock at elapsedSimulationMilliseconds, the host's simulation clock read on the server scene now.
+    /// </summary>
     public static LedgerCommandResult SetUp(LedgerSessionState state, LedgerCaller caller, ExchangeSetUpRequest request,
-        string itemDefinitionId)
+        string itemDefinitionId, long elapsedSimulationMilliseconds)
     {
         ArgumentNullException.ThrowIfNull(state);
         ArgumentNullException.ThrowIfNull(request);
-        return state.SetUpExchange(new(caller, request.SessionGeneration, request.ExpectedRevision), itemDefinitionId);
+        return state.SetUpExchange(new(caller, request.SessionGeneration, request.ExpectedRevision), itemDefinitionId,
+            elapsedSimulationMilliseconds);
     }
 
     /// <summary>Bind or rebind from the host's fresh survey.</summary>

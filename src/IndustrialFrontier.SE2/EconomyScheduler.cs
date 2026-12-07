@@ -78,8 +78,9 @@ public sealed record EconomyTickResult(
 /// and finds nothing due twice; a crash loses the unsaved revisions and the unsaved time together.
 ///
 /// Catch-up (ADR-010 decision 7, owner default): at most MaxCatchUpTicks TOTAL after any gap. Time that passes
-/// while the Exchange is paused, commands are paused for an untested build, the clock is unreadable, or before
-/// the Exchange was set up in an old world is consumed for at most MaxCatchUpTicks ticks when ticking resumes;
+/// while the Exchange is paused, commands are paused for an untested build, or the clock is unreadable is
+/// consumed for at most MaxCatchUpTicks ticks when ticking resumes (time before set-up is never caught up: set-up
+/// anchors the Tick at the clock, ADR-010 amendment 7);
 /// the excess is skipped in the same publish, never drained later. Every successful call leaves the ledger
 /// Tick at the clock's target.
 /// </summary>
@@ -192,7 +193,7 @@ public sealed class EconomyScheduler
     }
 
     // The first reading of a session is trusted up to the absolute bound and becomes the baseline: a long gap
-    // across a save and load, or an Exchange set up in an old world, is legitimate and skips as designed. After
+    // across a save and load is legitimate and skips as designed. After
     // that, a reading is accepted without a rate check when it is at or below the high-water mark, or, while the
     // high-water mark is still behind the ledger's Tick, at most two periods past Tick (where the ledger already
     // says the clock should be: a host time that read 0 before the saved time was restored). Any other reading must pass

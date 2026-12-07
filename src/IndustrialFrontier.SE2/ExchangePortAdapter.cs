@@ -245,6 +245,16 @@ public static class ExchangePorts
     }
 
     /// <summary>
+    /// True only while the session's age reads below <see cref="SettleWindow"/>. An unreadable age is not settling: it
+    /// would never end, so the panel says the conveyor status is unknown instead of checking forever.
+    /// </summary>
+    private static bool StillSettling(IExchangePortWorld world)
+    {
+        try { return world.SessionAge() is { } age && age < SettleWindow; }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return false; }
+    }
+
+    /// <summary>
     /// Reads one container as a PortObservation, or a failure. Mass only (SE2 has no volume: MassOnly). NoStackLimit only
     /// when the container reads MaxStacks null and the item is stackable (no per-definition stack cap exists, W1b L);
     /// otherwise the slot facts stay unknown and a buy refuses. Item facts null when the definition or the filter cannot
@@ -333,7 +343,7 @@ public static class ExchangePorts
             .Take(MaxCandidates)
             .Select(n => Candidate(world, n.Slot, n.Key, n.Meters, positions))
             .ToArray();
-        return new PortBindSurvey(candidates, states);
+        return new PortBindSurvey(candidates, states) { Settling = StillSettling(world) };
     }
 
     private static PortBindCandidate Candidate(IExchangePortWorld world, PortSlot slot, string key, double meters,

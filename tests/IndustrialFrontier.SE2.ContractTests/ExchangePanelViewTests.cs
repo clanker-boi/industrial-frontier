@@ -44,10 +44,57 @@ public sealed class ExchangePanelViewTests
         {
             Exchange = ledger.Exchange! with { Ports = [ledger.Exchange.Ports[0]] }
         }, [Quarry with { ObservedUnits = null, DistanceMeters = 2500 }, Foundry]);
-        Assert.Equal("Unavailable", missing.Rows[0].Bid);
+        Assert.Equal("None (station out of credits)", missing.Rows[0].Bid);
         Assert.Equal("Port quantity unavailable", missing.Rows[0].Port);
         Assert.Equal("2.5 km", missing.Rows[0].Distance);
         Assert.Equal("No port bound", missing.Rows[1].Port);
+    }
+
+    [Fact]
+    public void BoardSaysWhyASideCannotTradeAndWhyPortsWereNotRead()
+    {
+        // v0.2.0 hands-on check: the foundry drained to 0 and its ask read a bare "Unavailable" after a reload.
+        var state = FrontierState.Fixture();
+        var empty = state with { Stations = [state.Stations[0] with { Stock = 0 }, state.Stations[1] with { Stock = state.Stations[1].Capacity }] };
+        var board = ExchangePanelView.Format(Ledger(empty), [Quarry, Foundry]);
+        Assert.Equal("None (out of stock)", board.Rows[0].Ask);
+        Assert.EndsWith(" cr", board.Rows[0].Bid);
+        Assert.Equal("None (station full)", board.Rows[1].Bid);
+        Assert.EndsWith(" cr", board.Rows[1].Ask);
+
+        // Trading off: the host reads no port, and the board says so instead of "Port quantity unavailable".
+        const string notRead = "Port not read while trading is off";
+        var off = ExchangePanelView.Format(Ledger(state), [], notRead);
+        Assert.All(off.Rows, row => Assert.Equal(notRead, row.Port));
+        // A port that WAS read keeps its facts; an unbound station still says so.
+        var mixed = ExchangePanelView.Format(Ledger(state), [Quarry], notRead);
+        Assert.Equal("Port holds 12 units", mixed.Rows[0].Port);
+        Assert.Equal(notRead, mixed.Rows[1].Port);
+        var ledger = Ledger(state);
+        var unbound = ExchangePanelView.Format(ledger with { Exchange = ledger.Exchange! with { Ports = [] } }, [], notRead);
+        Assert.All(unbound.Rows, row => Assert.Equal("No port bound", row.Port));
+    }
+
+    [Fact]
+    public void BuyingFromAnEmptyStationSaysItIsOutOfStockAndHowItRestocks()
+    {
+        var state = FrontierState.Fixture();
+        var empty = state with { Stations = [state.Stations[0] with { Stock = 0 }, state.Stations[1]] };
+        var buy = ExchangePanelView.Preview(Ledger(empty), Quarry.StationId, TradeSide.Buy, 1, Quarry, Generation, Nonce);
+        Assert.Equal(ExchangeRefusalMessages.OutOfStock, buy.Refusal);
+        Assert.Contains("sell to it", buy.Refusal);
+        Assert.Null(buy.Confirmation);
+
+        // Some stock but not enough: the existing "too little stock" message.
+        var low = state with { Stations = [state.Stations[0] with { Stock = 3 }, state.Stations[1]] };
+        Assert.Equal(ExchangeRefusalMessages.ForDomain("Station has insufficient stock."),
+            ExchangePanelView.Preview(Ledger(low), Quarry.StationId, TradeSide.Buy, 4, Quarry, Generation, Nonce).Refusal);
+        // Another refusal at an empty station keeps its own reason.
+        Assert.Equal(ExchangeRefusalMessages.ForDomain($"Trade quantity must be 1..{FrontierMarket.MaxUnitsPerTrade} and side must be Buy or Sell."),
+            ExchangePanelView.Preview(Ledger(empty), Quarry.StationId, TradeSide.Buy, FrontierMarket.MaxUnitsPerTrade + 1, Quarry,
+                Generation, Nonce).Refusal);
+        // Selling to an empty station is still offered.
+        Assert.Null(ExchangePanelView.Preview(Ledger(empty), Quarry.StationId, TradeSide.Sell, 1, Quarry, Generation, Nonce).Refusal);
     }
 
     [Fact]

@@ -12,6 +12,8 @@ public static class ExchangeRefusalMessages
     public const string ExchangePaused = "The Exchange is paused. Resume trading before placing an order.";
     public const string PendingRecovery = "The ledger has an operation pending recovery. Save a bug report and do not place another order.";
     public const string PricesUpdated = "Exchange prices may have changed. Review the new quote and confirm it again.";
+    public const string OutOfStock = "The station is out of stock. Stations only restock when players sell to them: sell to it first or buy from another station.";
+    public const string ConveyorSettling = "Checking conveyor connections… (about a minute after loading). The list updates on its own.";
     public const string OrderAlreadyRecorded = "This order already has a receipt. Check recent receipts for its outcome.";
 
     private const string Unknown = "The Exchange could not complete the order. Check recent receipts and refresh the Exchange.";

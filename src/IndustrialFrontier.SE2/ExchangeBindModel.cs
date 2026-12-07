@@ -30,6 +30,15 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
     private ExchangeBindInput input = ExchangeBindInput.Empty;
     private ExchangeSetUpRequest? setUp;
     private PortBindRequest? bind;
+    private WorldExchange? offeredExchange; // the Exchange as the panel showed it when the confirmation was offered
+    private string offeredPrompt = string.Empty;
+
+    /// <summary>
+    /// Shown when a bind came back stale but the binding state is unchanged (an economy tick or a trade published a
+    /// revision), and the same bind is offered again.
+    /// </summary>
+    internal const string LedgerMovedOn =
+        "The ledger updated just as you applied, so nothing was bound. The port and station are unchanged: select Apply again.";
 
     public IReadOnlyList<ExchangeBindStation> Stations { get; private set; } = [];
     public IReadOnlyList<ExchangeBindRow> Candidates { get; private set; } = [];
@@ -97,6 +106,17 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
         if (SelectedStation is null) SelectedStationId = Stations.FirstOrDefault()?.Id;
         Evaluate();
 
+        // The economy publishes a revision every period (tick, prices, stock), and a trade publishes one too (receipts).
+        // When nothing the confirmation depends on changed, carry the request to the new revision instead of cancelling it: the panel now shows this revision,
+        // the candidate was just re-evaluated against it, and the host still re-measures and rechecks on submit.
+        if (updated.Ledger is { } current && BindingStateUnchanged(offeredExchange, current))
+        {
+            if (Stage == ExchangeBindStage.ConfirmSetUp && setUp is { } offeredSetUp && current.Revision > offeredSetUp.ExpectedRevision)
+                setUp = offeredSetUp with { ExpectedRevision = current.Revision };
+            if (Stage == ExchangeBindStage.ConfirmBind && bind is { } offeredBind && current.Revision > offeredBind.ExpectedRevision)
+                bind = offeredBind with { ExpectedRevision = current.Revision };
+        }
+
         var stale = Stage switch
         {
             ExchangeBindStage.ConfirmSetUp => !Visible || ReadOnlyReason is not null || setUp?.ExpectedRevision != updated.Ledger?.Revision ||
@@ -134,6 +154,7 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
     {
         if (!CanSetUp) return;
         setUp = new(input.SessionGeneration, input.Ledger!.Revision);
+        offeredExchange = input.Ledger.Exchange;
         Stage = ExchangeBindStage.ConfirmSetUp;
         Status = string.Empty;
         Prompt = "Set up the Frontier Exchange in this world? The stations will trade iron ore. Next, bind a cargo " +
@@ -146,12 +167,14 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
         var station = SelectedStation!;
         var candidate = SelectedCandidate!;
         bind = new(input.SessionGeneration, input.Ledger!.Revision, station.Id, candidate.PortKey, station.PortKey);
+        offeredExchange = input.Ledger.Exchange;
         Stage = ExchangeBindStage.ConfirmBind;
         Status = string.Empty;
         var name = NameOf(candidate.PortKey);
         Prompt = station.PortKey is null
             ? $"Bind {name} as the port of {station.Name}? Keep it free of conveyors: trades move iron ore in and out of it."
             : $"Rebind {station.Name} to {name}? The old container is no longer its port; anything in it stays where it is.";
+        offeredPrompt = Prompt;
     }
 
     public void Cancel()
@@ -213,7 +236,24 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
     public void CompleteBind(PortBindRequest submitted, PortBindResult? result)
     {
         if (Stage != ExchangeBindStage.Submitting || !ReferenceEquals(bind, submitted)) return;
+        var offered = offeredExchange;
+        var prompt = offeredPrompt;
         Reset();
+        // Refused only because a revision (an economy tick or a trade) published between Apply and the server scene, and the panel (refreshed
+        // before this completion) still shows the same bindings and an eligible selection: offer the same bind again at
+        // the current revision. Nothing is resubmitted without the player's Apply.
+        if (result is { Refusal: LedgerCommandRefusal.StaleRevision, Accepted: false } && input.Ledger is { } current &&
+            current.Revision > submitted.ExpectedRevision && BindingStateUnchanged(offered, current) && Editable &&
+            SelectedStationId == submitted.StationId && SelectedPortKey == submitted.PortKey &&
+            SelectedStation?.PortKey == submitted.ReplacesPortKey && SelectedCandidate is { Eligible: true })
+        {
+            bind = submitted with { ExpectedRevision = current.Revision };
+            offeredExchange = offered;
+            offeredPrompt = Prompt = prompt;
+            Stage = ExchangeBindStage.ConfirmBind;
+            Status = LedgerMovedOn;
+            return;
+        }
         var station = Stations.FirstOrDefault(s => s.Id == submitted.StationId)?.Name ?? submitted.StationId;
         Status = result switch
         {
@@ -231,9 +271,25 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
     {
         setUp = null;
         bind = null;
+        offeredExchange = null;
+        offeredPrompt = string.Empty;
         Stage = ExchangeBindStage.None;
         Prompt = string.Empty;
     }
+
+    /// <summary>
+    /// Whether the binding state is unchanged since the confirmation was offered: the ledger is still active with nothing
+    /// pending, and the Exchange is still absent (set-up) or has the same commodity, pause state and port bindings.
+    /// Ticks, prices, stock and receipts (economy ticks and trades) may differ; none of them decides a set-up or a bind.
+    /// </summary>
+    private static bool BindingStateUnchanged(WorldExchange? offered, WorldLedger current) =>
+        current is { Mode: WorldLedgerMode.Active, Pending: null } && (offered, current.Exchange) switch
+        {
+            (null, null) => true,
+            ({ } before, { } now) => before.ItemDefinitionId == now.ItemDefinitionId && before.Paused == now.Paused &&
+                before.Ports.SequenceEqual(now.Ports),
+            _ => false
+        };
 
     private void Evaluate()
     {
@@ -251,9 +307,14 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
                 // A key listed twice is ambiguous: Find refuses it, so the row says so.
                 var verdict = PortBindRules.Evaluate(ledger, station.Id, station.PortKey, survey.Find(c.PortKey), survey);
                 var distance = double.IsFinite(c.DistanceMeters) ? FormattableString.Invariant($"{c.DistanceMeters:N0} m") : "distance unknown";
+                // Conveyor facts are unknown for the first minute of a session (the host's settle window): say it is
+                // still checking, not that the container cannot be used.
+                var settling = survey.Settling && verdict.Refusal == PortBindRefusal.ConveyorUnknown;
                 var label = $"{Label(c.DisplayName, "Container")} · {distance} · {PortBindRules.ContentsLabel(c.Contents)} · " +
-                    (verdict.Eligible ? "eligible" : "not eligible");
-                return new ExchangeBindRow(c.PortKey, label, verdict.Eligible, ExchangeRefusalMessages.ForBind(verdict.Refusal));
+                    (verdict.Eligible ? "eligible" : settling ? "checking conveyors…" :
+                        verdict.Refusal == PortBindRefusal.ConveyorUnknown ? "conveyor status unknown" : "not eligible");
+                return new ExchangeBindRow(c.PortKey, label, verdict.Eligible,
+                    settling ? ExchangeRefusalMessages.ConveyorSettling : ExchangeRefusalMessages.ForBind(verdict.Refusal));
             }).ToArray();
         if (SelectedCandidate is null) SelectedPortKey = null;
     }

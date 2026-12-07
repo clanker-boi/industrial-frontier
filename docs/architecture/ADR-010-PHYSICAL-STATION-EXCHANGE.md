@@ -118,8 +118,9 @@ game is paused**. Catch-up is **at most 10 ticks total after any gap; the
 excess is skipped** (owner default, R01 E4): the tick consumes at most
 `MaxCatchUpTicks` and moves `Tick` past the rest without consumption
 (`FrontierMarket.SkipAhead`, `EconomyClock.TicksSkipped`) in the same
-publish. That covers a long pause, an untested-build pause, an unreadable
-clock and an Exchange set up in an old world; nothing is drained later.
+publish. That covers a long pause, an untested-build pause and an
+unreadable clock; nothing is drained later. Time before the Exchange was set
+up is never caught up (amendment 7).
 Stored as `Exchange.Clock` (`EconomyClock`, default `60000` ms and `10`). The
 ledger's `Tick` stays the only clock state, so reload and rollback never
 apply consumption twice. `Exchange.Paused` also stops ticks.
@@ -434,6 +435,44 @@ alone could call a linked port isolated.
   - More than 512 grids truncates every resolve, so nothing trades.
 - The retail reader stays in the Dev build until W2 verifies these in
   game (R01.md, the N1c W2 list).
+
+## Amendment 7: set-up anchors the economy clock (v0.2.0 polish)
+
+December 6, 2026. Lead decision on the v0.2.0 hands-on check. An SE2
+world's simulation clock (`FrameTime`) starts far from zero: S3 sampled
+about 688.8M ms, some 11,480 periods. Setting up the Exchange left `Tick` at
+0, so the first economy tick caught up the full 10 ticks and emptied the
+Foundry (40 at 5 a tick) before the player could act. Decision 7 had
+counted "an Exchange set up in an old world" as a gap to catch up. It is
+not one.
+
+- Set-up reads the simulation clock on the server scene, with the same
+  reader as the economy tick. In the same publish it moves `Tick` forward,
+  without consumption (`FrontierMarket.SkipAhead`), to the tick the clock is
+  in: `elapsed / period`. Nothing before set-up is consumed. Station stock
+  and prices are the defaults right after set-up.
+- The first tick falls on the next period boundary, so within one period
+  of set-up and not exactly set-up plus 60 s. One period after set-up,
+  exactly one tick applies.
+- No new ledger state and no schema change: `Tick` stays the only clock
+  state. Anchoring the exact phase would need a stored set-up time, and so
+  a schema bump, which this does not take.
+- A `Tick` already at or past the anchor is left alone. Set-up never moves
+  it back.
+- At the host, a clock that cannot be read (off the server scene, no game
+  time, a negative `FrameTime`) refuses set-up (`NotReady`). The ledger
+  command itself also refuses a reading outside 0 to
+  `MaxPlausibleElapsedMilliseconds` (`DomainRejected`), the same bound the
+  economy tick trusts on a session's first reading. Nothing is published
+  either way.
+- Catch-up after set-up is unchanged (decision 7, R01 E4). A reload, or game
+  time that passed outside the mod, still catches up `min(N, 10)` ticks
+  for a gap of N periods and skips the rest in the same publish.
+- In the same pass, the Ledger tab's R00 "Advance one tick" is Dev only
+  (`IF_DEV_HOOKS`). It runs `FrontierMarket.Advance(1)`, which consumes
+  station stock and moves prices outside this clock, so a player could
+  drain a station and sell into the higher bid on demand. In the Player
+  build it is hidden, disabled and ignored.
 
 ## Not decided here
 

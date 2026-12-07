@@ -8,8 +8,9 @@ namespace IndustrialFrontier.Core;
 /// double-applies consumption: an older elapsed time simply makes nothing due until it catches up.
 /// MaxCatchUpTicks is a TOTAL cap after any gap (owner default, ADR-010 decision 7): the host applies TicksDue
 /// with consumption and moves the ledger Tick past the excess with FrontierMarket.SkipAhead (TicksSkipped), in
-/// the same publish, so a long pause, an untested-build pause or an Exchange set up in an old world consumes at
-/// most MaxCatchUpTicks ticks of stock and never drains the excess later.
+/// the same publish, so a long pause or an untested-build pause consumes at most MaxCatchUpTicks ticks of stock and
+/// never drains the excess later. Set-up anchors the Tick at the clock (ADR-010 amendment 7), so time before the
+/// Exchange existed is never caught up.
 /// </summary>
 public sealed record EconomyClock(long PeriodMilliseconds, long MaxCatchUpTicks)
 {

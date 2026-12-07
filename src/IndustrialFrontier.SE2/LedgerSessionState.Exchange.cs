@@ -56,11 +56,16 @@ public sealed partial class LedgerSessionState
 {
     /// <summary>
     /// Sets up the Frontier Exchange in an Active, enabled world: one commodity, no bindings, the default clock, not
-    /// paused, at the next revision. Refuses (publishing nothing) when an Exchange already exists or the item ID is not
-    /// a definition GUID in canonical lower-case form. The usual gate applies first: lifecycle, caller, environment,
-    /// untested build, revision and quarantine.
+    /// paused, at the next revision. Refuses (publishing nothing) when an Exchange already exists, the item ID is not
+    /// a definition GUID in canonical lower-case form, or the clock reading is out of range. The usual gate applies
+    /// first: lifecycle, caller, environment, untested build, revision and quarantine.
+    /// elapsedSimulationMilliseconds is the host's simulation clock now (the economy tick's own clock, IEconomyTickHost).
+    /// The economy clock is ANCHORED here (ADR-010 amendment 7): in the same publish, the ledger Tick moves forward,
+    /// without consumption, to the tick the clock is in, so time before the set-up is never caught up and the first
+    /// tick falls on the next period boundary. A Tick already at or past it is left alone. No new ledger state: the
+    /// anchor is the Tick itself.
     /// </summary>
-    public LedgerCommandResult SetUpExchange(LedgerCommandContext context, string itemDefinitionId) =>
+    public LedgerCommandResult SetUpExchange(LedgerCommandContext context, string itemDefinitionId, long elapsedSimulationMilliseconds) =>
         ExecuteLedger(context, ledger =>
         {
             if (ledger.Exchange is not null) return Refusal(LedgerCommandRefusal.ExchangeAlreadySetUp);
@@ -68,7 +73,13 @@ public sealed partial class LedgerSessionState
             if (!Guid.TryParseExact(itemDefinitionId, "D", out var item) || item == Guid.Empty ||
                 !string.Equals(item.ToString("D"), itemDefinitionId, StringComparison.Ordinal))
                 return Refusal(LedgerCommandRefusal.DomainRejected, "An item definition ID is required.");
-            return Next(ledger with { Exchange = WorldExchange.Create(itemDefinitionId) });
+            if (elapsedSimulationMilliseconds is < 0 or > EconomyScheduler.MaxPlausibleElapsedMilliseconds)
+                return Refusal(LedgerCommandRefusal.DomainRejected, "The game clock reading is out of range.");
+            var exchange = WorldExchange.Create(itemDefinitionId);
+            var anchor = elapsedSimulationMilliseconds / exchange.Clock.PeriodMilliseconds;
+            var anchored = FrontierMarket.SkipAhead(ledger.State, Math.Max(0, anchor - ledger.State.Tick));
+            if (!anchored.Success) return Refusal(LedgerCommandRefusal.DomainRejected, anchored.Error);
+            return Next(ledger with { State = anchored.State, Exchange = exchange });
         });
 
     /// <summary>

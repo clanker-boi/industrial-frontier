@@ -135,8 +135,10 @@ public sealed class LedgerPanelScreen : ScreenView
         ledgerSection.Children.Add(status);
         ledgerSection.Children.Add(buttons);
 
-        exchangeStation.SelectionChanged += (_, _) => ExchangeEdited();
-        exchangeSide.SelectionChanged += (_, _) => ExchangeEdited();
+        foreach (var combo in new[] { exchangeStation, exchangeSide, bindStation, bindCandidate })
+            combo.DropDownOpened += (_, _) => CloseIfLocked(combo);
+        exchangeStation.SelectionChanged += (_, _) => { if (!RevertLocked(exchangeStation)) ExchangeEdited(); };
+        exchangeSide.SelectionChanged += (_, _) => { if (!RevertLocked(exchangeSide)) ExchangeEdited(); };
         exchangeQuantity.TextChanged += (_, _) => ExchangeEdited();
         exchangePreview.Click += (_, _) =>
         {
@@ -174,11 +176,13 @@ public sealed class LedgerPanelScreen : ScreenView
 
         bindStation.SelectionChanged += (_, _) =>
         {
+            if (RevertLocked(bindStation)) return;
             var index = bindStation.SelectedIndex;
             if (!applying && index >= 0 && index < bindStations.Count) model?.SelectBindStation(bindStations[index].Id);
         };
         bindCandidate.SelectionChanged += (_, _) =>
         {
+            if (RevertLocked(bindCandidate)) return;
             var index = bindCandidate.SelectedIndex;
             if (!applying) model?.SelectBindCandidate(index >= 0 && index < bindRows.Count ? bindRows[index].PortKey : null);
         };
@@ -337,7 +341,9 @@ public sealed class LedgerPanelScreen : ScreenView
             exchangeAccess.Text = exchange.ReadOnlyReason ?? string.Empty;
             exchangeAccess.IsVisible = exchange.ReadOnlyReason is not null;
             exchangeEditor.IsVisible = exchange.ReadOnlyReason is null;
-            exchangeStation.IsEnabled = exchangeSide.IsEnabled = exchangeQuantity.IsEnabled = exchange.CanEdit;
+            Lock(exchangeStation, !exchange.CanEdit);
+            Lock(exchangeSide, !exchange.CanEdit);
+            exchangeQuantity.IsEnabled = exchange.CanEdit;
             exchangePreview.IsEnabled = exchange.CanEdit && exchangeStation.SelectedIndex >= 0;
             exchangeConfirm.IsEnabled = exchange.CanConfirm;
 
@@ -401,7 +407,8 @@ public sealed class LedgerPanelScreen : ScreenView
                     ? "No containers found within 50 m. Stand near a cargo container on a static grid." : string.Empty);
             bindAccess.IsVisible = bindAccess.Text.Length > 0;
             bindStation.IsVisible = bindCandidate.IsVisible = !bind.SetUpRequired;
-            bindStation.IsEnabled = bindCandidate.IsEnabled = idle && bind.ReadOnlyReason is null;
+            Lock(bindStation, !idle || bind.ReadOnlyReason is not null);
+            Lock(bindCandidate, !idle || bind.ReadOnlyReason is not null);
             bindSurveyAge.Text = bind.SurveyAge;
             bindSurveyAge.IsVisible = bindSurveyAge.Text.Length > 0;
             bindDetail.Text = bind.SelectedCandidate?.Refusal ?? string.Empty;
@@ -462,6 +469,43 @@ public sealed class LedgerPanelScreen : ScreenView
         acknowledgementFeedback.Text = exchange.AcknowledgementStatus;
     }
 
+    // SE2's theme draws a disabled ComboBox as a blank grey box (the selected text disappears), so a selection that must
+    // not change while an order or a bind is being confirmed is locked instead of disabled: the combo keeps showing its
+    // value, dims, and ignores pointer and focus. A change that still gets through (keyboard focus held from before the
+    // lock) is put back at once, before the model sees it.
+    private readonly Dictionary<ComboBox, int> lockedSelection = [];
+
+    private void Lock(ComboBox combo, bool locked)
+    {
+        combo.IsEnabled = true;
+        combo.IsHitTestVisible = combo.Focusable = !locked;
+        combo.Opacity = locked ? LedgerPanelLayout.LockedOpacity : 1;
+        if (!locked)
+        {
+            lockedSelection.Remove(combo);
+            return;
+        }
+        combo.IsDropDownOpen = false;
+        lockedSelection[combo] = combo.SelectedIndex;
+        // Keyboard focus held from before the lock could still open the drop-down (F4, Alt+Down) or step the selection.
+        if (combo.IsKeyboardFocusWithin) TopLevel.GetTopLevel(combo)?.FocusManager?.ClearFocus();
+    }
+
+    // A locked combo's drop-down never stays open, however it was opened.
+    private void CloseIfLocked(ComboBox combo)
+    {
+        if (lockedSelection.ContainsKey(combo)) combo.IsDropDownOpen = false;
+    }
+
+    private bool RevertLocked(ComboBox combo)
+    {
+        if (applying || !lockedSelection.TryGetValue(combo, out var index) || combo.SelectedIndex == index) return false;
+        applying = true;
+        try { combo.SelectedIndex = index; }
+        finally { applying = false; }
+        return true;
+    }
+
     private void ExchangeEdited()
     {
         if (!applying) model?.EditExchange();
@@ -482,7 +526,11 @@ public sealed class LedgerPanelScreen : ScreenView
             balances.Text = view.Balances;
             warning.Text = view.Warning;
             status.Text = view.Status;
-            initialize.IsEnabled = advance.IsEnabled = view.CommandsAllowed;
+            initialize.IsEnabled = view.CommandsAllowed;
+            // Player build: hidden and disabled, but still in the tree under its name for the lifecycle checks.
+            advance.IsEnabled = view.CommandsAllowed && view.AdvanceShown;
+            advance.IsVisible = view.AdvanceShown;
+            initialize.IsVisible = view.InitializeShown; // still in the tree (named) for the drivers; hidden once it cannot apply
 
             ledgerSection.IsVisible = extras.LedgerPresent;
             notEnabledSection.IsVisible = !extras.LedgerPresent;
@@ -690,7 +738,8 @@ internal sealed class LedgerPanelViewModel : ScreenViewModel
 
     internal void Invoke(LedgerHostAction action)
     {
-        if (!IsClosing && displayed.View.CommandsAllowed) actions.Command(this, action, displayed);
+        var shown = displayed;
+        LedgerPanelView.Invoke(action, shown.View, IsClosing, allowed => actions.Command(this, allowed, shown));
     }
 
     internal void Enable()
