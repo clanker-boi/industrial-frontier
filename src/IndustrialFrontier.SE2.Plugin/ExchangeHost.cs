@@ -8,7 +8,8 @@ namespace IndustrialFrontier.SE2.Plugin;
 /// <summary>
 /// R01 N1d: the host behind the Exchange tab's two seams (<see cref="IExchangePanelHost"/>, N2b, and
 /// <see cref="IExchangeBindHost"/>, N1 binding). PLAYER BUILD: listed in PluginSources.props for both configurations,
-/// but constructed only for an available <see cref="IExchangePortProvider"/>, and production's is unavailable until N1c.
+/// constructed only for an available <see cref="IExchangePortProvider"/>: the retail one in the plugin (v0.2.0). Nothing is
+/// read or submitted unless the world is enabled (a loaded ledger host), IFExchangeTrading is on and the build is not paused.
 ///
 /// Threading. Every submission takes the LedgerHostCommands route: <see cref="LedgerHostCommands.Dispatch"/> onto the
 /// engine queue (resolve the host, compare the session generation), then that session's Scene.MoveToDCS(). On the
@@ -30,8 +31,12 @@ namespace IndustrialFrontier.SE2.Plugin;
 /// </summary>
 internal sealed class ExchangeHost : IExchangePanelHost, IExchangeBindHost
 {
-    /// <summary>The provider production installs. N1c replaces it; until then the panel stays read-only.</summary>
-    internal static IExchangePortProvider ProductionProvider => UnavailableExchangePortProvider.Instance;
+    /// <summary>
+    /// The provider of a build without the retail reader (the contract-test doubles): no host, read-only panel. The plugin
+    /// (Player and Dev, v0.2.0) replaces it with the retail provider in LifecyclePlugin.SelectRetailExchangeProvider
+    /// (ExchangePortNative.cs); this host's gates still apply to it.
+    /// </summary>
+    internal static IExchangePortProvider FallbackProvider => UnavailableExchangePortProvider.Instance;
 
     /// <summary>A refresh pending longer than this is presumed dropped (an unloading session); another may be queued.</summary>
     internal static readonly TimeSpan RefreshStuckAfter = TimeSpan.FromSeconds(30);
@@ -64,10 +69,11 @@ internal sealed class ExchangeHost : IExchangePanelHost, IExchangeBindHost
     private long surveyWantedAt; // clock of the panel's last survey read; 0: never asked
     private long bindView; // even: the bind view is closed; odd: open. Each open or close adds one (the epoch).
     private int surveyRequested; // 1: measure a survey at the next refresh, whatever the interval
+    private string? portSummary; // the last logged bound-port read summary: one log line per change, never per refresh
 
     /// <summary>
-    /// The host for an available provider, or null: the panel then keeps its unavailable defaults. Production passes
-    /// <see cref="ProductionProvider"/> and the plugin log, nothing else.
+    /// The host for an available provider, or null: the panel then keeps its unavailable defaults. The plugin passes the
+    /// retail provider (or <see cref="FallbackProvider"/> without the reader) and the plugin log, nothing else.
     /// </summary>
     internal static ExchangeHost? ForProvider(IExchangePortProvider provider, Action<string> report) =>
         Available(provider) ? new ExchangeHost(provider, report) : null;
@@ -115,7 +121,15 @@ internal sealed class ExchangeHost : IExchangePanelHost, IExchangeBindHost
 
     public IReadOnlyList<ExchangePortObservation> CapturePorts(WorldLedger ledger, Guid sessionGeneration)
     {
-        if (ledger?.Exchange is not { } exchange || sessionGeneration == Guid.Empty || !ReadsAllowed()) return [];
+        if (ledger?.Exchange is not { } exchange || sessionGeneration == Guid.Empty) return [];
+        if (!ReadsAllowed())
+        {
+            // Trading off or paused: drop what was measured, so turning it back on never shows old port facts.
+            if (Volatile.Read(ref ports) is not null) Volatile.Write(ref ports, null);
+            if (Volatile.Read(ref survey) is not null) Volatile.Write(ref survey, null);
+            Volatile.Write(ref portSummary, null);
+            return [];
+        }
         QueueRefresh(sessionGeneration);
         var cached = Volatile.Read(ref ports);
         // Only facts measured for this session generation and these exact bindings: a rebind or reload drops them.
@@ -221,6 +235,10 @@ internal sealed class ExchangeHost : IExchangePanelHost, IExchangeBindHost
             observed.Add(new(binding.StationId, observation, presence?.PortKey == binding.PortKey ? presence.DistanceMeters : null));
         }
         Volatile.Write(ref ports, new PortCache(generation, exchange.Ports, observed.ToArray()));
+        // Player-visible evidence that the reader works (and when a port changes state), bounded to state changes.
+        var summary = FormattableString.Invariant(
+            $"Exchange ports read: {observed.Count} of {exchange.Ports.Length} bound; writers {(observed.Count == 0 ? "none" : string.Join(",", observed.Select(o => o.Observation.Writers)))}.");
+        if (Interlocked.Exchange(ref portSummary, summary) != summary) report(summary);
         if (!maySurvey || !SurveyDue(generation, exchange.Ports, out var view)) return;
         var measured = Read(() => provider.SurveyBindCandidates(selected.Server, exchange), "bind survey");
         // Measured for the epoch read before the scan: a close or reopen meanwhile makes it unreadable.

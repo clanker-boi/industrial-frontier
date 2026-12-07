@@ -49,6 +49,7 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
         bool KeepVerboseOn,
         string Hotkey,
         bool AllowUntestedBuild,
+        bool ExchangeTrading,
         string SettingsStatus,
         string? CompatibilityBanner);
 
@@ -352,6 +353,7 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
             settings.Diagnostics.KeepVerboseOn,
             Volatile.Read(ref chord)?.Hotkey.ToString() ?? configuredHotkey.ToString(),
             LedgerRuntime.AllowUntestedBuild,
+            settings.IFExchangeTrading,
             settingsStatus,
             banner);
         var exchangeBlocked = snapshot?.Mode switch
@@ -442,7 +444,7 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
             return;
         }
         var next = new LedgerPanelViewModel(selected.Factory, initial, exchangeTab, bindTab, new LedgerPanelActions(
-            Request, OnModelDisposed, Enable, SaveBugReport, SetDiagnostics, SetAllowUntestedBuild,
+            Request, OnModelDisposed, Enable, SaveBugReport, SetDiagnostics, SetAllowUntestedBuild, SetExchangeTrading,
             SubmitExchange, AcknowledgeExchange, SubmitSetUp, SubmitBind, ShowBindView, RefreshBindSurvey));
         Volatile.Write(ref model, next);
         try
@@ -669,6 +671,19 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
         }, report);
     }, report);
 
+    // R01 v0.2.0: the Frontier Exchange opt-in (experimental, simulated credits). The host re-reads the flag before every
+    // read and submission; the per-world Enable and the untested-build pause still apply.
+    private void SetExchangeTrading(bool enabled) => PlayerDiagnostics.QueueSettingsChange(() =>
+    {
+        var saved = PlayerDiagnostics.SetExchangeTrading(enabled);
+        report($"Frontier Exchange trading (experimental): {enabled}{(saved ? string.Empty : " (settings.json not written)")}.");
+        LedgerHostCommands.Dispatch(() =>
+        {
+            settingsStatus = saved ? string.Empty : "settings.json could not be written; the change applies to this session only.";
+            Refresh();
+        }, report);
+    }, report);
+
     private static string SessionType(LedgerHostCommands.HostGate gate) => gate switch
     {
         LedgerHostCommands.HostGate.Multiplayer => "Multiplayer",
@@ -743,6 +758,7 @@ internal sealed record LedgerPanelActions(
     Action<LedgerPanelViewModel, string?> SaveBugReport,
     Action<DiagnosticsSettings> SetDiagnostics,
     Action<bool> SetAllowUntestedBuild,
+    Action<bool> SetExchangeTrading,
     Action<LedgerPanelViewModel, ExchangeConfirmation> SubmitExchange,
     Action<LedgerPanelViewModel, ExchangeAcknowledgement> AcknowledgeExchange,
     Action<LedgerPanelViewModel, ExchangeSetUpRequest> SubmitSetUp,

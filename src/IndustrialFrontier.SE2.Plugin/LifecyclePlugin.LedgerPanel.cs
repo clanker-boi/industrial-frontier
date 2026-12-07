@@ -19,13 +19,15 @@ public sealed partial class LifecyclePlugin
         var panel = Volatile.Read(ref ledgerPanel);
         if (panel is null)
         {
-            // R01 N1d: the Exchange host exists only for an available port provider. The Player provider stays unavailable
-            // until the W2 integration window (R01 N1c), so this is null there and the panel keeps its read-only "trading
-            // unavailable" defaults. Only the Dev build substitutes the retail provider (LifecyclePlugin.LedgerPanel.Dev.cs);
-            // its host still refuses every read and submission while IFExchangeTrading is off.
-            var provider = ExchangeHost.ProductionProvider;
-            SelectDevExchangeProvider(ref provider);
+            // R01 N1d: the Exchange host exists only for an available port provider. v0.2.0: both builds select the retail
+            // provider (ExchangePortNative.cs, after W2). The host still refuses every read and submission unless the world
+            // is enabled, IFExchangeTrading is on (default off) and the build is not paused as untested.
+            var provider = ExchangeHost.FallbackProvider;
+            SelectRetailExchangeProvider(ref provider);
             var exchangeHost = ExchangeHost.ForProvider(provider, Log);
+            Log(exchangeHost is null
+                ? "Exchange host: unavailable (no port reader); the Exchange tab stays read-only."
+                : $"Exchange host: retail port reader; trading {(PlayerDiagnostics.Settings.IFExchangeTrading ? "on" : "off")} in settings.");
             panel = new LedgerPanel(Log, PlayerDiagnostics.Settings.Hotkey, exchangeHost, exchangeHost);
             Volatile.Write(ref ledgerPanel, panel);
             PanelCreated(panel);
@@ -45,8 +47,8 @@ public sealed partial class LifecyclePlugin
         panel.Dispose();
     }
 
-    // Dev only (LifecyclePlugin.LedgerPanel.Dev.cs): the retail Exchange port provider for the hidden W2 runs (R01 N1c).
-    partial void SelectDevExchangeProvider(ref IExchangePortProvider provider);
+    // ExchangePortNative.cs (Player and Dev): the retail Exchange port provider (R01 N1c, Player since v0.2.0).
+    partial void SelectRetailExchangeProvider(ref IExchangePortProvider provider);
 
     // Dev only (LifecyclePlugin.LedgerPanel.Dev.cs): tracks the panel for the guarded driver's toggle.
     partial void PanelCreated(LedgerPanel panel);

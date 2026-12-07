@@ -39,7 +39,7 @@ that also run on hosted runners, which have no game).
 pwsh ./scripts/Test-GameCompat.ps1
 pwsh ./scripts/Test-GameCompat.ps1 -GameDir '<Steam library>/steamapps/common/SpaceEngineers2/Game2' -Plugin .local/compat-check/Player/IndustrialFrontier.SE2.Plugin.dll
 pwsh ./scripts/Test-GameCompat.ps1 -GameDir .local/ref-stubs/26536832 -Plugin old/IndustrialFrontier.SE2.Plugin.dll
-pwsh ./scripts/Test-GameCompat.ps1 -GameDir .local/ref-stubs/26536832 -Package IndustrialFrontier-0.1.0-se2-4.0.0.3169.zip
+pwsh ./scripts/Test-GameCompat.ps1 -GameDir .local/ref-stubs/26536832 -Package IndustrialFrontier-0.2.0-se2-4.0.0.3169.zip
 #>
 param(
     [string]$GameDir = $env:SE2_GAME2_DIR,

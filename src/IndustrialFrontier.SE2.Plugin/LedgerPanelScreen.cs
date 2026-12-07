@@ -108,6 +108,7 @@ public sealed class LedgerPanelScreen : ScreenView
 
     private readonly TextBlock hotkey = Field(LedgerPanelView.HotkeyName);
     private readonly CheckBox allowUntested = Option(LedgerPanelView.AllowUntestedName, "Allow on untested build");
+    private readonly CheckBox exchangeTrading = Option(LedgerPanelView.ExchangeTradingName, LedgerPanelView.ExchangeTradingOption);
     private readonly TextBlock settingsStatus = Field(LedgerPanelView.SettingsStatusName);
     private readonly TextBlock compatibility = Field("IfPanelCompatibility");
 
@@ -220,6 +221,10 @@ public sealed class LedgerPanelScreen : ScreenView
         {
             if (!applying) model?.SetAllowUntestedBuild(allowUntested.IsChecked == true);
         };
+        exchangeTrading.IsCheckedChanged += (_, _) =>
+        {
+            if (!applying) model?.SetExchangeTrading(exchangeTrading.IsChecked == true);
+        };
 
         tabs = new TabControl
         {
@@ -231,6 +236,11 @@ public sealed class LedgerPanelScreen : ScreenView
                     Spacing = 10,
                     Children =
                     {
+                        new TextBlock
+                        {
+                            Name = LedgerPanelView.ExchangeExperimentalName, TextWrapping = TextWrapping.Wrap,
+                            Text = LedgerPanelView.ExchangeExperimentalText
+                        },
                         exchangeAccess, exchangeBoard, exchangeEditor, exchangeQuote, exchangeFeedback,
                         acknowledgement, acknowledgementFeedback, bindSection,
                         Heading("Recent receipts"), exchangeReceipts
@@ -267,7 +277,10 @@ public sealed class LedgerPanelScreen : ScreenView
                             Text = "On a game build this version was not tested on, ledger commands pause (reading still works). " +
                                 "Turn this on to allow them anyway, at your own risk. Keep a backup of your saves."
                         },
-                        allowUntested, settingsStatus
+                        allowUntested,
+                        Heading("Frontier Exchange"),
+                        new TextBlock { TextWrapping = TextWrapping.Wrap, Text = LedgerPanelView.ExchangeTradingText },
+                        exchangeTrading, settingsStatus
                     }
                 })
             }
@@ -491,6 +504,7 @@ public sealed class LedgerPanelScreen : ScreenView
             hotkey.Text = $"{extras.Hotkey} opens and closes this panel. To change it, set \"hotkey\": {{ \"togglePanel\": \"Ctrl+Alt+P\" }} " +
                 "in settings.json (the IndustrialFrontier folder next to your saves) and restart the game. It needs Ctrl or Alt.";
             allowUntested.IsChecked = extras.AllowUntestedBuild;
+            exchangeTrading.IsChecked = extras.ExchangeTrading;
             settingsStatus.Text = extras.SettingsStatus;
         }
         finally { applying = false; }
@@ -697,6 +711,11 @@ internal sealed class LedgerPanelViewModel : ScreenViewModel
     internal void SetAllowUntestedBuild(bool allow)
     {
         if (!IsClosing) actions.SetAllowUntestedBuild(allow);
+    }
+
+    internal void SetExchangeTrading(bool enabled)
+    {
+        if (!IsClosing) actions.SetExchangeTrading(enabled);
     }
 
     internal void EditExchange()

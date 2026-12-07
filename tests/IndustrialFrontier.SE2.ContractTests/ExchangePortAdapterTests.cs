@@ -663,9 +663,9 @@ public sealed class ExchangePortAdapterTests
         var files = SourceFiles(root, "IndustrialFrontier.SE2", "IndustrialFrontier.SE2.Plugin", "IndustrialFrontier.Core");
         var native = new Regex(@"\b(IterateReachableInventories|IsInventoryRegistered|TryGetCubeBlock|GetCubeBlocks|CanFitInventoryFilter|GridMotionType|GridPhysicsComponent|BodyArgs|Keen\.VRage\.Physics|ConveyorGraph|GetNodeByInventory|LinkDecoration|Multiplicity|HasConnectedSystems)\b|GetEntitiesOfType<CharacterComponent>");
         var naming = files.Where(f => native.IsMatch(File.ReadAllText(f))).Select(f => Path.GetFileName(f)).Order().ToArray();
-        Assert.Equal(["ExchangePortNative.Dev.cs"], naming);
+        Assert.Equal(["ExchangePortNative.cs"], naming);
         // D2's physical test ignores the enabled flags: it follows built edges (Multiplicity) and links only.
-        var reader = File.ReadAllText(files.Single(f => f.EndsWith("ExchangePortNative.Dev.cs")));
+        var reader = File.ReadAllText(files.Single(f => f.EndsWith("ExchangePortNative.cs")));
         var linked = reader[reader.IndexOf("public bool? PhysicallyLinked(object handle)", StringComparison.Ordinal)..];
         linked = linked[..linked.IndexOf("\n    }", StringComparison.Ordinal)];
         Assert.Contains("edge.Multiplicity <= 0", linked);
@@ -678,7 +678,7 @@ public sealed class ExchangePortAdapterTests
         // The decisions file is engine-free: no game namespace, no patching, no reflection, no file or save access.
         var adapter = File.ReadAllText(files.Single(f => f.EndsWith("ExchangePortAdapter.cs")));
         Assert.DoesNotMatch(new Regex(@"\bKeen\.|HarmonyLib|System\.Reflection|BindingFlags|SaveGame|System\.IO|File\."), adapter);
-        var nativeSource = File.ReadAllText(files.Single(f => f.EndsWith("ExchangePortNative.Dev.cs")));
+        var nativeSource = File.ReadAllText(files.Single(f => f.EndsWith("ExchangePortNative.cs")));
         Assert.DoesNotMatch(new Regex(@"HarmonyLib|System\.Reflection|BindingFlags|SaveGame|Steam|GetWritePtr|SetItemMetadata|TransferBy"), nativeSource);
         // The writes happen only in BoundPort.Apply, after the fresh identical read.
         Assert.Equal(2, Regex.Matches(adapter, @"world\.(Add|Remove)\(").Count);
@@ -688,27 +688,26 @@ public sealed class ExchangePortAdapterTests
     }
 
     [Fact]
-    public void ThePlayerBuildKeepsTheUnavailableProviderAndTheOptInStaysOff()
+    public void ThePlayerBuildCompilesTheNativeReaderWithVRagePhysicsOnTheStubListAndTheOptInStaysOff()
     {
         var root = Repo();
         var host = File.ReadAllText(Path.Combine(root, "src", "IndustrialFrontier.SE2.Plugin", "ExchangeHost.cs"));
-        Assert.Contains("ProductionProvider => UnavailableExchangePortProvider.Instance;", host);
+        Assert.Contains("FallbackProvider => UnavailableExchangePortProvider.Instance;", host);
         Assert.False(PlayerSettings.Defaults.IFExchangeTrading);
         var sources = File.ReadAllText(Path.Combine(root, "src", "IndustrialFrontier.SE2.Plugin", "PluginSources.props"));
         var devGroup = sources.IndexOf("<ItemGroup Condition=\"'$(Configuration)' == 'Dev'\">", StringComparison.Ordinal);
         Assert.True(devGroup > 0);
-        // The engine-free decisions are shared; the native reader (and its VRage.Physics reference) is Dev only until W2, so
-        // the Player DLL, its compatibility check and the release reference stubs are unchanged.
+        // v0.2.0 (after W2): the engine-free decisions and the native reader are both in the Player list, so the reader's
+        // VRage.Physics reference is an ordinary GameAssembly: on the reference-stub list and in the compatibility check.
         Assert.Contains("ExchangePortAdapter.cs", sources[..devGroup]);
-        Assert.DoesNotContain("ExchangePortNative", sources[..devGroup]);
-        Assert.Contains("<Compile Include=\"$(IFPluginDir)ExchangePortNative.Dev.cs\" />", sources[devGroup..]);
+        Assert.Contains("<Compile Include=\"$(IFPluginDir)ExchangePortNative.cs\" />", sources[..devGroup]);
+        Assert.DoesNotContain("ExchangePortNative", sources[devGroup..]);
+        Assert.False(File.Exists(Path.Combine(root, "src", "IndustrialFrontier.SE2.Plugin", "ExchangePortNative.Dev.cs")));
         var project = File.ReadAllText(Path.Combine(root, "src", "IndustrialFrontier.SE2.Plugin", "IndustrialFrontier.SE2.Plugin.csproj"));
-        Assert.DoesNotMatch(new Regex(@"<GameAssembly Include=""[^""]*VRage\.Physics"), project);
-        Assert.Contains("<DevGameAssembly Include=\"VRage.Physics\" />", project);
-        var devItems = project.IndexOf("<ItemGroup Condition=\"'$(Configuration)' == 'Dev'\">", StringComparison.Ordinal);
-        Assert.True(devItems > 0 && devItems < project.IndexOf("<DevGameAssembly", StringComparison.Ordinal));
+        Assert.Matches(new Regex(@"<GameAssembly Include=""[^""]*\bVRage\.Physics\b"), project);
+        Assert.DoesNotContain("DevGameAssembly", project);
+        Assert.DoesNotContain("<ItemGroup Condition=\"'$(Configuration)' == 'Dev'\">", project);
     }
-
     // ---- helpers -------------------------------------------------------------------------------------------------
 
     private static ExchangePorts.BoundPort Port(FakePortWorld world) =>

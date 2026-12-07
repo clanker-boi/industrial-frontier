@@ -184,11 +184,11 @@ public sealed class ExchangeHostTests : IDisposable
     // ---- production default -----------------------------------------------------------------------------------------
 
     [Fact]
-    public void TheProductionProviderIsUnavailableSoNoHostIsBuiltAndThePanelStaysReadOnly()
+    public void TheFallbackProviderIsUnavailableAndBothBuildsSelectTheRetailProviderBehindTheHostGates()
     {
-        Assert.False(ExchangeHost.ProductionProvider.IsAvailable);
-        Assert.IsType<UnavailableExchangePortProvider>(ExchangeHost.ProductionProvider);
-        Assert.Null(ExchangeHost.ForProvider(ExchangeHost.ProductionProvider, log.Add));
+        Assert.False(ExchangeHost.FallbackProvider.IsAvailable);
+        Assert.IsType<UnavailableExchangePortProvider>(ExchangeHost.FallbackProvider);
+        Assert.Null(ExchangeHost.ForProvider(ExchangeHost.FallbackProvider, log.Add));
         provider.IsAvailable = false;
         Assert.Null(ExchangeHost.ForProvider(provider, log.Add));
         provider.IsAvailable = true;
@@ -201,32 +201,36 @@ public sealed class ExchangeHostTests : IDisposable
         Assert.Null(stub.MeasurePresence(server, FakePort.QuarryPort));
         Assert.Null(stub.SurveyBindCandidates(server, Bound()));
 
-        // LifecyclePlugin passes the production provider; only the Dev partial (not in the Player source list) may swap in
-        // the retail provider (R01 N1c), so the Player panel's defaults stay the unavailable hosts until W2.
+        // v0.2.0: LifecyclePlugin starts from the fallback and the retail reader's partial (ExchangePortNative.cs, in the
+        // Player source list) swaps in the retail provider. The host's gates (world opt-in, IFExchangeTrading, the
+        // untested-build pause) decide whether anything is read or submitted, not the provider.
         var root = Repo();
         var plugin = Path.Combine(root, "src", "IndustrialFrontier.SE2.Plugin");
         var lifecycle = File.ReadAllText(Path.Combine(plugin, "LifecyclePlugin.LedgerPanel.cs"));
-        Assert.Contains("var provider = ExchangeHost.ProductionProvider;", lifecycle);
-        Assert.Contains("SelectDevExchangeProvider(ref provider);", lifecycle);
+        Assert.Contains("var provider = ExchangeHost.FallbackProvider;", lifecycle);
+        Assert.Contains("SelectRetailExchangeProvider(ref provider);", lifecycle);
         Assert.Contains("ExchangeHost.ForProvider(provider, Log)", lifecycle);
-        Assert.Contains("partial void SelectDevExchangeProvider(ref IExchangePortProvider provider);", lifecycle);
+        Assert.Contains("partial void SelectRetailExchangeProvider(ref IExchangePortProvider provider);", lifecycle);
         Assert.Single(System.Text.RegularExpressions.Regex.Matches(lifecycle, @"ExchangeHost\.ForProvider\("));
         Assert.DoesNotContain("RetailExchangePortProvider", lifecycle);
+        var native = File.ReadAllText(Path.Combine(plugin, "ExchangePortNative.cs"));
+        Assert.Contains("partial void SelectRetailExchangeProvider(ref IExchangePortProvider provider) => provider = RetailExchangePortProvider.Instance;", native);
         var selectors = Directory.EnumerateFiles(Path.Combine(root, "src"), "*.cs", SearchOption.AllDirectories)
             .Where(f => !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}") &&
                         !f.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}"))
             .Where(f => File.ReadAllText(f).Contains("RetailExchangePortProvider.Instance", StringComparison.Ordinal))
             .Select(f => Path.GetFileName(f)).Order().ToArray();
-        Assert.Equal(["LifecyclePlugin.LedgerPanel.Dev.cs"], selectors);
+        Assert.Equal(["ExchangePortNative.cs", "LifecyclePlugin.LedgerPanel.Dev.cs"], selectors);
         var sources = File.ReadAllText(Path.Combine(plugin, "PluginSources.props"));
-        // The Dev partial is compiled only in the Dev configuration; the Player list never names it.
         var devGroupStart = sources.IndexOf("<ItemGroup Condition=\"'$(Configuration)' == 'Dev'\">", StringComparison.Ordinal);
         Assert.True(devGroupStart > 0, "PluginSources.props has its Dev-only item group.");
+        Assert.Contains("<Compile Include=\"$(IFPluginDir)ExchangePortNative.cs\" />", sources[..devGroupStart]);
+        Assert.DoesNotContain("ExchangePortNative", sources[devGroupStart..]);
         Assert.DoesNotContain("$(IFPluginDir)LifecyclePlugin.LedgerPanel.Dev.cs", sources[..devGroupStart]);
         Assert.Contains("<Compile Include=\"$(IFPluginDir)LifecyclePlugin.LedgerPanel.Dev.cs\" />", sources[devGroupStart..]);
         var hostSource = File.ReadAllText(Path.Combine(root, "src", "IndustrialFrontier.SE2.Plugin", "ExchangeHost.cs"));
-        Assert.Contains("ProductionProvider => UnavailableExchangePortProvider.Instance;", hostSource);
-        // The default opt-in is off, so even an available host would refuse until the player sets IFExchangeTrading.
+        Assert.Contains("FallbackProvider => UnavailableExchangePortProvider.Instance;", hostSource);
+        // The default opt-in is off, so the available host refuses until the player turns IFExchangeTrading on.
         Assert.False(PlayerSettings.Defaults.IFExchangeTrading);
     }
 

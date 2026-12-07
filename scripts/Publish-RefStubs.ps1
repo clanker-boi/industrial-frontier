@@ -25,6 +25,14 @@ See docs/integration/HOSTED-CI.md and docs/releases/OWNER-SETUP-RELEASE-CI.md.
      fatal: that is the update-day list of what to fix before rebuilding.
   7. Without -WhatIf/-Verify: copies the stubs and manifest into builds/<steam build>/ of a local clone of the
      private repo, re-checks that folder, commits, tags steam-<steam build> and pushes with YOUR git credentials.
+     Stubs for a Steam build are pushed once; -Replace replaces them when the plugin's game references change.
+
+.PARAMETER Replace
+Owner only. When builds/<steam build> and tag steam-<steam build> already exist (the plugin added a game reference
+for the same Steam build, e.g. VRage.Physics in v0.2.0), replaces the folder in a new commit and moves the tag to it.
+The earlier commit stays in the branch history. Without it, an existing tag or folder refuses. If the branch push
+succeeds but the tag push fails, the tag still names the old stubs and the release build fails loudly: rerun with
+-Replace (the stubs are already committed, so it only moves the tag).
 
 .PARAMETER CompatPlugin
 Plugin DLLs built for an earlier game build, to check against the new stubs before anything is pushed.
@@ -38,6 +46,7 @@ Does steps 1-6 and stops. Use it after a game update or a change to the plugin's
 .EXAMPLE
 pwsh ./scripts/Publish-RefStubs.ps1 -WhatIf
 pwsh ./scripts/Publish-RefStubs.ps1
+pwsh ./scripts/Publish-RefStubs.ps1 -Replace
 #>
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
@@ -49,7 +58,8 @@ param(
     [string]$RepoUrl = 'https://github.com/clanker-boi/se2-ref-stubs.git',
     [string]$Branch = 'main',
     [string[]]$CompatPlugin,
-    [switch]$Verify
+    [switch]$Verify,
+    [switch]$Replace
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -212,27 +222,49 @@ try {
     if ($LASTEXITCODE -ne 0) { $hasCommits = $false }
     if ($hasCommits) { Invoke-Native 'git pull' { git -C $RepoDir pull --ff-only origin $Branch } | Out-Null }
     $tag = "steam-$steamBuildId"
-    if (@(Invoke-Native 'git ls-remote' { git -C $RepoDir ls-remote --tags origin "refs/tags/$tag" }).Count -gt 0) {
-        throw "Tag $tag already exists in the stub repo. Stubs for a Steam build are pushed once; delete the tag and folder there first to replace them."
+    if (@(Invoke-Native 'git ls-remote' { git -C $RepoDir ls-remote --tags origin "refs/tags/$tag" }).Count -gt 0 -and -not $Replace) {
+        throw "Tag $tag already exists in the stub repo. Stubs for a Steam build are pushed once; pass -Replace (owner only) to replace them after a change to the plugin's game references."
     }
     $dest = Join-Path $RepoDir "builds/$steamBuildId"
-    if (Test-Path -LiteralPath $dest) { throw "builds/$steamBuildId already exists in the stub repo clone." }
-    New-Item -ItemType Directory -Path $dest | Out-Null
-    # Only checked stubs and the manifest, from the staging folder. Never from the game folder.
-    foreach ($name in @($names | ForEach-Object { "$_.dll" }) + $script:IFRefStubManifestName) {
-        Copy-Item -LiteralPath (Join-Path $stage $name) -Destination (Join-Path $dest $name)
+    $replacing = $false
+    if (Test-Path -LiteralPath $dest) {
+        if (-not $Replace) { throw "builds/$steamBuildId already exists in the stub repo clone. Pass -Replace (owner only) to replace it." }
+        # -Replace: the old folder leaves in the same commit the new stubs arrive in.
+        Invoke-Native 'git rm' { git -C $RepoDir rm -r -q -- "builds/$steamBuildId" } | Out-Null
+        if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Recurse -Force }
+        $replacing = $true
     }
-    $violations = @(Get-IFRefStubFolderViolations -Directory $dest -ExpectedNames $names -SteamBuildId $steamBuildId -GameVersion $gameVersion -DotNet $DotNet -Tool $tool)
-    if ($violations.Count -gt 0) {
-        Remove-Item -LiteralPath $dest -Recurse -Force
-        throw ("The stub repo folder failed its check; nothing committed:" + [Environment]::NewLine + ($violations -join [Environment]::NewLine))
+    try {
+        New-Item -ItemType Directory -Path $dest | Out-Null
+        # Only checked stubs and the manifest, from the staging folder. Never from the game folder.
+        foreach ($name in @($names | ForEach-Object { "$_.dll" }) + $script:IFRefStubManifestName) {
+            Copy-Item -LiteralPath (Join-Path $stage $name) -Destination (Join-Path $dest $name)
+        }
+        $violations = @(Get-IFRefStubFolderViolations -Directory $dest -ExpectedNames $names -SteamBuildId $steamBuildId -GameVersion $gameVersion -DotNet $DotNet -Tool $tool)
+        if ($violations.Count -gt 0) {
+            throw ("The stub repo folder failed its check; nothing committed:" + [Environment]::NewLine + ($violations -join [Environment]::NewLine))
+        }
+    } catch {
+        # Any failure before the commit puts the clone back as it was (the old folder, under -Replace), so a rerun starts clean.
+        if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Recurse -Force }
+        if ($replacing) { & git -C $RepoDir restore --staged --worktree -- "builds/$steamBuildId" *> $null }
+        throw
     }
     Invoke-Native 'git add' { git -C $RepoDir add -- "builds/$steamBuildId" } | Out-Null
-    Invoke-Native 'git commit' { git -C $RepoDir commit -m "Reference stubs for SE2 Steam build $steamBuildId ($gameVersion)" } | Out-Null
-    Invoke-Native 'git tag' { git -C $RepoDir tag -a $tag -m "SE2 Steam build $steamBuildId ($gameVersion) reference stubs" } | Out-Null
+    $verb = $(if ($replacing) { 'Replace reference stubs' } else { 'Reference stubs' })
+    & git -C $RepoDir diff --cached --quiet -- "builds/$steamBuildId"
+    $staged = ($LASTEXITCODE -ne 0)
+    # A -Replace rerun after a failed tag push finds the same stubs already committed: it only moves the tag.
+    if ($staged -or -not $replacing) {
+        Invoke-Native 'git commit' { git -C $RepoDir commit -m "$verb for SE2 Steam build $steamBuildId ($gameVersion)" } | Out-Null
+    }
+    # -Replace moves the existing tag (-f locally, a forced push of that one tag ref only); the branch push never forces.
+    $tagForce = @($(if ($Replace) { '-f' }))
+    Invoke-Native 'git tag' { git -C $RepoDir tag @tagForce -a $tag -m "SE2 Steam build $steamBuildId ($gameVersion) reference stubs" } | Out-Null
     Invoke-Native 'git push' { git -C $RepoDir push origin "HEAD:refs/heads/$Branch" } | Out-Null
-    Invoke-Native 'git push tag' { git -C $RepoDir push origin "refs/tags/$tag" } | Out-Null
-    Write-Host "Pushed builds/$steamBuildId and tag $tag to $RepoUrl."
+    $tagRef = $(if ($Replace) { "+refs/tags/${tag}:refs/tags/$tag" } else { "refs/tags/$tag" })
+    Invoke-Native 'git push tag' { git -C $RepoDir push origin $tagRef } | Out-Null
+    Write-Host "Pushed builds/$steamBuildId and tag $tag to $RepoUrl$(if ($replacing) { ' (replaced)' })."
 } finally {
     if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue -WhatIf:$false }
 }

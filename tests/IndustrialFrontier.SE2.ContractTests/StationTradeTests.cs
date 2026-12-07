@@ -1446,6 +1446,6 @@ public sealed class StationTradeTests
         var hostSource = File.ReadAllText(host);
         Assert.Single(Regex.Matches(hostSource, @":\s*IPortInventory\b"));
         Assert.Contains("private sealed class MissingPort : IPortInventory", hostSource);
-        Assert.Contains("ProductionProvider => UnavailableExchangePortProvider.Instance;", hostSource);
+        Assert.Contains("FallbackProvider => UnavailableExchangePortProvider.Instance;", hostSource);
     }
 }

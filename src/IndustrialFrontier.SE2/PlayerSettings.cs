@@ -114,10 +114,18 @@ public static class SettingsFile
     /// nothing, when settings.json exists but cannot be read or parsed, or when the write fails.</summary>
     public static bool TrySaveSection(IDiagnosticsFileSystem files, DiagnosticsPaths paths, string sectionName, JsonObject section)
     {
+        ArgumentNullException.ThrowIfNull(section);
+        return TrySaveValue(files, paths, sectionName, section);
+    }
+
+    /// <summary>Replaces one top-level value (a section or a flag such as IFExchangeTrading) and keeps everything else
+    /// exactly as it was. Same refusals as <see cref="TrySaveSection"/>.</summary>
+    public static bool TrySaveValue(IDiagnosticsFileSystem files, DiagnosticsPaths paths, string key, JsonNode value)
+    {
         ArgumentNullException.ThrowIfNull(files);
         ArgumentNullException.ThrowIfNull(paths);
-        ArgumentException.ThrowIfNullOrWhiteSpace(sectionName);
-        ArgumentNullException.ThrowIfNull(section);
+        ArgumentException.ThrowIfNullOrWhiteSpace(key);
+        ArgumentNullException.ThrowIfNull(value);
         lock (WriteGate)
         {
             JsonObject document;
@@ -129,7 +137,7 @@ public static class SettingsFile
                     document = existing;
                 }
                 else document = new JsonObject();
-                document[sectionName] = section;
+                document[key] = value;
                 WriteAtomic(files, paths, document);
                 return true;
             }
@@ -183,4 +191,9 @@ public sealed record PlayerSettings(
         ArgumentNullException.ThrowIfNull(settings);
         return SettingsFile.TrySaveSection(files, paths, CompatibilitySettings.SectionName, settings.ToSection());
     }
+
+    /// <summary>Stores the Frontier Exchange trading opt-in (top-level IFExchangeTrading) from the panel. Experimental,
+    /// simulated credits; off by default. The per-world Enable is still required before anything is traded.</summary>
+    public static bool SaveExchangeTrading(IDiagnosticsFileSystem files, DiagnosticsPaths paths, bool enabled) =>
+        SettingsFile.TrySaveValue(files, paths, ExchangeTradingKey, JsonValue.Create(enabled));
 }

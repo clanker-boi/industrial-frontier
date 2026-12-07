@@ -5,11 +5,11 @@ namespace IndustrialFrontier.SE2.Plugin;
 
 // R01 N1d: the ONE piece of the Exchange host that names the game. PLAYER BUILD: listed in PluginSources.props for both
 // configurations. ExchangeHost (N1d) owns dispatch, authority, gating, caching and the economy wake; a provider only
-// measures. The production provider is UnavailableExchangePortProvider until N1c implements the retail one after the
-// W1b probes (docs/releases/R01.md, "Host wiring (phase N1d)").
+// measures. The plugin selects the retail provider (ExchangePortNative.cs, both builds since v0.2.0); the doubles keep the
+// unavailable one (docs/releases/R01.md, "Host wiring (phase N1d)").
 
 /// <summary>
-/// The native facts the Exchange host needs, for one server session. N1c implements it. Contract:
+/// The native facts the Exchange host needs, for one server session. ExchangePortNative.cs implements it. Contract:
 /// - <see cref="IsAvailable"/> is a per-process capability (the retail adapter is compiled in and its API matched), read
 ///   once when the panel is created and again before every submission, from the engine queue or the server scene. It
 ///   must be cheap and must not touch a session. False means the host is never constructed: read-only, as today.
@@ -58,7 +58,7 @@ internal interface IExchangePortProvider
 }
 
 /// <summary>
-/// The production provider until N1c: not available, so <see cref="ExchangeHost.ForProvider"/> builds no host and the
+/// The fallback provider (doubles, and any build without the retail reader): not available, so <see cref="ExchangeHost.ForProvider"/> builds no host and the
 /// panel keeps its unavailable defaults (read-only, "trading unavailable"). Its members are never reached, and fail closed.
 /// </summary>
 internal sealed class UnavailableExchangePortProvider : IExchangePortProvider

@@ -21,17 +21,25 @@ using Keen.VRage.Physics.Data;
 
 namespace IndustrialFrontier.SE2.Plugin;
 
-// R01 N1c: the retail Exchange port provider and the ONE file that reads the game for it. DEV BUILD ONLY (PluginSources.props
-// Dev group) until the W2 integration window measures port trades on the server scene: the Player DLL does not contain
-// it, ExchangeHost.ProductionProvider stays UnavailableExchangePortProvider, and the Player references and release stubs
-// are unchanged (the VRage.Physics reference this file needs is a Dev-only DevGameAssembly). The Dev build selects it in
-// LifecyclePlugin.LedgerPanel.Dev.cs, and the host still refuses every read and submission while IFExchangeTrading is
-// off (its default). Every decision is in ExchangePortAdapter.cs (engine-free, contract
-// tested); this file only reads facts and makes the two writes, AddItemByDef(allowPartial: false) and an exact
-// RemoveItemByDef, each called only from ExchangePorts.BoundPort.Apply after a fresh identical read. Facts and signatures
-// from docs/integration/R01-SPIKES.md (W1b results, build 26536832). No patching, no reflection. The contract-test
-// doubles have no grid, conveyor or identity surface, so this file is the documented doubles exception
-// (tests/scripts/Test-PlayerBuild.ps1); the guard tests pin its native call set.
+// R01 N1c: the retail Exchange port provider and the ONE file that reads the game for it. PLAYER BUILD (v0.2.0): listed in
+// PluginSources.props for both configurations after the W2 window (docs/integration/R01-SPIKES.md, "W2 results"). This
+// file also selects the provider for the panel's host (LifecyclePlugin.SelectRetailExchangeProvider below), so a build
+// without it (the contract-test doubles) keeps UnavailableExchangePortProvider. The host still refuses every read and
+// submission unless the world is enabled (a loaded ledger component), the player turned IFExchangeTrading on (default
+// off) and the build is not paused as untested. Its static-grid fact needs VRage.Physics, a GameAssembly reference, so
+// the release reference stubs include it. Every decision is in ExchangePortAdapter.cs (engine-free, contract tested);
+// this file only reads facts and makes the two writes, AddItemByDef(allowPartial: false) and an exact RemoveItemByDef,
+// each called only from ExchangePorts.BoundPort.Apply after a fresh identical read. Facts and signatures from
+// docs/integration/R01-SPIKES.md (W1b results, build 26536832). No patching, no reflection. The contract-test doubles
+// have no grid, conveyor or identity surface, so this file is the documented doubles exception
+// (tests/scripts/Test-PlayerBuild.ps1); the guard tests pin its native call set. No Dev harness, fixture or probe type
+// lives here: those stay in *.Dev.cs files and the Dev-only LedgerDriver.
+
+public sealed partial class LifecyclePlugin
+{
+    // Both configurations: the panel's Exchange host runs over the retail provider. Gated by the host, not here.
+    partial void SelectRetailExchangeProvider(ref IExchangePortProvider provider) => provider = RetailExchangePortProvider.Instance;
+}
 
 /// <summary>The retail provider: a thin bridge from the host's seam to <see cref="ExchangePorts"/> over one session.</summary>
 internal sealed class RetailExchangePortProvider : IExchangePortProvider

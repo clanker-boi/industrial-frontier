@@ -84,7 +84,7 @@ public sealed class LedgerPanelLayoutTests
     public void CheckBoxAndHeadingTextWraps()
     {
         Assert.DoesNotMatch(@"CheckBox\s+\w+\s*=\s*new\s*\(", Screen);
-        Assert.Equal(3, Regex.Matches(Screen, @"CheckBox\s+\w+\s*=\s*Option\(").Count);
+        Assert.Equal(4, Regex.Matches(Screen, @"CheckBox\s+\w+\s*=\s*Option\(").Count);
         Assert.Matches(@"private static CheckBox Option\(string name, string label\) => new\(\)\s*\{[^}]*Content = new TextBlock \{ Text = label, TextWrapping = TextWrapping.Wrap \}", Screen);
         Assert.Matches(@"private static TextBlock Heading\(string text\) => new\(\)\s*\{[^}]*TextWrapping = TextWrapping.Wrap", Screen);
         Assert.Contains("private static TextBlock Field(string name) => new() { Name = name, TextWrapping = TextWrapping.Wrap };", Screen);

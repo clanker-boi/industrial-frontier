@@ -28,6 +28,8 @@ $utf8 = New-Object Text.UTF8Encoding($false)
 # ---- 1. The stub list is the project's game references ---------------------------------------------------------
 $names = @(Get-IFGameReferenceList $repo)
 AssertTrue ($names.Count -ge 10) 'The plugin references the game assemblies.'
+# R01 N1c (v0.2.0): the Player port reader reads the static-grid fact from VRage.Physics, so the stubs carry it.
+AssertTrue ($names -contains 'VRage.Physics') 'The stub list carries VRage.Physics (the Player port reader).'
 $project = Join-Path $repo 'src/IndustrialFrontier.SE2.Plugin/IndustrialFrontier.SE2.Plugin.csproj'
 $fakeGame = 'Z:/if-no-game/Game2'
 foreach ($configuration in @('Player', 'Dev')) {
@@ -35,12 +37,11 @@ foreach ($configuration in @('Player', 'Dev')) {
     $evaluation = $text.Substring($text.IndexOf('{')) | ConvertFrom-Json
     $gameItems = @($evaluation.Items.GameAssembly | ForEach-Object { $_.Identity })
     AssertTrue (Same $gameItems $names) "$configuration GameAssembly items ($($gameItems -join ', ')) differ from the stub list ($($names -join ', '))."
-    # R01 N1c: Dev alone may add DevGameAssembly references (the Dev-only port reader); the release (Player) never does.
+    # Neither configuration may add game references outside the stub list (a Dev-only item type would hide one).
     $devExtra = @($evaluation.Items.DevGameAssembly | Where-Object { $_ } | ForEach-Object { $_.Identity })
-    if ($configuration -eq 'Player') { AssertTrue ($devExtra.Count -eq 0) "Player has Dev-only game references: $($devExtra -join ', ')" }
-    else { AssertTrue (Same $devExtra @('VRage.Physics')) "Dev-only game references are exactly VRage.Physics, not: $($devExtra -join ', ')" }
+    AssertTrue ($devExtra.Count -eq 0) "$configuration has game references outside the stub list: $($devExtra -join ', ')"
     $fromGame = @($evaluation.Items.Reference | Where-Object { ([string]$_.HintPath).Replace('\', '/') -like "$fakeGame/*" })
-    AssertTrue (Same @($fromGame | ForEach-Object { $_.Identity }) (@($names) + $devExtra)) "$configuration resolves game references outside the stub list: $(@($fromGame | ForEach-Object { $_.Identity }) -join ', ')"
+    AssertTrue (Same @($fromGame | ForEach-Object { $_.Identity }) @($names)) "$configuration resolves game references outside the stub list: $(@($fromGame | ForEach-Object { $_.Identity }) -join ', ')"
     foreach ($ref in $fromGame) {
         AssertTrue (([string]$ref.HintPath).Replace('\', '/') -ceq "$fakeGame/$($ref.Identity).dll") "Reference $($ref.Identity) must resolve as Game2Dir/<name>.dll."
         AssertTrue ([string]$ref.Private -ceq 'false') "Game reference $($ref.Identity) must be Private=false (never copied to the output)."
@@ -186,6 +187,14 @@ $copies = @([regex]::Matches($publish, 'Copy-Item[^\r\n]*') | ForEach-Object { $
 AssertTrue ($copies.Count -eq 1 -and $copies[0] -match '-LiteralPath \(Join-Path \$stage \$name\) -Destination \(Join-Path \$dest \$name\)') 'Publish-RefStubs.ps1 copies only checked stubs from the staging folder into the stub repo.'
 AssertTrue ($publish -match '(?s)Copy-Item.*Get-IFRefStubFolderViolations -Directory \$dest.*git -C \$RepoDir add') 'Publish-RefStubs.ps1 re-checks the stub repo folder before committing.'
 AssertTrue ($publish -match "\.local/ref-stubs/") 'Publish-RefStubs.ps1 stages into the git-ignored .local folder.'
+# -Replace (owner only): an existing tag or folder refuses without it; with it, only that one tag ref is force-pushed.
+AssertTrue ($publish -match '\[switch\]\$Replace') 'Publish-RefStubs.ps1 has the owner-only -Replace switch.'
+AssertTrue ($publish -match 'already exists in the stub repo\. Stubs for a Steam build are pushed once; pass -Replace' -and
+    $publish -match 'if \(-not \$Replace\) \{ throw "builds/\$steamBuildId already exists') 'Publish-RefStubs.ps1 refuses an existing tag or folder without -Replace.'
+$pushes = @([regex]::Matches($publish, 'git -C \$RepoDir push[^\r\n]*') | ForEach-Object { $_.Value })
+AssertTrue ($pushes.Count -eq 2 -and @($pushes | Where-Object { $_ -match '--force|-f\b' }).Count -eq 0) 'Publish-RefStubs.ps1 pushes the branch and the tag, never with --force.'
+AssertTrue ($publish -match '\$tagRef = \$\(if \(\$Replace\) \{ "\+refs/tags/\$\{tag\}:refs/tags/\$tag" \} else \{ "refs/tags/\$tag" \}\)') 'Only -Replace moves the one stub tag (a +refspec for that tag alone).'
+AssertTrue ($publish.IndexOf('git -C $RepoDir rm -r') -gt $should -and $publish.IndexOf('git -C $RepoDir rm -r') -lt $publish.IndexOf('Copy-Item')) 'Publish-RefStubs.ps1 removes the old folder only after -Verify/-WhatIf and before copying the checked stubs.'
 $release = Get-Content -LiteralPath (Join-Path $repo 'scripts/Build-IFRelease.ps1') -Raw
 # The build step is shared with Publish-IFRelease.ps1 (scripts/SE2.ReleaseBuild.ps1); -ReferenceStubs selects the stubs.
 $releaseBuild = Get-Content -LiteralPath (Join-Path $repo 'scripts/SE2.ReleaseBuild.ps1') -Raw

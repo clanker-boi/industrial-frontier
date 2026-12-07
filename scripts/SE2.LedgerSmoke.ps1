@@ -805,7 +805,29 @@ function Get-SE2PlayerLogFacts {
         savedEntryOutcomes = @($lines | ForEach-Object { if ($_ -match 'Saved ledger entry read: (\S+?)\.\s*$') { $Matches[1] } })
         ledgerLoaded = @($lines | ForEach-Object { if ($_ -match 'Ledger loaded: (.+?)\.\s*$') { $Matches[1] } })
         configureDeclared = (& $count 'Ledger component declared at configure')
-        ledgerFailures = (& $count 'Ledger ledgerInit failed|Ledger component declare failed|Saved ledger entry read: Failed') }
+        ledgerFailures = (& $count 'Ledger ledgerInit failed|Ledger component declare failed|Saved ledger entry read: Failed')
+        # PlayerExchange (v0.2.0): the Exchange host line at panel creation and each bound-port read summary (one per change).
+        exchangeHost = @($lines | ForEach-Object { if ($_ -match 'Exchange host: (.+?)\.\s*$') { $Matches[1] } })
+        exchangePortReads = @($lines | ForEach-Object { if ($_ -match 'Exchange ports read: (.+?)\.\s*$') { $Matches[1] } })
+        exchangeUnavailable = (& $count 'Exchange (port read|presence|bind survey) unavailable|Exchange port refresh') }
+}
+
+# PlayerExchange: the PLAYER plugin's Exchange host on a W2-seeded save. Trading on: the host was built over the retail
+# reader with trading on, and a later summary read every bound port as Isolated (after the settle window). Trading off:
+# the host says off and no port was ever read. Either way no reader exception or refresh failure was logged.
+function Get-SE2PlayerExchangeFailures {
+    param($Player, [switch]$TradingOn)
+    $failures = New-Object 'Collections.Generic.List[string]'
+    if ($null -eq $Player) { $failures.Add('noPlayerLog'); return @($failures) }
+    $expected = 'retail port reader; trading ' + $(if ($TradingOn) { 'on' } else { 'off' }) + ' in settings'
+    if ((@($Player.exchangeHost) -join '|') -cne $expected) { $failures.Add('exchangeHost:' + (@($Player.exchangeHost) -join '+')) }
+    $reads = @($Player.exchangePortReads)
+    if ($TradingOn) {
+        $isolated = @($reads | Where-Object { $_ -match '^(\d+) of (\d+) bound; writers ((Isolated)(,Isolated)*)$' -and $Matches[1] -ceq $Matches[2] -and [int]$Matches[1] -ge 1 })
+        if (-not $isolated.Count) { $failures.Add('noIsolatedPortRead:' + ($reads -join '+')) }
+    } elseif ($reads.Count) { $failures.Add('portReadWhileOff:' + ($reads -join '+')) }
+    if ($Player.exchangeUnavailable -ne 0) { $failures.Add('exchangeReadErrors') }
+    return @($failures)
 }
 
 # PlayerLateDeclare: one launch of the PLAYER plugin on a save that already holds a ledger entry (seeded by the Dev

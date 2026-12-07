@@ -61,7 +61,7 @@ internal sealed class ExchangeTabModel(Func<long>? milliseconds = null)
     public string? ReadOnlyReason => ExchangeRefusalMessages.ForLedger(input.Blocked) ?? (input.Ledger switch
     {
         null => "The Exchange is unavailable until the world ledger is loaded.",
-        _ when !input.TradingEnabled => "Exchange trading is off in settings. Prices and receipts are read-only.",
+        _ when !input.TradingEnabled => "Exchange trading is off in settings (Settings tab, Frontier Exchange). Prices and receipts are read-only.",
         _ when !input.TradingAvailable => "Trading unavailable. Prices and receipts are read-only.",
         _ => null
     });
