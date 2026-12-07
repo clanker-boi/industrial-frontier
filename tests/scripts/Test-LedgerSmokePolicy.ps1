@@ -195,6 +195,48 @@ foreach ($bad in @({ New-SE2LedgerProbe -RunId $run -Spike W1bSurvey }, { New-SE
 $w1bSurvey = New-SE2LedgerProbe -RunId $run -SaveName ('IF-R00-' + $run) -Spike W1bSurvey
 $w1bVerify = New-SE2LedgerProbe -RunId $run -Spike W1bVerify
 Assert-True ($w1bSurvey.Spike -ceq 'W1bSurvey' -and $w1bSurvey.Steps -eq 0 -and $w1bVerify.Spike -ceq 'W1bVerify' -and -not $w1bVerify.Contains('SaveName')) 'W1b probe shape.'
+# R01 W2: the same split, and only W2Survey initializes (always).
+foreach ($bad in @({ New-SE2LedgerProbe -RunId $run -SaveName ('IF-R00-' + $run) -Spike W2Survey },
+        { New-SE2LedgerProbe -RunId $run -Initialize -Spike W2Survey }, { New-SE2LedgerProbe -RunId $run -Initialize -Spike W2Verify },
+        { New-SE2LedgerProbe -RunId $run -Initialize -SaveName ('IF-R00-' + $run) -Spike W2Verify },
+        { New-SE2LedgerProbe -RunId $run -Initialize -SaveName ('IF-R00-' + $run) -Spike W2Survey -Steps 1 },
+        { New-SE2LedgerProbe -RunId $run -Initialize -SaveName ('IF-R00-' + $run) -Spike W1bSurvey })) {
+    $caught = $false
+    try { $null = & $bad } catch { $caught = $true }
+    Assert-True $caught ('Bad W2 probe accepted: ' + $bad)
+}
+$w2Survey = New-SE2LedgerProbe -RunId $run -Initialize -SaveName ('IF-R00-' + $run) -Spike W2Survey
+$w2Verify = New-SE2LedgerProbe -RunId $run -Spike W2Verify
+Assert-True ($w2Survey.Spike -ceq 'W2Survey' -and $w2Survey.Initialize -and $w2Survey.Steps -eq 0 -and $w2Verify.Spike -ceq 'W2Verify' -and
+    -not $w2Verify.Initialize -and -not $w2Verify.Contains('SaveName')) 'W2 probe shape.'
+# W2 outcomes: a launch passes only when the key outcomes are there; a run missing any of them fails.
+$w2SurveyGood = [ordered]@{ setUp = 'accepted'; bind = 'accepted'; buy = 'Applied'; sell = 'Applied'; buyRetryReplayed = $true
+    sellLinkedNativeInvoked = $false; sellDynamicRefusal = 'PresenceUnknown'; fixtureScanTruncated = $false; largeBaseScanTruncated = $false }
+$w2VerifyGood = [ordered]@{ verifySettleNativeInvoked = $false; verifyReplayed = $true; fixtureScanTruncated = $false }
+Assert-True (@(Get-SE2W2OutcomeFailures -Label survey -Verdicts $w2SurveyGood -Phases @('spikeDone', 'saveRequested')).Count -eq 0) 'Good W2 survey rejected.'
+Assert-True (@(Get-SE2W2OutcomeFailures -Label verify -Verdicts $w2VerifyGood -Phases @('spikeDone')).Count -eq 0) 'Good W2 verify rejected.'
+Assert-True (@(Get-SE2W2Inconclusive -Label survey -Verdicts $w2SurveyGood).Count -eq 0) 'Good W2 survey marked inconclusive.'
+$w2SurveyBad = @(@{ setUp = $null }, @{ setUp = 'refused' }, @{ bind = 'prerequisite' }, @{ buy = 'noConfirmation' }, @{ buy = $null },
+    @{ sell = 'refused' }, @{ buyRetryReplayed = $false }, @{ buyRetryReplayed = $null }, @{ sellLinkedNativeInvoked = $true },
+    @{ sellLinkedNativeInvoked = $null }, @{ sellDynamicRefusal = $null }, @{ sellDynamicRefusal = 'None' }, @{ sellDynamicRefusal = '' },
+    @{ fixtureScanTruncated = $true }, @{ fixtureScanTruncated = $null }, @{ setUp = 'Accepted' })
+foreach ($change in $w2SurveyBad) {
+    $verdicts = [ordered]@{} + $w2SurveyGood
+    foreach ($key in $change.Keys) { $verdicts[$key] = $change[$key] }
+    Assert-True (@(Get-SE2W2OutcomeFailures -Label survey -Verdicts $verdicts -Phases @('spikeDone')).Count -gt 0) ('W2 survey missing an outcome passed: ' + ($change | ConvertTo-Json -Compress))
+}
+foreach ($change in @(@{ verifySettleNativeInvoked = $true }, @{ verifySettleNativeInvoked = $null }, @{ verifyReplayed = $false },
+        @{ verifyReplayed = $null }, @{ fixtureScanTruncated = $true })) {
+    $verdicts = [ordered]@{} + $w2VerifyGood
+    foreach ($key in $change.Keys) { $verdicts[$key] = $change[$key] }
+    Assert-True (@(Get-SE2W2OutcomeFailures -Label verify -Verdicts $verdicts -Phases @('spikeDone')).Count -gt 0) ('W2 verify missing an outcome passed: ' + ($change | ConvertTo-Json -Compress))
+}
+Assert-True (@(Get-SE2W2OutcomeFailures -Label verify -Verdicts $w2VerifyGood -Phases @('spikeDone', 'saveRequested')) -ccontains 'w2VerifySaved') 'A saving W2 verify passed.'
+Assert-True (@(Get-SE2W2OutcomeFailures -Label survey -Verdicts ([ordered]@{}) -Phases @('spikeDone')).Count -ge 7) 'An empty W2 survey summary passed.'
+$w2Truncated = [ordered]@{} + $w2SurveyGood; $w2Truncated['largeBaseScanTruncated'] = $true
+Assert-True (@(Get-SE2W2Inconclusive -Label survey -Verdicts $w2Truncated) -ccontains 'largeBaseScanTruncated') 'A truncated large-base search must be inconclusive.'
+$w2Truncated['largeBaseScanTruncated'] = $null
+Assert-True (@(Get-SE2W2Inconclusive -Label survey -Verdicts $w2Truncated) -ccontains 'largeBaseScanUnknown') 'An unknown large-base search must be inconclusive.'
 Write-Host 'PASS: spike probes run alone; only the survey saves its own run.'
 
 # ---- Launcher wiring (source checks) ----
@@ -206,6 +248,13 @@ Assert-True ($launcher.Contains("(Get-SE2EventValue `$doneEvent[0] 'coversSplitW
     $launcher.Contains("if (-not `$summary.Count) { `$gate += 'noW1bSummary' }") -and $launcher.Contains("-Spike W1bSurvey) ``") -and
     $launcher.Contains("'-startContent:SurvivalNOFTUE' '`"phase`":`"(save(Completed|Failed)|spikeFailed|ledgerFailed)`"' 360") -and
     $launcher.Contains("sameAfterReload = [bool]`$keyFinal -and") -and $launcher.Contains("sameAfterCopy = [bool]`$keyFinal -and")) 'W1b launches gate on spikeDone, w1bSummary and the split watch, and compare the key across save, reload and copy.'
+# W2: the run's own settings.json opts in to trading; a launch fails only when the probe did not finish.
+Assert-True ($launcher.Contains("'{`"IFExchangeTrading`":true}' | Set-Content -LiteralPath (Join-Path `$dir 'settings.json') -Encoding ascii") -and
+    $launcher.Contains("`$dir = Join-Path `$appData 'IndustrialFrontier'") -and $launcher.Contains("if (-not `$summary.Count) { `$gate += 'noW2Summary' }") -and
+    $launcher.Contains("-Initialize -SaveName `$save -Spike W2Survey) ``") -and
+    $launcher.Contains("(New-SE2LedgerProbe -RunId `$runId -Spike W2Verify) ('-start:' + `$save)") -and
+    $launcher.Contains("if (`$summary.Count) { `$gate += @(Get-SE2W2OutcomeFailures -Label `$Label -Verdicts `$verdicts -Phases `$phases) }") -and
+    $launcher.Contains("`$read.Check['w2Inconclusive'] = @(Get-SE2W2Inconclusive -Label `$Label -Verdicts `$verdicts)")) 'W2 launches opt in through the run settings and gate on spikeDone, w2Summary and the survey save.'
 Assert-True ($launcher.Contains("'Ledger')][string]`$Mode") -and $launcher.Contains("`$Mode -eq 'SessionMarker' -or `$Mode -eq 'Ledger'")) 'Ledger must share the marker isolation rules.'
 Assert-True ($launcher.Contains('Copy-SE2LedgerSmokeBuild -ManifestPath $MarkerBuildInfo -ExpectedSource $MarkerSource')) 'Ledger manifest validation not wired.'
 Assert-True ($launcher.Contains("(Join-Path `$deploy 'IndustrialFrontier.SE2.Plugin.dll') + ';' + (Join-Path `$deploy 'IndustrialFrontier.SE2.LedgerDriver.dll')")) 'Plugin must load before the driver.'
@@ -221,8 +270,8 @@ $enters = @([regex]::Matches($launcher, 'Enter-SE2LedgerRun (\S.*)') | ForEach-O
 # Both mod panel probe variants use a fresh folder, as do the existing launcher sites.
 # The only re-entries are (f) and the opt-in spike's NeverInitialized and Withheld cases reloading their own
 # seed save in place. Eight of the fresh folders belong to the opt-in spike cases, six to phase 4's PlayerFresh and EnableFlow,
-# and eight to phase 6's V1Load (3), V2InV1 (1) and CompatPause (4), four to PlayerLateDeclare, one to PanelVisual, one to PanelInput, two to R01 W1's Spikes and two to S8's AnchoredPort and two to R01 W1b's W1b (survey run, copied-save run each) and one to R01 N2a's EconomyTick.
-Assert-True (@($enters | Where-Object { $_ -ceq "([Guid]::NewGuid().ToString('N'))" }).Count -eq 50 -and
+# and eight to phase 6's V1Load (3), V2InV1 (1) and CompatPause (4), four to PlayerLateDeclare, one to PanelVisual, one to PanelInput, two to R01 W1's Spikes and two to S8's AnchoredPort and two to R01 W1b's W1b (survey run, copied-save run each) and one to R01 N2a's EconomyTick and one to R01 W2's W2.
+Assert-True (@($enters | Where-Object { $_ -ceq "([Guid]::NewGuid().ToString('N'))" }).Count -eq 51 -and
     (@($enters | Where-Object { $_ -cne "([Guid]::NewGuid().ToString('N'))" }) -join ';') -ceq '$seedRun -Reenter;$seed.run -Reenter;$seed.run -Reenter') 'Every ledger case must use a fresh run folder (the suite folder already exists).'
 # R00.5 phase 6 retail cases: the pause must be proven by UntestedGameBuild refusals and unchanged bytes, the opt-in only
 # through the run's own isolated settings.json, and a v2 save must read as FutureVersion in the older (v1) build.

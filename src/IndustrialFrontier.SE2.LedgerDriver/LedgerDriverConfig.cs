@@ -47,6 +47,9 @@ internal sealed class LedgerDriverConfig
     // (Survey only, the disposable world it may mutate) or this run's own save (Verify only, read-only).
     // AnchorSurvey and AnchorVerify (R01 S8 follow-up) follow the same rules as Survey and Verify.
     // W1bSurvey and W1bVerify (R01 W1b, the W1b case) follow the same rules as Survey and Verify.
+    // W2Survey and W2Verify (R01 W2, the W2 case) follow the same rules, with one difference: W2Survey REQUIRES Initialize
+    // (the fresh world needs an Active ledger for the Exchange) and every other spike forbids it. W2Verify trades through
+    // the product ExchangeHost on this run's own save but never saves.
     // Economy (R01 N2a, the EconomyTick case): optional, Fresh or Reload. Runs alone (Steps 0, no Fill, Initialize, panel,
     // UI, performance, fixture, declare or spike), single-player, and issues no ledger command: it only samples the
     // product economy tick (FrameTime, Tick, revision, the driver's last result) on the server scene. Fresh needs the
@@ -84,7 +87,12 @@ internal sealed class LedgerDriverConfig
     public const string SpikeAnchorVerify = "AnchorVerify";
     public const string SpikeW1bSurvey = "W1bSurvey";
     public const string SpikeW1bVerify = "W1bVerify";
-    internal static bool IsSurveySpike(string? spike) => spike is SpikeSurvey or SpikeAnchorSurvey or SpikeW1bSurvey;
+    public const string SpikeW2Survey = "W2Survey";
+    public const string SpikeW2Verify = "W2Verify";
+    internal static bool IsSurveySpike(string? spike) => spike is SpikeSurvey or SpikeAnchorSurvey or SpikeW1bSurvey or SpikeW2Survey;
+    internal static bool IsW2Spike(string? spike) => spike is SpikeW2Survey or SpikeW2Verify;
+    /// <summary>A spike saves exactly when it is a survey: a Verify (W2Verify trades) must never overwrite the survey's save.</summary>
+    internal static bool IsValidSpikeSave(string? spike, string? saveName) => spike is null || IsSurveySpike(spike) == saveName is not null;
     internal static bool IsAnchorSpike(string? spike) => spike is SpikeAnchorSurvey or SpikeAnchorVerify;
     internal static bool IsW1bSpike(string? spike) => spike is SpikeW1bSurvey or SpikeW1bVerify;
     public string? Economy { get; }
@@ -170,6 +178,7 @@ internal sealed class LedgerDriverConfig
         if (!IsValidFrameHistory(input.Ui, input.FrameHistory)) return null;
         if (!IsValidSpike(args, input.Spike, input.RunId, input.Steps, input.Fill, input.Initialize, input.Plant, input.Panel, input.Ui,
                 input.Perf, input.Fixture is not null, input.Declare)) return null;
+        if (!IsValidSpikeSave(input.Spike, input.SaveName)) return null;
         if (!IsValidEconomy(args, input.Economy, input.RunId, input.Steps, input.Fill, input.Initialize, input.SaveName, input.Plant,
                 input.Panel, input.Ui, input.Perf, input.Fixture is not null, input.Declare, input.Spike)) return null;
         return new LedgerDriverConfig(input, reportFile, appData);
@@ -326,15 +335,19 @@ internal sealed class LedgerDriverConfig
 
     /// <summary>
     /// R01 W1 spike probe: Survey (may mutate) only on a fresh SurvivalNOFTUE world, Verify (read-only) only on this
-    /// run's own save. Either runs alone and never in multiplayer. The Anchor and W1b pairs follow the same split.
+    /// run's own save. Either runs alone and never in multiplayer. The Anchor, W1b and W2 pairs follow the same split;
+    /// W2Survey alone requires Initialize, and W2Verify trades through the product host without saving.
     /// </summary>
     internal static bool IsValidSpike(IReadOnlyList<string> args, string? spike, Guid runId, int steps, bool fill, bool initialize,
         string? plant, string? panel, string? ui, bool perf, bool fixture, string? declare)
     {
         if (spike is null) return true;
-        if (spike is not (SpikeSurvey or SpikeVerify or SpikeAnchorSurvey or SpikeAnchorVerify or SpikeW1bSurvey or SpikeW1bVerify))
+        if (spike is not (SpikeSurvey or SpikeVerify or SpikeAnchorSurvey or SpikeAnchorVerify or SpikeW1bSurvey or SpikeW1bVerify or
+                SpikeW2Survey or SpikeW2Verify))
             return false;
-        if (steps != 0 || fill || initialize || plant is not null || panel is not null || ui is not null || perf || fixture ||
+        // Only W2Survey initializes the fresh world's ledger, and it always does.
+        if (initialize != (spike == SpikeW2Survey)) return false;
+        if (steps != 0 || fill || plant is not null || panel is not null || ui is not null || perf || fixture ||
             declare is not null) return false;
         if (args.Contains("-enableMultiplayer", StringComparer.OrdinalIgnoreCase)) return false;
         var starts = args.Where(a => a.StartsWith("-startContent:", StringComparison.Ordinal) ||

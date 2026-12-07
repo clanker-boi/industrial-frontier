@@ -245,9 +245,12 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
         }
         if (cfg.Spike is not null)
         {
-            // R01 W1: the guard makes the spike probe run alone; any save happens after spikeDone.
+            // R01 W1: the guard makes the spike probe run alone; any save happens after spikeDone. R01 W2 drives the product
+            // ExchangeHost, so its probe also gets the ledger state (initialized above in W2Survey).
             ILedgerUiProbe? probe;
-            lock (gate) probe = spikeProbe ??= LedgerSpikeProbes.Create(cfg, server, () => StartSave(server));
+            lock (gate) probe = spikeProbe ??= LedgerDriverConfig.IsW2Spike(cfg.Spike)
+                ? LedgerW2Probes.Create(cfg, state, server, () => StartSave(server))
+                : LedgerSpikeProbes.Create(cfg, server, () => StartSave(server));
             if (probe is null) cfg.WriteEvent("spikeFailed", "Unavailable");
             else probe.Start();
             return;
@@ -591,6 +594,22 @@ internal static class LedgerSpikeProbes
             : LedgerDriverConfig.IsAnchorSpike(cfg.Spike) ? new LedgerAnchorProbe(cfg, server, done)
             : LedgerDriverConfig.IsW1bSpike(cfg.Spike) ? new LedgerW1bProbe(cfg, server, done)
             : new LedgerSpikeProbe(cfg, server, done);
+#endif
+}
+
+/// <summary>
+/// R01 W2: the retail Exchange integration probe is never linked into the contract tests; they compile a replaceable factory.
+/// </summary>
+internal static class LedgerW2Probes
+{
+#if IF_CONTRACT_TESTS
+    public static Func<LedgerDriverConfig, LedgerSessionState, Action, ILedgerUiProbe?> Factory { get; set; } = (_, _, _) => null;
+
+    public static ILedgerUiProbe? Create(LedgerDriverConfig cfg, LedgerSessionState state, Session? server, Action done) =>
+        Factory(cfg, state, done);
+#else
+    public static ILedgerUiProbe? Create(LedgerDriverConfig cfg, LedgerSessionState state, Session? server, Action done) =>
+        server is null ? null : new LedgerW2Probe(cfg, state, server, done);
 #endif
 }
 

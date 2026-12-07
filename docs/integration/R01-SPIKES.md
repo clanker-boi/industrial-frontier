@@ -793,3 +793,278 @@ ground). The docked container was about 930 m away and had nothing
 reachable, so a docked container that does reach another grid was not seen.
 Seating, loot refill over a long session and off-thread writers stay
 static-only (see "Only visible or static").
+
+## W2 results
+
+These are the results for the R01 W2 integration window: the ten items of
+"W2 must verify in game" in `docs/releases/R01.md` (N1c).
+
+| Item | Value |
+| --- | --- |
+| Date | 2026-12-06, two hidden batches |
+| Game build | Retail Steam build **26536832** (game 4.0.0.3169) |
+| Command | `-Mode Ledger -LedgerCase W2`, isolated `-appData`, the harness defaults |
+| Run 1 | `9814a256`, source `63e68d9`, two launches |
+| Run 2 | `648f1318`, source `0a3f818`, two launches |
+
+Run 2 was added after review. Its runner fails a launch unless the key
+outcomes are there (`Get-SE2W2OutcomeFailures`): set-up and bind accepted,
+buy and sell Applied, the retry replayed, the linked sell refused without a
+native write, the dynamic sell refused, and in verify the settle-window
+refusal, the replay and no save. A fixture lookup truncated at 512 grids also
+fails the launch, and a truncated large-base search is marked inconclusive.
+Run 1's evidence passes those outcome checks when re-evaluated, but it
+predates the truncation flags, so Run 2 supplies them. Every verdict below
+held in both runs; where the numbers differ, both are given.
+
+The owner chose to run on the current build, so **every fact below must be
+re-checked after Keen's next update.**
+
+The two launches of each run:
+
+- **Survey:** a fresh `SurvivalNOFTUE` world. It is the only launch that
+  writes, and it saves its own run.
+- **Verify:** loads that save and trades through the product host only. It
+  never saves.
+
+All four launches:
+
+- exited 0 with a clean engine shutdown;
+- logged 0 warnings or errors;
+- had no forced stop and no step error;
+- recorded 0 focus samples on an owned process (25 ms sampling).
+
+No foreign SE2 was running before any launch. The harness verdict was
+**passed** in both runs, with no truncation and nothing inconclusive. Raw logs, observations and saves stay local.
+
+### How the W2 case runs
+
+| Item | Value |
+| --- | --- |
+| Harness | `scripts/Test-SE2Lifecycle.ps1 -Mode Ledger -LedgerCase W2` (opt-in, never in the default set) |
+| Opt-in | The run's own `settings.json` in its private `-appData` holds `{"IFExchangeTrading":true}`. Nothing else is set |
+| Driver | `LedgerDriverConfig.Spike` is `W2Survey` or `W2Verify`. `W2Survey` runs with `Initialize` on `-startContent:SurvivalNOFTUE` and saves `IF-R00-<run>`. `W2Verify` runs without initializing on `-start:IF-R00-<run>` and never saves (`IsValidSpikeSave`) |
+| Code | `LedgerW2Probe.Dev.cs` drives the **product** `ExchangeHost` over the Dev panel's retail provider, the way the panel does (details below) |
+| Dev lever | `ForcedBind` (details below) |
+| Fixtures | Seven unpowered grids, 8 m apart around the spawn (listed below) |
+| Evidence | Kept local only, outside the repository. Never committed |
+
+How the probe drives the host:
+
+- Every 2 s it calls `CapturePorts` and `CaptureBindCandidates` on the engine
+  queue.
+- It then calls `SubmitSetUp`, `SubmitBind` and `Submit`, with a confirmation
+  from `ExchangePanelView.Preview`.
+- Its own world writes are the fixture spawns (through
+  `LedgerSpikeNative.SpawnBlocks`), two ore seeds and the teleports. They all
+  sit in one SURVEY WRITES region behind `if (!Survey)`.
+- Every fixture lookup and the large-base search record whether they stopped
+  at 512 grids (`truncated` in `w2Survey` and `w2Teleport`, and three
+  summary fields).
+- `LedgerW2GuardTests` pins that region, the call sets and the Dev-only
+  provider accessor. The Player package forbids the new types.
+
+The Dev lever measures the **trade-time** refusals of a linked port and a
+dynamic port:
+
+1. The probe first tries the real host bind, which must refuse.
+2. It then binds the port through the ledger's `BindPort` with stated facts.
+   This is `ForcedBind`, used twice, and no port I/O happens there.
+
+`ForcedBind` writes forged bindings into the disposable survey save and
+bypasses the host's gates. It runs in the survey launch only.
+
+The fixtures:
+
+| Grid | Blocks |
+| --- | --- |
+| `Iso` | A lone Cargo150 |
+| `Link` | Two Cargo150, face to face |
+| `SortB` | Cargo150, built Sorter150, Cargo150 in a row |
+| `SortU` | The same row, with the sorter at 5 % build |
+| `SortD` | The same row, with the sorter at 30 % health |
+| `Dmg` | Two Cargo150, the second at 30 % health |
+| `Dyn` | A Cargo150 on a dynamic grid |
+
+### Per item
+
+| # | Verdict | Short result |
+| --- | --- | --- |
+| 1 | **Pass** | Buy and sell Applied, retry replayed, same after reload |
+| 2 | **Pass** (dynamic port: refused at presence) | All three refused before any write |
+| 3 | **Pass** | All 12 containers listed, with the right bound-port states |
+| 4 | **Not covered** | A hidden run cannot die and respawn |
+| 5 | **Partly** | Unpowered sorter reads Shared; switched-off conveyor and docked ship not covered |
+| 6 | **Pass** (same-grid links) | Links back at the first sample; the settle window still held |
+| 7 | **Pass** | Every display name resolved |
+| 8 | **Pass** | Lone Cargo150: physical test false, read Isolated after settle |
+| 9 | **Pass** | Damaged or unbuilt sorter and damaged container all read Shared |
+| 10 | **Measured** | Median 0.46 to 0.55 ms at the fixtures; 5.4 to 8.6 ms next to a 4,150-block base |
+
+**1. Buy and sell.**
+
+- Set-up was accepted.
+- The real host bind of `Iso` was accepted once the settle window had passed
+  (64 s).
+- Buy 5 iron ore: **Applied**. The port went from 0 to 5, cost 18.48 credits,
+  the native write ran once, and verification found no failure.
+- Sell 2: **Applied**. The port went from 5 to 3, for +6.07 credits.
+- Retrying the buy confirmation was answered as a **Replay**. `NativeInvoked`
+  was false and the ore did not change.
+- After save and reload, the binding and both receipts were back. Replaying
+  the saved sell receipt gave a Replay. A buy of 1 after the settle window was
+  **Applied** (3 to 4).
+- No native exception: 0 logged warnings or errors and 0 step errors in both
+  launches.
+
+**2. Refusals before any write.**
+
+- **Linked port.** The real bind refused with `ConveyorConnected`. The
+  force-bound trade refused with `PortRejected` / **NotIsolated**.
+  `NativeInvoked` was false and the 10 ore were untouched.
+- **Settle window.** The first trade after the reload, 0 s into the
+  provider's session, refused with `PortRejected` / **WritersUnknown**.
+  `NativeInvoked` was false. In the survey launch, the bind inside the window
+  also refused, with `ConveyorUnknown`.
+- **Dynamic grid.** The real bind refused with `NotStatic`. The force-bound
+  trade refused with **`PresenceUnknown`**, before the port read, and
+  `NativeInvoked` was false.
+
+The dynamic refusal does not match R01's "port unavailable" wording. The
+presence step runs first. It resolves the port by key, and keys only match
+static grids, so presence cannot be measured. It is still a refusal before
+any write. The force-bound dynamic port also reads **Unknown** as its
+bound-port state.
+
+**3. Survey listing.**
+
+- All 12 fixture containers were listed, each with the right static flag and
+  display name.
+- There were 0 foreign containers: the spawn has no other container within
+  50 m.
+- Bound-port states: `Iso` read **Empty** after the bind and **Occupied**
+  after the buy. The force-bound dynamic port read **Unknown**.
+- For the cost, see item 10.
+
+**4. Presence after death and respawn: not covered.** A hidden run cannot die
+and respawn without driving the character, and the probe has no damage path.
+Presence read right everywhere else, always matching the bound key:
+
+| When | Distance |
+| --- | --- |
+| After the teleport | 3.24 m |
+| Before and after the trades | 2.62 m |
+| At the large base | 123.9 m |
+| After reload (the saved position) | 2.62 m |
+
+The character was never seated: a hidden run cannot seat.
+
+**5. Docked ship and switched-off conveyor: partly.**
+
+- **Unpowered sorter** (built, no power on the grid): items still flow
+  through it, with 2 inventories reachable, so the port reads
+  conveyor-connected (Shared).
+- **Switched-off conveyor: not covered.** This build exposes no on/off field
+  on the functional block's object builder, and the probe has no toggle API.
+  By construction, the provider's physical test counts built conveyor edges
+  and ignores enabled flags, so a switched-off link should still read linked.
+- **Docked ship: not covered.** Docking needs a connector lock, which the
+  probe must not request. W1b (case I c) found a docked container with
+  `HasConnectedSystems` true and 0 reachable inventories. N1c reads exactly
+  that case as Unknown.
+
+**6. Settle window after a load: pass for same-grid links.**
+
+The settle seconds below and in item 1 are approximations derived from the
+probe's 2 s ticks, not wall-clock readings.
+
+- After the reload, every same-grid link was readable at the first sample,
+  11 s after the probe started.
+- The settle window still held `Iso` at Unknown until the provider's session
+  was 60 s old.
+- `Iso` read Isolated at 68 s (Run 1) and 66 s (Run 2) in the verify
+  launch: the next 2 s refresh plus the panel's refresh delay. In the survey
+  launches it was 60 s.
+- No cross-grid link exists near the spawn, so cross-grid recovery was not
+  re-measured. W1b measured it at about 34 to 40 s, inside the 60 s window.
+
+**7. Display names: pass.** Every container resolved its display name,
+`Cargo Container 1.5 m`, from both the provider and the raw reader. The space
+before "m" is a no-break space (U+00A0).
+
+**8. Lone Cargo150: pass.** For `Iso`, the physical test was **false** and 0
+inventories were reachable, at every sample in both launches. It read
+**Isolated** once the settle window had passed.
+
+**9. Damaged or unbuilt sorter, damaged container: pass.**
+
+| Port | Reachable inventories | Physical test | Reads |
+| --- | --- | --- | --- |
+| Behind the unbuilt sorter (5 % build) | 0 | true | Shared |
+| Behind the damaged sorter (30 % health) | 0 | true | Shared |
+| Next to a damaged container (30 % health) | 0 | true | Shared |
+| The damaged container itself | — | — | Shared |
+
+Reachability alone would have called the first three isolated. The physical
+test is what keeps them out.
+
+**10. Survey cost per refresh.** Each sample is one full
+`SurveyBindCandidates` call on the server scene: the nearby scan, including
+`GetCubeBlocks`.
+
+| Where | Run 1 | Run 2 |
+| --- | --- | --- |
+| At the fixtures (47 samples) | median **0.46 ms** (0.36 to 1.87) | median **0.55 ms** (0.36 to 1.09) |
+| Next to a **4,150-block** static base | **5.41, 5.67, 5.71 ms** | **8.26, 8.37, 8.64 ms** |
+
+The base was the largest static grid within 3 km of the grids scanned. Run 2
+proves the scan saw them all: it covered 90 grids, below the 512 cap, and
+was not truncated. The base was 124.5 m from `Iso`, and the character stood
+3 m above it. The two runs differ by about 50 % on the same base, so treat
+one refresh as 5 to 9 ms on this machine.
+
+The panel composes once a second (`LedgerPanel.Update`). With the opt-in on,
+that means about one 5 to 9 ms server-scene hitch a second near such a base. The
+source suggests this happens whenever a world is loaded, whether or not the
+screen is open. It needs a throttle, or a rule to survey only while the
+Exchange screen is open, before Player.
+
+**Capture thread (R01 gate).** Every native capture of the ledger component
+ran on the server scene. That includes the capture for the save after the
+host trades (revision 9, a 0.75 s save). This was the Dev build driving the
+product host, not the Player build.
+
+### Bugs
+
+No bug was found in the N1c provider or the host.
+
+The harness needed fixes during the window, all made before the first game
+start. The pe-reviewer findings:
+
+- seed the ports one tick after the spawn;
+- wait for the falling dynamic grid's key to settle;
+- keep large-base samples out of the fixture timing;
+- complete with the summary when set-up is refused;
+- move early-refusal completions to the server scene;
+- never go ready while the rays are still writing;
+- reject a save name on any Verify spike.
+
+Separately, the survey launch cap was lowered because the launch timeout
+limit is 600 s.
+
+After review, two more fixes, which Run 2 tested:
+
+- the runner asserts the key outcomes, not just a finished probe;
+- fixture lookups and the large-base search record 512-grid truncation.
+
+### Still uncovered
+
+- Presence after death and respawn (item 4).
+- A real switched-off conveyor and a docked ship (item 5).
+- Cross-grid link recovery after a load (item 6): W1b timing only.
+- Seated presence.
+- The panel's own buttons. The probe calls the same host methods and
+  `Preview` that the panel calls, but not through the UI.
+- The Player build: W2 ran the Dev pair.
+- The large-base survey cost comes from one base in one world, and varied
+  by about 50 % between the two runs.

@@ -15,6 +15,10 @@ public sealed partial class LifecyclePlugin
     // until W2 measures Player port trades on the server scene. IFExchangeTrading (default off) still gates the host.
     partial void SelectDevExchangeProvider(ref IExchangePortProvider provider) => provider = RetailExchangePortProvider.Instance;
 
+    // R01 W2: the Dev-only ledger driver's hidden W2 probe drives its own ExchangeHost over this same provider (and so the
+    // same per-session settle clock as the Dev panel). The host's IFExchangeTrading and untested-build gates still apply.
+    internal static IExchangePortProvider DevExchangeProvider => RetailExchangePortProvider.Instance;
+
     partial void PanelCreated(LedgerPanel panel) => Volatile.Write(ref activePanel, panel);
 
     partial void PanelDisposed(LedgerPanel panel) => Interlocked.CompareExchange(ref activePanel, null, panel);
