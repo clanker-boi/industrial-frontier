@@ -92,10 +92,24 @@ To try it:
    space in the port. Preview an order, then confirm it. Receipts are
    listed on the Exchange tab.
 
-Untick the setting to stop trading at once; receipts and balances stay.
-Known limits: single player only; one commodity (iron ore); the port must
-be isolated (no conveyors) and you must be within 50 m of it; on an untested game
-build trading pauses like other ledger commands.
+Untick the setting to stop item moves and port reads at once; receipts and
+balances stay. On an Exchange that is already set up, the economy tick still
+advances prices while trading is off.
+The first write by this version (any ledger command or trade) upgrades the
+world to ledger schema 3; a v0.1.x copy of the mod then opens it read-only.
+Update every copy of the mod first.
+
+Known limits:
+- single player only; one commodity (iron ore);
+- the port must be a container on a static grid with no conveyors or
+  connectors attached, and you must be within 50 m of it;
+- after a world loads, trades wait about 60 s while links settle (the port
+  reads as unknown until then);
+- in a world with more than 512 grids, port lookups stop and nothing trades;
+- on an untested game build trading stays off, even with "Allow on untested
+  build" on;
+- not yet tested in game: docked ships, switched-off conveyors, and presence
+  after a respawn.
 
 
 IF NOTHING HAPPENS
@@ -109,7 +123,8 @@ Look in %APPDATA%\SpaceEngineers2\Temp\Logs\ (the newest log) for
 After a Space Engineers 2 update, the plugin may report an untested game
 build. Reading still works, but ledger commands pause until a compatible
 Industrial Frontier is installed, unless you turn on "Allow on untested build"
-in the panel's Settings tab. Your world data is preserved.
+in the panel's Settings tab (Frontier Exchange trading stays off even then).
+Your world data is preserved.
 
 
 UNINSTALL

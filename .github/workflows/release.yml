@@ -66,12 +66,15 @@ jobs:
           . ./scripts/SE2.RefStubs.ps1
           $pin = Get-IFReleaseGamePin (Get-Location).Path
           "steam_build=$($pin.steamBuildId)" >> $env:GITHUB_OUTPUT
-          "Game build: Steam $($pin.steamBuildId), $($pin.gameVersion)" >> $env:GITHUB_STEP_SUMMARY
+          "stub_tag=$($pin.refStubTag)" >> $env:GITHUB_OUTPUT
+          "Game build: Steam $($pin.steamBuildId), $($pin.gameVersion); reference stubs tag $($pin.refStubTag)" >> $env:GITHUB_STEP_SUMMARY
       - name: Check out the reference stubs (private repo)
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: ${{ env.SE2_REF_STUBS_REPO }}
-          ref: steam-${{ steps.pin.outputs.steam_build }}
+          # The pinned immutable stub tag (refStubTag; steam-<build> when absent). Tags are never moved, so an older
+          # release commit still builds from its own original tag.
+          ref: ${{ steps.pin.outputs.stub_tag }}
           ssh-key: ${{ secrets.SE2_REF_STUBS_DEPLOY_KEY }}
           path: .se2-ref
           sparse-checkout: builds/${{ steps.pin.outputs.steam_build }}

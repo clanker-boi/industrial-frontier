@@ -24,15 +24,15 @@ See docs/integration/HOSTED-CI.md and docs/releases/OWNER-SETUP-RELEASE-CI.md.
      ones built for the PREVIOUS game build, e.g. the last release) are checked too. Their breaks are reported, not
      fatal: that is the update-day list of what to fix before rebuilding.
   7. Without -WhatIf/-Verify: copies the stubs and manifest into builds/<steam build>/ of a local clone of the
-     private repo, re-checks that folder, commits, tags steam-<steam build> and pushes with YOUR git credentials.
-     Stubs for a Steam build are pushed once; -Replace replaces them when the plugin's game references change.
+     private repo, re-checks that folder, commits, tags it and pushes with YOUR git credentials.
 
-.PARAMETER Replace
-Owner only. When builds/<steam build> and tag steam-<steam build> already exist (the plugin added a game reference
-for the same Steam build, e.g. VRage.Physics in v0.2.0), replaces the folder in a new commit and moves the tag to it.
-The earlier commit stays in the branch history. Without it, an existing tag or folder refuses. If the branch push
-succeeds but the tag push fails, the tag still names the old stubs and the release build fails loudly: rerun with
--Replace (the stubs are already committed, so it only moves the tag).
+Stub tags are immutable: a tag that already exists in the stub repo is never moved or force-pushed, so every earlier
+release stays reproducible from its own tag. The tag is release/se2-reference.json "refStubTag" when that file pins
+this Steam build, else steam-<steam build>. A new Steam build gets steam-<steam build> and a new builds/ folder. When
+the plugin's game references change for an ALREADY published Steam build (e.g. VRage.Physics in v0.2.0), raise
+"refStubTag" to the next revision, steam-<steam build>-r<N> (N >= 2), in a reviewed PR first. This script then
+replaces builds/<steam build> in a new commit and adds the new tag; the old tag still names the old stubs. A rerun
+after a failed tag push finds the stubs already committed and only adds the missing tag.
 
 .PARAMETER CompatPlugin
 Plugin DLLs built for an earlier game build, to check against the new stubs before anything is pushed.
@@ -46,7 +46,6 @@ Does steps 1-6 and stops. Use it after a game update or a change to the plugin's
 .EXAMPLE
 pwsh ./scripts/Publish-RefStubs.ps1 -WhatIf
 pwsh ./scripts/Publish-RefStubs.ps1
-pwsh ./scripts/Publish-RefStubs.ps1 -Replace
 #>
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
@@ -58,8 +57,7 @@ param(
     [string]$RepoUrl = 'https://github.com/clanker-boi/se2-ref-stubs.git',
     [string]$Branch = 'main',
     [string[]]$CompatPlugin,
-    [switch]$Verify,
-    [switch]$Replace
+    [switch]$Verify
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -201,17 +199,18 @@ try {
         else { Write-Warning 'The -CompatPlugin DLLs (built for the earlier game build) have breaks against the new build (listed above). Fix them before releasing for this build.' }
     }
     Write-Host "Player plugin SHA-256 (real install = stubs): $($comparison['IndustrialFrontier.SE2.Plugin.dll'][0])"
-    Write-Host "Would push to $RepoUrl, folder builds/$steamBuildId, tag steam-${steamBuildId}:"
+    $pin = Get-IFReleaseGamePin $repo
+    $tag = Get-IFRefStubTag $pin $steamBuildId
+    Write-Host "Would push to $RepoUrl, folder builds/$steamBuildId, tag ${tag}:"
     foreach ($f in $files) { Write-Host ("  {0,-26} {1,-12} token '{2}'  stub sha256 {3}" -f $f.name, $f.version, $f.publicKeyToken, $f.sha256) }
     Write-Host "  $($script:IFRefStubManifestName)"
-    $pin = Get-IFReleaseGamePin $repo
     if ([string]$pin.steamBuildId -cne $steamBuildId -or [string]$pin.gameVersion -cne $gameVersion) {
         Write-Warning "release/se2-reference.json pins Steam build $($pin.steamBuildId) ($($pin.gameVersion)). Update it to $steamBuildId ($gameVersion) in a PR before tagging a release for this build."
     }
 
     # ---- 6. Push (owner only) ----------------------------------------------------------------------------------
     if ($Verify) { Write-Host 'Verify only: nothing pushed.'; return }
-    if (-not $PSCmdlet.ShouldProcess("$RepoUrl builds/$steamBuildId (tag steam-$steamBuildId)", 'Push reference stubs')) { return }
+    if (-not $PSCmdlet.ShouldProcess("$RepoUrl builds/$steamBuildId (tag $tag)", 'Push reference stubs')) { return }
     if (-not $RepoDir) { throw 'Pass -RepoDir for the local clone of the private stub repo.' }
     if (-not (Test-Path -LiteralPath (Join-Path $RepoDir '.git'))) {
         Invoke-Native 'git clone' { git clone $RepoUrl $RepoDir } | Out-Null
@@ -221,15 +220,15 @@ try {
     & git -C $RepoDir rev-parse --verify -q HEAD *> $null
     if ($LASTEXITCODE -ne 0) { $hasCommits = $false }
     if ($hasCommits) { Invoke-Native 'git pull' { git -C $RepoDir pull --ff-only origin $Branch } | Out-Null }
-    $tag = "steam-$steamBuildId"
-    if (@(Invoke-Native 'git ls-remote' { git -C $RepoDir ls-remote --tags origin "refs/tags/$tag" }).Count -gt 0 -and -not $Replace) {
-        throw "Tag $tag already exists in the stub repo. Stubs for a Steam build are pushed once; pass -Replace (owner only) to replace them after a change to the plugin's game references."
+    $revision = $tag -cne "steam-$steamBuildId"
+    if (@(Invoke-Native 'git ls-remote' { git -C $RepoDir ls-remote --tags origin "refs/tags/$tag" }).Count -gt 0) {
+        throw "Tag $tag already exists in the stub repo. Stub tags are never moved; to publish changed stubs for Steam build $steamBuildId, set refStubTag in release/se2-reference.json to the next steam-$steamBuildId-r<N> in a PR."
     }
     $dest = Join-Path $RepoDir "builds/$steamBuildId"
     $replacing = $false
     if (Test-Path -LiteralPath $dest) {
-        if (-not $Replace) { throw "builds/$steamBuildId already exists in the stub repo clone. Pass -Replace (owner only) to replace it." }
-        # -Replace: the old folder leaves in the same commit the new stubs arrive in.
+        if (-not $revision) { throw "builds/$steamBuildId already exists in the stub repo clone. To publish changed stubs for this Steam build, set refStubTag in release/se2-reference.json to steam-$steamBuildId-r<N> (N >= 2) in a PR." }
+        # A stub revision: the old folder leaves in the same commit the new stubs arrive in; the old tag keeps naming it.
         Invoke-Native 'git rm' { git -C $RepoDir rm -r -q -- "builds/$steamBuildId" } | Out-Null
         if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Recurse -Force }
         $replacing = $true
@@ -245,26 +244,27 @@ try {
             throw ("The stub repo folder failed its check; nothing committed:" + [Environment]::NewLine + ($violations -join [Environment]::NewLine))
         }
     } catch {
-        # Any failure before the commit puts the clone back as it was (the old folder, under -Replace), so a rerun starts clean.
+        # Any failure before the commit puts the clone back as it was (the old folder, for a revision), so a rerun starts clean.
         if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Recurse -Force }
         if ($replacing) { & git -C $RepoDir restore --staged --worktree -- "builds/$steamBuildId" *> $null }
         throw
     }
     Invoke-Native 'git add' { git -C $RepoDir add -- "builds/$steamBuildId" } | Out-Null
-    $verb = $(if ($replacing) { 'Replace reference stubs' } else { 'Reference stubs' })
+    $verb = $(if ($replacing) { "Reference stubs revision $tag" } else { 'Reference stubs' })
     & git -C $RepoDir diff --cached --quiet -- "builds/$steamBuildId"
     $staged = ($LASTEXITCODE -ne 0)
-    # A -Replace rerun after a failed tag push finds the same stubs already committed: it only moves the tag.
+    # A revision rerun after a failed tag push finds the same stubs already committed: it only adds the missing tag.
     if ($staged -or -not $replacing) {
         Invoke-Native 'git commit' { git -C $RepoDir commit -m "$verb for SE2 Steam build $steamBuildId ($gameVersion)" } | Out-Null
     }
-    # -Replace moves the existing tag (-f locally, a forced push of that one tag ref only); the branch push never forces.
-    $tagForce = @($(if ($Replace) { '-f' }))
-    Invoke-Native 'git tag' { git -C $RepoDir tag @tagForce -a $tag -m "SE2 Steam build $steamBuildId ($gameVersion) reference stubs" } | Out-Null
+    # The tag is new on the remote (checked above). A local leftover of it from a failed push is dropped locally only.
+    # Nothing is ever forced: no tag -f, no +refspec, no --force.
+    & git -C $RepoDir rev-parse -q --verify "refs/tags/$tag" *> $null
+    if ($LASTEXITCODE -eq 0) { Invoke-Native 'git tag -d' { git -C $RepoDir tag -d $tag } | Out-Null }
+    Invoke-Native 'git tag' { git -C $RepoDir tag -a $tag -m "SE2 Steam build $steamBuildId ($gameVersion) reference stubs ($tag)" } | Out-Null
     Invoke-Native 'git push' { git -C $RepoDir push origin "HEAD:refs/heads/$Branch" } | Out-Null
-    $tagRef = $(if ($Replace) { "+refs/tags/${tag}:refs/tags/$tag" } else { "refs/tags/$tag" })
-    Invoke-Native 'git push tag' { git -C $RepoDir push origin $tagRef } | Out-Null
-    Write-Host "Pushed builds/$steamBuildId and tag $tag to $RepoUrl$(if ($replacing) { ' (replaced)' })."
+    Invoke-Native 'git push tag' { git -C $RepoDir push origin "refs/tags/${tag}:refs/tags/$tag" } | Out-Null
+    Write-Host "Pushed builds/$steamBuildId and tag $tag to $RepoUrl$(if ($replacing) { ' (stub revision; earlier tags unchanged)' })."
 } finally {
     if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue -WhatIf:$false }
 }
