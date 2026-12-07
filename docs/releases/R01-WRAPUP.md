@@ -15,6 +15,13 @@ case asserts them. One hidden run plus the owner playtest closes this.
 
 ---
 
+**Owner decisions (7 Dec, signed lan-mail REF 20261207-2203-r01-wrap-up-accept-my-3-recommendations/0002-user.windows-tui):**
+- A2, S7/S8: accepted as recommended. Binding stays for R01. S8 is an R02 candidate, and S7 credits are deferred.
+- A3, pause: no pause control; it is a known limit.
+- B2, finite market: accepted for R01.
+
+The playtest needs to be done by someone, not by the owner specifically. The lead covers it with W4 plus a visible real-input run, done with the owner's permission for that test. Flying a ship by hand and docking by connector stays an optional owner check, and it does not block closing R01.
+
 ## 1. Acceptance scorecard
 
 Legend: **Met** = retail evidence. **Partly** = Core or contract tests only, or retail covers only
