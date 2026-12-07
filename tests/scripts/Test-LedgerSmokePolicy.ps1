@@ -401,7 +401,7 @@ $w4Survey = [ordered]@{ fixtureScanTruncated = $false
     sellFoundry_stationStockBefore = 30; sellFoundry_stationStockAfter = 90; sellFoundry_tickBefore = 5; sellFoundry_tickAfter = 5
     sellFoundry_bidBefore = 2.4; sellFoundry_bidAfter = 1.9; afterTicks_tick = 7; afterTicks_foundryStock = 80; afterTicks_foundryBid = 2.0
     setUp_outcome = 'accepted'; setUp_tick = 2; setUp_target = 2; setUp_quarryStock = 300; setUp_foundryStock = 40; setUp_consumed = 0
-    tickSteps = 4; tickMaxStep = 1; tickAheadSamples = 0; tickLagSamples = 0; advancedSeen = 4; advancedNotSingle = 0
+    tickSteps = 4; tickMaxStep = 1; tickAheadSamples = 0; tickLagSamples = 0; advancedSeen = 4; advancedNotSingle = 0; driverAdvanced = 3
     refuseCredits_quoteTotal = 900.5; refuseUnits_portRefusal = 'InsufficientUnits'; refusePortRoom_portRefusal = 'InsufficientMass'
     splitBuy1_outcome = 'Applied'; splitBuy1_nativeInvoked = $true; splitBuy1_oreDelta = 5; splitBuy1_receiptTotal = 15.2
     splitBuy2_outcome = 'Applied'; splitBuy2_nativeInvoked = $true; splitBuy2_oreDelta = 5; splitBuy2_receiptTotal = 15.3
@@ -446,7 +446,7 @@ $w4Bad = @(
     @('Survey', 'setUp_quarryStock', 299, 'Amendment7'), @('Survey', 'setUp_foundryStock', 35, 'Amendment7'), @('Survey', 'setUp_consumed', 5, 'Amendment7'),
     @('Survey', 'tickSteps', 1, 'Amendment7'), @('Survey', 'tickMaxStep', 2, 'Amendment7'), @('Survey', 'tickAheadSamples', 1, 'Amendment7'),
     @('Survey', 'tickLagSamples', 1, 'Amendment7'), @('Survey', 'advancedSeen', 0, 'Amendment7'), @('Survey', 'advancedNotSingle', 1, 'Amendment7'),
-    @('Survey', 'tickLagSamples', $null, 'Amendment7'),
+    @('Survey', 'tickLagSamples', $null, 'Amendment7'), @('Survey', 'driverAdvanced', 0, 'Amendment7'), @('Survey', 'driverAdvanced', $null, 'Amendment7'),
     # Refusals: each named refusal and text, no native call, nothing moved, account and revision unchanged.
     @('Survey', 'refuseCredits_error', $script:SE2W4StockMessage, 'Refusals'), @('Survey', 'refuseCredits_refusal', 'PortRejected', 'Refusals'),
     @('Survey', 'refuseCredits_quoteTotal', 600.5, 'Refusals'), @('Survey', 'refuseUnits_portRefusal', 'InsufficientMass', 'Refusals'),

@@ -103,8 +103,10 @@ public sealed class LedgerW4GuardTests
         Assert.DoesNotMatch(new Regex(@"GridsNeedSupport\s*=[^=>]|SetGridMotion\(|AddBlockToGrid\(|new GridBuilder\(|\.RemoveBlock\(|AddItem\w*\(|RemoveItem\w*\(|TryAdd\w*\(|TryRemove\w*\(|Transfer\w*\(|ModifyCredits|\.Data\.Teleport\(|RequestConnect|RequestDisconnect|TrySetPilot|\.OB<|\.Enabled\s*=[^=]|TryConnect\(|TryDisconnect\(|RequestDeath|RequestRespawn|RequestCharacterSpawnAsync|DoDamage"), probe);
         Assert.Equal(["LedgerSpikeNative.Deposit(", "LedgerSpikeNative.SpawnBlocks(", "LedgerSpikeNative.Withdraw("],
             Regex.Matches(probe, @"(?<!new )LedgerSpikeNative\.\w+\(").Select(m => m.Value).Distinct().Order(StringComparer.Ordinal).ToArray());
-        // The pad's block list names the adapter's spawn record, not a call.
-        Assert.Equal(["new LedgerSpikeNative.SpawnBlock("], Regex.Matches(probe, @"new LedgerSpikeNative\.\w+\(").Select(m => m.Value).Distinct().ToArray());
+        // Block lists use collection literals of the adapter's spawn record, never another adapter type.
+        Assert.Empty(Regex.Matches(probe, @"new LedgerSpikeNative\.\w+\("));
+        // The far site is read from the planet's analytic shape sample only: no voxel storage write or edit.
+        Assert.DoesNotMatch(new Regex(@"VoxelStorage\w*\.Write|WriteRange|ModifyVoxel|VoxelOperation|CutOut|FillShape"), probe);
         Assert.Equal(["DevCharacterPlacement.Teleport("],
             Regex.Matches(probe, @"DevCharacterPlacement\.\w+\(").Select(m => m.Value).Distinct().Order(StringComparer.Ordinal).ToArray());
         // No port write of the probe's own: the ports move only inside the ledger's trade command.

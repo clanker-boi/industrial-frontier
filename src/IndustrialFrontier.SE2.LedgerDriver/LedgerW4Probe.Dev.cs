@@ -36,12 +36,13 @@ namespace IndustrialFrontier.SE2.LedgerDriver;
 // ExchangeHost's gates, the ledger command and the N1c port adapter's one write.
 //
 // W4Survey (a fresh, disposable SurvivalNOFTUE world, ledger initialized by the driver): spawns the quarry port (a lone
-//   Cargo150 on its own static grid on the ground) and, 2.3 km away along the frame and 250 m up, a static pad and the
-//   foundry port (a lone Cargo150 on its own static grid beside the pad). It sets the Exchange up once the game clock is past
+//   Cargo150 on its own static grid on the ground) and, 2.3 km away along the frame, the foundry port (a lone Cargo150 on its
+//   own static grid, centred on the planet's sampled surface there, so the engine's one-shot anchor test finds voxel under
+//   it, as the S8 follow-up's surface spawn did). It sets the Exchange up once the game clock is past
 //   one economy period (amendment 7: stock must still be at the defaults), binds the quarry through the host, tries to bind
 //   the far foundry port from the quarry (out of range), buys at the quarry, buys in two halves and sells back (round trip),
 //   provokes the insufficient-credits and insufficient-units refusals, takes the bought goods out of the quarry port and
-//   teleports to the pad (the Dev haul stand-in, stated as such), binds the foundry through the host, puts the goods into the
+//   teleports beside the foundry port (the Dev haul stand-in, stated as such), binds the foundry through the host, puts the goods into the
 //   foundry port, sells them, provokes the insufficient-stock and station-room refusals, teleports back, fills the receipt
 //   ring to 1,024 with real one-unit host trades (a Dev lever: a chain of quarry trades through the probe's host), times host
 //   trades and economy ticks with the full ring, fills the quarry port to its
@@ -65,8 +66,6 @@ internal sealed class LedgerW4Probe(LedgerDriverConfig cfg, LedgerSessionState s
     internal const string Prefix = "IF-W4-";
     internal const string QuarryGrid = Prefix + "Q";
     internal const string QuarryPort = Prefix + "QP";
-    internal const string PadGrid = Prefix + "Pad";
-    internal const string PadBlock = Prefix + "PadK";
     internal const string FoundryGrid = Prefix + "F";
     internal const string FoundryPort = Prefix + "FP";
     internal const string Quarry = "quarry";
@@ -87,13 +86,12 @@ internal sealed class LedgerW4Probe(LedgerDriverConfig cfg, LedgerSessionState s
     private const double QuarryX = -8;
     private const double TeleportBeyondQuarry = 3;
     private const double TeleportUp = 1.5;
-    // The foundry site: FoundryForward metres along the chosen frame's forward and FoundryUp metres up from the quarry's
-    // surface hit, on a static PadHalf*2+1 square pad of Cargo150 blocks; the foundry port is FoundrySide metres along grid X.
+    // The foundry site: FoundryForward metres along the chosen frame's forward from the quarry's surface hit, projected onto
+    // the planet's sampled surface (VoxelPlanetComponent.QuerySurfacePosition, an analytic shape sample: voxel physics is not
+    // generated 2.3 km away, so no ray can find it). The character lands FoundryTeleportUp above the sample (the sample and
+    // the voxel mesh may differ by a fraction of a metre; a short drop is harmless).
     internal const double FoundryForward = 2300;
-    internal const double FoundryUp = 250;
-    private const int PadHalf = 2;
-    private const double FoundrySide = 7;
-    private const double PadStandUp = 1.6;
+    private const double FoundryTeleportUp = 2.5;
     // Ten foundry economy ticks of consumption (5 a tick): the seed's margin over the station's room.
     private const long StationRoomMargin = 50;
     // The economy clock must be past one period before set-up, so a catch-up would show in the stock.
@@ -102,6 +100,10 @@ internal sealed class LedgerW4Probe(LedgerDriverConfig cfg, LedgerSessionState s
     private const int SettleGiveUpTicks = 70;
     private const int PendingTimeoutTicks = 8;
     private const int StreamTicks = 3;
+    // A port read that fails right after a 2.3 km teleport (the grid not resolvable yet) is retried for this many ticks.
+    private const int FillPortRetryTicks = 10;
+    // The copy waits this many ticks for both ports to resolve before its first read.
+    private const int CopyPortsGiveUpTicks = 15;
     internal const long HaulUnits = 60;
     internal const long SplitUnits = 5;
     internal const long RoundTripUnits = 2 * SplitUnits;
@@ -146,6 +148,7 @@ internal sealed class LedgerW4Probe(LedgerDriverConfig cfg, LedgerSessionState s
     private List<Dictionary<string, object?>>? rayRows;
     private int chosenFrame = -1;
     private Vector3D? quarrySurface;
+    private Vector3D? foundrySurface;
     private string? rayError;
     private int captureCalls;
     // Timeline.
@@ -182,6 +185,10 @@ internal sealed class LedgerW4Probe(LedgerDriverConfig cfg, LedgerSessionState s
     private long tickSteps;
     private int advancedSeen;
     private int advancedNotSingle;
+    private int driverAdvanced;
+    private int staleRetries;
+    private readonly HashSet<string> staleRetried = [];
+    private int fillPortRetries;
     private EconomyTickResult? lastDriverResult;
     private long pollBoundaryMs = -1;
     private long pollStartedMs;
@@ -346,9 +353,14 @@ internal sealed class LedgerW4Probe(LedgerDriverConfig cfg, LedgerSessionState s
         switch (stage)
         {
             case 0:
+            {
+                var both = FindPort(QuarryPort) is not null && FindPort(FoundryPort) is not null;
+                if (!both && InStage <= CopyPortsGiveUpTicks) break;
+                if (!both) cfg.WriteEvent("w4Timeline", "CopyPortsNotResolved", null);
                 Step("firstRead", FirstRead);
                 Next(1);
                 break;
+            }
             case 1:
             {
                 var settled = (ticks - providerFirstTick) * TickSeconds >= SettleSeconds && Observe(quarryKey).Writers == nameof(PortWriters.Isolated);
@@ -554,6 +566,7 @@ internal sealed class LedgerW4Probe(LedgerDriverConfig cfg, LedgerSessionState s
     private void Advanced(EconomyTickResult result, string by)
     {
         advancedSeen++;
+        if (by == "driver") driverAdvanced++;
         if (result.TicksApplied != 1 || result.TicksSkipped != 0) advancedNotSingle++;
         if (tickRows.Count < MaxSamples)
             tickRows.Add(new Dictionary<string, object?>
@@ -807,13 +820,15 @@ internal sealed class LedgerW4Probe(LedgerDriverConfig cfg, LedgerSessionState s
             return null;
         }
         if (quote.Confirmation is null) previewRefusals[label] = quote.Refusal;
-        SubmitTrade(label, confirmation, source);
+        // An economy tick between the order's revision and its execution refuses it StaleRevision: rebuilt once, the
+        // same way, against the new revision.
+        SubmitTrade(label, confirmation, source, staleRetried.Contains(label) ? null : () => Trade(label, stationId, side, units, knownUnits));
         return confirmation;
     }
 
     /// <summary>Submits through the probe's host, timed from Submit to completion, with the port's ore, the account, the
     /// revision, and the station's stock, bid and Tick before (at submit) and after (the published snapshot).</summary>
-    private void SubmitTrade(string label, ExchangeConfirmation confirmation, string source)
+    private void SubmitTrade(string label, ExchangeConfirmation confirmation, string source, Action? rebuild)
     {
         var port = FindPortByKey(confirmation.Order.PortKey);
         var before = Ore(port);
@@ -826,6 +841,18 @@ internal sealed class LedgerW4Probe(LedgerDriverConfig cfg, LedgerSessionState s
         Pending(label);
         host!.Submit(confirmation, () => true, result => OnServerScene(label, () =>
         {
+            if (result is { Refusal: LedgerCommandRefusal.StaleRevision, Receipt: null, Replayed: false } && rebuild is not null)
+            {
+                lock (gate)
+                {
+                    staleRetried.Add(label);
+                    staleRetries++;
+                    cfg.WriteEvent("w4StaleRetry", null, new Dictionary<string, object?> { ["label"] = label, ["revisionBefore"] = revisionBefore });
+                    if (pending == label) pending = null;
+                    if (Volatile.Read(ref finished) == 0) rebuild();
+                }
+                return;
+            }
             var hostMs = clock.Elapsed.TotalMilliseconds;
             var after = Ore(port);
             var published = result?.Snapshot ?? state.Capture();
@@ -1150,10 +1177,10 @@ internal sealed class LedgerW4Probe(LedgerDriverConfig cfg, LedgerSessionState s
                 Next(20);
                 break;
             case 20:
-                if (InStage < 1) break;
-                if (InStage == 1) Step("presence", () => Presence("backAtQuarry", Quarry));
+                if (InStage < StreamTicks) break;
+                if (InStage == StreamTicks) Step("presence", () => Presence("backAtQuarry", Quarry));
                 Step("fillRing", FillRing);
-                if (ringFillDone) Next(21);
+                if (ringFillDone && !fillInFlight) Next(21);
                 break;
             case 21:
                 Step("buyFullRing", () => Trade("buyFullRing", Quarry, TradeSide.Buy, 1));
@@ -1181,8 +1208,8 @@ internal sealed class LedgerW4Probe(LedgerDriverConfig cfg, LedgerSessionState s
         }
     }
 
-    /// <summary>The quarry port on the ground at the ray's surface hit, and far away the pad and the foundry port, each on
-    /// its own static grid.</summary>
+    /// <summary>The quarry port on the ground at the ray's surface hit, and far away the foundry port on the planet's sampled
+    /// surface, each on its own static grid.</summary>
     private void Spawn()
     {
         if (!Survey) return;
@@ -1204,21 +1231,23 @@ internal sealed class LedgerW4Probe(LedgerDriverConfig cfg, LedgerSessionState s
             var forward = frameForwards[chosenFrame];
             var quarry = LedgerSpikeNative.SpawnBlocks(server, prefabs.GridPrefab, Nudge(surface), F(forward), F(frameUp), QuarryGrid,
                 BodyArgs.Motion.Static, BlocksFor(QuarryGrid, cargo)!);
-            var pad = PadCenter(surface, forward);
-            var x = GridAxis(forward, frameUp, new Vector3(1, 0, 0));
-            var padGrid = LedgerSpikeNative.SpawnBlocks(server, prefabs.GridPrefab, pad, F(forward), F(frameUp), PadGrid,
-                BodyArgs.Motion.Static, BlocksFor(PadGrid, cargo)!);
-            var foundry = LedgerSpikeNative.SpawnBlocks(server, prefabs.GridPrefab, Nudge(Offset(pad, x, FoundrySide, frameUp, 0)), F(forward), F(frameUp),
-                FoundryGrid, BodyArgs.Motion.Static, BlocksFor(FoundryGrid, cargo)!);
             detail["quarryInScene"] = server.IsEntityInScene(quarry);
-            detail["padInScene"] = server.IsEntityInScene(padGrid);
+            var far = Offset(surface, forward, FoundryForward, frameUp, 0);
+            if (SampledSurface(far, detail) is not { } site)
+            {
+                detail["foundrySurface"] = false;
+                return;
+            }
+            foundrySurface = site;
+            var foundry = LedgerSpikeNative.SpawnBlocks(server, prefabs.GridPrefab, Nudge(site), F(forward), F(frameUp),
+                FoundryGrid, BodyArgs.Motion.Static, BlocksFor(FoundryGrid, cargo)!);
             detail["foundryInScene"] = server.IsEntityInScene(foundry);
-            detail["padToQuarryMeters"] = Math.Round(Distance(pad, surface), 1);
+            detail["foundryToQuarryMeters"] = Math.Round(Distance(site, surface), 1);
         }
         finally { cfg.WriteEvent("w4Spawn", null, detail); }
     }
 
-    /// <summary>The blocks of one fixture grid (cells in 0.25 m units): a lone port at cell 0, or the pad's square.</summary>
+    /// <summary>The blocks of one fixture grid: a lone port at cell 0.</summary>
     private IReadOnlyList<LedgerSpikeNative.SpawnBlock>? BlocksFor(string grid, PrefabDefinition cargo)
     {
         if (!Survey) return null;
@@ -1226,27 +1255,24 @@ internal sealed class LedgerW4Probe(LedgerDriverConfig cfg, LedgerSessionState s
         {
             QuarryGrid => [new(Vector3I.Zero, cargo, QuarryPort)],
             FoundryGrid => [new(Vector3I.Zero, cargo, FoundryPort)],
-            PadGrid => [.. from i in Enumerable.Range(-PadHalf, 2 * PadHalf + 1)
-                           from k in Enumerable.Range(-PadHalf, 2 * PadHalf + 1)
-                           select new LedgerSpikeNative.SpawnBlock(new Vector3I(i * Spacing, 0, k * Spacing), cargo, PadBlock)],
             _ => null
         };
     }
 
-    /// <summary>Moves the local (live) character beside the quarry port (on the ground) or onto the foundry's pad.</summary>
+    /// <summary>Moves the local (live) character beside the quarry port or the foundry port, on the ground.</summary>
     private void TeleportTo(string stationId)
     {
         if (!Survey) return;
         var character = Characters().FirstAlive;
-        if (character is null || Transform(character) is not { } before || quarrySurface is not { } surface || chosenFrame < 0)
+        var site = stationId == Quarry ? quarrySurface : foundrySurface;
+        if (character is null || Transform(character) is not { } before || site is not { } surface || chosenFrame < 0)
         {
             cfg.WriteEvent("w4Teleport", "Prerequisite", new Dictionary<string, object?> { ["to"] = stationId });
             return;
         }
         var forward = frameForwards[chosenFrame];
         var x = GridAxis(forward, frameUp, new Vector3(1, 0, 0));
-        var target = stationId == Quarry ? Offset(surface, x, -TeleportBeyondQuarry, frameUp, TeleportUp)
-            : Offset(PadCenter(surface, forward), frameUp, PadStandUp, frameUp, 0);
+        var target = Offset(surface, x, -TeleportBeyondQuarry, frameUp, stationId == Quarry ? TeleportUp : FoundryTeleportUp);
         var from = Math.Round(Distance(before.Position, target), 1);
         DevCharacterPlacement.Teleport(character, target, before.Orientation);
         var after = Position(character);
@@ -1368,7 +1394,12 @@ internal sealed class LedgerW4Probe(LedgerDriverConfig cfg, LedgerSessionState s
         if (ledger is null || exchange is null || key is null) { EndFill("prerequisite"); return; }
         if (receipts >= StationExchange.MaxReceipts && lastFillSide == TradeSide.Sell) { EndFill(null); return; }
         var read = provider.PortFor(server, key)?.Observe(key, exchange.ItemDefinitionId);
-        if (read?.Observation is not { } observation) { EndFill("portUnavailable:" + read?.Failure); return; }
+        if (read?.Observation is not { } observation)
+        {
+            // FillRing calls again on the next probe tick while no trade is in flight.
+            if (++fillPortRetries > FillPortRetryTicks) EndFill("portUnavailable:" + read?.Failure);
+            return;
+        }
         var units = (long)observation.Amount(exchange.ItemDefinitionId);
         var side = units == 0 || lastFillSide == TradeSide.Sell ? TradeSide.Buy : TradeSide.Sell;
         var quote = FrontierMarket.Quote(ledger.State, Quarry, side, 1);
@@ -1443,7 +1474,39 @@ internal sealed class LedgerW4Probe(LedgerDriverConfig cfg, LedgerSessionState s
         });
     }
 
-    private Vector3D PadCenter(Vector3D surface, (double X, double Y, double Z) forward) => Offset(surface, forward, FoundryForward, frameUp, FoundryUp);
+    /// <summary>
+    /// Server scene (the planet tracker's list is DCS-thread only): the planet surface under a world point, from the
+    /// closest planet's analytic shape sample (no physics, no voxel storage read), or null when there is no planet or the
+    /// sample fails. Read-only.
+    /// </summary>
+    private Vector3D? SampledSurface(Vector3D world, Dictionary<string, object?> detail)
+    {
+        try
+        {
+            var tracker = server.TryGet<PlanetTrackerSessionComponent>() ?? server.SessionComponents.TryGet<PlanetTrackerSessionComponent>();
+            if (tracker?.TryGetClosestPlanet(world) is not { } closest || closest.Planet.Lifetime.IsInvalidOrExpired)
+            {
+                detail["planet"] = tracker is null ? "noTracker" : "none";
+                return null;
+            }
+            var planet = closest.Planet;
+            var local = (Vector3)WorldTransform.TransformInv(world, planet.Transform);
+            if (!planet.Component.QuerySurfacePosition(local, out Vector3 surfaceLocal, 0, true))
+            {
+                detail["planet"] = "sampleFailed";
+                return null;
+            }
+            var result = WorldTransform.Transform((Vector3D)surfaceLocal, planet.Transform);
+            detail["planet"] = "sampled";
+            detail["sampleDropMeters"] = Math.Round(Distance(world, result), 2);
+            return result;
+        }
+        catch (Exception ex)
+        {
+            detail["planet"] = "error:" + ex.GetType().Name;
+            return null;
+        }
+    }
 
     // ---- completion -------------------------------------------------------------------------------------------------
     private void Complete()
@@ -1517,6 +1580,9 @@ internal sealed class LedgerW4Probe(LedgerDriverConfig cfg, LedgerSessionState s
         summary["tickSteps"] = tickSteps;
         summary["advancedSeen"] = advancedSeen;
         summary["advancedNotSingle"] = advancedNotSingle;
+        summary["driverAdvanced"] = driverAdvanced;
+        summary["staleRetries"] = staleRetries;
+        summary["fillPortRetries"] = fillPortRetries;
         summary["quote10"] = quote10;
         summary["refuseCredits_quoteTotal"] = creditsQuoteTotal;
         summary["haulWithdrawn"] = Field(CheckOf(HaulLabel + ":withdraw"), "withdrawn");

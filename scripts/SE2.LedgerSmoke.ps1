@@ -1442,7 +1442,8 @@ function Get-SE2W4CaseResults {
         stocks = ('' + (Get-W4 $Survey 'setUp_quarryStock') + '/' + (Get-W4 $Survey 'setUp_foundryStock')); consumed = (Get-W4 $Survey 'setUp_consumed')
         periodMs = (Get-W4 $Survey 'setUp_periodMs'); samples = (Get-W4 $Survey 'economySamples'); steps = (Get-W4 $Survey 'tickSteps')
         maxStep = (Get-W4 $Survey 'tickMaxStep'); ahead = (Get-W4 $Survey 'tickAheadSamples'); lag = (Get-W4 $Survey 'tickLagSamples')
-        advancedSeen = (Get-W4 $Survey 'advancedSeen'); advancedNotSingle = (Get-W4 $Survey 'advancedNotSingle') }
+        advancedSeen = (Get-W4 $Survey 'advancedSeen'); advancedNotSingle = (Get-W4 $Survey 'advancedNotSingle')
+        driverAdvanced = (Get-W4 $Survey 'driverAdvanced') }
     if (-not (Test-W4Text $Survey 'setUp_outcome' @('accepted'))) { $f.Add('setUpNotAccepted') }
     if (-not (Test-W4Number $Survey 'setUp_tick') -or -not (Test-W4Number $Survey 'setUp_target') -or
         (Get-W4 $Survey 'setUp_tick') -ne (Get-W4 $Survey 'setUp_target')) { $f.Add('tickNotAnchored') }
@@ -1456,6 +1457,8 @@ function Get-SE2W4CaseResults {
     if (-not (Test-W4Equal $Survey 'tickLagSamples' 0)) { $f.Add('tickBehindClock') }
     if (-not (Test-W4Number $Survey 'advancedSeen') -or (Get-W4 $Survey 'advancedSeen') -lt 1) { $f.Add('noAdvancedTickSeen') }
     if (-not (Test-W4Equal $Survey 'advancedNotSingle' 0)) { $f.Add('advancedNotOneTick') }
+    # The probe also calls the scheduler (timed); the shipped driver must have ticked on its own at least once.
+    if (-not (Test-W4Number $Survey 'driverAdvanced') -or (Get-W4 $Survey 'driverAdvanced') -lt 1) { $f.Add('driverNeverTicked') }
     Add-W4Case 'Amendment7' $f $n $noSurvey
 
     # Refusals (MKT-002): funds, units in the port, station stock, station room and port room, each refused with its own
