@@ -8,6 +8,13 @@ internal sealed record PanelView(string Mode, string Revision, string Station, s
     /// (or in any other mode) it would only be refused, so it is hidden rather than offered.
     /// </summary>
     public bool InitializeShown { get; init; }
+
+    /// <summary>
+    /// "Advance one tick" is an R00 debug control: it runs FrontierMarket.Advance(1), which consumes station stock and
+    /// moves prices outside the economy clock, so a player could drain a station and sell into the higher bid on demand.
+    /// Shown (and usable) only in the Dev build (<see cref="LedgerPanelView.DebugAdvance"/>).
+    /// </summary>
+    public bool AdvanceShown { get; init; }
 }
 
 /// <summary>Formats immutable ledger state into values the UI thread can render.</summary>
@@ -118,10 +125,19 @@ internal static class LedgerPanelView
         return string.Join(Environment.NewLine, lines);
     }
 
+    /// <summary>The Ledger tab's "Advance one tick" exists for the Dev build's drivers only (IF_DEV_HOOKS).</summary>
+#if IF_DEV_HOOKS
+    public const bool DebugAdvance = true;
+#else
+    public const bool DebugAdvance = false;
+#endif
+
     /// <param name="compatibilityBanner">The untested-game-build banner (phase 6), shown first when present. When
     /// it is the reason commands are off, it replaces the generic "unavailable" text.</param>
+    /// <param name="debugAdvance">Whether "Advance one tick" is offered: <see cref="DebugAdvance"/> (the build); tests pass the
+    /// Player value.</param>
     public static PanelView Format(LedgerSnapshot? snapshot, string? feedback, bool commandsAllowed,
-        string? refusalReason = null, string? compatibilityBanner = null)
+        string? refusalReason = null, string? compatibilityBanner = null, bool debugAdvance = DebugAdvance)
     {
         var mode = snapshot?.Mode ?? LedgerSessionMode.Unloaded;
         var ledger = snapshot?.Ledger;
@@ -147,7 +163,8 @@ internal static class LedgerPanelView
                 $"Player credits {data.Credits:0.00} · cargo {data.Cargo}/{data.CargoCapacity} · station credits {station.Credits:0.00} · tick {data.Tick}"),
             warning, feedback ?? string.Empty, commandsAllowed && mode is LedgerSessionMode.Active or LedgerSessionMode.Uninitialized)
         {
-            InitializeShown = mode == LedgerSessionMode.Uninitialized
+            InitializeShown = mode == LedgerSessionMode.Uninitialized,
+            AdvanceShown = debugAdvance
         };
     }
 }

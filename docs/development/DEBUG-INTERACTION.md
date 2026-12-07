@@ -3,7 +3,9 @@
 The mod-owned **Industrial Frontier** panel is the primary ledger interaction
 for retail 4.0.0.3169, Steam build 26536832. It shows the ledger mode,
 revision, station, simulated balances, and feedback. A supported local host can
-Initialize or Advance one tick. The screen reports why commands are disabled
+Initialize. The Dev build also offers Advance one tick, an R00 debug control
+that the Player build hides and disables (ADR-010 amendment 7). The screen
+reports why commands are disabled
 when opened in a read-only context. A headless server has no player-facing
 screen.
 

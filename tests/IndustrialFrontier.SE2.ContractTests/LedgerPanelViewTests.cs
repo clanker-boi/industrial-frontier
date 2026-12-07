@@ -97,6 +97,25 @@ public sealed class LedgerPanelViewTests
     }
 
     [Fact]
+    public void AdvanceOneTickIsADevOnlyDebugControl()
+    {
+        // It consumes station stock and moves prices outside the economy clock: never offered in the Player build.
+        var player = LedgerPanelView.Format(ActiveSnapshot(), null, commandsAllowed: true, debugAdvance: false);
+        Assert.False(player.AdvanceShown);
+        Assert.True(player.CommandsAllowed);
+        Assert.True(LedgerPanelView.Format(ActiveSnapshot(), null, commandsAllowed: true, debugAdvance: true).AdvanceShown);
+        // These contract tests compile with IF_DEV_HOOKS (the Dev value); the Player value is pinned by source.
+        Assert.True(LedgerPanelView.DebugAdvance);
+        var source = File.ReadAllText(Path.Combine(ExchangeBindingTests.Repo(), "src", "IndustrialFrontier.SE2.Plugin",
+            "LedgerPanelView.cs")).Replace("\r\n", "\n");
+        Assert.Contains("#if IF_DEV_HOOKS\n    public const bool DebugAdvance = true;\n#else\n    public const bool DebugAdvance = false;\n#endif", source);
+        var screen = File.ReadAllText(Path.Combine(ExchangeBindingTests.Repo(), "src", "IndustrialFrontier.SE2.Plugin",
+            "LedgerPanelScreen.cs")).Replace("\r\n", "\n");
+        Assert.Contains("advance.IsEnabled = view.CommandsAllowed && view.AdvanceShown;\n            advance.IsVisible = view.AdvanceShown;", screen);
+        Assert.Contains("if (action == LedgerHostAction.Advance && !displayed.View.AdvanceShown) return;", screen);
+    }
+
+    [Fact]
     public void MissingSessionHasAnExplicitReadOnlyState()
     {
         var view = LedgerPanelView.Format(null, null, commandsAllowed: false);

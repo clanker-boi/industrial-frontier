@@ -357,9 +357,13 @@ internal sealed class ExchangeHost : IExchangePanelHost, IExchangeBindHost
             (selected, caller) =>
             {
                 var item = Read(() => provider.CommodityDefinitionId(selected.Server), "commodity definition");
-                return string.IsNullOrEmpty(item)
-                    ? new LedgerCommandResult(LedgerCommandRefusal.NotReady, "The commodity definition could not be read.", null, null)
-                    : ExchangeBindCommands.SetUp(selected.State, caller, request!, item);
+                if (string.IsNullOrEmpty(item))
+                    return new LedgerCommandResult(LedgerCommandRefusal.NotReady, "The commodity definition could not be read.", null, null);
+                // The economy tick's own clock (FrameTime), read here on the server scene: set-up anchors the economy
+                // clock at it, so no time before the set-up is caught up (ADR-010 amendment 7).
+                return new EconomyTickHost(selected.Server).TryReadElapsedSimulationMilliseconds(out var elapsed)
+                    ? ExchangeBindCommands.SetUp(selected.State, caller, request!, item, elapsed)
+                    : new LedgerCommandResult(LedgerCommandRefusal.NotReady, "The game clock could not be read.", null, null);
             },
             // The tick's gate cannot see the new Exchange until it next runs (ADR-010 amendment 4).
             result => result.Accepted);

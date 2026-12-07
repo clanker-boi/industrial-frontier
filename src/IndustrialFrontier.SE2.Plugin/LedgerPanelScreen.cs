@@ -526,7 +526,10 @@ public sealed class LedgerPanelScreen : ScreenView
             balances.Text = view.Balances;
             warning.Text = view.Warning;
             status.Text = view.Status;
-            initialize.IsEnabled = advance.IsEnabled = view.CommandsAllowed;
+            initialize.IsEnabled = view.CommandsAllowed;
+            // Player build: hidden and disabled, but still in the tree under its name for the lifecycle checks.
+            advance.IsEnabled = view.CommandsAllowed && view.AdvanceShown;
+            advance.IsVisible = view.AdvanceShown;
             initialize.IsVisible = view.InitializeShown; // still in the tree (named) for the drivers; hidden once it cannot apply
 
             ledgerSection.IsVisible = extras.LedgerPresent;
@@ -735,7 +738,9 @@ internal sealed class LedgerPanelViewModel : ScreenViewModel
 
     internal void Invoke(LedgerHostAction action)
     {
-        if (!IsClosing && displayed.View.CommandsAllowed) actions.Command(this, action, displayed);
+        if (IsClosing || !displayed.View.CommandsAllowed) return;
+        if (action == LedgerHostAction.Advance && !displayed.View.AdvanceShown) return; // Dev-only debug control
+        actions.Command(this, action, displayed);
     }
 
     internal void Enable()

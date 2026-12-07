@@ -442,7 +442,7 @@ public sealed class ExchangeBindingTests
         {
             Assert.Null(pending);
             Submitted.Add(request);
-            pending = () => completed(maySubmit() ? ExchangeBindCommands.SetUp(Session, LedgerCaller.AuthenticatedServer, request, Item) : null);
+            pending = () => completed(maySubmit() ? ExchangeBindCommands.SetUp(Session, LedgerCaller.AuthenticatedServer, request, Item, 0) : null);
         }
 
         public void SubmitBind(PortBindRequest request, Func<bool> maySubmit, Action<PortBindResult?> completed)
@@ -891,7 +891,7 @@ public sealed class ExchangeBindingTests
         var other = new Panel(null);
         other.Model.OfferSetUp();
         Assert.True(ExchangeBindCommands.SetUp(other.Host.Session, LedgerCaller.AuthenticatedServer,
-            new(other.Host.Session.SessionGeneration, 3), Item).Accepted);
+            new(other.Host.Session.SessionGeneration, 3), Item, 0).Accepted);
         other.Refresh();
         Assert.Equal(ExchangeBindStage.None, other.Model.Stage);
         Assert.Null(other.ApplySetUp());
