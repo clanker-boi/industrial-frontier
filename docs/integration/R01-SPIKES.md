@@ -1074,7 +1074,7 @@ After review, two more fixes, which Run 2 tested:
 - The Player build: W2 ran the Dev pair.
 - The large-base survey cost comes from one base in one world, and varied
   by about 50 % between the two runs.
-
+
 ## W3 results
 
 These are the results for the R01 W3 acceptance window. The window runs
