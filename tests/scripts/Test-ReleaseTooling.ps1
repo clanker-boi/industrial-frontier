@@ -82,7 +82,7 @@ $readmeNeeds = [ordered]@{
     'install section' = 'INSTALL'
     'launch.cmd route' = 'double-click launch.cmd'
     'Steam Launch Options alternative' = 'Launch Options'
-    'quoted placeholder plugin path' = '"-plugins:C:\Users\<you>\Documents\IndustrialFrontier\0.1.0\IndustrialFrontier.SE2.Plugin.dll"'
+    'quoted placeholder plugin path' = '"-plugins:C:\Users\<you>\Documents\IndustrialFrontier\0.2.0\IndustrialFrontier.SE2.Plugin.dll"'
     'per-world opt-in section' = 'PER-WORLD OPT-IN'
     'opt-in lock-in warning' = 'NEEDS the mod to load'
     'backup advice' = 'Save As'
@@ -97,11 +97,14 @@ $readmeNeeds = [ordered]@{
     'issues link' = 'https://github.com/clanker-boi/industrial-frontier/issues'
     'troubleshooting' = 'Plugin NOT loaded'
     'no game files' = 'contains no game files'
+    'Frontier Exchange section (v0.2.0)' = 'FRONTIER EXCHANGE (EXPERIMENTAL)'
+    'simulated credits warning' = 'simulated credits'
+    'exchange off by default' = 'Off by default'
 }
 foreach ($entry in $readmeNeeds.GetEnumerator()) { AssertTrue ($readme.Contains($entry.Value)) "README.txt lacks the $($entry.Key): '$($entry.Value)'." }
 # The README quotes the panel's own button labels, so a rename in the plugin (as in PR #62) must reach it.
 $panelView = Read-Text (Join-Path $repo 'src/IndustrialFrontier.SE2.Plugin/LedgerPanelView.cs')
-foreach ($label in @('EnableLabel', 'EnableConfirmLabel')) {
+foreach ($label in @('EnableLabel', 'EnableConfirmLabel', 'ExchangeTradingOption')) {
     AssertTrue ($panelView -match "public const string $label = ""([^""]+)"";") "LedgerPanelView.cs must define $label."
     $text = $Matches[1]
     AssertTrue (($readme -replace '\r?\n', ' ').Contains('"' + $text + '"')) "README.txt must quote the panel's $label '$text'."
@@ -151,7 +154,7 @@ try {
     Copy-Item -LiteralPath $launcherPath -Destination $package
     foreach ($dll in @('IndustrialFrontier.SE2.Plugin.dll', 'IndustrialFrontier.Core.dll')) { 'Synthetic placeholder' | Set-Content -LiteralPath (Join-Path $package $dll) }
     [ordered]@{
-        schemaVersion = 2; kind = 'se2-plugin'; flavor = 'player'; modVersion = '0.1.0'; sourceCommit = ('0' * 40); sourceTag = 'v0.1.0'
+        schemaVersion = 2; kind = 'se2-plugin'; flavor = 'player'; modVersion = '0.2.0'; sourceCommit = ('0' * 40); sourceTag = 'v0.2.0'
         game = [ordered]@{ appId = 1133870; steamBuildId = '26536832'; builtAgainst = '4.0.0.3169'; minimum = '4.0.0.3169'; testedOn = @('4.0.0.3169') }
         runtime = @{ tfm = 'net9.0' }; ledgerSchema = 2
     } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $package 'build-info.json') -Encoding utf8
@@ -226,8 +229,8 @@ try {
     $checks = [ordered]@{ packagePolicy = 'passed'; retailCompile = 'passed'; playerSmoke = 'not-run' }
     $epoch = Get-IFSourceDateEpoch $repo 'HEAD'
     $result = New-IFPlayerReleasePackage -RepositoryRoot $repo -BuildDir $build -TemplateDir $player -StageDir (Join-Path $work 'stage') -OutDir $out `
-        -ModVersion '0.1.0' -Tag 'v0.1.0' -SourceCommit ('a' * 40) -SteamBuildId '26536832' -GameVersion '4.0.0.3169' -Checks $checks -SourceDateEpoch $epoch
-    AssertTrue ($result.ZipName -ceq 'IndustrialFrontier-0.1.0-se2-4.0.0.3169.zip') "Zip name: $($result.ZipName)"
+        -ModVersion '0.2.0' -Tag 'v0.2.0' -SourceCommit ('a' * 40) -SteamBuildId '26536832' -GameVersion '4.0.0.3169' -Checks $checks -SourceDateEpoch $epoch
+    AssertTrue ($result.ZipName -ceq 'IndustrialFrontier-0.2.0-se2-4.0.0.3169.zip') "Zip name: $($result.ZipName)"
     Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
     $zip = [IO.Compression.ZipFile]::OpenRead($result.Zip)
     try { $entries = @($zip.Entries | ForEach-Object { $_.FullName } | Sort-Object) } finally { $zip.Dispose() }
@@ -262,7 +265,7 @@ try {
     $out2 = Join-Path $work 'out-2'
     New-Item -ItemType Directory -Path $out2 | Out-Null
     $again = New-IFPlayerReleasePackage -RepositoryRoot $repo -BuildDir $build2 -TemplateDir $template2 -StageDir (Join-Path $work 'stage-2') -OutDir $out2 `
-        -ModVersion '0.1.0' -Tag 'v0.1.0' -SourceCommit ('a' * 40) -SteamBuildId '26536832' -GameVersion '4.0.0.3169' -Checks $checks -SourceDateEpoch $epoch
+        -ModVersion '0.2.0' -Tag 'v0.2.0' -SourceCommit ('a' * 40) -SteamBuildId '26536832' -GameVersion '4.0.0.3169' -Checks $checks -SourceDateEpoch $epoch
     AssertTrue ((Get-IFSha256 $again.Zip) -ceq (Get-IFSha256 $result.Zip)) 'Packaging the same inputs at another clock time must give a byte-identical zip.'
     AssertTrue ((Read-Text $again.Checksum) -ceq (Read-Text $result.Checksum)) 'Packaging the same inputs at another clock time must give the same .sha256 file.'
     # The writer itself on the stage, every file re-stamped to 1999 and created in reverse order: still the same bytes.
@@ -291,7 +294,7 @@ try {
     $dryOut = Join-Path $work 'dry-out'
     New-Item -ItemType Directory -Path $dryOut | Out-Null
     $dry = New-IFPlayerReleasePackage -RepositoryRoot $repo -BuildDir $build -TemplateDir $player -StageDir (Join-Path $work 'dry-stage') -OutDir $dryOut `
-        -ModVersion '0.1.0' -Tag 'v0.1.0' -SourceCommit ('a' * 40) -SteamBuildId '26536832' -GameVersion '4.0.0.3169' -Checks $checks -SourceDateEpoch $epoch -DryRun
+        -ModVersion '0.2.0' -Tag 'v0.2.0' -SourceCommit ('a' * 40) -SteamBuildId '26536832' -GameVersion '4.0.0.3169' -Checks $checks -SourceDateEpoch $epoch -DryRun
     AssertTrue ((Read-Text (Join-Path $work 'dry-stage/build-info.json')) -match '"dryRun":\s*true') 'A dry-run package must record dryRun: true in build-info.json.'
     AssertTrue ((Read-Text (Join-Path $work 'stage/build-info.json')) -notmatch 'dryRun') 'A release package must not mention dryRun.'
     & $packageTest -Package $dry.Zip -DotNet $DotNet -Tool $tool
@@ -303,7 +306,7 @@ try {
     New-Item -ItemType Directory -Path $partial | Out-Null
     Copy-Item -LiteralPath (Join-Path $player 'launch.cmd') -Destination $partial
     $failure = $null
-    try { New-IFPlayerReleasePackage -RepositoryRoot $repo -BuildDir $build -TemplateDir $partial -StageDir (Join-Path $work 'stage2') -OutDir $out -ModVersion '0.1.0' -Tag 'v0.1.0' -SourceCommit ('a' * 40) -SteamBuildId '26536832' -GameVersion '4.0.0.3169' -Checks $checks -SourceDateEpoch $epoch | Out-Null }
+    try { New-IFPlayerReleasePackage -RepositoryRoot $repo -BuildDir $build -TemplateDir $partial -StageDir (Join-Path $work 'stage2') -OutDir $out -ModVersion '0.2.0' -Tag 'v0.2.0' -SourceCommit ('a' * 40) -SteamBuildId '26536832' -GameVersion '4.0.0.3169' -Checks $checks -SourceDateEpoch $epoch | Out-Null }
     catch { $failure = $_.Exception.Message }
     AssertTrue ($null -ne $failure -and $failure.Contains('needs README.txt')) "Packaging without README.txt must fail. Got: $failure"
     $state = if ($ready) { 'passes (marker present)' } else { 'refused: no phase 4 readiness marker' }

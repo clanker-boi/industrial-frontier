@@ -64,7 +64,22 @@ function Get-IFReleaseGamePin([string]$RepositoryRoot) {
     $pin = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
     if ([string]$pin.steamBuildId -notmatch '^\d{1,12}$') { throw 'release/se2-reference.json steamBuildId must be a string of digits.' }
     if ([string]$pin.gameVersion -notmatch '^\d+\.\d+\.\d+\.\d+$') { throw 'release/se2-reference.json gameVersion must be a four-part game version.' }
+    # refStubTag (optional): the immutable stub repo tag the release builds from. Absent means steam-<steamBuildId> (every
+    # pin before v0.2.0, so older releases rebuild from their original tag); a stub revision for the same build is
+    # steam-<steamBuildId>-r<N>, N >= 2. Tags are never moved (scripts/Publish-RefStubs.ps1).
+    $tag = if ($pin.PSObject.Properties['refStubTag']) { [string]$pin.refStubTag } else { "steam-$($pin.steamBuildId)" }
+    if ($tag -cnotmatch ('^steam-' + [string]$pin.steamBuildId + '(-r([2-9]|[1-9][0-9]+))?\z')) {
+        throw "release/se2-reference.json refStubTag must be steam-$($pin.steamBuildId) or steam-$($pin.steamBuildId)-r<N> (N >= 2)."
+    }
+    $pin | Add-Member -NotePropertyName refStubTag -NotePropertyValue $tag -Force
     return $pin
+}
+
+# The stub repo tag for -SteamBuildId: the pin's refStubTag when the pin names that build, else steam-<build> (a new
+# Steam build, before its pin PR).
+function Get-IFRefStubTag($Pin, [string]$SteamBuildId) {
+    if ([string]$Pin.steamBuildId -ceq $SteamBuildId) { return [string]$Pin.refStubTag }
+    return "steam-$SteamBuildId"
 }
 
 function Build-IFRefStubTool([string]$DotNet, [string]$RepositoryRoot, [string]$OutputDir) {

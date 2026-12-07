@@ -37,7 +37,14 @@ internal static class PlayerDiagnostics
     internal static DiagnosticsPaths DefaultPaths() => new(Path.Combine(GameDataFolder(), "IndustrialFrontier"));
 
     /// <summary>What the plugin loaded at launch. Defaults until LifecyclePlugin starts its file log.</summary>
-    internal static PlayerSettings Settings { get; set; } = PlayerSettings.Defaults;
+    // Replaced whole by the settings queue (a thread-pool task) and read by the engine queue, the server scene and the UI
+    // thread, so every access is a volatile read or write of one immutable record.
+    private static PlayerSettings currentSettings = PlayerSettings.Defaults;
+    internal static PlayerSettings Settings
+    {
+        get => Volatile.Read(ref currentSettings);
+        set => Volatile.Write(ref currentSettings, value);
+    }
     internal static DiagnosticsPaths? Paths { get; set; }
     internal static DiagnosticsLog? SessionLog { get; set; }
 
@@ -158,5 +165,13 @@ internal static class PlayerDiagnostics
         var compatibility = new CompatibilitySettings(allow);
         Settings = Settings with { Compatibility = compatibility };
         return PlayerSettings.SaveCompatibility(PhysicalDiagnosticsFileSystem.Instance, Paths ?? DefaultPaths(), compatibility);
+    }
+
+    /// <summary>Applies and stores the Frontier Exchange trading opt-in (experimental, simulated credits). The Exchange
+    /// host reads it before every read and submission, so turning it off stops trading at once.</summary>
+    internal static bool SetExchangeTrading(bool enabled)
+    {
+        Settings = Settings with { IFExchangeTrading = enabled };
+        return PlayerSettings.SaveExchangeTrading(PhysicalDiagnosticsFileSystem.Instance, Paths ?? DefaultPaths(), enabled);
     }
 }

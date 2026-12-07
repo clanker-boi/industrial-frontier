@@ -222,4 +222,43 @@ Assert-True (-not $v.ok -and $v.failures -contains 'saveFinishedLogLines') 'A sa
 Assert-True ($launcher.Contains("Invoke-SE2LedgerCase 'PlayerLateDeclare'") -and $launcher.Contains("foreach (`$variant in @('Active', 'FutureVersion'))") -and
     $launcher.Contains("Invoke-SE2LedgerStep 'dev-verify'") -and $launcher.Contains("`$options['SaveProbe'] = `$save")) 'PlayerLateDeclare wiring (seeds, Player save, Dev byte check) missing.'
 Assert-True ($launcher.Contains("'IF_R00_SAVE_PROBE_CONFIG'") -and $launcher.Contains('The save probe runs only in a Ledger launch without the ledger driver.')) 'The save probe must never run with the ledger driver.'
+
+# ---- v0.2.0 release check: PlayerExchange (the PLAYER plugin's retail Exchange reader behind its gates) ----
+$logs = Join-Path ([IO.Path]::GetTempPath()) ('if-player-exchange-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $logs | Out-Null
+try {
+    @('2026-12-06 10:00:00.000 [Info] Plugin constructed; Player build.',
+        '2026-12-06 10:00:04.000 [Info] Exchange host: retail port reader; trading on in settings.',
+        '2026-12-06 10:00:05.000 [Info] Saved ledger entry read: Declared.',
+        '2026-12-06 10:00:05.100 [Info] Ledger loaded: Active (Valid).',
+        '2026-12-06 10:00:07.000 [Info] Exchange ports read: 1 of 1 bound; writers Unknown.',
+        '2026-12-06 10:01:07.000 [Info] Exchange ports read: 1 of 1 bound; writers Isolated.',
+        '2026-12-06 10:01:40.000 [Info] Plugin disposed.') | Set-Content -LiteralPath (Join-Path $logs 'session-20261206-100000-42.log')
+    $facts = Get-SE2PlayerLogFacts $logs
+    Assert-True ((@($facts.exchangeHost) -join '|') -ceq 'retail port reader; trading on in settings' -and @($facts.exchangePortReads).Count -eq 2 -and
+        $facts.exchangeUnavailable -eq 0 -and $facts.failures -eq 0) 'Player Exchange log facts not parsed.'
+    Assert-True (@(Get-SE2PlayerExchangeFailures -Player $facts -TradingOn).Count -eq 0) 'A Player launch that read its bound port as Isolated rejected.'
+    Assert-True (@(Get-SE2PlayerExchangeFailures -Player $facts) -contains 'exchangeHost:retail port reader; trading on in settings') 'Trading on accepted as the off launch.'
+} finally { Remove-Item -LiteralPath $logs -Recurse -Force }
+function ExchangeFacts([string[]]$Host_ = @('retail port reader; trading on in settings'), [string[]]$Reads = @('1 of 1 bound; writers Isolated'), [int]$Errors = 0) {
+    [ordered]@{ exchangeHost = $Host_; exchangePortReads = $Reads; exchangeUnavailable = $Errors }
+}
+Assert-True (@(Get-SE2PlayerExchangeFailures -Player (ExchangeFacts -Reads @('1 of 1 bound; writers Unknown')) -TradingOn) -contains 'noIsolatedPortRead:1 of 1 bound; writers Unknown') 'A port that never read Isolated accepted.'
+Assert-True (@(Get-SE2PlayerExchangeFailures -Player (ExchangeFacts -Reads @('0 of 1 bound; writers none')) -TradingOn).Count -eq 1) 'An unread bound port accepted.'
+# The W2 seed binds a second (Shared-refusal) port whose container is gone by the end; it is bound but not read.
+Assert-True (@(Get-SE2PlayerExchangeFailures -Player (ExchangeFacts -Reads @('1 of 2 bound; writers Unknown', '1 of 2 bound; writers Isolated')) -TradingOn).Count -eq 0) 'The W2 seed (one read port of two bound, Isolated after the settle) rejected.'
+Assert-True (@(Get-SE2PlayerExchangeFailures -Player (ExchangeFacts -Reads @('1 of 1 bound; writers Isolated', '1 of 1 bound; writers Unknown')) -TradingOn).Count -eq 1) 'A port that fell back from Isolated accepted (the last read decides).'
+Assert-True (@(Get-SE2PlayerExchangeFailures -Player (ExchangeFacts -Reads @('3 of 2 bound; writers Isolated,Isolated,Isolated')) -TradingOn).Count -eq 1) 'More read ports than bound accepted.'
+Assert-True (@(Get-SE2PlayerExchangeFailures -Player (ExchangeFacts -Reads @('2 of 2 bound; writers Isolated,Shared')) -TradingOn).Count -eq 1) 'A shared port accepted as isolated.'
+Assert-True (@(Get-SE2PlayerExchangeFailures -Player (ExchangeFacts -Errors 1) -TradingOn) -contains 'exchangeReadErrors') 'A reader exception accepted.'
+Assert-True (@(Get-SE2PlayerExchangeFailures -Player (ExchangeFacts -Host_ @('unavailable (no port reader); the Exchange tab stays read-only')) -TradingOn).Count -ge 1) 'A Player build without the reader accepted.'
+$off = ExchangeFacts -Host_ @('retail port reader; trading off in settings') -Reads @()
+Assert-True (@(Get-SE2PlayerExchangeFailures -Player $off).Count -eq 0) 'The trading-off launch rejected.'
+$offRead = ExchangeFacts -Host_ @('retail port reader; trading off in settings')
+Assert-True (@(Get-SE2PlayerExchangeFailures -Player $offRead) -contains 'portReadWhileOff:1 of 1 bound; writers Isolated') 'A port read with trading off accepted.'
+Assert-True (@(Get-SE2PlayerExchangeFailures -Player $null) -contains 'noPlayerLog') 'A missing Player log accepted.'
+Assert-True ($launcher.Contains("Invoke-SE2LedgerCase 'PlayerExchange'") -and $launcher.Contains("foreach (`$step in @('on', 'off'))") -and
+    $launcher.Contains("-Spike W2Survey) ``") -and $launcher.Contains("@{ Plugins = `$playerOnly; MinWorldSeconds = 90 }") -and
+    $launcher.Contains("Get-SE2PlayerExchangeFailures -Player `$read.Check.player -TradingOn:(`$step -eq 'on')") -and
+    $launcher.Contains("-ExpectLoaded 'Active (Valid)'")) 'PlayerExchange wiring (W2 seed, Player on and off, verdicts) missing.'
 Write-Host 'Opt-in spike policy checks passed.'

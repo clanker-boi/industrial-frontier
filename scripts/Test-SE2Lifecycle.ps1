@@ -43,7 +43,10 @@ param(
     # settings.json, drives the product Exchange (set up, bind, buy, sell, retry, trade-time refusals, survey cost, presence)
     # in a fresh disposable SurvivalNOFTUE world, saves, then reloads that save and trades inside and after the settle window
     # (never saving it); never in the default set.
-    [ValidateSet('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad', 'Rollback', 'DebugPanel', 'UiProbe', 'LedgerPanel', 'Performance', 'Mutation', 'PhysicalRoundtrip', 'Untouched', 'NeverInitialized', 'Withheld', 'LateDeclare', 'PlayerFresh', 'EnableFlow', 'V1Load', 'CompatPause', 'V2InV1', 'PlayerLateDeclare', 'PanelVisual', 'PanelInput', 'Spikes', 'AnchoredPort', 'EconomyTick', 'W1b', 'W2')][string[]]$LedgerCase = @('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'),
+    # PlayerExchange (v0.2.0 release check) seeds a W2 survey save with the Dev pair (Exchange set up, port bound, trades
+    # done), then loads copies with the PLAYER plugin alone: once with IFExchangeTrading on (the retail reader must read
+    # the bound port) and once with it off (no port read at all). Never saves a Player launch. Needs -PlayerBuildDir.
+    [ValidateSet('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad', 'Rollback', 'DebugPanel', 'UiProbe', 'LedgerPanel', 'Performance', 'Mutation', 'PhysicalRoundtrip', 'Untouched', 'NeverInitialized', 'Withheld', 'LateDeclare', 'PlayerFresh', 'EnableFlow', 'V1Load', 'CompatPause', 'V2InV1', 'PlayerLateDeclare', 'PanelVisual', 'PanelInput', 'Spikes', 'AnchoredPort', 'EconomyTick', 'W1b', 'W2', 'PlayerExchange')][string[]]$LedgerCase = @('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'),
     [switch]$LedgerDebug,
     [string]$PlayerBuildDir,
     # R00.5 phase 6 V1Load/V2InV1: import a ledger save written by another build; V2InV1 also loads the older (v1) build named here.
@@ -71,21 +74,21 @@ $repo = Split-Path $PSScriptRoot -Parent
 if ($env:OS -ne 'Windows_NT') { throw 'The retail lifecycle fixture requires Windows.' }
 $installation = Resolve-SE2Installation -Game2Dir $Game2Dir -SteamDir $SteamDir
 if ($Flow -ne 'Reload' -and $Mode -ne 'Cycle') { throw 'Save flows need the Cycle driver.' }
-if ($Mode -eq 'Ledger' -and ($LedgerCase -contains 'PlayerFresh' -or $LedgerCase -contains 'PlayerLateDeclare')) {
+if ($Mode -eq 'Ledger' -and ($LedgerCase -contains 'PlayerFresh' -or $LedgerCase -contains 'PlayerLateDeclare' -or $LedgerCase -contains 'PlayerExchange')) {
     # -PlayerBuildDir is a Build-SE2.ps1 -StageDir: build-info.json at its root, the plugin pair under deploy\.
     $playerDeployDir = if ($PlayerBuildDir) { Join-Path $PlayerBuildDir 'deploy' } else { $null }
     if (-not $PlayerBuildDir -or -not (Test-Path -LiteralPath (Join-Path $playerDeployDir 'IndustrialFrontier.SE2.Plugin.dll') -PathType Leaf) -or
         -not (Test-Path -LiteralPath (Join-Path $playerDeployDir 'IndustrialFrontier.Core.dll') -PathType Leaf)) {
-        throw 'The PlayerFresh and PlayerLateDeclare cases need -PlayerBuildDir: a Build-SE2.ps1 stage with deploy\IndustrialFrontier.SE2.Plugin.dll and IndustrialFrontier.Core.dll.'
+        throw 'The PlayerFresh, PlayerLateDeclare and PlayerExchange cases need -PlayerBuildDir: a Build-SE2.ps1 stage with deploy\IndustrialFrontier.SE2.Plugin.dll and IndustrialFrontier.Core.dll.'
     }
     $playerInfo = Join-Path $PlayerBuildDir 'build-info.json'
     if (-not (Test-Path -LiteralPath $playerInfo -PathType Leaf)) { throw 'The Player build has no build-info.json.' }
     $playerManifest = Get-Content -LiteralPath $playerInfo -Raw | ConvertFrom-Json
-    if ($playerManifest.configuration -cne 'Player') { throw 'The PlayerFresh and PlayerLateDeclare cases need a Player configuration build.' }
+    if ($playerManifest.configuration -cne 'Player') { throw 'The PlayerFresh, PlayerLateDeclare and PlayerExchange cases need a Player configuration build.' }
     if ($playerManifest.sourceDirty -ne $false -or $playerManifest.sourceRevision -cne (& git -C (Split-Path $PSScriptRoot -Parent) rev-parse HEAD)) {
         throw 'The Player build must come from this clean revision.'
     }
-} elseif ($PlayerBuildDir) { throw '-PlayerBuildDir is only for the PlayerFresh and PlayerLateDeclare ledger cases.' }
+} elseif ($PlayerBuildDir) { throw '-PlayerBuildDir is only for the PlayerFresh, PlayerLateDeclare and PlayerExchange ledger cases.' }
 if (($ImportLedgerSave -or $ImportLedgerSha -or $ImportLedgerWorldId -or $ImportLedgerRevision -ne -1) -and
     ($Mode -ne 'Ledger' -or -not ($LedgerCase -contains 'V1Load' -or $LedgerCase -contains 'V2InV1'))) {
     throw '-ImportLedger* arguments are only for the V1Load and V2InV1 ledger cases.'
@@ -1191,6 +1194,80 @@ if ($Mode -eq 'Ledger') {
                 $verify = @(Invoke-SE2W2Launch 'verify' (New-SE2LedgerProbe -RunId $runId -Spike W2Verify) ('-start:' + $save) `
                     '"phase":"(spikeDone|spikeFailed|ledgerFailed)"' 300)
                 if ($verify.Count) { $case.failure = 'verify: ' + ($verify -join ', '); return }
+            }
+        }
+        if ($LedgerCase -contains 'PlayerExchange') {
+            Invoke-SE2LedgerCase 'PlayerExchange' {
+                param($case)
+                # v0.2.0 release check: the PLAYER build's retail Exchange reader behind its gates.
+                #   1 seed   Dev pair, W2Survey in a fresh disposable SurvivalNOFTUE world (IFExchangeTrading on in the run's
+                #            own settings.json): set up, bind, buy and sell through the product host, saved as IF-R00-<run>
+                #   2 on     the Player plugin ALONE on a copy, IFExchangeTrading on: "Ledger loaded: Active (Valid)", the
+                #            host built over the retail reader with trading on, every bound port read and Isolated after
+                #            the settle window, no failure line, save untouched
+                #   3 off    the Player plugin ALONE on another copy, settings absent (default off): trading off, no port read
+                # Each launch has its own run folder; the Player launches never save.
+                function Set-SE2PlayerExchangeSettings([bool]$On) {
+                    $dir = Join-Path $appData 'IndustrialFrontier'
+                    New-Item -ItemType Directory -Path $dir -Force | Out-Null
+                    if ($On) { '{"IFExchangeTrading":true}' | Set-Content -LiteralPath (Join-Path $dir 'settings.json') -Encoding ascii }
+                }
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case.runId = $runId
+                $case['runIds'] = [ordered]@{ seed = $runId }
+                $playerDeploy = Join-Path $root 'player-deploy'
+                New-Item -ItemType Directory -Path $playerDeploy -Force | Out-Null
+                $case['playerFiles'] = @(foreach ($name in @('IndustrialFrontier.SE2.Plugin.dll', 'IndustrialFrontier.Core.dll')) {
+                    Copy-Item -LiteralPath (Join-Path $playerDeployDir $name) -Destination $playerDeploy
+                    [ordered]@{ name = $name; sha256 = (Get-FileHash -LiteralPath (Join-Path $playerDeploy $name) -Algorithm SHA256).Hash }
+                })
+                $case['playerSourceRevision'] = $playerManifest.sourceRevision
+                $playerOnly = '-plugins:' + (Join-Path $playerDeploy 'IndustrialFrontier.SE2.Plugin.dll')
+
+                # 1. Seed (the W2 survey launch and its gate).
+                $seedSave = 'IF-R00-' + $runId
+                Set-SE2PlayerExchangeSettings $true
+                $seed = Invoke-SE2LedgerLaunch 'seed' (New-SE2LedgerProbe -RunId $runId -Initialize -SaveName $seedSave -Spike W2Survey) `
+                    '-startContent:SurvivalNOFTUE' '"phase":"(save(Completed|Failed)|spikeFailed|ledgerFailed)"' @{ MinWorldSeconds = 60; CloseCapSeconds = 400; LaunchTimeoutSeconds = 600 }
+                $gate = @(Get-SE2LedgerLaunchFailures -Check $seed.Check -Events $seed.Events -RunId $runId | Where-Object { $_ -cne 'loggedWarningsOrErrors' })
+                $phases = @($seed.Events | ForEach-Object { [string](Get-SE2EventValue $_ 'phase') })
+                if ($phases -cnotcontains 'spikeDone') { $gate += 'noSpikeDone' }
+                if (-not $seed.Check.saveContainerOnDisk) { $gate += 'noSave' }
+                $summary = @($seed.Events | Where-Object { [string](Get-SE2EventValue $_ 'phase') -ceq 'w2Summary' } | Select-Object -Last 1)
+                if (-not $summary.Count) { $gate += 'noW2Summary' }
+                else {
+                    $verdicts = [ordered]@{}
+                    foreach ($property in $summary[0].PSObject.Properties) {
+                        if ($null -eq $property.Value -or $property.Value -is [string] -or $property.Value -is [ValueType]) {
+                            if ($property.Name -cnotin 'phase', 'runId', 'utc') { $verdicts[$property.Name] = $property.Value }
+                        }
+                    }
+                    $seed.Check['w2'] = $verdicts
+                    $gate += @(Get-SE2W2OutcomeFailures -Label 'survey' -Verdicts $verdicts -Phases $phases)
+                }
+                $seed.Check['failures'] = @($gate)
+                $case.launches += $seed.Check
+                if ($gate.Count) { $case.failure = 'seed: ' + ($gate -join ', '); return }
+                $snapshot = Join-Path $root 'saves/player-exchange-seed'
+                $null = Copy-SE2LedgerSave -Source (Get-SE2LedgerSaveDir $seedSave) -Destination $snapshot
+
+                # 2 and 3. The Player plugin alone, trading on, then off.
+                foreach ($step in @('on', 'off')) {
+                    Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                    $case.runIds[$step] = $runId
+                    $save = 'IF-R00-' + $runId
+                    $before = Copy-SE2LedgerSave -Source $snapshot -Destination (Get-SE2LedgerSaveDir $save)
+                    Set-SE2PlayerExchangeSettings ($step -eq 'on')
+                    # 90 s in the world: past the reader's 60 s settle window, so a bound port can read Isolated.
+                    $read = Invoke-SE2LedgerLaunch ('player-exchange-' + $step) $null ('-start:' + $save) '' @{ Plugins = $playerOnly; MinWorldSeconds = 90 }
+                    $read.Check['player'] = Get-SE2PlayerLogFacts (Join-Path $appData 'IndustrialFrontier/logs')
+                    $read.Check['saveDiff'] = Compare-SE2LedgerSaveManifest -Before $before -After (Get-SE2LedgerSaveManifest (Get-SE2LedgerSaveDir $save))
+                    $verdict = Test-SE2PlayerLateDeclareLaunch -Check $read.Check -Player $read.Check.player -Events $read.Events -RunId $runId -ExpectLoaded 'Active (Valid)'
+                    $failures = @($verdict.failures) + @(Get-SE2PlayerExchangeFailures -Player $read.Check.player -TradingOn:($step -eq 'on'))
+                    $read.Check['failures'] = $failures
+                    $case.launches += $read.Check
+                    if ($failures.Count) { $case.failure = "player-exchange-${step}: " + ($failures -join ', '); return }
+                }
             }
         }
         if ($LedgerCase -contains 'EconomyTick') {

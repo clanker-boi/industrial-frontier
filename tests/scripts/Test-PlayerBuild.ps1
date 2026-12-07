@@ -135,14 +135,17 @@ foreach ($file in @(Get-ChildItem -LiteralPath (Full 'src/IndustrialFrontier.SE2
 
 # ---- 1c. The doubles compile the same lists, minus the documented UI exceptions ----------------------------
 $uiOnly = @('LedgerPanel.cs', 'LedgerPanelScreen.cs', 'LifecyclePlugin.LedgerPanel.cs') | ForEach-Object { Join-Path $pluginDir $_ }
+# R01 N1c (v0.2.0): the retail port reader is in both configurations; the doubles do not model its engine APIs.
+$nativeReader = Join-Path $pluginDir 'ExchangePortNative.cs'
+AssertTrue ($playerSources -contains $nativeReader -and $devSources -contains $nativeReader) 'The retail port reader is compiled into Player and Dev.'
 $doubles = @('FakeGame.cs', 'FakeLedgerDebugApi.cs', 'FakeMarkerNative.cs', 'FakePlaytestApi.cs', 'FakeSaveApi.cs', 'FakeSessionMarkerNative.cs') |
     ForEach-Object { Full "tests/IndustrialFrontier.SE2.ContractTests/$_" }
 $doublesPlayer = Get-Evaluation $doublesProject 'Player'
 $doublesDev = Get-Evaluation $doublesProject 'Dev'
-$expectedPlayer = @($playerSources | Where-Object { $uiOnly -notcontains $_ }) + $doubles
-$expectedDev = @($devSources | Where-Object { $uiOnly -notcontains $_ -and $_ -ne (Join-Path $pluginDir 'LifecyclePlugin.LedgerPanel.Dev.cs') -and $_ -ne (Join-Path $pluginDir 'ExchangePortNative.Dev.cs') }) + $doubles
-AssertTrue (Same (CompilePaths $doublesPlayer) @($expectedPlayer | Sort-Object -Unique)) 'The Player doubles compile is the real Player list minus only the panel UI files.'
-AssertTrue (Same (CompilePaths $doublesDev) @($expectedDev | Sort-Object -Unique)) 'The Dev doubles compile is the real Dev list minus only the panel UI files and the Dev port reader.'
+$expectedPlayer = @($playerSources | Where-Object { $uiOnly -notcontains $_ -and $_ -ne $nativeReader }) + $doubles
+$expectedDev = @($devSources | Where-Object { $uiOnly -notcontains $_ -and $_ -ne (Join-Path $pluginDir 'LifecyclePlugin.LedgerPanel.Dev.cs') -and $_ -ne $nativeReader }) + $doubles
+AssertTrue (Same (CompilePaths $doublesPlayer) @($expectedPlayer | Sort-Object -Unique)) 'The Player doubles compile is the real Player list minus only the panel UI files and the port reader.'
+AssertTrue (Same (CompilePaths $doublesDev) @($expectedDev | Sort-Object -Unique)) 'The Dev doubles compile is the real Dev list minus only the panel UI files and the port reader.'
 AssertTrue (@(Items $doublesPlayer 'InternalsVisibleTo').Count -eq 0 -and (Same (Flavor $doublesPlayer) @('player'))) 'The doubles inherit the Player friend and flavor rules.'
 AssertTrue ($doublesPlayer.Properties.AssemblyName -ceq $player.Properties.AssemblyName -and
     $doublesDev.Properties.AssemblyName -ceq $dev.Properties.AssemblyName) 'The doubles carry the plugin assembly name for the identity check.'

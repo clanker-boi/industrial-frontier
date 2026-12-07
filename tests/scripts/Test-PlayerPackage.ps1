@@ -139,7 +139,7 @@ try {
     $probeDll = Join-Path $plant 'out-probe/IndustrialFrontier.SE2.SaveProbe.dll'
     $gameDll = Join-Path $plant 'out-game/VRage.Core.dll'
 
-    $zipName = 'IndustrialFrontier-0.1.0-se2-4.0.0.3169.zip'
+    $zipName = 'IndustrialFrontier-0.2.0-se2-4.0.0.3169.zip'
     $userPath = 'C:\Users\' + 'example-user\Documents\IndustrialFrontier'    # synthetic, not this machine
     $steamId = '7656119' + '8000000001'                                       # synthetic SteamID64 shape
     $token = 'ghp_' + ('x' * 36)                                               # synthetic token shape
@@ -150,7 +150,7 @@ try {
         Copy-Item -LiteralPath $coreDll -Destination (Join-Path $Dir 'IndustrialFrontier.Core.dll')
         Write-Text (Join-Path $Dir 'launch.cmd') ("@echo off`r`npowershell -NoProfile -ExecutionPolicy Bypass -File `"%~dp0Launch-IndustrialFrontier.ps1`" %*`r`n")
         Write-Text (Join-Path $Dir 'README.txt') ("Industrial Frontier (self-test fixture)`r`n" +
-            "Steam Launch Options: `"-plugins:C:\Users\<you>\Documents\IndustrialFrontier\0.1.0\IndustrialFrontier.SE2.Plugin.dll`"`r`n" +
+            "Steam Launch Options: `"-plugins:C:\Users\<you>\Documents\IndustrialFrontier\0.2.0\IndustrialFrontier.SE2.Plugin.dll`"`r`n" +
             "Logs: %APPDATA%\SpaceEngineers2\Temp\Logs\  Settings: %APPDATA%\SpaceEngineers2\IndustrialFrontier\`r`n" +
             "This package contains no game files.`r`n")
         Copy-Item -LiteralPath (Join-Path $repo 'LICENSE') -Destination (Join-Path $Dir 'LICENSE.txt')
@@ -159,8 +159,8 @@ try {
         $files = @(Get-ChildItem -LiteralPath $Dir -File -Force | Where-Object { $_.Name -cne 'build-info.json' -and $_.Name -cne 'SHA256SUMS.txt' } |
             Sort-Object Name | ForEach-Object { [ordered]@{ name = $_.Name; sha256 = (Get-IFSha256 $_.FullName) } })
         [ordered]@{
-            schemaVersion = 2; kind = 'se2-plugin'; flavor = 'player'; modVersion = '0.1.0'
-            sourceCommit = ('0123456789abcdef' * 3).Substring(0, 40); sourceTag = 'v0.1.0'
+            schemaVersion = 2; kind = 'se2-plugin'; flavor = 'player'; modVersion = '0.2.0'
+            sourceCommit = ('0123456789abcdef' * 3).Substring(0, 40); sourceTag = 'v0.2.0'
             game = [ordered]@{ appId = 1133870; steamBuildId = '26536832'; builtAgainst = '4.0.0.3169'; minimum = '4.0.0.3169'; testedOn = @('4.0.0.3169') }
             runtime = [ordered]@{ tfm = 'net9.0' }; ledgerSchema = 3; files = $files
             checks = [ordered]@{ packagePolicy = 'passed'; retailCompile = 'not-run'; playerSmoke = 'not-run' }
@@ -231,7 +231,7 @@ try {
         'dev-only content: member IndustrialFrontier\.SE2\.Plugin\.LedgerRuntime::TryGrantFixtureWrites', "configuration 'Dev'") -Before {
         param($d) Copy-Item -LiteralPath $devDll -Destination (Join-Path $d 'IndustrialFrontier.SE2.Plugin.dll') -Force }
     Invoke-Case 'A whole Dev package (Dev DLL, dev flavor, -dev zip)' @('marks a Dev package', "flavor is 'dev'", "IF\.Flavor 'dev'") -Before {
-        param($d) Copy-Item -LiteralPath $devDll -Destination (Join-Path $d 'IndustrialFrontier.SE2.Plugin.dll') -Force } -EditInfo { param($i) $i.flavor = 'dev' } -Zip 'IndustrialFrontier-0.1.0-se2-4.0.0.3169-dev.zip'
+        param($d) Copy-Item -LiteralPath $devDll -Destination (Join-Path $d 'IndustrialFrontier.SE2.Plugin.dll') -Force } -EditInfo { param($i) $i.flavor = 'dev' } -Zip 'IndustrialFrontier-0.2.0-se2-4.0.0.3169-dev.zip'
     Invoke-Case 'A bad hash in build-info.json' @("build-info\.json hash mismatch for 'IndustrialFrontier\.Core\.dll'") -EditInfo { param($i) Set-ListedHash $i 'IndustrialFrontier.Core.dll' ('0' * 64) }
     Invoke-Case 'A bad hash in SHA256SUMS.txt' @("SHA256SUMS\.txt hash mismatch for 'IndustrialFrontier\.SE2\.Plugin\.dll'") -After {
         param($d)
@@ -261,8 +261,8 @@ try {
         param($i) $i.game.steamBuildId = '26536833' }
     Invoke-Case 'A ledgerSchema that disagrees with IF.LedgerSchema' @("IF\.LedgerSchema '3', which does not match build-info\.json ledgerSchema '1'") -EditInfo {
         param($i) $i.ledgerSchema = 1 }
-    Invoke-Case 'A modVersion that disagrees with the DLL version' @("mod version '0\.1\.0[^']*' does not match build-info\.json modVersion '0\.2\.0'") -EditInfo {
-        param($i) $i.modVersion = '0.2.0'; $i.sourceTag = 'v0.2.0' }
+    Invoke-Case 'A modVersion that disagrees with the DLL version' @("mod version '0\.2\.0[^']*' does not match build-info\.json modVersion '0\.3\.0'") -EditInfo {
+        param($i) $i.modVersion = '0.3.0'; $i.sourceTag = 'v0.3.0' }
 
     # ---- Further rules ---------------------------------------------------------------------------------------
     Invoke-Case 'A missing build-info.json field' @("missing the field 'sourceCommit'") -EditInfo { param($i) $i.Remove('sourceCommit') }
@@ -276,7 +276,7 @@ try {
     Invoke-Case 'A secret in launch.cmd' @('launch\.cmd contains a secret') -Before { param($d) Add-Content -LiteralPath (Join-Path $d 'launch.cmd') -Value "set GH_TOKEN=$token" }
     Invoke-Case 'A folder in the package' @("contains a folder 'docs'") -Before { param($d) New-Item -ItemType Directory -Path (Join-Path $d 'docs') | Out-Null }
     Invoke-Case 'A wrong zip name' @('is not IndustrialFrontier-<mod version>-se2-<game build>\.zip') -Zip 'plugin.zip'
-    Invoke-Case 'A zip name that disagrees with build-info.json' @('does not match build-info\.json') -Zip 'IndustrialFrontier-0.2.0-se2-4.0.0.3169.zip'
+    Invoke-Case 'A zip name that disagrees with build-info.json' @('does not match build-info\.json') -Zip 'IndustrialFrontier-0.3.0-se2-4.0.0.3169.zip'
     Invoke-Case 'A clean Player package built against the reference stubs (stubCompile)' -EditInfo {
         param($i) $i.checks['stubCompile'] = 'passed' } | Out-Null
     Invoke-Case 'An unknown check result' @("checks\.playerSmoke is 'failed'") -EditInfo { param($i) $i.checks.playerSmoke = 'failed' }

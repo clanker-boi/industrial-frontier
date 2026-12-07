@@ -46,7 +46,7 @@ public sealed partial class LedgerSessionState
                 new(refusal, error ?? refusal.ToString(), snapshot, null, false, false, before, null, [], portRefusal, admitted);
 
             // 1. Caller and generation. A quarantined ledger may still answer replays from its journal.
-            var refusal = Gate(snapshot, LedgerSessionMode.Active, context, checkRevision: false);
+            var refusal = Gate(snapshot, LedgerSessionMode.Active, context, checkRevision: false, exchange: true);
             var quarantined = refusal == LedgerCommandRefusal.Quarantined && snapshot?.Ledger is not null;
             if (refusal != LedgerCommandRefusal.None && !quarantined) return Refused(refusal);
             var ledger = snapshot!.Ledger!;
@@ -198,8 +198,8 @@ public sealed partial class LedgerSessionState
             StationAcknowledgeResult Refused(LedgerCommandRefusal refusal, string? error = null) =>
                 new(refusal, error ?? refusal.ToString(), snapshot, null, false, false);
 
-            // 1. Caller, generation and untested build. A quarantined, decoded ledger continues.
-            var refusal = Gate(snapshot, LedgerSessionMode.Active, context, checkRevision: false);
+            // 1. Caller, generation and untested build (D2: the Exchange gate too). A quarantined, decoded ledger continues.
+            var refusal = Gate(snapshot, LedgerSessionMode.Active, context, checkRevision: false, exchange: true);
             var quarantined = refusal == LedgerCommandRefusal.Quarantined && snapshot?.Ledger is not null;
             if (refusal != LedgerCommandRefusal.None && !quarantined) return Refused(refusal);
             var ledger = snapshot!.Ledger!;

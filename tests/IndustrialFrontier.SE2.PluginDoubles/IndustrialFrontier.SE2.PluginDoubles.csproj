@@ -25,8 +25,9 @@
     <Compile Remove="$(IFPluginDir)LedgerPanelScreen.cs" />
     <Compile Remove="$(IFPluginDir)LifecyclePlugin.LedgerPanel.cs" />
     <Compile Remove="$(IFPluginDir)LifecyclePlugin.LedgerPanel.Dev.cs" />
-    <!-- R01 N1c: the Dev-only retail port reader names grid, conveyor and identity APIs the doubles do not model. -->
-    <Compile Remove="$(IFPluginDir)ExchangePortNative.Dev.cs" />
+    <!-- R01 N1c: the retail port reader (both configurations since v0.2.0) names grid, conveyor, physics and identity
+         APIs the doubles do not model. -->
+    <Compile Remove="$(IFPluginDir)ExchangePortNative.cs" />
     <!-- Original doubles, shared verbatim with the contract tests. -->
     <Compile Include="../IndustrialFrontier.SE2.ContractTests/FakeGame.cs" Link="Doubles/FakeGame.cs" />
     <Compile Include="../IndustrialFrontier.SE2.ContractTests/FakeLedgerDebugApi.cs" Link="Doubles/FakeLedgerDebugApi.cs" />

@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using IndustrialFrontier.Core;
 using IndustrialFrontier.SE2.Plugin;
@@ -604,6 +605,34 @@ public sealed class PlayerSettingsTests
         Assert.Equal(expected, PlayerSettings.LoadForLaunch(files, paths).IFExchangeTrading);
         Assert.True(PlayerSettings.SaveCompatibility(files, paths, new CompatibilitySettings(true)));
         Assert.Equal(expected, PlayerSettings.LoadForLaunch(files, paths).IFExchangeTrading);
+    }
+
+    [Fact]
+    public void ThePanelsExchangeTradingToggleStoresTheTopLevelFlagAndKeepsEverythingElse()
+    {
+        // v0.2.0: Settings > Frontier Exchange writes "IFExchangeTrading" (a literal bool) through the same atomic writer.
+        var files = new FakeDiagnosticsFileSystem();
+        files.Seed(paths.Settings, """{"hotkey":{"togglePanel":"Ctrl+Alt+P"},"compatibility":{"allowUntestedBuild":true}}""");
+        Assert.True(PlayerSettings.SaveExchangeTrading(files, paths, true));
+        var stored = JsonNode.Parse(files.Text(paths.Settings))!;
+        Assert.Equal(JsonValueKind.True, stored[PlayerSettings.ExchangeTradingKey]!.GetValueKind());
+        Assert.Equal("Ctrl+Alt+P", (string?)stored["hotkey"]!["togglePanel"]);
+        Assert.True((bool)stored["compatibility"]!["allowUntestedBuild"]!);
+        var loaded = PlayerSettings.LoadForLaunch(files, paths);
+        Assert.True(loaded.IFExchangeTrading);
+        Assert.True(loaded.Compatibility.AllowUntestedBuild);
+        Assert.True(PlayerSettings.SaveExchangeTrading(files, paths, false));
+        Assert.False(PlayerSettings.LoadForLaunch(files, paths).IFExchangeTrading);
+        Assert.DoesNotContain(files.AllFiles, f => f.Contains(SettingsFile.TempMarker, StringComparison.Ordinal));
+
+        // A missing file gets only the flag; an unreadable one is never overwritten.
+        var fresh = new FakeDiagnosticsFileSystem();
+        Assert.True(PlayerSettings.SaveExchangeTrading(fresh, paths, true));
+        Assert.Equal("""{"IFExchangeTrading":true}""", JsonNode.Parse(fresh.Text(paths.Settings))!.ToJsonString());
+        var broken = new FakeDiagnosticsFileSystem();
+        broken.Seed(paths.Settings, "{ hand edit");
+        Assert.False(PlayerSettings.SaveExchangeTrading(broken, paths, true));
+        Assert.Equal("{ hand edit", broken.Text(paths.Settings));
     }
 
     [Fact]

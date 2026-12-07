@@ -98,7 +98,11 @@ pwsh ./scripts/Publish-RefStubs.ps1
 
 - It clones the stub repo into
   `%LOCALAPPDATA%\IndustrialFrontier\se2-ref-stubs` on first use.
-- It adds `builds/<steam build>/` and tags it `steam-<steam build>`.
+- It adds `builds/<steam build>/` and tags it `steam-<steam build>`, or the
+  revision tag that `release/se2-reference.json` pins as `refStubTag` (for
+  example `steam-26536832-r2`, which replaces the folder in a new commit).
+  It refuses a tag that already exists: stub tags are never moved, so older
+  releases stay reproducible. The release workflow checks out the pinned tag.
 - It pushes with your own git credentials. GitHub may ask you to sign in once.
 
 If the script warns that `release/se2-reference.json` pins another build,

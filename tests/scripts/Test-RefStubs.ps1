@@ -28,6 +28,8 @@ $utf8 = New-Object Text.UTF8Encoding($false)
 # ---- 1. The stub list is the project's game references ---------------------------------------------------------
 $names = @(Get-IFGameReferenceList $repo)
 AssertTrue ($names.Count -ge 10) 'The plugin references the game assemblies.'
+# R01 N1c (v0.2.0): the Player port reader reads the static-grid fact from VRage.Physics, so the stubs carry it.
+AssertTrue ($names -contains 'VRage.Physics') 'The stub list carries VRage.Physics (the Player port reader).'
 $project = Join-Path $repo 'src/IndustrialFrontier.SE2.Plugin/IndustrialFrontier.SE2.Plugin.csproj'
 $fakeGame = 'Z:/if-no-game/Game2'
 foreach ($configuration in @('Player', 'Dev')) {
@@ -35,12 +37,11 @@ foreach ($configuration in @('Player', 'Dev')) {
     $evaluation = $text.Substring($text.IndexOf('{')) | ConvertFrom-Json
     $gameItems = @($evaluation.Items.GameAssembly | ForEach-Object { $_.Identity })
     AssertTrue (Same $gameItems $names) "$configuration GameAssembly items ($($gameItems -join ', ')) differ from the stub list ($($names -join ', '))."
-    # R01 N1c: Dev alone may add DevGameAssembly references (the Dev-only port reader); the release (Player) never does.
+    # Neither configuration may add game references outside the stub list (a Dev-only item type would hide one).
     $devExtra = @($evaluation.Items.DevGameAssembly | Where-Object { $_ } | ForEach-Object { $_.Identity })
-    if ($configuration -eq 'Player') { AssertTrue ($devExtra.Count -eq 0) "Player has Dev-only game references: $($devExtra -join ', ')" }
-    else { AssertTrue (Same $devExtra @('VRage.Physics')) "Dev-only game references are exactly VRage.Physics, not: $($devExtra -join ', ')" }
+    AssertTrue ($devExtra.Count -eq 0) "$configuration has game references outside the stub list: $($devExtra -join ', ')"
     $fromGame = @($evaluation.Items.Reference | Where-Object { ([string]$_.HintPath).Replace('\', '/') -like "$fakeGame/*" })
-    AssertTrue (Same @($fromGame | ForEach-Object { $_.Identity }) (@($names) + $devExtra)) "$configuration resolves game references outside the stub list: $(@($fromGame | ForEach-Object { $_.Identity }) -join ', ')"
+    AssertTrue (Same @($fromGame | ForEach-Object { $_.Identity }) @($names)) "$configuration resolves game references outside the stub list: $(@($fromGame | ForEach-Object { $_.Identity }) -join ', ')"
     foreach ($ref in $fromGame) {
         AssertTrue (([string]$ref.HintPath).Replace('\', '/') -ceq "$fakeGame/$($ref.Identity).dll") "Reference $($ref.Identity) must resolve as Game2Dir/<name>.dll."
         AssertTrue ([string]$ref.Private -ceq 'false') "Game reference $($ref.Identity) must be Private=false (never copied to the output)."
@@ -186,6 +187,37 @@ $copies = @([regex]::Matches($publish, 'Copy-Item[^\r\n]*') | ForEach-Object { $
 AssertTrue ($copies.Count -eq 1 -and $copies[0] -match '-LiteralPath \(Join-Path \$stage \$name\) -Destination \(Join-Path \$dest \$name\)') 'Publish-RefStubs.ps1 copies only checked stubs from the staging folder into the stub repo.'
 AssertTrue ($publish -match '(?s)Copy-Item.*Get-IFRefStubFolderViolations -Directory \$dest.*git -C \$RepoDir add') 'Publish-RefStubs.ps1 re-checks the stub repo folder before committing.'
 AssertTrue ($publish -match "\.local/ref-stubs/") 'Publish-RefStubs.ps1 stages into the git-ignored .local folder.'
+# Stub tags are immutable (v0.1.0 must stay reproducible from steam-26536832): an existing remote tag always refuses,
+# an existing builds/ folder is replaced only for a pinned stub revision (steam-<build>-r<N>), and nothing is forced.
+AssertTrue ($publish -notmatch '\$Replace') 'Publish-RefStubs.ps1 has no -Replace path.'
+AssertTrue ($publish -match '\$tag = Get-IFRefStubTag \$pin \$steamBuildId' -and $publish.IndexOf('$tag = Get-IFRefStubTag') -lt $should) 'Publish-RefStubs.ps1 takes the tag from the pin before anything is pushed.'
+AssertTrue ($publish -match '(?s)ls-remote --tags origin "refs/tags/\$tag" \}\)\.Count -gt 0\) \{\s*throw "Tag \$tag already exists in the stub repo\. Stub tags are never moved') 'Publish-RefStubs.ps1 refuses any tag that already exists, unconditionally.'
+AssertTrue ($publish -match 'if \(-not \$revision\) \{ throw "builds/\$steamBuildId already exists') 'Publish-RefStubs.ps1 replaces an existing builds/ folder only for a stub revision tag.'
+$pushes = @([regex]::Matches($publish, 'git -C \$RepoDir push[^\r\n]*') | ForEach-Object { $_.Value })
+# A '+' refspec is a force push too, as are --force, --force-with-lease, --mirror and -f.
+AssertTrue ($pushes.Count -eq 2 -and @($pushes | Where-Object { $_ -match '--force|--mirror|\s-f\b|["\s]\+' }).Count -eq 0) 'Publish-RefStubs.ps1 pushes the branch and the tag, never forced (no --force, -f or +refspec).'
+AssertTrue ($publish -match 'push origin "refs/tags/\$\{tag\}:refs/tags/\$tag"' -and $publish -notmatch 'git -C \$RepoDir tag [^\r\n]*-f\b') 'The stub tag is created and pushed without -f.'
+AssertTrue ($publish.IndexOf('git -C $RepoDir rm -r') -gt $should -and $publish.IndexOf('git -C $RepoDir rm -r') -lt $publish.IndexOf('Copy-Item')) 'Publish-RefStubs.ps1 removes the old folder only after -Verify/-WhatIf and before copying the checked stubs.'
+# The pin names the stub tag: absent means steam-<build> (v0.1.0's pin); a revision must be -r2 or later.
+$pinWork = Join-Path ([IO.Path]::GetTempPath()) ('if-pin-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path (Join-Path $pinWork 'release') | Out-Null
+try {
+    $pinFile = Join-Path $pinWork 'release/se2-reference.json'
+    function Read-TestPin([string]$Json) { Set-Content -LiteralPath $pinFile -Value $Json -Encoding UTF8; Get-IFReleaseGamePin $pinWork }
+    AssertTrue ((Read-TestPin '{"appId":1133870,"steamBuildId":"26536832","gameVersion":"4.0.0.3169"}').refStubTag -ceq 'steam-26536832') 'A pin without refStubTag builds from steam-<build> (older releases keep their tag).'
+    AssertTrue ((Read-TestPin '{"appId":1133870,"steamBuildId":"26536832","gameVersion":"4.0.0.3169","refStubTag":"steam-26536832-r2"}').refStubTag -ceq 'steam-26536832-r2') 'A stub revision tag is read from the pin.'
+    foreach ($bad in @('steam-26536833', 'steam-26536832-r1', 'steam-26536832-r0', 'steam-26536832-r02', 'steam-26536832-r2 ', 'v0.2.0', 'steam-26536832-rx')) {
+        $threw = $false
+        try { Read-TestPin ('{"appId":1133870,"steamBuildId":"26536832","gameVersion":"4.0.0.3169","refStubTag":"' + $bad + '"}') | Out-Null } catch { $threw = $true }
+        AssertTrue $threw "Pin refStubTag '$bad' must be rejected."
+    }
+    $p2 = Read-TestPin '{"appId":1133870,"steamBuildId":"26536832","gameVersion":"4.0.0.3169","refStubTag":"steam-26536832-r2"}'
+    AssertTrue ((Get-IFRefStubTag $p2 '26536832') -ceq 'steam-26536832-r2' -and (Get-IFRefStubTag $p2 '27000000') -ceq 'steam-27000000') 'A new Steam build (not yet pinned) gets steam-<build>; the pinned build gets the pinned tag.'
+} finally { Remove-Item -LiteralPath $pinWork -Recurse -Force }
+AssertTrue ($pin.refStubTag -cmatch '^steam-26536832-r2$') 'This release pins the VRage.Physics stub revision steam-26536832-r2, not the v0.1.0 tag.'
+$releaseWorkflow = Get-Content -LiteralPath (Join-Path $repo '.github/workflows/release.yml') -Raw
+AssertTrue ($releaseWorkflow.Contains('"stub_tag=$($pin.refStubTag)" >> $env:GITHUB_OUTPUT') -and $releaseWorkflow.Contains('ref: ${{ steps.pin.outputs.stub_tag }}') -and
+    -not $releaseWorkflow.Contains('ref: steam-${{')) 'The release workflow checks out the pinned stub tag.'
 $release = Get-Content -LiteralPath (Join-Path $repo 'scripts/Build-IFRelease.ps1') -Raw
 # The build step is shared with Publish-IFRelease.ps1 (scripts/SE2.ReleaseBuild.ps1); -ReferenceStubs selects the stubs.
 $releaseBuild = Get-Content -LiteralPath (Join-Path $repo 'scripts/SE2.ReleaseBuild.ps1') -Raw

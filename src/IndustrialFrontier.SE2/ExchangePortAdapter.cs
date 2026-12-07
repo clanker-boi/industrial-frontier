@@ -6,7 +6,7 @@ namespace IndustrialFrontier.SE2;
 // both configurations. Every decision the provider makes lives here, behind IExchangePortWorld, so the contract tests
 // drive it with fakes: key resolution (exactly one match, never a cached handle), the isolation verdict (reachable
 // inventories, the post-load settle window, unknown refuses), the mass-only capacity facts, the Apply-time re-check, the
-// presence distance and the bind survey. The plugin's ExchangePortNative.Dev.cs is the ONE file that reads the game for it.
+// presence distance and the bind survey. The plugin's ExchangePortNative.cs is the ONE file that reads the game for it.
 // Facts from docs/integration/R01-SPIKES.md, "W1b results" (retail build 26536832).
 
 /// <summary>A world position in metres.</summary>

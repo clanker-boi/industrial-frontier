@@ -18,10 +18,13 @@
   <ItemGroup>
     <Compile Include="$(IFPluginDir)AssemblyMetadata.cs" />
     <Compile Include="$(IFPluginDir)EconomyTickHost.cs" />
-    <!-- R01 N1d: the Exchange tab's host over an injected port provider. Built only for an available provider; the
-         production provider stays unavailable until N1c, so the Player panel stays read-only. -->
+    <!-- R01 N1d: the Exchange tab's host over an injected port provider. Built only for an available provider: the
+         retail one below (v0.2.0). Off unless the world is enabled and IFExchangeTrading is on (default off). -->
     <Compile Include="$(IFPluginDir)ExchangeHost.cs" />
     <Compile Include="$(IFPluginDir)ExchangePortProvider.cs" />
+    <!-- R01 N1c, Player since v0.2.0 (after W2): the retail port provider and its one native reader (production reads
+         and the one AddItemByDef/RemoveItemByDef pair a trade applies). No Dev harness, fixture or probe type. -->
+    <Compile Include="$(IFPluginDir)ExchangePortNative.cs" />
     <Compile Include="$(IFPluginDir)IndustrialFrontierLedgerObjectBuilder.cs" />
     <Compile Include="$(IFPluginDir)LedgerEnable.cs" />
     <Compile Include="$(IFPluginDir)LedgerHostCommands.cs" />
@@ -38,7 +41,7 @@
     <Compile Include="$(IFSharedDir)LedgerCommandAuthority.cs" Link="Shared/LedgerCommandAuthority.cs" />
     <Compile Include="$(IFSharedDir)GameCompatibility.cs" Link="Shared/GameCompatibility.cs" />
     <!-- R01 E3 (ADR-010 decision 4): the station-trade write path, scoped to ports bound in an Exchange world, behind
-         the engine-free IPortInventory seam. No native adapter yet (N1, after W1). -->
+         the engine-free IPortInventory seam. The native adapter is ExchangePortNative.cs. -->
     <Compile Include="$(IFSharedDir)LedgerSessionState.Station.cs" Link="Shared/LedgerSessionState.Station.cs" />
     <Compile Include="$(IFSharedDir)StationPort.cs" Link="Shared/StationPort.cs" />
     <Compile Include="$(IFSharedDir)ExchangePanelHost.cs" Link="Shared/ExchangePanelHost.cs" />
@@ -51,7 +54,7 @@
     <!-- R01 N1b: the host's port key codec (grid metres, block cell, definition, slot). Engine-free. -->
     <Compile Include="$(IFSharedDir)PortKey.cs" Link="Shared/PortKey.cs" />
     <!-- R01 N1 binding: bind-time rules (D1, D2, D4), the IExchangeBindHost seam (unavailable by default) and the Exchange
-         tab's set-up model. Engine-free; N1c adds the retail adapter after the W1b probes. -->
+         tab's set-up model. Engine-free; the retail adapter is ExchangePortNative.cs. -->
     <Compile Include="$(IFSharedDir)ExchangeBinding.cs" Link="Shared/ExchangeBinding.cs" />
     <Compile Include="$(IFSharedDir)ExchangeBindHost.cs" Link="Shared/ExchangeBindHost.cs" />
     <Compile Include="$(IFSharedDir)ExchangeBindModel.cs" Link="Shared/ExchangeBindModel.cs" />
@@ -84,9 +87,6 @@
     <Compile Include="$(IFPluginDir)LedgerSessionComponent.Dev.cs" />
     <Compile Include="$(IFPluginDir)LifecyclePlugin.Dev.cs" />
     <Compile Include="$(IFPluginDir)LifecyclePlugin.LedgerPanel.Dev.cs" />
-    <!-- R01 N1c: the retail port provider and its one native reader, selected by LifecyclePlugin.LedgerPanel.Dev.cs.
-         Dev only until the W2 window, so the Player DLL, its compatibility check and the release stubs are unchanged. -->
-    <Compile Include="$(IFPluginDir)ExchangePortNative.Dev.cs" />
     <Compile Include="$(IFPluginDir)StorageInspector.Dev.cs" />
     <Compile Include="$(IFPluginDir)StorageSnapshot.Dev.cs" />
     <!-- ADR-008 fixture mutation: the Dev-only physical-write path. Never in Player. -->

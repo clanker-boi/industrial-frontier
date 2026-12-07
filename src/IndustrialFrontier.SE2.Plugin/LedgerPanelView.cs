@@ -32,6 +32,16 @@ internal static class LedgerPanelView
     public const string HotkeyName = "IfPanelHotkey";
     public const string AllowUntestedName = "IfPanelAllowUntested";
     public const string SettingsStatusName = "IfPanelSettingsStatus";
+    // R01 v0.2.0: the Frontier Exchange opt-in on the Settings tab and the standing note on the Exchange tab.
+    public const string ExchangeTradingName = "IfPanelExchangeTrading";
+    public const string ExchangeExperimentalName = "IfPanelExchangeExperimental";
+    public const string ExchangeTradingOption = "Turn on Frontier Exchange trading (experimental)";
+    public const string ExchangeExperimentalText = "Experimental: the Frontier Exchange trades real items in a bound port " +
+        "for simulated Industrial Frontier credits (not Space Engineers credits). Single player only. Keep a backup of your save.";
+    public const string ExchangeTradingText = "Lets an enabled world trade iron ore at the Frontier Exchange through a " +
+        "cargo container you bind as its port. Prices and credits are simulated and belong to Industrial Frontier only; " +
+        "items in the port really move. Single player only. Experimental: keep a backup of your saves. Off by default; " +
+        "turning it off stops trading at once and keeps your receipts.";
     public const string ExchangeBoardName = "IfPanelExchangeBoard";
     public const string ExchangeReceiptsName = "IfPanelExchangeReceipts";
     public const string ExchangePreviewName = "IfPanelExchangePreview";

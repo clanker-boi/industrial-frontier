@@ -167,12 +167,18 @@ public sealed class LedgerW2GuardTests
         var native = File.ReadAllText(sources.Single(f => f.EndsWith("LedgerSpikeNative.Dev.cs", StringComparison.Ordinal)));
         Assert.Single(Regex.Matches(native, @"builder\.SetMotionType\(motion\)"));
         Assert.Contains("SpawnBlocks(server, gridPrefab, position, forward, up, debugName, BodyArgs.Motion.Static,", native, StringComparison.Ordinal);
-        // The Player package policy forbids the W2 probe and the retail provider types, so a Player build containing either fails.
+        // The Player package policy forbids the W2 probe, its placement helper and the Dev provider accessor, so a Player build
+        // containing any fails. v0.2.0: the retail provider and its native reader are Player product types, so they pass.
         var policy = File.ReadAllText(Path.Combine(root, "scripts", "SE2.PlayerPackage.ps1"));
         var forbidden = Regex.Match(policy, @"\$script:IFForbiddenTypes = '([^']+)'");
         Assert.True(forbidden.Success);
-        foreach (var type in new[] { "LedgerW2Probe", "LedgerW2Probes", "RetailExchangePortProvider", "ExchangePortNative" })
+        foreach (var type in new[] { "LedgerW2Probe", "LedgerW2Probes", "DevCharacterPlacement", "LedgerCaptureThread", "IFixtureInventory" })
             Assert.Matches(new Regex(forbidden.Groups[1].Value), type);
+        foreach (var type in new[] { "RetailExchangePortProvider", "ExchangePortNative" })
+            Assert.DoesNotMatch(new Regex(forbidden.Groups[1].Value), type);
+        var members = Regex.Match(policy, @"\$script:IFForbiddenMembers = '([^']+)'");
+        Assert.True(members.Success);
+        Assert.Matches(new Regex(members.Groups[1].Value), "DevExchangeProvider");
         Assert.DoesNotMatch(new Regex(forbidden.Groups[1].Value), "ExchangePortAdapter");
         Assert.DoesNotMatch(new Regex(forbidden.Groups[1].Value), "ExchangeHost");
     }

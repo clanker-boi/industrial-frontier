@@ -80,7 +80,7 @@ public sealed partial class LedgerSessionState
         {
             if (ledger.Exchange is not { } exchange) return Refusal(LedgerCommandRefusal.ExchangeNotSetUp);
             return exchange.Paused == paused ? (LedgerCommandRefusal.None, null, null) : Next(ledger with { Exchange = exchange with { Paused = paused } });
-        });
+        }, tradingCommand: false);
 
     /// <summary>
     /// Binds a station to a port container (ADR-010 decisions 1 and 6), or rebinds it, at the next revision; the binding
@@ -167,13 +167,14 @@ public sealed partial class LedgerSessionState
     // own checks against the current ledger. It returns a refusal, or the next ledger (Revision not yet raised), or
     // neither for an accepted no-op. The candidate is validated before the trial encode, so a model bug refuses instead of
     // throwing; a refusal at any step leaves the published snapshot unchanged.
+    // tradingCommand (default): also refused by ExchangePaused (R01 D2); SetExchangePaused passes false.
     private LedgerCommandResult ExecuteLedger(LedgerCommandContext context,
-        Func<WorldLedger, (LedgerCommandRefusal Refusal, string? Error, WorldLedger? Next)> command)
+        Func<WorldLedger, (LedgerCommandRefusal Refusal, string? Error, WorldLedger? Next)> command, bool tradingCommand = true)
     {
         lock (writer)
         {
             var snapshot = current;
-            var refusal = Gate(snapshot, LedgerSessionMode.Active, context);
+            var refusal = Gate(snapshot, LedgerSessionMode.Active, context, exchange: tradingCommand);
             if (refusal != LedgerCommandRefusal.None) return Refuse(refusal, snapshot);
             var ledger = snapshot!.Ledger!;
             var (commandRefusal, error, next) = command(ledger);

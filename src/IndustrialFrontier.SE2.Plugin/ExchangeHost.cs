@@ -8,7 +8,8 @@ namespace IndustrialFrontier.SE2.Plugin;
 /// <summary>
 /// R01 N1d: the host behind the Exchange tab's two seams (<see cref="IExchangePanelHost"/>, N2b, and
 /// <see cref="IExchangeBindHost"/>, N1 binding). PLAYER BUILD: listed in PluginSources.props for both configurations,
-/// but constructed only for an available <see cref="IExchangePortProvider"/>, and production's is unavailable until N1c.
+/// constructed only for an available <see cref="IExchangePortProvider"/>: the retail one in the plugin (v0.2.0). Nothing is
+/// read or submitted unless the world is enabled (a loaded ledger host), IFExchangeTrading is on and the build is not paused.
 ///
 /// Threading. Every submission takes the LedgerHostCommands route: <see cref="LedgerHostCommands.Dispatch"/> onto the
 /// engine queue (resolve the host, compare the session generation), then that session's Scene.MoveToDCS(). On the
@@ -30,8 +31,12 @@ namespace IndustrialFrontier.SE2.Plugin;
 /// </summary>
 internal sealed class ExchangeHost : IExchangePanelHost, IExchangeBindHost
 {
-    /// <summary>The provider production installs. N1c replaces it; until then the panel stays read-only.</summary>
-    internal static IExchangePortProvider ProductionProvider => UnavailableExchangePortProvider.Instance;
+    /// <summary>
+    /// The provider of a build without the retail reader (the contract-test doubles): no host, read-only panel. The plugin
+    /// (Player and Dev, v0.2.0) replaces it with the retail provider in LifecyclePlugin.SelectRetailExchangeProvider
+    /// (ExchangePortNative.cs); this host's gates still apply to it.
+    /// </summary>
+    internal static IExchangePortProvider FallbackProvider => UnavailableExchangePortProvider.Instance;
 
     /// <summary>A refresh pending longer than this is presumed dropped (an unloading session); another may be queued.</summary>
     internal static readonly TimeSpan RefreshStuckAfter = TimeSpan.FromSeconds(30);
@@ -45,17 +50,22 @@ internal sealed class ExchangeHost : IExchangePanelHost, IExchangeBindHost
     /// </summary>
     internal static readonly TimeSpan SurveyInterval = TimeSpan.FromSeconds(5);
 
-    private sealed record PortCache(Guid Generation, PortBinding[] Bindings, IReadOnlyList<ExchangePortObservation> Ports);
+    /// <summary>The bound-port summary is logged when it changes, and at most once per this interval.</summary>
+    internal static readonly TimeSpan PortSummaryInterval = TimeSpan.FromSeconds(30);
+
+    // Epoch: the cacheEpoch its refresh started in (see cacheEpoch).
+    private sealed record PortCache(Guid Generation, PortBinding[] Bindings, IReadOnlyList<ExchangePortObservation> Ports, long Epoch);
 
     // View: the bind-view epoch it was measured for, so a survey from before a close is never shown after a reopen.
-    private sealed record SurveyCache(Guid Generation, PortBinding[] Bindings, PortBindSurvey? Survey, long MeasuredAt, long View);
+    private sealed record SurveyCache(Guid Generation, PortBinding[] Bindings, PortBindSurvey? Survey, long MeasuredAt, long View,
+        long Epoch);
 
     private sealed record Refresh(LedgerHostCommands.Host Host, long QueuedAt);
 
     private readonly IExchangePortProvider provider;
     private readonly Action<string> report;
     private readonly Func<bool> tradingEnabled;
-    private readonly Func<bool> commandsPaused;
+    private readonly Func<bool> exchangePaused;
     private readonly Action wake;
     private readonly Func<long> clock;
     private PortCache? ports;
@@ -64,21 +74,28 @@ internal sealed class ExchangeHost : IExchangePanelHost, IExchangeBindHost
     private long surveyWantedAt; // clock of the panel's last survey read; 0: never asked
     private long bindView; // even: the bind view is closed; odd: open. Each open or close adds one (the epoch).
     private int surveyRequested; // 1: measure a survey at the next refresh, whatever the interval
+    // Raised whenever reads stop (trading off, paused, untested). Every cache records the epoch its refresh started in and
+    // is shown only while that is still the epoch, so a refresh that passed ReadsAllowed() before a stop can never put its
+    // facts back afterwards, however its write interleaves with the clear.
+    private long cacheEpoch;
+    private string? portSummary; // the last LOGGED bound-port read summary
+    private long portSummaryAt; // clock when it was logged; 0: never
 
     /// <summary>
-    /// The host for an available provider, or null: the panel then keeps its unavailable defaults. Production passes
-    /// <see cref="ProductionProvider"/> and the plugin log, nothing else.
+    /// The host for an available provider, or null: the panel then keeps its unavailable defaults. The plugin passes the
+    /// retail provider (or <see cref="FallbackProvider"/> without the reader) and the plugin log, nothing else.
     /// </summary>
     internal static ExchangeHost? ForProvider(IExchangePortProvider provider, Action<string> report) =>
         Available(provider) ? new ExchangeHost(provider, report) : null;
 
     /// <summary>
-    /// The gates are the IFExchangeTrading opt-in and the untested-build pause, and the wake is LedgerRuntime.WakeEconomy.
-    /// Only the contract tests (IF_CONTRACT_TESTS, never a shipped build) can substitute them.
+    /// The gates are the IFExchangeTrading opt-in and the untested-build Exchange pause (LedgerRuntime.ExchangePaused: R01
+    /// D2, which "Allow on untested build" does not lift), and the wake is LedgerRuntime.WakeEconomy. Only the contract
+    /// tests (IF_CONTRACT_TESTS, never a shipped build) can substitute them.
     /// </summary>
 #if IF_CONTRACT_TESTS
     internal ExchangeHost(IExchangePortProvider provider, Action<string> report, Func<bool>? tradingEnabled = null,
-        Func<bool>? commandsPaused = null, Action? wake = null, Func<long>? milliseconds = null)
+        Func<bool>? exchangePaused = null, Action? wake = null, Func<long>? milliseconds = null)
 #else
     internal ExchangeHost(IExchangePortProvider provider, Action<string> report)
 #endif
@@ -87,12 +104,12 @@ internal sealed class ExchangeHost : IExchangePanelHost, IExchangeBindHost
         this.report = report ?? throw new ArgumentNullException(nameof(report));
 #if IF_CONTRACT_TESTS
         this.tradingEnabled = tradingEnabled ?? (() => PlayerDiagnostics.Settings.IFExchangeTrading);
-        this.commandsPaused = commandsPaused ?? (() => LedgerRuntime.CommandsPaused);
+        this.exchangePaused = exchangePaused ?? (() => LedgerRuntime.ExchangePaused);
         this.wake = wake ?? LedgerRuntime.WakeEconomy;
         clock = milliseconds ?? (static () => Environment.TickCount64);
 #else
         this.tradingEnabled = () => PlayerDiagnostics.Settings.IFExchangeTrading;
-        this.commandsPaused = () => LedgerRuntime.CommandsPaused;
+        this.exchangePaused = () => LedgerRuntime.ExchangePaused;
         this.wake = LedgerRuntime.WakeEconomy;
         clock = static () => Environment.TickCount64;
 #endif
@@ -108,18 +125,35 @@ internal sealed class ExchangeHost : IExchangePanelHost, IExchangeBindHost
         catch (Exception ex) when (ex is not OutOfMemoryException) { return false; }
     }
 
-    // Native reads only while the player opted in, the build is not paused and the adapter is present.
-    private bool ReadsAllowed() => tradingEnabled() && !commandsPaused() && Available(provider);
+    // Native reads only while the player opted in, the build is tested (D2) and the adapter is present.
+    private bool ReadsAllowed() => tradingEnabled() && !exchangePaused() && Available(provider);
+
+    // Reads stopped: a new epoch makes every cache measured so far (or still being measured) unreadable, then drops them.
+    private void StopReads()
+    {
+        Interlocked.Increment(ref cacheEpoch);
+        Volatile.Write(ref ports, null);
+        Volatile.Write(ref survey, null);
+        Volatile.Write(ref portSummary, null); // the first read after a restart is logged again (rate limit permitting)
+    }
 
     // ---- Reads (engine queue) ---------------------------------------------------------------------------------------
 
     public IReadOnlyList<ExchangePortObservation> CapturePorts(WorldLedger ledger, Guid sessionGeneration)
     {
-        if (ledger?.Exchange is not { } exchange || sessionGeneration == Guid.Empty || !ReadsAllowed()) return [];
+        if (ledger?.Exchange is not { } exchange || sessionGeneration == Guid.Empty) return [];
+        if (!ReadsAllowed())
+        {
+            // Trading off or paused: drop what was measured, so turning it back on never shows old port facts.
+            StopReads();
+            return [];
+        }
         QueueRefresh(sessionGeneration);
         var cached = Volatile.Read(ref ports);
-        // Only facts measured for this session generation and these exact bindings: a rebind or reload drops them.
-        return cached is not null && cached.Generation == sessionGeneration && cached.Bindings.SequenceEqual(exchange.Ports)
+        // Only facts measured in this epoch, for this session generation and these exact bindings: a stop, rebind or
+        // reload drops them.
+        return cached is not null && cached.Epoch == Volatile.Read(ref cacheEpoch) && cached.Generation == sessionGeneration &&
+            cached.Bindings.SequenceEqual(exchange.Ports)
             ? cached.Ports : [];
     }
 
@@ -147,15 +181,20 @@ internal sealed class ExchangeHost : IExchangePanelHost, IExchangeBindHost
     public PortBindSurveyRead? CaptureBindCandidates(WorldLedger ledger, Guid sessionGeneration)
     {
         var view = Volatile.Read(ref bindView);
-        if (!IsOpen(view) || ledger?.Exchange is not { } exchange || sessionGeneration == Guid.Empty || !ReadsAllowed()) return null;
+        if (!IsOpen(view) || ledger?.Exchange is not { } exchange || sessionGeneration == Guid.Empty) return null;
+        if (!ReadsAllowed())
+        {
+            StopReads();
+            return null;
+        }
         var now = clock();
         // A survey is kept fresh only while the panel keeps asking: after a gap the old one is not shown again.
         var wantedBefore = Interlocked.Exchange(ref surveyWantedAt, now);
         QueueRefresh(sessionGeneration);
         if (wantedBefore == 0 || now - wantedBefore >= (long)SurveyWantedFor.TotalMilliseconds) return null;
         var cached = Volatile.Read(ref survey);
-        return cached is not null && cached.View == view && cached.Generation == sessionGeneration &&
-            cached.Bindings.SequenceEqual(exchange.Ports)
+        return cached is not null && cached.Epoch == Volatile.Read(ref cacheEpoch) && cached.View == view &&
+            cached.Generation == sessionGeneration && cached.Bindings.SequenceEqual(exchange.Ports)
             ? new PortBindSurveyRead(cached.Survey, (int)Math.Clamp((now - cached.MeasuredAt) / 1000, 0, int.MaxValue))
             : null;
     }
@@ -202,13 +241,14 @@ internal sealed class ExchangeHost : IExchangePanelHost, IExchangeBindHost
     // continuation would double the hitch; the next periodic refresh measures one if the bindings changed.
     private void RefreshOnServerScene(LedgerHostCommands.Host selected, bool maySurvey)
     {
+        // The epoch is read BEFORE the gate: a stop after this point raises it, so what this refresh writes is never shown.
+        var epoch = Volatile.Read(ref cacheEpoch);
         if (!ReadsAllowed()) return;
         var generation = selected.State.SessionGeneration;
         var exchange = selected.State.Capture().Ledger?.Exchange;
         if (exchange is null)
         {
-            Volatile.Write(ref ports, new PortCache(generation, [], []));
-            Volatile.Write(ref survey, null);
+            if (Publish(ref ports, new PortCache(generation, [], [], epoch), epoch)) Publish(ref survey, null, epoch);
             return;
         }
         var observed = new List<ExchangePortObservation>(exchange.Ports.Length);
@@ -220,11 +260,40 @@ internal sealed class ExchangeHost : IExchangePanelHost, IExchangeBindHost
             var presence = Read(() => provider.MeasurePresence(selected.Server, binding.PortKey), "presence");
             observed.Add(new(binding.StationId, observation, presence?.PortKey == binding.PortKey ? presence.DistanceMeters : null));
         }
-        Volatile.Write(ref ports, new PortCache(generation, exchange.Ports, observed.ToArray()));
+        if (!Publish(ref ports, new PortCache(generation, exchange.Ports, observed.ToArray(), epoch), epoch)) return;
+        ReportPortSummary(FormattableString.Invariant(
+            $"Exchange ports read: {observed.Count} of {exchange.Ports.Length} bound; writers {(observed.Count == 0 ? "none" : string.Join(",", observed.Select(o => o.Observation.Writers)))}."),
+            epoch);
         if (!maySurvey || !SurveyDue(generation, exchange.Ports, out var view)) return;
         var measured = Read(() => provider.SurveyBindCandidates(selected.Server, exchange), "bind survey");
-        // Measured for the epoch read before the scan: a close or reopen meanwhile makes it unreadable.
-        Volatile.Write(ref survey, new SurveyCache(generation, exchange.Ports, measured, clock(), view));
+        // Measured for the bind-view epoch read before the scan: a close or reopen meanwhile makes it unreadable.
+        Publish(ref survey, new SurveyCache(generation, exchange.Ports, measured, clock(), view, epoch), epoch);
+    }
+
+    // Re-check before the write: a refresh that started before a stop never overwrites what a later epoch wrote (the stamp
+    // already hides it from readers; this keeps it from replacing a fresh cache). Only replaces the value it saw.
+    private bool Publish<T>(ref T? field, T? value, long epoch) where T : class
+    {
+        var seen = Volatile.Read(ref field);
+        if (Volatile.Read(ref cacheEpoch) != epoch) return false;
+        return ReferenceEquals(Interlocked.CompareExchange(ref field, value, seen), seen);
+    }
+
+    // Server scene only (refreshes are serialized). Player-visible evidence that the reader works and when a port changes
+    // state: logged when the summary differs from the last one logged, at most once per PortSummaryInterval. A change
+    // inside the interval is logged by the first refresh after it, if it still holds. Nothing from a stopped epoch.
+    private void ReportPortSummary(string summary, long epoch)
+    {
+        if (epoch != Volatile.Read(ref cacheEpoch) || summary == Volatile.Read(ref portSummary)) return;
+        var now = clock();
+        var last = Volatile.Read(ref portSummaryAt);
+        if (last != 0 && now - last < (long)PortSummaryInterval.TotalMilliseconds) return;
+        if (!Publish(ref portSummary, summary, epoch)) return;
+        // A stop that cleared the summary just before this write must not leave it set: the first read after a restart
+        // is logged again.
+        if (Volatile.Read(ref cacheEpoch) != epoch) { Interlocked.CompareExchange(ref portSummary, null, summary); return; }
+        Volatile.Write(ref portSummaryAt, now == 0 ? 1 : now);
+        report(summary);
     }
 
     // Server scene. A survey is due only while the bind view is open and the panel asked within SurveyWantedFor, and then
@@ -238,7 +307,7 @@ internal sealed class ExchangeHost : IExchangePanelHost, IExchangeBindHost
         if (!IsOpen(view) || wanted == 0 || now - wanted >= (long)SurveyWantedFor.TotalMilliseconds) return false;
         var requested = Interlocked.Exchange(ref surveyRequested, 0) != 0;
         var cached = Volatile.Read(ref survey);
-        var current = cached is not null && cached.View == view && cached.Generation == generation &&
+        var current = cached is not null && cached.Epoch == Volatile.Read(ref cacheEpoch) && cached.View == view && cached.Generation == generation &&
             cached.Bindings.SequenceEqual(bindings) && now - cached.MeasuredAt < (long)SurveyInterval.TotalMilliseconds;
         return requested || !current;
     }
@@ -374,7 +443,7 @@ internal sealed class ExchangeHost : IExchangePanelHost, IExchangeBindHost
     private LedgerCommandRefusal Refusal(Func<bool> maySubmit)
     {
         if (!maySubmit() || !tradingEnabled() || !Available(provider)) return LedgerCommandRefusal.NotReady;
-        return commandsPaused() ? LedgerCommandRefusal.UntestedGameBuild : LedgerCommandRefusal.None;
+        return exchangePaused() ? LedgerCommandRefusal.UntestedGameBuild : LedgerCommandRefusal.None;
     }
 
     private void Wake()
