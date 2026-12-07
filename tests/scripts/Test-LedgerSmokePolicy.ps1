@@ -272,7 +272,7 @@ $w3Reload = [ordered]@{ fixtureScanTruncated = $false; first_mode = 'Active'; fi
     reloadBuyRetry_replayed = $true; reloadBuyRetry_nativeInvoked = $false; reloadBuyRetry_oreDelta = 0
     limitTrip_outcome = 'refused'; limitTrip_refusal = 'DomainRejected'; limitTrip_nativeInvoked = $false; limitTrip_oreDelta = 0; limitTrip_source = 'direct:limitBelowQuote'
     uncertainTrade_outcome = 'Uncertain'; uncertainTrade_nativeInvoked = $true; uncertainTrade_modeAfter = 'Quarantined'
-    buyWhileQuarantined_outcome = 'refused'; buyWhileQuarantined_refusal = 'Quarantined'; buyWhileQuarantined_nativeInvoked = $false; buyWhileQuarantined_previewRefusal = 'The Exchange is quarantined.'
+    buyWhileQuarantined_outcome = 'refused'; buyWhileQuarantined_refusal = 'Quarantined'; buyWhileQuarantined_nativeInvoked = $false; buyWhileQuarantined_previewRefusal = 'The Exchange is quarantined. Save a bug report for review before resuming trades.'
     uncertainReplay_outcome = 'refused'; uncertainReplay_refusal = 'StationUncertain'; uncertainReplay_nativeInvoked = $false
     acknowledge_outcome = 'accepted'; buyAfterAcknowledge_outcome = 'Applied' }
 function W3Window([int]$index, [bool]$trading, [int]$nonEmpty) {
@@ -296,7 +296,13 @@ $w3Bad = @(
     @('Survey', 'buyRetry_replayed', $false, 'OpReplay'), @('Survey', 'buy_oreDelta', 10, 'OpReplay'),
     @('Reload', 'first_revision', 10, 'ForcedStop'), @('Reload', 'reloadBuy_orderId', 'cd', 'ForcedStop'), @('Reload', 'reloadBuy_oreDelta', 10, 'ForcedStop'),
     @('Reload', 'reloadBuyRetry_nativeInvoked', $true, 'ForcedStop'), @('Reload', 'limitTrip_nativeInvoked', $true, 'LimitTrip'), @('Reload', 'limitTrip_source', 'direct', 'LimitTrip'),
-    @('Reload', 'uncertainTrade_modeAfter', 'Active', 'Uncertain'), @('Reload', 'uncertainReplay_refusal', 'None', 'Uncertain'), @('Reload', 'acknowledge_outcome', 'refused', 'Uncertain'))
+    @('Reload', 'uncertainTrade_modeAfter', 'Active', 'Uncertain'), @('Reload', 'uncertainReplay_refusal', 'None', 'Uncertain'), @('Reload', 'acknowledge_outcome', 'refused', 'Uncertain'),
+    # #96: the refusals are pinned, the preview reason is Quarantined (not just any text), and the repeat needs an order id.
+    @('Survey', 'buyWhileDead_refusal', 'PortRejected', 'Presence'), @('Survey', 'buyWhileDead_refusal', 'OutOfRange', 'Presence'), @('Survey', 'buyWhileDead_refusal', $null, 'Presence'),
+    @('Reload', 'limitTrip_refusal', 'PortRejected', 'LimitTrip'), @('Reload', 'limitTrip_refusal', 'Quarantined', 'LimitTrip'), @('Reload', 'limitTrip_refusal', $null, 'LimitTrip'),
+    @('Reload', 'buyWhileQuarantined_previewRefusal', 'Exchange prices may have changed. Review the new quote and confirm it again.', 'Uncertain'),
+    @('Reload', 'buyWhileQuarantined_previewRefusal', 'The Exchange is quarantined.', 'Uncertain'), @('Reload', 'buyWhileQuarantined_previewRefusal', 3, 'Uncertain'),
+    @('Reload', 'reloadBuy_orderId', $null, 'ForcedStop'), @('Reload', 'reloadBuy_orderId', '', 'ForcedStop'))
 foreach ($bad in $w3Bad) {
     $s = [ordered]@{} + $w3Survey; $p = [ordered]@{} + $w3Perf; $r = [ordered]@{} + $w3Reload
     $target = @{ Survey = $s; Perf = $p; Reload = $r }[$bad[0]]
@@ -318,6 +324,54 @@ $facts = W3Facts; $facts.perfWindows = @((W3Window 0 $true 0)) + @($facts.perfWi
 Assert-True ((Get-SE2W3CaseResults -Survey $w3Survey -Perf $w3Perf -Reload $w3Reload -Facts $facts)['PERF-002'].status -ceq 'failed') 'A trading-on window with no port read passed.'
 $facts = W3Facts; $facts.perfWindows = @((W3Window 0 $true 10), (W3Window 1 $false 3)) + @($facts.perfWindows | Select-Object -Skip 2)
 Assert-True ((Get-SE2W3CaseResults -Survey $w3Survey -Perf $w3Perf -Reload $w3Reload -Facts $facts)['PERF-002'].status -ceq 'failed') 'A trading-off window with port reads passed.'
+# #96: six windows are not enough; they must be three trading-on and three trading-off windows.
+foreach ($split in @(@($true, $true, $true, $true, $false, $false), @($true, $true, $true, $true, $true, $true), @($false, $false, $false, $false, $false, $false))) {
+    $facts = W3Facts
+    $facts.perfWindows = @(for ($i = 0; $i -lt 6; $i++) { W3Window $i $split[$i] $(if ($split[$i]) { 10 } else { 0 }) })
+    $perf = (Get-SE2W3CaseResults -Survey $w3Survey -Perf $w3Perf -Reload $w3Reload -Facts $facts)['PERF-002']
+    Assert-True ($perf.status -ceq 'failed' -and @($perf.failures | Where-Object { $_ -clike 'perfWindowsOnOff:*' }).Count -eq 1) ('Six perf windows that are not three on and three off passed: ' + ($split -join ','))
+}
+# #96: the frame budget. On - off at p95 within $script:SE2W3FrameBudgetMs passes; over it, or a window without p95, fails.
+function W3BudgetWindows([string]$metric, $onP95) {
+    return @(for ($i = 0; $i -lt 6; $i++) {
+            $w = W3Window $i ($i % 2 -eq 0) $(if ($i % 2 -eq 0) { 10 } else { 0 })
+            if ($i % 2 -eq 0) { $w.$metric.p95 = $onP95 }
+            $w
+        })
+}
+Assert-True ($script:SE2W3FrameBudgetMs -eq 1.0) 'The PERF-002 frame budget is 1 ms of p95 (on - off).'
+foreach ($metric in @('updateMs', 'presentMs')) {
+    $facts = W3Facts; $facts.perfWindows = W3BudgetWindows $metric 18.9
+    $perf = (Get-SE2W3CaseResults -Survey $w3Survey -Perf $w3Perf -Reload $w3Reload -Facts $facts)['PERF-002']
+    Assert-True ($perf.status -ceq 'passed' -and $perf.numbers[$metric + '_p95_onMinusOff'] -eq 0.9) "A $metric p95 difference within the frame budget failed: $(@($perf.failures) -join ',')"
+    $facts = W3Facts; $facts.perfWindows = W3BudgetWindows $metric 19.5
+    $perf = (Get-SE2W3CaseResults -Survey $w3Survey -Perf $w3Perf -Reload $w3Reload -Facts $facts)['PERF-002']
+    Assert-True ($perf.status -ceq 'failed' -and @($perf.failures) -ccontains ('perfFrameBudget:' + $metric)) "A $metric p95 difference over the frame budget passed."
+    $facts = W3Facts; $facts.perfWindows = W3BudgetWindows $metric $null
+    $perf = (Get-SE2W3CaseResults -Survey $w3Survey -Perf $w3Perf -Reload $w3Reload -Facts $facts)['PERF-002']
+    Assert-True ($perf.status -ceq 'failed' -and @($perf.failures) -ccontains ('perfFrameStatsMissing:' + $metric)) "Perf windows with no trading-on $metric p95 passed."
+}
+# A faster frame with trading on is no budget failure.
+$facts = W3Facts; $facts.perfWindows = W3BudgetWindows 'updateMs' 12
+Assert-True ((Get-SE2W3CaseResults -Survey $w3Survey -Perf $w3Perf -Reload $w3Reload -Facts $facts)['PERF-002'].status -ceq 'passed') 'A negative on - off difference failed the frame budget.'
+# #96: ForcedStop needs both order ids. Two missing ids compare equal; that must not pass as the same order.
+$facts = W3Facts; $facts.kill = Ev 'w3KillReady' @{ outcome = 'Applied'; oreBefore = 6; oreAfter = 11 }
+$r = [ordered]@{} + $w3Reload; $r.Remove('reloadBuy_orderId')
+$forced = (Get-SE2W3CaseResults -Survey $w3Survey -Perf $w3Perf -Reload $r -Facts $facts)['ForcedStop']
+Assert-True ($forced.status -ceq 'failed' -and @($forced.failures) -ccontains 'killOrderIdMissing' -and @($forced.failures) -ccontains 'reloadOrderIdMissing') 'A forced stop with both order ids missing passed.'
+$facts = W3Facts; $facts.kill = Ev 'w3KillReady' @{ outcome = 'Applied'; orderId = ''; oreBefore = 6; oreAfter = 11 }
+$forced = (Get-SE2W3CaseResults -Survey $w3Survey -Perf $w3Perf -Reload $w3Reload -Facts $facts)['ForcedStop']
+Assert-True ($forced.status -ceq 'failed' -and @($forced.failures) -ccontains 'killOrderIdMissing') 'A forced stop with an empty kill order id passed.'
+$facts = W3Facts; $facts.kill = Ev 'w3KillReady' @{ outcome = 'Applied'; oreBefore = 6; oreAfter = 11 }
+$forced = (Get-SE2W3CaseResults -Survey $w3Survey -Perf $w3Perf -Reload $w3Reload -Facts $facts)['ForcedStop']
+Assert-True ($forced.status -ceq 'failed' -and @($forced.failures) -ccontains 'killOrderIdMissing') 'A forced stop with no kill order id passed.'
+# The pinned values pass and name their failure when wrong.
+$s = [ordered]@{} + $w3Survey; $s['buyWhileDead_refusal'] = 'OutOfRange'
+Assert-True (@((Get-SE2W3CaseResults -Survey $s -Perf $w3Perf -Reload $w3Reload -Facts (W3Facts))['Presence'].failures) -ccontains 'buyWhileDeadNotPresenceUnknown') 'A dead buy refused for another reason passed.'
+$r = [ordered]@{} + $w3Reload; $r['limitTrip_refusal'] = 'PortRejected'
+Assert-True (@((Get-SE2W3CaseResults -Survey $w3Survey -Perf $w3Perf -Reload $r -Facts (W3Facts))['LimitTrip'].failures) -ccontains 'limitNotDomainRejected') 'A limit trip refused for another reason passed.'
+$r = [ordered]@{} + $w3Reload; $r['buyWhileQuarantined_previewRefusal'] = 'Bind a port to this station before confirming an order.'
+Assert-True (@((Get-SE2W3CaseResults -Survey $w3Survey -Perf $w3Perf -Reload $r -Facts (W3Facts))['Uncertain'].failures) -ccontains 'previewNotQuarantinedReason') 'A preview refused for another reason passed while quarantined.'
 $truncated = [ordered]@{} + $w3Survey; $truncated['fixtureScanTruncated'] = $null
 $result = Get-SE2W3CaseResults -Survey $truncated -Perf $w3Perf -Reload $w3Reload -Facts (W3Facts)
 Assert-True (@($result.Keys | Where-Object { $result[$_].status -ceq 'passed' }).Count -eq 0) 'An unknown survey fixture scan left a W3 case passing.'
@@ -333,6 +387,65 @@ Assert-True (@(Get-SE2W3KillFailures -Check $killCheck -Events (@($killEvents) +
 Assert-True (@(Get-SE2W3KillFailures -Check $killCheck -Events @($killEvents | Select-Object -First 3) -RunId $run) -ccontains 'killedBeforeKillReady') 'A kill before w3KillReady passed.'
 $cleanCheck = [ordered]@{} + $killCheck; $cleanCheck['forcedStop'] = $false; $cleanCheck['cleanEngineShutdown'] = $true; $cleanCheck['exitCode'] = 0
 Assert-True (@(Get-SE2W3KillFailures -Check $cleanCheck -Events $killEvents -RunId $run).Count -ge 3) 'A clean close passed as a W3 kill.'
+
+# #96 NeverEnabled: only the exact trading-on host notice is not activity; any other Exchange line counts.
+$prefix = '2026-12-03 13:00:00.000 [IF] '
+$notice = $prefix + 'Exchange host: retail port reader; trading on in settings.'
+$never = Get-SE2NeverEnabledExchangeLines -Lines @(($prefix + 'Plugin constructed; v0.2.1.'), $notice)
+Assert-True ($never.exchangeHostNotice -eq 1 -and $never.exchangeLogLines -eq 0) 'The trading-on host notice alone must read as no Exchange activity.'
+foreach ($bad in @(
+        @(($prefix + 'Exchange host: retail port reader; trading off in settings.'), 0, 1),
+        @(($prefix + 'Exchange host: unavailable (no port reader); the Exchange tab stays read-only.'), 0, 1),
+        @(($prefix + 'Exchange host: retail port reader; trading on in settings. Port read follows.'), 0, 1),
+        @(($prefix + 'Exchange host: retail port reader; trading on in settings.x'), 0, 1),
+        @(($prefix + 'exchange host: retail port reader; trading on in settings.'), 0, 0),
+        @(($prefix + 'Exchange ports read: 1 of 1 bound; writers Isolated.'), 0, 1))) {
+    $result = Get-SE2NeverEnabledExchangeLines -Lines @($bad[0])
+    Assert-True ($result.exchangeHostNotice -eq $bad[1] -and $result.exchangeLogLines -eq $bad[2]) ('NeverEnabled line miscounted: ' + $bad[0])
+}
+$twice = Get-SE2NeverEnabledExchangeLines -Lines @($notice, $notice, ($prefix + 'Exchange ports read: 0 of 1 bound.'))
+Assert-True ($twice.exchangeHostNotice -eq 2 -and $twice.exchangeLogLines -eq 1) 'Two notices and one port read must count as two notices and one activity line.'
+$none = Get-SE2NeverEnabledExchangeLines -Lines @()
+Assert-True ($none.exchangeHostNotice -eq 0 -and $none.exchangeLogLines -eq 0) 'An empty or missing log has no notice (so tradingOnNotConfirmed fails).'
+Assert-True ($script:SE2TradingOnHostNotice -ceq 'Exchange host: retail port reader; trading on in settings.') 'The trading-on notice text.'
+
+# #96 W1b-K: a missing key is reported on its own; only two present keys are compared.
+function W1bKeys($final, $reload, $copy) { Get-SE2W1bKeyAcrossSave -Survey ([ordered]@{ KkeyFinal = $final }) -Reload ([ordered]@{ KkeyNow = $reload }) -Copy ([ordered]@{ KkeyNow = $copy }) }
+$k = W1bKeys 'k1' 'k1' 'k1'
+Assert-True ($k.sameAfterReload -eq $true -and $k.sameAfterCopy -eq $true -and -not $k.keyFinalMissing -and -not $k.reloadKeyMissing -and -not $k.copyKeyMissing) 'Equal W1b keys must compare equal.'
+$k = W1bKeys 'k1' 'k2' 'K1'
+Assert-True ($k.sameAfterReload -eq $false -and $k.sameAfterCopy -eq $false -and -not $k.keyFinalMissing) 'A changed W1b key (case included) must compare false, and is not a missing key.'
+foreach ($missing in @($null, '', 5)) {
+    $k = W1bKeys $missing 'k1' 'k1'
+    Assert-True ($k.keyFinalMissing -eq $true -and $null -eq $k.sameAfterReload -and $null -eq $k.sameAfterCopy -and $null -eq $k.surveyKeyFinal) "A missing survey key ($missing) must read keyFinalMissing, not a changed key."
+}
+$k = W1bKeys 'k1' $null 'k1'
+Assert-True ($k.reloadKeyMissing -eq $true -and $null -eq $k.sameAfterReload -and $k.sameAfterCopy -eq $true -and -not $k.keyFinalMissing) 'A missing reload key must read reloadKeyMissing.'
+$k = Get-SE2W1bKeyAcrossSave -Survey $null -Reload ([ordered]@{ KkeyNow = 'k1' }) -Copy $null
+Assert-True ($k.keyFinalMissing -and $k.copyKeyMissing -and $null -eq $k.sameAfterReload -and $null -eq $k.sameAfterCopy) 'A launch with no w1bSummary must read as missing keys.'
+
+# #96 engine warnings: every ledger launch keeps the counted lines, and every case lists the launches that logged any.
+$engine = @('2026-12-03 13:00:01.000 - Main Thread ->  Info: World loaded',
+    '2026-12-03 13:00:02.000 - Main Thread ->  Warning: Grid split produced an empty grid',
+    '2026-12-03 13:00:03.000 - Worker 2 ->  Error: Physics body missing',
+    'Warning: not an engine line')
+$warned = @(Get-SE2LedgerWarningLines -Lines $engine)
+Assert-True ($warned.Count -eq 2 -and $warned[0].EndsWith('empty grid') -and $warned[1].EndsWith('Physics body missing')) 'The engine warning and error lines (and only those) must be kept.'
+Assert-True ($warned.Count -eq @($engine | Where-Object { $_ -match ' - [^>]*->  (Warning|Error): ' }).Count) 'The kept lines must be the lines loggedWarningsOrErrors counts.'
+$long = '2026-12-03 13:00:02.000 - Main Thread ->  Warning: ' + ('x' * 1000)
+$many = @(Get-SE2LedgerWarningLines -Lines @(1..30 | ForEach-Object { $long }))
+Assert-True ($many.Count -eq 20 -and @($many | Where-Object { $_.Length -ne 300 }).Count -eq 0) 'Kept warning lines are clipped to 300 characters, at most 20.'
+Assert-True (@(Get-SE2LedgerWarningLines -Lines @()).Count -eq 0) 'No lines, no warnings.'
+$launches = @([ordered]@{ label = 'survey'; loggedWarningsOrErrors = 0 }, [ordered]@{ label = 'reload'; loggedWarningsOrErrors = 2 })
+Assert-True ((@(Get-SE2CaseEngineWarnings -Launches $launches) -join '|') -ceq 'reload: 2') 'A launch that logged warnings must be listed with its count.'
+Assert-True (@(Get-SE2CaseEngineWarnings -Launches @([ordered]@{ label = 'survey'; loggedWarningsOrErrors = 0 })).Count -eq 0) 'A launch without warnings is not listed.'
+foreach ($badCount in @($null, '2', $true)) {
+    $entry = [ordered]@{ label = 'copy' }
+    if ($null -ne $badCount) { $entry['loggedWarningsOrErrors'] = $badCount }
+    Assert-True ((@(Get-SE2CaseEngineWarnings -Launches @($entry)) -join '|') -ceq 'copy: unknown') "A missing or non-numeric warning count ($badCount) must read unknown, never none."
+}
+Assert-True ((@(Get-SE2CaseEngineWarnings -Launches @([pscustomobject]@{ label = 'kill'; loggedWarningsOrErrors = 1 })) -join '|') -ceq 'kill: 1') 'A JSON-read launch is listed too.'
+Assert-True (@(Get-SE2CaseEngineWarnings -Launches @()).Count -eq 0) 'A case with no launches lists nothing.'
 Write-Host 'PASS: spike probes run alone; only the survey saves its own run.'
 
 # ---- Launcher wiring (source checks) ----
@@ -343,7 +456,17 @@ Assert-True ($launcher.Contains("Get-SE2EventValue `$doneEvent[0] 'coversAnchorT
 Assert-True ($launcher.Contains("(Get-SE2EventValue `$doneEvent[0] 'coversSplitWatch') -ne `$true) { `$gate += 'w1bSplitWatchShort' }") -and
     $launcher.Contains("if (-not `$summary.Count) { `$gate += 'noW1bSummary' }") -and $launcher.Contains("-Spike W1bSurvey) ``") -and
     $launcher.Contains("'-startContent:SurvivalNOFTUE' '`"phase`":`"(save(Completed|Failed)|spikeFailed|ledgerFailed)`"' 360") -and
-    $launcher.Contains("sameAfterReload = [bool]`$keyFinal -and") -and $launcher.Contains("sameAfterCopy = [bool]`$keyFinal -and")) 'W1b launches gate on spikeDone, w1bSummary and the split watch, and compare the key across save, reload and copy.'
+    $launcher.Contains("`$case['w1bKeyAcrossSave'] = Get-SE2W1bKeyAcrossSave -Survey `$case.launches[0].w1b -Reload `$case.launches[1].w1b -Copy `$case.launches[2].w1b") -and
+    -not $launcher.Contains('sameAfterReload = [bool]')) 'W1b launches gate on spikeDone, w1bSummary and the split watch, and compare the key across save, reload and copy.'
+# #96: engine warnings are never dropped. Every ledger launch keeps the counted lines and every case lists its warned launches.
+Assert-True ($launcher.Contains("`$check['loggedWarningLines'] = @(Get-SE2LedgerWarningLines -Lines `$lines)") -and
+    $launcher.Contains("`$case['engineWarnings'] = @(Get-SE2CaseEngineWarnings -Launches `$case.launches)") -and
+    ($launcher.IndexOf("`$case['engineWarnings'] =") -gt $launcher.IndexOf('& $Body $case')) -and
+    ($launcher.IndexOf("`$case['engineWarnings'] =") -lt $launcher.IndexOf("Write-Host `"Ledger case `${Name}:"))) 'Ledger launches must record warning lines and cases their warned launches (after the body ran).'
+# Every gate that drops loggedWarningsOrErrors sits in a case that runs through Invoke-SE2LedgerCase (so it is recorded).
+$dropped = [regex]::Matches($launcher, 'Where-Object \{ \$_ -cne ''loggedWarningsOrErrors'' \}')
+$caseStart = $launcher.IndexOf("if (`$Mode -eq 'Ledger') {")
+Assert-True ($dropped.Count -ge 6 -and @($dropped | Where-Object { $_.Index -lt $caseStart }).Count -eq 0) 'Warnings are dropped only inside ledger cases, where they are recorded.'
 # W2: the run's own settings.json opts in to trading; a launch fails only when the probe did not finish.
 Assert-True ($launcher.Contains("'{`"IFExchangeTrading`":true}' | Set-Content -LiteralPath (Join-Path `$dir 'settings.json') -Encoding ascii") -and
     $launcher.Contains("`$dir = Join-Path `$appData 'IndustrialFrontier'") -and $launcher.Contains("if (-not `$summary.Count) { `$gate += 'noW2Summary' }") -and
@@ -361,8 +484,10 @@ Assert-True ($launcher.Contains("-Initialize -SaveName `$save -Spike W3Survey) '
     $launcher.Contains("if (-not `$Kill -and `$null -eq `$verdicts) { `$gate += 'noW3Summary' }") -and
     $launcher.Contains("`$w3 = Get-SE2W3CaseResults -Survey `$survey.verdicts") -and
     @([regex]::Matches($launcher, 'Set-SE2W3Settings')).Count -ge 4) 'W3 launches opt in through the run settings, gate the kill and compare the save around it.'
-Assert-True ($launcher.Contains("Where-Object { -not `$_.Contains('Exchange host: ') }).Count") -and
-    $launcher.Contains("if (`$read.Check.exchangeHostNotice -ne 1) { `$neverFailures.Add('tradingOnNotConfirmed') }")) 'NeverEnabled must count every Exchange line but the host notice, and require that notice to say trading on.'
+Assert-True ($launcher.Contains("`$neverExchange = Get-SE2NeverEnabledExchangeLines -Lines @(Get-Content -LiteralPath `$neverLog -ErrorAction SilentlyContinue)") -and
+    -not $launcher.Contains("Where-Object { -not `$_.Contains('Exchange host: ') }") -and
+    $launcher.Contains("if (`$read.Check.exchangeLogLines -ne 0) { `$neverFailures.Add('exchangeActivityLogged') }") -and
+    $launcher.Contains("if (`$read.Check.exchangeHostNotice -ne 1) { `$neverFailures.Add('tradingOnNotConfirmed') }")) 'NeverEnabled must count every Exchange line but the exact trading-on host notice, and require that notice once.'
 Assert-True ($launcher.Contains("'Ledger')][string]`$Mode") -and $launcher.Contains("`$Mode -eq 'SessionMarker' -or `$Mode -eq 'Ledger'")) 'Ledger must share the marker isolation rules.'
 Assert-True ($launcher.Contains('Copy-SE2LedgerSmokeBuild -ManifestPath $MarkerBuildInfo -ExpectedSource $MarkerSource')) 'Ledger manifest validation not wired.'
 Assert-True ($launcher.Contains("(Join-Path `$deploy 'IndustrialFrontier.SE2.Plugin.dll') + ';' + (Join-Path `$deploy 'IndustrialFrontier.SE2.LedgerDriver.dll')")) 'Plugin must load before the driver.'

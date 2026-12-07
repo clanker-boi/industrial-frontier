@@ -1127,8 +1127,11 @@ internal sealed class LedgerW1bProbe(LedgerDriverConfig cfg, Session server, Act
     {
         if (!Survey) return;
         var character = FindLocalCharacter(out var match);
-        var detail = new Dictionary<string, object?> { ["characterMatch"] = match };
-        if (character is null || Transform(character) is not { } before || isoSurface is not { } iso || chosenFrame < 0)
+        var detail = new Dictionary<string, object?> { ["characterMatch"] = match, ["rayState"] = Volatile.Read(ref rayState) };
+        // As in Spawn: the ray results are read only once the physics continuation has finished (rayState 2), and only
+        // toward the port Spawn actually placed.
+        if (Volatile.Read(ref rayState) != 2 || isoGrid is null || character is null || Transform(character) is not { } before ||
+            isoSurface is not { } iso || chosenFrame < 0)
         {
             cfg.WriteEvent("w1bT", "Prerequisite", detail);
             return;
@@ -1155,7 +1158,7 @@ internal sealed class LedgerW1bProbe(LedgerDriverConfig cfg, Session server, Act
     {
         if (Interlocked.Exchange(ref finished, 1) != 0) return;
         timer?.Dispose();
-        UnsubscribeSignals();
+        Release();
         try { Summary(); }
         catch (Exception ex) { cfg.WriteEvent("spikeStepError", ex.GetType().Name, new Dictionary<string, object?> { ["spike"] = "W1b-summary", ["message"] = Trim(ex.Message) }); }
         var splitWatch = splitAtMs < 0 ? 0 : (wall.ElapsedMilliseconds - splitAtMs) / 1000.0;
@@ -1260,8 +1263,39 @@ internal sealed class LedgerW1bProbe(LedgerDriverConfig cfg, Session server, Act
     {
         if (Interlocked.Exchange(ref finished, 1) != 0) return;
         timer?.Dispose();
-        if (server.Scene.IsCurrentThreadDCS()) UnsubscribeSignals();
+        ReleaseOnScene();
         cfg.WriteEvent(phase, error, new Dictionary<string, object?> { ["ticks"] = ticks });
+    }
+
+    /// <summary>Server scene thread: unsubscribes the port signal and drops every engine reference the probe holds, so
+    /// nothing outlives the probe (a destroyed grid's pooled entity can still look in scene).</summary>
+    private void Release()
+    {
+        lock (gate)
+        {
+            UnsubscribeSignals();
+            isoEntitySubscribed = null;
+            kGrid = null;
+            isoGrid = null;
+            holderAtBaseline = null;
+        }
+    }
+
+    /// <summary>Release on the server scene thread: directly when already there, else through the engine queue and the
+    /// scene (the same route as Queue). Finish can run off the scene thread (a timer or queue failure).</summary>
+    private void ReleaseOnScene()
+    {
+        if (server.Scene.IsCurrentThreadDCS()) { Release(); return; }
+        try
+        {
+            if (!VRageCore.HasValue) return;
+            Singleton<VRageCore>.Instance.UpdateQueue.Enqueue(() =>
+            {
+                try { server.Scene.MoveToDCS().OnCompleted(() => { try { Release(); } catch (Exception) { } }); }
+                catch (Exception) { /* the session is ending: nothing is left to unsubscribe from */ }
+            });
+        }
+        catch (Exception) { /* the session is ending: nothing is left to unsubscribe from */ }
     }
 
     public void Dispose()

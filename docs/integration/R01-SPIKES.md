@@ -1171,8 +1171,14 @@ capture read ports; with trading off, none did. On − off differences:
 | 3 | +0.007 ms | +0.006 ms | −0.001 ms | +0.002 ms |
 | 2 | −0.006 ms | −0.020 ms | +0.001 ms | −0.021 ms |
 
-No measurable frame impact: every difference is within ±0.03 ms of a
-16.67 ms frame.
+No measurable frame impact. In Run 4 every difference is within ±0.01 ms,
+and across Runs 2 to 4 within ±0.03 ms, of a 16.67 ms frame.
+
+The harness now fails the PERF case unless it has exactly 3 trading-on and
+3 trading-off windows. It also fails when the on − off p95 difference
+(update or present) is missing or above 1.0 ms. That is about 30 times the
+largest difference seen and about 6% of a frame. There is no absolute
+frame-time limit, because the absolute p95 follows vsync and the machine.
 
 Limits:
 

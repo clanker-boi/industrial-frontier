@@ -151,7 +151,7 @@ public sealed class LedgerSpikeGuardTests
         Assert.Single(Regex.Matches(probe, @"DevCharacterPlacement\.\w+\("));
         Assert.Contains("DevCharacterPlacement.Teleport(", probe, StringComparison.Ordinal);
         // Every write sits in the SURVEY WRITES region, every method there starts with the Survey guard, and the region is
-        // entered only through SurveyTimeline, which runs only in Survey.
+        // entered only through SurveyTimeline, which runs only in Survey. Formatting-tolerant (ProbeSourceScan, #96).
         var start = probe.IndexOf("// ==== SURVEY WRITES", StringComparison.Ordinal);
         var end = probe.IndexOf("// ==== END SURVEY WRITES", StringComparison.Ordinal);
         Assert.True(start > 0 && end > start);
@@ -159,15 +159,7 @@ public sealed class LedgerSpikeGuardTests
         foreach (Match write in Regex.Matches(probe, @"(LedgerSpikeNative|DevCharacterPlacement)\.\w+\("))
             Assert.InRange(write.Index, start, end);
         string[] writers = ["SurveyTimeline", "Op", "RecheckS2", "Spawn", "Baseline", "StackOps", "AddBlockN", "RemoveNamed", "Teleport"];
-        var declared = Regex.Matches(region, @"\n    private [\w<>?,\s]+? (\w+)\([^)]*\)\r?\n    \{");
-        var guarded = Regex.Matches(region, @"\n    private [\w<>?,\s]+? (\w+)\([^)]*\)\r?\n    \{\r?\n\s*if \(!Survey\) (return;|throw )");
-        Assert.Equal(writers, declared.Select(m => m.Groups[1].Value).ToArray());
-        Assert.Equal(writers, guarded.Select(m => m.Groups[1].Value).ToArray());
-        var outside = probe[..start] + probe[end..];
-        Assert.Equal(2, Regex.Matches(outside, @"\bSurveyTimeline\(").Count);
-        Assert.Equal(2, Regex.Matches(outside, @"if \(Survey\) SurveyTimeline\((0|since)\);").Count);
-        foreach (var name in writers.Skip(1))
-            Assert.DoesNotMatch(new Regex(@"(?<![\w.])" + name + @"\("), outside);
+        ProbeSourceScan.AssertSurveyRegion(probe, writers, @"(0|since)", 2);
         // AddBlockToGrid does not check overlap (an overlapping add crashed the server thread in S8 follow-up 2): the one
         // attach runs only after a read-only overlap check of every block of the K grid finds the box free.
         var guard = region.IndexOf("var blocker = FirstOverlap(kGrid, boxMin, boxMax);", StringComparison.Ordinal);
@@ -190,6 +182,109 @@ public sealed class LedgerSpikeGuardTests
         Assert.Equal(54, watchSeconds);
         Assert.Matches(new Regex(@"case 6:\s*Step\(""K"", \(\) => KSample\(""afterRemoveOrigin""\)\);\s*Step\(""K"", \(\) => RemoveNamed\(BridgeName\)\);"), region);
         Assert.True(2 * (int.Parse(window.Groups[1].Value) - 6) >= watchSeconds);
+    }
+
+    [Fact]
+    public void W1bTeleportWaitsForTheRaysAndThePortAndFinishReleasesEverything()
+    {
+        var probe = File.ReadAllText(Path.Combine(Repo(), "src", "IndustrialFrontier.SE2.LedgerDriver", "LedgerW1bProbe.Dev.cs"));
+        Assert.Equal([], TeleportGateProblems(probe));
+        Assert.Equal([], ReleaseProblems(probe));
+    }
+
+    [Fact]
+    public void W1bTeleportAndReleaseChecksRejectTheOldShapes()
+    {
+        var probe = File.ReadAllText(Path.Combine(Repo(), "src", "IndustrialFrontier.SE2.LedgerDriver", "LedgerW1bProbe.Dev.cs")).ReplaceLineEndings("\n");
+        Assert.Equal([], TeleportGateProblems(probe));
+        Assert.Equal([], ReleaseProblems(probe));
+        string Mutate(string from, string to)
+        {
+            Assert.Single(Regex.Matches(probe, Regex.Escape(from)));
+            return probe.Replace(from, to, StringComparison.Ordinal);
+        }
+        // Teleport: the ray gate or the port check missing, or the ray gate weakened, is reported.
+        Assert.Contains("rayState", string.Join(",", TeleportGateProblems(Mutate("Volatile.Read(ref rayState) != 2 || isoGrid is null || ", "isoGrid is null || "))));
+        Assert.Contains("isoGrid", string.Join(",", TeleportGateProblems(Mutate("Volatile.Read(ref rayState) != 2 || isoGrid is null || ", "Volatile.Read(ref rayState) != 2 || "))));
+        Assert.NotEmpty(TeleportGateProblems(Mutate("Volatile.Read(ref rayState) != 2 || isoGrid is null || ", "Volatile.Read(ref rayState) == 0 || isoGrid is null || ")));
+        Assert.NotEmpty(TeleportGateProblems(Mutate("Volatile.Read(ref rayState) != 2 || isoGrid is null || ", "Volatile.Read(ref rayState) != 2 && isoGrid is null || ")));
+        // Release: a kept Entity reference, the old thread-conditional unsubscribe, a Release outside the gate, an
+        // unmarshalled off-scene path, or a Complete without Release is reported.
+        Assert.Contains("isoGrid", string.Join(",", ReleaseProblems(Mutate("            isoGrid = null;", ""))));
+        Assert.Contains("holderAtBaseline", string.Join(",", ReleaseProblems(Mutate("            holderAtBaseline = null;", ""))));
+        Assert.NotEmpty(ReleaseProblems(Mutate("        ReleaseOnScene();", "        if (server.Scene.IsCurrentThreadDCS()) UnsubscribeSignals();")));
+        Assert.NotEmpty(ReleaseProblems(Mutate("        ReleaseOnScene();", "        if (server.Scene.IsCurrentThreadDCS()) ReleaseOnScene();")));
+        Assert.NotEmpty(ReleaseProblems(Mutate("        lock (gate)\n        {\n            UnsubscribeSignals();", "        {\n            UnsubscribeSignals();")));
+        Assert.NotEmpty(ReleaseProblems(Mutate("try { server.Scene.MoveToDCS().OnCompleted(() => { try { Release(); } catch (Exception) { } }); }", "try { Release(); }")));
+        Assert.NotEmpty(ReleaseProblems(Mutate("        timer?.Dispose();\n        Release();", "        timer?.Dispose();")));
+        // Reformatting keeps both checks passing.
+        Assert.Equal([], TeleportGateProblems(probe.Replace("    {\n", "    {   \n", StringComparison.Ordinal).Replace(" || ", "\n            || ", StringComparison.Ordinal)));
+        Assert.Equal([], ReleaseProblems(probe.Replace("    {\n", "    {   \n", StringComparison.Ordinal).Replace("(gate)", "( gate )", StringComparison.Ordinal)));
+    }
+
+    /// <summary>Teleport (issue #96): like Spawn, it reads the ray results only once the physics continuation finished
+    /// (rayState 2) and only toward the port Spawn placed (isoGrid). The prerequisite that writes the "Prerequisite" event
+    /// must be one plain || chain holding both checks and the ray-result checks, and come before any ray result is used or
+    /// the character is moved. Returns the problems found (none when gated).</summary>
+    internal static List<string> TeleportGateProblems(string probe)
+    {
+        var problems = new List<string>();
+        var masked = ProbeSourceScan.Mask(probe);
+        var teleport = ProbeSourceScan.Method(masked, "Teleport");
+        var raw = teleport.Body(probe);
+        var body = teleport.Body(masked);
+        var prerequisite = raw.IndexOf("\"Prerequisite\"", StringComparison.Ordinal);
+        if (prerequisite < 0) return ["no Prerequisite event"];
+        var ifs = Regex.Matches(body[..prerequisite], @"(?<![\w.])if\s*\(").Cast<Match>().ToArray();
+        if (ifs.Length == 0) return ["no prerequisite if"];
+        var open = ifs[^1].Index + ifs[^1].Length - 1;
+        var depth = 0;
+        var close = -1;
+        for (var i = open; i < body.Length && close < 0; i++)
+        {
+            if (body[i] == '(') depth++;
+            else if (body[i] == ')' && --depth == 0) close = i;
+        }
+        if (close < 0) return ["unbalanced prerequisite"];
+        var condition = ProbeSourceScan.Squash(body[(open + 1)..close]);
+        if (condition.Contains("&&", StringComparison.Ordinal)) problems.Add("prerequisite is not a plain || chain");
+        var terms = condition.Split("||");
+        foreach (var (term, name) in new[] { ("Volatile.Read(refrayState)!=2", "rayState"), ("isoGridisnull", "isoGrid"), ("isoSurfaceisnot{}iso", "isoSurface"),
+                     ("chosenFrame<0", "chosenFrame") })
+            if (!terms.Contains(term)) problems.Add("prerequisite lacks " + name);
+        var then = ProbeSourceScan.Squash(body[(close + 1)..]);
+        if (!Regex.IsMatch(then, @"^\{cfg\.WriteEvent\([^;]*\);return;\}")) problems.Add("prerequisite does not return");
+        foreach (var use in new[] { "frameForwards[chosenFrame]", "DevCharacterPlacement.Teleport(", "Offset(iso" })
+        {
+            var at = body.IndexOf(use, StringComparison.Ordinal);
+            if (at < 0 || at < close) problems.Add("used before the prerequisite: " + use);
+        }
+        return problems;
+    }
+
+    /// <summary>Release (issue #96): Finish always releases (on the scene thread, marshalled there when it runs off it),
+    /// and Release unsubscribes under the gate and drops every Entity field; Complete releases too. Returns the problems.</summary>
+    internal static List<string> ReleaseProblems(string probe)
+    {
+        var problems = new List<string>();
+        var masked = ProbeSourceScan.Mask(probe);
+        var fields = Regex.Matches(masked, @"private\s+(?:readonly\s+)?Entity\?\s+(\w+)\s*;").Select(m => m.Groups[1].Value).ToArray();
+        if (fields.Length < 4) problems.Add("Entity fields not found: " + string.Join(",", fields));
+        var release = ProbeSourceScan.Squash(ProbeSourceScan.Method(masked, "Release").Body(masked));
+        if (!release.StartsWith("lock(gate){UnsubscribeSignals();", StringComparison.Ordinal)) problems.Add("Release does not unsubscribe under the gate");
+        foreach (var field in fields)
+            if (!release.Contains(field + "=null;", StringComparison.Ordinal)) problems.Add("Release keeps " + field);
+        if (Regex.Matches(masked, @"(?<![\w.])UnsubscribeSignals\s*\(\s*\)\s*;").Count != 1) problems.Add("UnsubscribeSignals called outside Release");
+        var finish = ProbeSourceScan.Squash(ProbeSourceScan.Method(masked, "Finish").Body(masked));
+        if (!Regex.IsMatch(finish, @"(^|[;}])ReleaseOnScene\(\);")) problems.Add("Finish does not always release");
+        var onScene = ProbeSourceScan.Squash(ProbeSourceScan.Method(masked, "ReleaseOnScene").Body(masked));
+        if (!onScene.StartsWith("if(server.Scene.IsCurrentThreadDCS()){Release();return;}", StringComparison.Ordinal))
+            problems.Add("ReleaseOnScene does not release directly on the scene thread");
+        if (!Regex.IsMatch(onScene, @"MoveToDCS\(\)\.OnCompleted\(\(\)=>\{try\{Release\(\);\}") || Regex.Matches(onScene, @"Release\(\);").Count != 2)
+            problems.Add("off the scene thread, Release is not marshalled to the scene");
+        var complete = ProbeSourceScan.Squash(ProbeSourceScan.Method(masked, "Complete").Body(masked));
+        if (!Regex.IsMatch(complete, @"(^|[;}])Release\(\);")) problems.Add("Complete does not release");
+        return problems;
     }
 
     [Fact]

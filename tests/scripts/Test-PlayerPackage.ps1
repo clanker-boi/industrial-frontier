@@ -140,6 +140,20 @@ try {
     $driverDll = Join-Path $plant 'out-driver/IndustrialFrontier.SE2.LedgerDriver.dll'
     $probeDll = Join-Path $plant 'out-probe/IndustrialFrontier.SE2.SaveProbe.dll'
     $gameDll = Join-Path $plant 'out-game/VRage.Core.dll'
+    # Issue #96: a content-free driver stand-in (its assembly name and one benign type, nothing on the dev-content
+    # lists), so a rejection proves the policy refuses the whole LedgerDriver assembly by identity, not by its content;
+    # and a Core-named assembly that only references it.
+    $bareDir = Join-Path $plant 'bare'; $userDir = Join-Path $plant 'user'
+    New-Item -ItemType Directory -Path $bareDir, $userDir | Out-Null
+    Write-Text (Join-Path $bareDir 'Bare.csproj') '<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net9.0</TargetFramework><AssemblyName>IndustrialFrontier.SE2.LedgerDriver</AssemblyName><DebugType>none</DebugType></PropertyGroup></Project>'
+    Write-Text (Join-Path $bareDir 'Bare.cs') 'namespace Planted.Bare { public static class Benign { public static int Value() => 1; } }'
+    Write-Text (Join-Path $userDir 'User.csproj') ('<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net9.0</TargetFramework><AssemblyName>IndustrialFrontier.Core</AssemblyName><DebugType>none</DebugType></PropertyGroup>' +
+        '<ItemGroup><ProjectReference Include="../bare/Bare.csproj" /></ItemGroup></Project>')
+    Write-Text (Join-Path $userDir 'User.cs') 'namespace Planted.User { public static class Uses { public static int Value() => Planted.Bare.Benign.Value(); } }'
+    Invoke-DotNetBuild @('build', (Join-Path $bareDir 'Bare.csproj'), '-c', 'Player', '-nologo', '-v', 'q', '-o', (Join-Path $plant 'out-bare'))
+    Invoke-DotNetBuild @('build', (Join-Path $userDir 'User.csproj'), '-c', 'Player', '-nologo', '-v', 'q', '-o', (Join-Path $plant 'out-user'))
+    $bareDriverDll = Join-Path $plant 'out-bare/IndustrialFrontier.SE2.LedgerDriver.dll'
+    $driverUserDll = Join-Path $plant 'out-user/IndustrialFrontier.Core.dll'
 
     $zipName = "IndustrialFrontier-$fixtureModVersion-se2-4.0.0.3169.zip"
     $userPath = 'C:\Users\' + 'example-user\Documents\IndustrialFrontier'    # synthetic, not this machine
@@ -253,6 +267,14 @@ try {
     Invoke-Case 'A driver assembly under the plugin file name' @('wrong assembly identity', 'dev-only content: type IndustrialFrontier\.SE2\.LedgerDriver\.ILedgerFixturePlanter',
         'dev-only content: string -hiddenWindow', 'dev-only content: InternalsVisibleTo', "IF\.Flavor ''") -Before {
         param($d) Copy-Item -LiteralPath $driverDll -Destination (Join-Path $d 'IndustrialFrontier.SE2.Plugin.dll') -Force }
+    Invoke-Case 'A content-free driver DLL' @("'IndustrialFrontier\.SE2\.LedgerDriver\.dll' is not in the player package allowlist", 'is a dev/test assembly') -Before {
+        param($d) Copy-Item -LiteralPath $bareDriverDll -Destination (Join-Path $d 'IndustrialFrontier.SE2.LedgerDriver.dll') }
+    Invoke-Case 'A content-free driver assembly under the plugin file name' @('wrong assembly identity', 'IndustrialFrontier\.SE2\.Plugin\.dll is a dev/test assembly') -Before {
+        param($d) Copy-Item -LiteralPath $bareDriverDll -Destination (Join-Path $d 'IndustrialFrontier.SE2.Plugin.dll') -Force }
+    Invoke-Case 'A content-free driver assembly under the Core file name' @('wrong assembly identity', 'IndustrialFrontier\.Core\.dll is a dev/test assembly') -Before {
+        param($d) Copy-Item -LiteralPath $bareDriverDll -Destination (Join-Path $d 'IndustrialFrontier.Core.dll') -Force }
+    Invoke-Case 'A Core assembly that references the driver' @('reference IndustrialFrontier\.SE2\.LedgerDriver') -Before {
+        param($d) Copy-Item -LiteralPath $driverUserDll -Destination (Join-Path $d 'IndustrialFrontier.Core.dll') -Force }
 
     # ---- Phase 6 metadata in the plugin DLL agrees with build-info.json ------------------------------------------
     Invoke-Case 'A plugin built without a game (IF.* metadata unknown)' @("IF\.BuiltAgainstGame 'unknown': it was built without a game", "IF\.SteamBuild 'unknown'") -Before {
