@@ -24,6 +24,8 @@ param([string]$DotNet = 'dotnet')
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
+# The fixtures use the source's own mod version, so a version bump needs no test edit.
+$fixtureModVersion = ([xml](Get-Content -LiteralPath (Join-Path $repo 'src/IndustrialFrontier.SE2.Plugin/PluginVersion.props') -Raw)).Project.PropertyGroup.IFModVersion
 . (Join-Path $repo 'scripts/SE2.ReleaseBuild.ps1')
 function AssertTrue([bool]$ok, [string]$why) { if (-not $ok) { throw "FAIL: $why" } }
 function Read-Text([string]$Path) { return [IO.File]::ReadAllText($Path) }
@@ -154,7 +156,7 @@ try {
     Copy-Item -LiteralPath $launcherPath -Destination $package
     foreach ($dll in @('IndustrialFrontier.SE2.Plugin.dll', 'IndustrialFrontier.Core.dll')) { 'Synthetic placeholder' | Set-Content -LiteralPath (Join-Path $package $dll) }
     [ordered]@{
-        schemaVersion = 2; kind = 'se2-plugin'; flavor = 'player'; modVersion = '0.2.0'; sourceCommit = ('0' * 40); sourceTag = 'v0.2.0'
+        schemaVersion = 2; kind = 'se2-plugin'; flavor = 'player'; modVersion = $fixtureModVersion; sourceCommit = ('0' * 40); sourceTag = "v$fixtureModVersion"
         game = [ordered]@{ appId = 1133870; steamBuildId = '26536832'; builtAgainst = '4.0.0.3169'; minimum = '4.0.0.3169'; testedOn = @('4.0.0.3169') }
         runtime = @{ tfm = 'net9.0' }; ledgerSchema = 2
     } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $package 'build-info.json') -Encoding utf8
@@ -229,8 +231,8 @@ try {
     $checks = [ordered]@{ packagePolicy = 'passed'; retailCompile = 'passed'; playerSmoke = 'not-run' }
     $epoch = Get-IFSourceDateEpoch $repo 'HEAD'
     $result = New-IFPlayerReleasePackage -RepositoryRoot $repo -BuildDir $build -TemplateDir $player -StageDir (Join-Path $work 'stage') -OutDir $out `
-        -ModVersion '0.2.0' -Tag 'v0.2.0' -SourceCommit ('a' * 40) -SteamBuildId '26536832' -GameVersion '4.0.0.3169' -Checks $checks -SourceDateEpoch $epoch
-    AssertTrue ($result.ZipName -ceq 'IndustrialFrontier-0.2.0-se2-4.0.0.3169.zip') "Zip name: $($result.ZipName)"
+        -ModVersion $fixtureModVersion -Tag "v$fixtureModVersion" -SourceCommit ('a' * 40) -SteamBuildId '26536832' -GameVersion '4.0.0.3169' -Checks $checks -SourceDateEpoch $epoch
+    AssertTrue ($result.ZipName -ceq "IndustrialFrontier-$fixtureModVersion-se2-4.0.0.3169.zip") "Zip name: $($result.ZipName)"
     Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
     $zip = [IO.Compression.ZipFile]::OpenRead($result.Zip)
     try { $entries = @($zip.Entries | ForEach-Object { $_.FullName } | Sort-Object) } finally { $zip.Dispose() }
@@ -265,7 +267,7 @@ try {
     $out2 = Join-Path $work 'out-2'
     New-Item -ItemType Directory -Path $out2 | Out-Null
     $again = New-IFPlayerReleasePackage -RepositoryRoot $repo -BuildDir $build2 -TemplateDir $template2 -StageDir (Join-Path $work 'stage-2') -OutDir $out2 `
-        -ModVersion '0.2.0' -Tag 'v0.2.0' -SourceCommit ('a' * 40) -SteamBuildId '26536832' -GameVersion '4.0.0.3169' -Checks $checks -SourceDateEpoch $epoch
+        -ModVersion $fixtureModVersion -Tag "v$fixtureModVersion" -SourceCommit ('a' * 40) -SteamBuildId '26536832' -GameVersion '4.0.0.3169' -Checks $checks -SourceDateEpoch $epoch
     AssertTrue ((Get-IFSha256 $again.Zip) -ceq (Get-IFSha256 $result.Zip)) 'Packaging the same inputs at another clock time must give a byte-identical zip.'
     AssertTrue ((Read-Text $again.Checksum) -ceq (Read-Text $result.Checksum)) 'Packaging the same inputs at another clock time must give the same .sha256 file.'
     # The writer itself on the stage, every file re-stamped to 1999 and created in reverse order: still the same bytes.
@@ -294,7 +296,7 @@ try {
     $dryOut = Join-Path $work 'dry-out'
     New-Item -ItemType Directory -Path $dryOut | Out-Null
     $dry = New-IFPlayerReleasePackage -RepositoryRoot $repo -BuildDir $build -TemplateDir $player -StageDir (Join-Path $work 'dry-stage') -OutDir $dryOut `
-        -ModVersion '0.2.0' -Tag 'v0.2.0' -SourceCommit ('a' * 40) -SteamBuildId '26536832' -GameVersion '4.0.0.3169' -Checks $checks -SourceDateEpoch $epoch -DryRun
+        -ModVersion $fixtureModVersion -Tag "v$fixtureModVersion" -SourceCommit ('a' * 40) -SteamBuildId '26536832' -GameVersion '4.0.0.3169' -Checks $checks -SourceDateEpoch $epoch -DryRun
     AssertTrue ((Read-Text (Join-Path $work 'dry-stage/build-info.json')) -match '"dryRun":\s*true') 'A dry-run package must record dryRun: true in build-info.json.'
     AssertTrue ((Read-Text (Join-Path $work 'stage/build-info.json')) -notmatch 'dryRun') 'A release package must not mention dryRun.'
     & $packageTest -Package $dry.Zip -DotNet $DotNet -Tool $tool
@@ -306,7 +308,7 @@ try {
     New-Item -ItemType Directory -Path $partial | Out-Null
     Copy-Item -LiteralPath (Join-Path $player 'launch.cmd') -Destination $partial
     $failure = $null
-    try { New-IFPlayerReleasePackage -RepositoryRoot $repo -BuildDir $build -TemplateDir $partial -StageDir (Join-Path $work 'stage2') -OutDir $out -ModVersion '0.2.0' -Tag 'v0.2.0' -SourceCommit ('a' * 40) -SteamBuildId '26536832' -GameVersion '4.0.0.3169' -Checks $checks -SourceDateEpoch $epoch | Out-Null }
+    try { New-IFPlayerReleasePackage -RepositoryRoot $repo -BuildDir $build -TemplateDir $partial -StageDir (Join-Path $work 'stage2') -OutDir $out -ModVersion $fixtureModVersion -Tag "v$fixtureModVersion" -SourceCommit ('a' * 40) -SteamBuildId '26536832' -GameVersion '4.0.0.3169' -Checks $checks -SourceDateEpoch $epoch | Out-Null }
     catch { $failure = $_.Exception.Message }
     AssertTrue ($null -ne $failure -and $failure.Contains('needs README.txt')) "Packaging without README.txt must fail. Got: $failure"
     $state = if ($ready) { 'passes (marker present)' } else { 'refused: no phase 4 readiness marker' }
