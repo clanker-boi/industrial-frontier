@@ -42,7 +42,8 @@ public sealed record PortBindSurvey(IReadOnlyList<PortBindCandidate> Candidates,
     /// <summary>
     /// True while the session is younger than the host's settle window (ExchangePorts.SettleWindow): conveyor
     /// connections are not trusted yet, so a container's ConveyorConnected stays unknown until then. The panel says it
-    /// is still checking instead of refusing outright.
+    /// is still checking instead of refusing outright. False when the session's age cannot be read: the panel then
+    /// says the conveyor status is unknown, never an endless check.
     /// </summary>
     public bool Settling { get; init; }
 

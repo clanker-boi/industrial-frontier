@@ -112,7 +112,47 @@ public sealed class LedgerPanelViewTests
         var screen = File.ReadAllText(Path.Combine(ExchangeBindingTests.Repo(), "src", "IndustrialFrontier.SE2.Plugin",
             "LedgerPanelScreen.cs")).Replace("\r\n", "\n");
         Assert.Contains("advance.IsEnabled = view.CommandsAllowed && view.AdvanceShown;\n            advance.IsVisible = view.AdvanceShown;", screen);
-        Assert.Contains("if (action == LedgerHostAction.Advance && !displayed.View.AdvanceShown) return;", screen);
+        Assert.Contains("LedgerPanelView.Invoke(action, shown.View, IsClosing, allowed => actions.Command(this, allowed, shown));", screen);
+    }
+
+    [Fact]
+    public void InvokeNeverRoutesAdvanceWhenTheViewDoesNotOfferIt()
+    {
+        var sent = new List<LedgerHostAction>();
+        var player = LedgerPanelView.Format(ActiveSnapshot(), null, commandsAllowed: true, debugAdvance: false);
+        LedgerPanelView.Invoke(LedgerHostAction.Advance, player, closing: false, sent.Add);
+        Assert.Empty(sent);
+        LedgerPanelView.Invoke(LedgerHostAction.Initialize, player, closing: false, sent.Add);
+        Assert.Equal([LedgerHostAction.Initialize], sent);
+
+        var dev = LedgerPanelView.Format(ActiveSnapshot(), null, commandsAllowed: true, debugAdvance: true);
+        LedgerPanelView.Invoke(LedgerHostAction.Advance, dev, closing: false, sent.Add);
+        Assert.Equal([LedgerHostAction.Initialize, LedgerHostAction.Advance], sent);
+        // Closing, or commands off: nothing at all.
+        LedgerPanelView.Invoke(LedgerHostAction.Advance, dev, closing: true, sent.Add);
+        LedgerPanelView.Invoke(LedgerHostAction.Advance,
+            LedgerPanelView.Format(ActiveSnapshot(), null, commandsAllowed: false, debugAdvance: true), closing: false, sent.Add);
+        Assert.Equal(2, sent.Count);
+    }
+
+    [Fact]
+    public void ThePlayerBuildCannotExecuteAdvanceOnAnyPath()
+    {
+        // LedgerHostCommands.Execute is the one place an Advance reaches the ledger; in the Player build its arm refuses.
+        var source = File.ReadAllText(Path.Combine(ExchangeBindingTests.Repo(), "src", "IndustrialFrontier.SE2.Plugin",
+            "LedgerHostCommands.cs")).Replace("\r\n", "\n");
+        Assert.Contains("#if IF_DEV_HOOKS\n        // R00 debug control: consumes stock and moves prices outside the economy clock (ADR-010 amendment 7).\n" +
+            "        LedgerHostAction.Advance => state.Advance(context, 1),\n#else\n" +
+            "        LedgerHostAction.Advance => new LedgerCommandResult(LedgerCommandRefusal.Rejected, DevOnlyAdvance, null, null),\n#endif", source);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(source, @"state\.Advance\("));
+        // No other Plugin source outside *.Dev.cs calls Advance on the ledger.
+        var plugin = Path.Combine(ExchangeBindingTests.Repo(), "src", "IndustrialFrontier.SE2.Plugin");
+        foreach (var file in Directory.GetFiles(plugin, "*.cs", SearchOption.AllDirectories))
+        {
+            if (file.EndsWith(".Dev.cs", StringComparison.Ordinal) || file.Contains(Path.DirectorySeparatorChar + "obj" + Path.DirectorySeparatorChar) ||
+                file.EndsWith("LedgerHostCommands.cs", StringComparison.Ordinal)) continue;
+            Assert.DoesNotMatch(@"\.Advance\(\s*\w+\s*,", File.ReadAllText(file));
+        }
     }
 
     [Fact]

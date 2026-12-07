@@ -796,7 +796,7 @@ public sealed class ExchangeBindingTests
         EconomyTick(panel.Host);
         panel.Host.Finish();
         Assert.Equal(ExchangeBindStage.ConfirmBind, panel.Model.Stage);
-        Assert.Equal(ExchangeBindModel.EconomyMovedOn, panel.Model.Status);
+        Assert.Equal(ExchangeBindModel.LedgerMovedOn, panel.Model.Status);
         Assert.Equal(prompt, panel.Model.Prompt);
         Assert.Single(panel.Host.Submitted); // nothing is sent again without the player's Apply
         Assert.Empty(panel.Host.Session.Capture().Ledger!.Exchange!.Ports);
@@ -867,7 +867,7 @@ public sealed class ExchangeBindingTests
         // Settled and still unknown: the plain refusal. Settling but refused for another reason: that reason.
         panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort) with { ConveyorConnected = null });
         panel.Refresh();
-        Assert.EndsWith("\u00b7 not eligible", panel.Model.Candidates[0].Label);
+        Assert.EndsWith("\u00b7 conveyor status unknown", panel.Model.Candidates[0].Label);
         Assert.Equal(ExchangeRefusalMessages.ForBind(PortBindRefusal.ConveyorUnknown), panel.Model.Candidates[0].Refusal);
         panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort) with { ConveyorConnected = true }) with { Settling = true };
         panel.Refresh();

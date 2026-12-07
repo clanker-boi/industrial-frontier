@@ -738,9 +738,8 @@ internal sealed class LedgerPanelViewModel : ScreenViewModel
 
     internal void Invoke(LedgerHostAction action)
     {
-        if (IsClosing || !displayed.View.CommandsAllowed) return;
-        if (action == LedgerHostAction.Advance && !displayed.View.AdvanceShown) return; // Dev-only debug control
-        actions.Command(this, action, displayed);
+        var shown = displayed;
+        LedgerPanelView.Invoke(action, shown.View, IsClosing, allowed => actions.Command(this, allowed, shown));
     }
 
     internal void Enable()

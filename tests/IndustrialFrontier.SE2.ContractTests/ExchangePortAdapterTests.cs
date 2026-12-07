@@ -524,8 +524,12 @@ public sealed class ExchangePortAdapterTests
         var early = ExchangePorts.SurveyBindCandidates(world, Exchange())!;
         Assert.True(early.Settling);
         Assert.Null(early.Candidates[1].ConveyorConnected);
+        // An unreadable age never settles, so it is not reported as settling (no endless "checking conveyors"): the
+        // conveyor facts stay unknown and the row says so.
         world.Age = null;
-        Assert.True(ExchangePorts.SurveyBindCandidates(world, Exchange())!.Settling);
+        var unreadable = ExchangePorts.SurveyBindCandidates(world, Exchange())!;
+        Assert.False(unreadable.Settling);
+        Assert.Null(unreadable.Candidates[1].ConveyorConnected);
     }
 
     [Fact]

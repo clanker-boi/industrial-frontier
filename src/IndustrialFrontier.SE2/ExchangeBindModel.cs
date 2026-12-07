@@ -33,9 +33,12 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
     private WorldExchange? offeredExchange; // the Exchange as the panel showed it when the confirmation was offered
     private string offeredPrompt = string.Empty;
 
-    /// <summary>Shown when a bind came back stale only because the economy published a tick, and is offered again.</summary>
-    internal const string EconomyMovedOn =
-        "The economy updated just as you applied, so nothing was bound. The port and station are unchanged: select Apply again.";
+    /// <summary>
+    /// Shown when a bind came back stale but the binding state is unchanged (an economy tick or a trade published a
+    /// revision), and the same bind is offered again.
+    /// </summary>
+    internal const string LedgerMovedOn =
+        "The ledger updated just as you applied, so nothing was bound. The port and station are unchanged: select Apply again.";
 
     public IReadOnlyList<ExchangeBindStation> Stations { get; private set; } = [];
     public IReadOnlyList<ExchangeBindRow> Candidates { get; private set; } = [];
@@ -103,10 +106,10 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
         if (SelectedStation is null) SelectedStationId = Stations.FirstOrDefault()?.Id;
         Evaluate();
 
-        // The economy publishes a revision every period (tick, prices, receipts). When nothing the confirmation depends
-        // on changed, carry the request to the new revision instead of cancelling it: the panel now shows this revision,
+        // The economy publishes a revision every period (tick, prices, stock), and a trade publishes one too (receipts).
+        // When nothing the confirmation depends on changed, carry the request to the new revision instead of cancelling it: the panel now shows this revision,
         // the candidate was just re-evaluated against it, and the host still re-measures and rechecks on submit.
-        if (updated.Ledger is { } current && EconomyOnlyMovedOn(offeredExchange, current))
+        if (updated.Ledger is { } current && BindingStateUnchanged(offeredExchange, current))
         {
             if (Stage == ExchangeBindStage.ConfirmSetUp && setUp is { } offeredSetUp && current.Revision > offeredSetUp.ExpectedRevision)
                 setUp = offeredSetUp with { ExpectedRevision = current.Revision };
@@ -236,11 +239,11 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
         var offered = offeredExchange;
         var prompt = offeredPrompt;
         Reset();
-        // Refused only because an economy tick published between Apply and the server scene, and the panel (refreshed
+        // Refused only because a revision (an economy tick or a trade) published between Apply and the server scene, and the panel (refreshed
         // before this completion) still shows the same bindings and an eligible selection: offer the same bind again at
         // the current revision. Nothing is resubmitted without the player's Apply.
         if (result is { Refusal: LedgerCommandRefusal.StaleRevision, Accepted: false } && input.Ledger is { } current &&
-            current.Revision > submitted.ExpectedRevision && EconomyOnlyMovedOn(offered, current) && Editable &&
+            current.Revision > submitted.ExpectedRevision && BindingStateUnchanged(offered, current) && Editable &&
             SelectedStationId == submitted.StationId && SelectedPortKey == submitted.PortKey &&
             SelectedStation?.PortKey == submitted.ReplacesPortKey && SelectedCandidate is { Eligible: true })
         {
@@ -248,7 +251,7 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
             offeredExchange = offered;
             offeredPrompt = Prompt = prompt;
             Stage = ExchangeBindStage.ConfirmBind;
-            Status = EconomyMovedOn;
+            Status = LedgerMovedOn;
             return;
         }
         var station = Stations.FirstOrDefault(s => s.Id == submitted.StationId)?.Name ?? submitted.StationId;
@@ -275,11 +278,11 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
     }
 
     /// <summary>
-    /// Whether only the economy moved on since the confirmation was offered: the ledger is still active with nothing
+    /// Whether the binding state is unchanged since the confirmation was offered: the ledger is still active with nothing
     /// pending, and the Exchange is still absent (set-up) or has the same commodity, pause state and port bindings.
-    /// Ticks, prices, stock and receipts may differ; none of them decides a set-up or a bind.
+    /// Ticks, prices, stock and receipts (economy ticks and trades) may differ; none of them decides a set-up or a bind.
     /// </summary>
-    private static bool EconomyOnlyMovedOn(WorldExchange? offered, WorldLedger current) =>
+    private static bool BindingStateUnchanged(WorldExchange? offered, WorldLedger current) =>
         current is { Mode: WorldLedgerMode.Active, Pending: null } && (offered, current.Exchange) switch
         {
             (null, null) => true,
@@ -308,7 +311,8 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
                 // still checking, not that the container cannot be used.
                 var settling = survey.Settling && verdict.Refusal == PortBindRefusal.ConveyorUnknown;
                 var label = $"{Label(c.DisplayName, "Container")} · {distance} · {PortBindRules.ContentsLabel(c.Contents)} · " +
-                    (verdict.Eligible ? "eligible" : settling ? "checking conveyors…" : "not eligible");
+                    (verdict.Eligible ? "eligible" : settling ? "checking conveyors…" :
+                        verdict.Refusal == PortBindRefusal.ConveyorUnknown ? "conveyor status unknown" : "not eligible");
                 return new ExchangeBindRow(c.PortKey, label, verdict.Eligible,
                     settling ? ExchangeRefusalMessages.ConveyorSettling : ExchangeRefusalMessages.ForBind(verdict.Refusal));
             }).ToArray();

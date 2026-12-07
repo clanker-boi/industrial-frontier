@@ -132,6 +132,17 @@ internal static class LedgerPanelView
     public const bool DebugAdvance = false;
 #endif
 
+    /// <summary>
+    /// The Ledger tab's command gate (LedgerPanelViewModel.Invoke): nothing while closing or while commands are off, and
+    /// never Advance unless the view offers it (<see cref="PanelView.AdvanceShown"/>, Dev only).
+    /// </summary>
+    internal static void Invoke(LedgerHostAction action, PanelView view, bool closing, Action<LedgerHostAction> command)
+    {
+        if (closing || !view.CommandsAllowed) return;
+        if (action == LedgerHostAction.Advance && !view.AdvanceShown) return; // Dev-only debug control
+        command(action);
+    }
+
     /// <param name="compatibilityBanner">The untested-game-build banner (phase 6), shown first when present. When
     /// it is the reason commands are off, it replaces the generic "unavailable" text.</param>
     /// <param name="debugAdvance">Whether "Advance one tick" is offered: <see cref="DebugAdvance"/> (the build); tests pass the

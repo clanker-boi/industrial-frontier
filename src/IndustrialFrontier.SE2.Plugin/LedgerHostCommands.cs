@@ -136,10 +136,18 @@ internal static class LedgerHostCommands
         return authenticated ? new(LedgerCallerSource.LocalHost, true, (long)localIdentity) : unauthenticated;
     }
 
+    /// <summary>The Player build's answer to Advance: never executed there, whatever the caller (ADR-010 amendment 7).</summary>
+    internal const string DevOnlyAdvance = "Advance one tick is a Dev build control.";
+
     private static LedgerCommandResult Execute(LedgerSessionState state, LedgerHostAction action, LedgerCommandContext context) => action switch
     {
         LedgerHostAction.Initialize => state.InitializeForWorld(context, Guid.NewGuid()),
+#if IF_DEV_HOOKS
+        // R00 debug control: consumes stock and moves prices outside the economy clock (ADR-010 amendment 7).
         LedgerHostAction.Advance => state.Advance(context, 1),
+#else
+        LedgerHostAction.Advance => new LedgerCommandResult(LedgerCommandRefusal.Rejected, DevOnlyAdvance, null, null),
+#endif
         _ => throw new ArgumentOutOfRangeException(nameof(action))
     };
 
