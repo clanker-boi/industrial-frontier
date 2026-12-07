@@ -237,6 +237,99 @@ $w2Truncated = [ordered]@{} + $w2SurveyGood; $w2Truncated['largeBaseScanTruncate
 Assert-True (@(Get-SE2W2Inconclusive -Label survey -Verdicts $w2Truncated) -ccontains 'largeBaseScanTruncated') 'A truncated large-base search must be inconclusive.'
 $w2Truncated['largeBaseScanTruncated'] = $null
 Assert-True (@(Get-SE2W2Inconclusive -Label survey -Verdicts $w2Truncated) -ccontains 'largeBaseScanUnknown') 'An unknown large-base search must be inconclusive.'
+# R01 W3: only W3Survey initializes and saves; Perf, Kill and Reload read the survey's save and never save.
+foreach ($bad in @({ New-SE2LedgerProbe -RunId $run -SaveName ('IF-R00-' + $run) -Spike W3Survey },
+        { New-SE2LedgerProbe -RunId $run -Initialize -Spike W3Survey }, { New-SE2LedgerProbe -RunId $run -Initialize -Spike W3Kill },
+        { New-SE2LedgerProbe -RunId $run -SaveName ('IF-R00-' + $run) -Spike W3Reload }, { New-SE2LedgerProbe -RunId $run -Spike W3Perf -Steps 1 },
+        { New-SE2LedgerProbe -RunId $run -Initialize -SaveName ('IF-R00-' + $run) -Spike W3Perf })) {
+    $caught = $false
+    try { $null = & $bad } catch { $caught = $true }
+    Assert-True $caught ('Bad W3 probe accepted: ' + $bad)
+}
+$w3Probe = New-SE2LedgerProbe -RunId $run -Initialize -SaveName ('IF-R00-' + $run) -Spike W3Survey
+Assert-True ($w3Probe.Spike -ceq 'W3Survey' -and $w3Probe.Initialize -and $w3Probe.Steps -eq 0) 'W3 survey probe shape.'
+foreach ($mode in @('W3Perf', 'W3Kill', 'W3Reload')) {
+    $p = New-SE2LedgerProbe -RunId $run -Spike $mode
+    Assert-True ($p.Spike -ceq $mode -and -not $p.Initialize -and -not $p.Contains('SaveName')) "W3 $mode probe shape."
+}
+# W3 case verdicts: concrete outcomes pass; a missing or wrong one fails its case and only its case.
+$w3Survey = [ordered]@{ fixtureScanTruncated = $false; baseBlocks = 2048; forcedBindBase_outcome = 'accepted'
+    offSorterEnabled = $false; offWriters = 'Shared'; offLinked = $true; bindOff_outcome = 'refused'; bindOff_bindRefusal = 'ConveyorConnected'
+    dockBeforeWriters = 'Isolated'; forcedBindDock_outcome = 'accepted'; dockConnected = $true; dockKeyEqualsBound = $true; dockWriters = 'Shared'
+    sellDock_outcome = 'refused'; sellDock_refusal = 'PortRejected'; sellDock_nativeInvoked = $false; sellDock_oreBefore = 10; sellDock_oreAfter = 10
+    sellDock_shipOreBefore = 10; sellDock_shipOreAfter = 10; dock2Connected = $true; rebindDock2_outcome = 'refused'; rebindDock2_bindRefusal = 'ConveyorConnected'
+    deadSamples = 2; deadPresenceReadings = 0; buyWhileDead_outcome = 'refused'; buyWhileDead_refusal = 'PresenceUnknown'; buyWhileDead_nativeInvoked = $false
+    respawned = $true; afterRespawnPresence = 3.1; buyAfterRespawn_outcome = 'Applied'
+    buy_outcome = 'Applied'; buy_oreDelta = 5; buyRetry_replayed = $true; buyRetry_nativeInvoked = $false; buyRetry_oreDelta = 0
+    end_mode = 'Active'; end_revision = 9; end_bindings = 2; end_receipts = 2; end_credits = 100.5; end_isoOre = 6 }
+foreach ($where in @('fixtures', 'largeWorld')) {
+    $w3Survey[$where + '_perRefreshMs'] = 0.4; $w3Survey[$where + '_grids'] = 400
+    foreach ($station in @('quarry', 'foundry')) { $w3Survey[$where + '_' + $station + '_resolved'] = $true; $w3Survey[$where + '_' + $station + '_refresh_count'] = 30 }
+}
+$w3Perf = [ordered]@{ fixtureScanTruncated = $false; perf_perRefreshMs = 0.5 }
+$w3Reload = [ordered]@{ fixtureScanTruncated = $false; first_mode = 'Active'; first_revision = 9; first_bindings = 2; first_receipts = 2; first_credits = 100.5; first_isoOre = 6
+    reloadBuy_outcome = 'Applied'; reloadBuy_orderId = 'ab'; reloadBuy_oreBefore = 6; reloadBuy_oreDelta = 5
+    reloadBuyRetry_replayed = $true; reloadBuyRetry_nativeInvoked = $false; reloadBuyRetry_oreDelta = 0
+    limitTrip_outcome = 'refused'; limitTrip_refusal = 'DomainRejected'; limitTrip_nativeInvoked = $false; limitTrip_oreDelta = 0; limitTrip_source = 'direct:limitBelowQuote'
+    uncertainTrade_outcome = 'Uncertain'; uncertainTrade_nativeInvoked = $true; uncertainTrade_modeAfter = 'Quarantined'
+    buyWhileQuarantined_outcome = 'refused'; buyWhileQuarantined_refusal = 'Quarantined'; buyWhileQuarantined_nativeInvoked = $false
+    uncertainReplay_outcome = 'refused'; uncertainReplay_refusal = 'StationUncertain'; uncertainReplay_nativeInvoked = $false
+    acknowledge_outcome = 'accepted'; buyAfterAcknowledge_outcome = 'Applied' }
+function W3Window([int]$index, [bool]$trading, [int]$nonEmpty) {
+    return ([ordered]@{ index = $index; trading = $trading; tradingSetting = $trading; nonEmptyCaptures = $nonEmpty
+        updateMs = [ordered]@{ count = 600; p50 = 16.6; p95 = 18 }; presentMs = [ordered]@{ count = 600; p50 = 16.6; p95 = 18 } } | ConvertTo-Json -Compress | ConvertFrom-Json)
+}
+function W3Facts { return [ordered]@{ killGate = @(); killSaveRewritten = $false
+    kill = (Ev 'w3KillReady' @{ outcome = 'Applied'; orderId = 'ab'; oreBefore = 6; oreAfter = 11 })
+    perfWindows = @((W3Window 0 $true 10), (W3Window 1 $false 0), (W3Window 2 $true 10), (W3Window 3 $false 0), (W3Window 4 $true 10), (W3Window 5 $false 0)) } }
+$w3Good = Get-SE2W3CaseResults -Survey $w3Survey -Perf $w3Perf -Reload $w3Reload -Facts (W3Facts)
+$w3Names = 'PERF-002', 'OffConveyor', 'Docked', 'Presence', 'ForcedStop', 'OpReplay', 'LimitTrip', 'Uncertain'
+Assert-True ((@($w3Good.Keys) -join ',') -ceq ($w3Names -join ',')) 'W3 case list.'
+foreach ($name in $w3Names) { Assert-True ($w3Good[$name].status -ceq 'passed') ("Good W3 case rejected: $name " + (@($w3Good[$name].failures) -join ',')) }
+$w3Bad = @(
+    @('Survey', 'offWriters', 'Isolated', 'OffConveyor'), @('Survey', 'offSorterEnabled', $true, 'OffConveyor'), @('Survey', 'bindOff_bindRefusal', 'TooFar', 'OffConveyor'),
+    @('Survey', 'dockWriters', 'Isolated', 'Docked'), @('Survey', 'sellDock_nativeInvoked', $true, 'Docked'), @('Survey', 'sellDock_oreAfter', 9, 'Docked'),
+    @('Survey', 'sellDock_shipOreAfter', $null, 'Docked'), @('Survey', 'dockConnected', $false, 'Docked'), @('Survey', 'rebindDock2_bindRefusal', 'None', 'Docked'),
+    @('Survey', 'deadPresenceReadings', 1, 'Presence'), @('Survey', 'deadSamples', 0, 'Presence'), @('Survey', 'buyWhileDead_outcome', 'Applied', 'Presence'),
+    @('Survey', 'afterRespawnPresence', $null, 'Presence'), @('Survey', 'buyAfterRespawn_outcome', 'refused', 'Presence'),
+    @('Survey', 'largeWorld_perRefreshMs', $null, 'PERF-002'), @('Survey', 'largeWorld_foundry_resolved', $false, 'PERF-002'), @('Perf', 'perf_perRefreshMs', $null, 'PERF-002'),
+    @('Survey', 'buyRetry_replayed', $false, 'OpReplay'), @('Survey', 'buy_oreDelta', 10, 'OpReplay'),
+    @('Reload', 'first_revision', 10, 'ForcedStop'), @('Reload', 'reloadBuy_orderId', 'cd', 'ForcedStop'), @('Reload', 'reloadBuy_oreDelta', 10, 'ForcedStop'),
+    @('Reload', 'reloadBuyRetry_nativeInvoked', $true, 'ForcedStop'), @('Reload', 'limitTrip_nativeInvoked', $true, 'LimitTrip'), @('Reload', 'limitTrip_source', 'direct', 'LimitTrip'),
+    @('Reload', 'uncertainTrade_modeAfter', 'Active', 'Uncertain'), @('Reload', 'uncertainReplay_refusal', 'None', 'Uncertain'), @('Reload', 'acknowledge_outcome', 'refused', 'Uncertain'))
+foreach ($bad in $w3Bad) {
+    $s = [ordered]@{} + $w3Survey; $p = [ordered]@{} + $w3Perf; $r = [ordered]@{} + $w3Reload
+    $target = @{ Survey = $s; Perf = $p; Reload = $r }[$bad[0]]
+    $target[$bad[1]] = $bad[2]
+    $result = Get-SE2W3CaseResults -Survey $s -Perf $p -Reload $r -Facts (W3Facts)
+    Assert-True ($result[$bad[3]].status -ceq 'failed') ("W3 bad value passed: " + ($bad -join ' '))
+    Assert-True (@($result.Keys | Where-Object { $result[$_].status -cne 'passed' }).Count -eq 1) ("W3 bad value failed another case: " + ($bad -join ' '))
+}
+$facts = W3Facts; $facts.killSaveRewritten = $true
+Assert-True ((Get-SE2W3CaseResults -Survey $w3Survey -Perf $w3Perf -Reload $w3Reload -Facts $facts)['ForcedStop'].status -ceq 'failed') 'A save rewritten by the killed launch passed.'
+$facts = W3Facts; $facts.killGate = @('savedBeforeStop')
+Assert-True ((Get-SE2W3CaseResults -Survey $w3Survey -Perf $w3Perf -Reload $w3Reload -Facts $facts)['ForcedStop'].status -ceq 'failed') 'A failed kill gate passed.'
+$facts = W3Facts; $facts.perfWindows = @($facts.perfWindows | Select-Object -First 5)
+Assert-True ((Get-SE2W3CaseResults -Survey $w3Survey -Perf $w3Perf -Reload $w3Reload -Facts $facts)['PERF-002'].status -ceq 'failed') 'Five perf windows passed.'
+$facts = W3Facts; $facts.perfWindows = @((W3Window 0 $true 0)) + @($facts.perfWindows | Select-Object -Skip 1)
+Assert-True ((Get-SE2W3CaseResults -Survey $w3Survey -Perf $w3Perf -Reload $w3Reload -Facts $facts)['PERF-002'].status -ceq 'failed') 'A trading-on window with no port read passed.'
+$facts = W3Facts; $facts.perfWindows = @((W3Window 0 $true 10), (W3Window 1 $false 3)) + @($facts.perfWindows | Select-Object -Skip 2)
+Assert-True ((Get-SE2W3CaseResults -Survey $w3Survey -Perf $w3Perf -Reload $w3Reload -Facts $facts)['PERF-002'].status -ceq 'failed') 'A trading-off window with port reads passed.'
+$truncated = [ordered]@{} + $w3Survey; $truncated['fixtureScanTruncated'] = $null
+$result = Get-SE2W3CaseResults -Survey $truncated -Perf $w3Perf -Reload $w3Reload -Facts (W3Facts)
+Assert-True (@($result.Keys | Where-Object { $result[$_].status -ceq 'passed' }).Count -eq 0) 'An unknown survey fixture scan left a W3 case passing.'
+$result = Get-SE2W3CaseResults -Survey $null -Perf $null -Reload $null -Facts ([ordered]@{ killGate = @('not run'); kill = $null; killSaveRewritten = $null; perfWindows = @() })
+Assert-True (@($result.Keys | Where-Object { $result[$_].status -ceq 'passed' }).Count -eq 0) 'A W3 run with no summaries passed a case.'
+# W3 kill gate: a force-stop after w3KillReady with no save or late capture passes; anything else fails.
+$killCheck = [ordered]@{ forcedStop = $true; stoppedProcessCount = 1; closeWindowCount = 0; cleanEngineShutdown = $false; exitCode = -1; worldLoads = 1
+    protectedProcessCount = 0; focusOwnedSamples = 0 }
+$killEvents = @((Ev 'ledgerReady'), (Ev 'captureCalled'), (Ev 'w3Result' @{ label = 'killBuy' }), (Ev 'w3KillReady'))
+Assert-True (@(Get-SE2W3KillFailures -Check $killCheck -Events $killEvents -RunId $run).Count -eq 0) 'Good W3 kill rejected.'
+Assert-True (@(Get-SE2W3KillFailures -Check $killCheck -Events (@($killEvents) + @(Ev 'captureCalled')) -RunId $run) -ccontains 'savedBeforeStop') 'A capture after the killed trade passed.'
+Assert-True (@(Get-SE2W3KillFailures -Check $killCheck -Events (@($killEvents) + @(Ev 'spikeDone')) -RunId $run) -ccontains 'probeFinishedBeforeKill') 'A kill after spikeDone passed.'
+Assert-True (@(Get-SE2W3KillFailures -Check $killCheck -Events @($killEvents | Select-Object -First 3) -RunId $run) -ccontains 'killedBeforeKillReady') 'A kill before w3KillReady passed.'
+$cleanCheck = [ordered]@{} + $killCheck; $cleanCheck['forcedStop'] = $false; $cleanCheck['cleanEngineShutdown'] = $true; $cleanCheck['exitCode'] = 0
+Assert-True (@(Get-SE2W3KillFailures -Check $cleanCheck -Events $killEvents -RunId $run).Count -ge 3) 'A clean close passed as a W3 kill.'
 Write-Host 'PASS: spike probes run alone; only the survey saves its own run.'
 
 # ---- Launcher wiring (source checks) ----
@@ -255,6 +348,16 @@ Assert-True ($launcher.Contains("'{`"IFExchangeTrading`":true}' | Set-Content -L
     $launcher.Contains("(New-SE2LedgerProbe -RunId `$runId -Spike W2Verify) ('-start:' + `$save)") -and
     $launcher.Contains("if (`$summary.Count) { `$gate += @(Get-SE2W2OutcomeFailures -Label `$Label -Verdicts `$verdicts -Phases `$phases) }") -and
     $launcher.Contains("`$read.Check['w2Inconclusive'] = @(Get-SE2W2Inconclusive -Label `$Label -Verdicts `$verdicts)")) 'W2 launches opt in through the run settings and gate on spikeDone, w2Summary and the survey save.'
+# W3: trading on in every launch's own settings; Kill is force-stopped after w3KillReady and gated as a kill; the save
+# manifest is compared around the killed launch; the verdicts come from Get-SE2W3CaseResults.
+Assert-True ($launcher.Contains("-Initialize -SaveName `$save -Spike W3Survey) '-startContent:SurvivalNOFTUE'") -and
+    $launcher.Contains("(New-SE2LedgerProbe -RunId `$runId -Spike W3Kill) ('-start:' + `$save)") -and
+    $launcher.Contains("@{ KillAfterObservation = '`"phase`":`"(w3KillReady|spikeDone|spikeFailed|ledgerFailed)`"'; LaunchTimeoutSeconds = 400 } -Kill") -and
+    $launcher.Contains("`$gate = @(Get-SE2W3KillFailures -Check `$read.Check -Events `$read.Events -RunId `$runId)") -and
+    $launcher.Contains("`$case['killSaveChange'] = Compare-SE2LedgerSaveManifest -Before `$manifest -After @(Get-SE2LedgerSaveManifest -SaveDir `$saveDir)") -and
+    $launcher.Contains("if (-not `$Kill -and `$null -eq `$verdicts) { `$gate += 'noW3Summary' }") -and
+    $launcher.Contains("`$w3 = Get-SE2W3CaseResults -Survey `$survey.verdicts") -and
+    @([regex]::Matches($launcher, 'Set-SE2W3Settings')).Count -ge 4) 'W3 launches opt in through the run settings, gate the kill and compare the save around it.'
 Assert-True ($launcher.Contains("'Ledger')][string]`$Mode") -and $launcher.Contains("`$Mode -eq 'SessionMarker' -or `$Mode -eq 'Ledger'")) 'Ledger must share the marker isolation rules.'
 Assert-True ($launcher.Contains('Copy-SE2LedgerSmokeBuild -ManifestPath $MarkerBuildInfo -ExpectedSource $MarkerSource')) 'Ledger manifest validation not wired.'
 Assert-True ($launcher.Contains("(Join-Path `$deploy 'IndustrialFrontier.SE2.Plugin.dll') + ';' + (Join-Path `$deploy 'IndustrialFrontier.SE2.LedgerDriver.dll')")) 'Plugin must load before the driver.'
@@ -270,8 +373,8 @@ $enters = @([regex]::Matches($launcher, 'Enter-SE2LedgerRun (\S.*)') | ForEach-O
 # Both mod panel probe variants use a fresh folder, as do the existing launcher sites.
 # The only re-entries are (f) and the opt-in spike's NeverInitialized and Withheld cases reloading their own
 # seed save in place. Eight of the fresh folders belong to the opt-in spike cases, six to phase 4's PlayerFresh and EnableFlow,
-# and eight to phase 6's V1Load (3), V2InV1 (1) and CompatPause (4), four to PlayerLateDeclare, one to PanelVisual, one to PanelInput, two to R01 W1's Spikes and two to S8's AnchoredPort and two to R01 W1b's W1b (survey run, copied-save run each) and one to R01 N2a's EconomyTick and one to R01 W2's W2, and two to v0.2.0's PlayerExchange (the seed, and one per Player launch in its loop).
-Assert-True (@($enters | Where-Object { $_ -ceq "([Guid]::NewGuid().ToString('N'))" }).Count -eq 53 -and
+# and eight to phase 6's V1Load (3), V2InV1 (1) and CompatPause (4), four to PlayerLateDeclare, one to PanelVisual, one to PanelInput, two to R01 W1's Spikes and two to S8's AnchoredPort and two to R01 W1b's W1b (survey run, copied-save run each) and one to R01 N2a's EconomyTick and one to R01 W2's W2, four to R01 W3's W3 (the survey run, never-enabled and its plugin-free copy, v2-load), and two to v0.2.0's PlayerExchange (the seed, and one per Player launch in its loop).
+Assert-True (@($enters | Where-Object { $_ -ceq "([Guid]::NewGuid().ToString('N'))" }).Count -eq 57 -and
     (@($enters | Where-Object { $_ -cne "([Guid]::NewGuid().ToString('N'))" }) -join ';') -ceq '$seedRun -Reenter;$seed.run -Reenter;$seed.run -Reenter') 'Every ledger case must use a fresh run folder (the suite folder already exists).'
 # R00.5 phase 6 retail cases: the pause must be proven by UntestedGameBuild refusals and unchanged bytes, the opt-in only
 # through the run's own isolated settings.json, and a v2 save must read as FutureVersion in the older (v1) build.

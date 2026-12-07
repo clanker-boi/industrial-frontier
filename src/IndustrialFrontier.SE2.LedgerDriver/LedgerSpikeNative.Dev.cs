@@ -1,6 +1,7 @@
 using Keen.Game2.Simulation.GameSystems.Economy;
 using Keen.Game2.Simulation.Utils;
 using Keen.Game2.Simulation.WorldObjects.CubeBlocks;
+using Keen.Game2.Simulation.WorldObjects.CubeBlocks.MechanicalBlocks;
 using Keen.Game2.Simulation.WorldObjects.CubeGrids;
 using Keen.Game2.Simulation.WorldObjects.Items;
 using Keen.VRage.Core.Game.Definitions;
@@ -17,7 +18,8 @@ namespace IndustrialFrontier.SE2.LedgerDriver;
 // (the one exception is the W1b-T and W2 character move in DevCharacterPlacement.Dev.cs); the contract test
 // OnlyTheTestDriverAdapterNamesNativeInventoryMutation pins its exact inventory call set. Every caller runs on the
 // server scene thread of a disposable SurvivalNOFTUE run (LedgerDriverConfig.IsValidSpike: Survey only; R01 W2's
-// SpawnBlocks adds multi-block fixture grids with set build and health ratios, also Survey only). No Harmony,
+// SpawnBlocks adds multi-block fixture grids with set build and health ratios, also Survey only; R01 W3 adds the
+// on/off toggle and the connector lock, W3Survey only). No Harmony,
 // no patching, no reflection.
 internal static class LedgerSpikeNative
 {
@@ -115,4 +117,13 @@ internal static class LedgerSpikeNative
     /// instead in that case). A removal that disconnects the grid lets the engine's splitter move the smaller part to a
     /// new grid. Dev probes only, in a disposable fixture world.</summary>
     public static void RemoveBlock(CubeGridComponent grid, CubeBlockComponent block) => grid.RemoveBlock(block);
+
+    /// <summary>R01 W3: switches a functional block (for example a conveyor sorter) on or off through its public Enabled
+    /// property, the toggle the block's terminal sets. Dev probes only, in a disposable fixture world.</summary>
+    public static void SetEnabled(PowerableBlockComponent block, bool enabled) => block.Enabled = enabled;
+
+    /// <summary>R01 W3: locks two aligned connectors through MechanicalBlockComponent.TryConnect, the call the connector's
+    /// own RequestConnect makes once it has found its counterpart. Returns the engine's answer (false when not aligned or
+    /// not ready). Dev probes only, in a disposable fixture world.</summary>
+    public static bool Connect(MechanicalBlockComponent own, MechanicalBlockComponent other) => own.TryConnect(other);
 }
