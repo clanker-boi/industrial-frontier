@@ -400,7 +400,7 @@ $w4Survey = [ordered]@{ fixtureScanTruncated = $false
     sellFoundry_outcome = 'Applied'; sellFoundry_nativeInvoked = $true; sellFoundry_oreDelta = -60; sellFoundry_creditsBefore = 500.25; sellFoundry_creditsAfter = 620.75
     sellFoundry_stationStockBefore = 30; sellFoundry_stationStockAfter = 90; sellFoundry_tickBefore = 5; sellFoundry_tickAfter = 5
     sellFoundry_bidBefore = 2.4; sellFoundry_bidAfter = 1.9; afterTicks_tick = 7; afterTicks_foundryStock = 80; afterTicks_foundryBid = 2.0
-    setUp_outcome = 'accepted'; setUp_tick = 2; setUp_target = 2; setUp_quarryStock = 300; setUp_foundryStock = 40; setUp_consumed = 0
+    setUp_outcome = 'accepted'; setUp_tick = 2; setUp_target = 2; setUp_quarryStock = 300; setUp_foundryStock = 40; setUp_consumed = 0; setUp_foundryConsumption = 5
     tickSteps = 4; tickMaxStep = 1; tickAheadSamples = 0; tickLagSamples = 0; advancedSeen = 4; advancedNotSingle = 0; driverAdvanced = 3
     refuseCredits_quoteTotal = 900.5; refuseUnits_portRefusal = 'InsufficientUnits'; refusePortRoom_portRefusal = 'InsufficientMass'
     splitBuy1_outcome = 'Applied'; splitBuy1_nativeInvoked = $true; splitBuy1_oreDelta = 5; splitBuy1_receiptTotal = 15.2
@@ -485,6 +485,12 @@ foreach ($where in @('Survey', 'Copy')) {
     @{ Survey = $s; Copy = $c }[$where][$(if ($where -ceq 'Survey') { 'end_receipts' } else { 'first_receipts' })] = 1023
     $result = Get-SE2W4CaseResults -Survey $s -Copy $c
     Assert-True ((@($result.Keys | Where-Object { $result[$_].status -cne 'passed' }) -join ',') -ceq 'PERF-002,CopiedSave') "A short receipt ring in the $where summary passed."
+}
+# The world's consumption counts for the price response and amendment 7: zeroed (the scripted seed) fails both, and only those.
+foreach ($value in @(0, $null)) {
+    $s = [ordered]@{} + $w4Survey; $s['setUp_foundryConsumption'] = $value
+    $result = Get-SE2W4CaseResults -Survey $s -Copy $w4Copy
+    Assert-True ((@($result.Keys | Where-Object { $result[$_].status -cne 'passed' }) -join ',') -ceq 'PriceResponse,Amendment7') "A world with foundry consumption '$value' passed."
 }
 # A refusal with the revision moved by an economy tick in between is still a clean refusal; without the tick it is not.
 $s = [ordered]@{} + $w4Survey; $s['refuseStock_tickAfter'] = 4; $s['refuseStock_revisionAfter'] = 11

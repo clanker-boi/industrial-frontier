@@ -1432,6 +1432,7 @@ function Get-SE2W4CaseResults {
         if ($st -ne $sa - $script:SE2W4FoundryConsumption * ($tt - $ta)) { $f.Add('consumptionWrong') }
         if (-not ($bt -gt $ba)) { $f.Add('bidDidNotRise') }
     }
+    if (-not (Test-W4Equal $Survey 'setUp_foundryConsumption' $script:SE2W4FoundryConsumption)) { $f.Add('consumptionNotFixture') }
     Add-W4Case 'PriceResponse' $f $n $noSurvey
 
     # Amendment 7 (ADR-010): stock at the defaults right after set-up, Tick anchored to the clock (no catch-up), then one
@@ -1457,6 +1458,8 @@ function Get-SE2W4CaseResults {
     if (-not (Test-W4Equal $Survey 'tickLagSamples' 0)) { $f.Add('tickBehindClock') }
     if (-not (Test-W4Number $Survey 'advancedSeen') -or (Get-W4 $Survey 'advancedSeen') -lt 1) { $f.Add('noAdvancedTickSeen') }
     if (-not (Test-W4Equal $Survey 'advancedNotSingle' 0)) { $f.Add('advancedNotOneTick') }
+    # With consumption zeroed a catch-up would not show in the stock: the world must consume like the fixture.
+    if (-not (Test-W4Equal $Survey 'setUp_foundryConsumption' $script:SE2W4FoundryConsumption)) { $f.Add('consumptionNotFixture') }
     # The probe also calls the scheduler (timed); the shipped driver must have ticked on its own at least once.
     if (-not (Test-W4Number $Survey 'driverAdvanced') -or (Get-W4 $Survey 'driverAdvanced') -lt 1) { $f.Add('driverNeverTicked') }
     Add-W4Case 'Amendment7' $f $n $noSurvey

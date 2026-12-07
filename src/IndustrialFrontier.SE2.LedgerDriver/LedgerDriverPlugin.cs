@@ -223,7 +223,10 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
         {
             var worldId = Guid.NewGuid();
             var context = new LedgerCommandContext(LedgerCaller.AuthenticatedServer, state.SessionGeneration, state.Capture().Revision);
-            var result = state.InitializeForWorld(context, worldId, LedgerDriverScript.Seed(worldId, cfg.Fill));
+            // W4 asserts consumption (the foundry bid recovering, amendment 7's stock at defaults): it starts from the real
+            // fixture market. Every other spike keeps the scripted seed with consumption zeroed.
+            var seed = LedgerDriverConfig.IsW4Spike(cfg.Spike) ? FrontierState.Fixture(worldId) : LedgerDriverScript.Seed(worldId, cfg.Fill);
+            var result = state.InitializeForWorld(context, worldId, seed);
             cfg.WriteEvent("initialized", result.Accepted ? null : result.Refusal.ToString(), new Dictionary<string, object?>
             {
                 ["accepted"] = result.Accepted,

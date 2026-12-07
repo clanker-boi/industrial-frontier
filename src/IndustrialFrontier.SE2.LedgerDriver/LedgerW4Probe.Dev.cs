@@ -740,6 +740,7 @@ internal sealed class LedgerW4Probe(LedgerDriverConfig cfg, LedgerSessionState s
                     ["quarryStock"] = ledger.State.Stations.FirstOrDefault(s => s.Id == Quarry)?.Stock,
                     ["foundryStock"] = ledger.State.Stations.FirstOrDefault(s => s.Id == Foundry)?.Stock,
                     ["consumed"] = ledger.State.Consumed,
+                    ["foundryConsumption"] = ledger.State.Stations.FirstOrDefault(s => s.Id == Foundry)?.ConsumptionPerTick,
                     ["credits"] = ledger.State.Credits,
                     ["revision"] = ledger.Revision
                 };
@@ -1581,7 +1582,7 @@ internal sealed class LedgerW4Probe(LedgerDriverConfig cfg, LedgerSessionState s
         // The panel-layer refusal of an order the probe then built itself (the host decided after it).
         foreach (var (label, refusal) in previewRefusals) summary[label + "_previewRefusal"] = refusal;
         if (setUpFacts is not null)
-            foreach (var field in new[] { "tick", "target", "frameSeconds", "periodMs", "quarryStock", "foundryStock", "consumed" })
+            foreach (var field in new[] { "tick", "target", "frameSeconds", "periodMs", "quarryStock", "foundryStock", "consumed", "foundryConsumption" })
                 summary["setUp_" + field] = Field(setUpFacts, field);
         summary["economySamples"] = economySamples;
         summary["tickAheadSamples"] = tickAheadSamples;

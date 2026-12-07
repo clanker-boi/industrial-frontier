@@ -90,7 +90,12 @@ public sealed class LedgerW4GuardTests
         Assert.Single(Regex.Matches(plugin, @"new LedgerW4Probe\("));
         Assert.True(plugin.IndexOf("state.InitializeForWorld(context", StringComparison.Ordinal) <
             plugin.IndexOf("LedgerW4Probes.Create(cfg, state, server", StringComparison.Ordinal));
-        var tests = File.ReadAllText(Path.Combine(Repo(), "tests", "IndustrialFrontier.SE2.ContractTests", "IndustrialFrontier.SE2.ContractTests.csproj"));
+        // W4 asserts consumption: its world starts from the real fixture market, never the consumption-zeroed script seed.
+        Assert.Contains("var seed = LedgerDriverConfig.IsW4Spike(cfg.Spike) ? FrontierState.Fixture(worldId) : LedgerDriverScript.Seed(worldId, cfg.Fill);\n" +
+            "            var result = state.InitializeForWorld(context, worldId, seed);", plugin, StringComparison.Ordinal);
+        Assert.Single(Regex.Matches(plugin, @"state\.InitializeForWorld\(context, worldId,"));
+        Assert.True(FrontierState.Fixture(Guid.NewGuid()).Stations.Single(s => s.Id == "foundry").ConsumptionPerTick > 0);
+        var tests =File.ReadAllText(Path.Combine(Repo(), "tests", "IndustrialFrontier.SE2.ContractTests", "IndustrialFrontier.SE2.ContractTests.csproj"));
         Assert.DoesNotContain("LedgerW4Probe", tests);
     }
 
