@@ -159,7 +159,7 @@ Write-Host 'PASS: fixture probes are explicit, bounded and default-off.'
 # ---- Launcher wiring (source checks) ----
 $launcher = Get-Content -LiteralPath (Join-Path $repo 'scripts/Test-SE2Lifecycle.ps1') -Raw
 Assert-True ($launcher.Contains(". (Join-Path `$PSScriptRoot 'SE2.LedgerFixture.ps1')")) 'Fixture helpers not loaded.'
-Assert-True ($launcher -match "'Performance', 'Mutation', 'PhysicalRoundtrip', 'Untouched', 'NeverInitialized', 'Withheld', 'LateDeclare', 'PlayerFresh', 'EnableFlow', 'V1Load', 'CompatPause', 'V2InV1', 'PlayerLateDeclare', 'PanelVisual', 'PanelInput', 'Spikes', 'AnchoredPort', 'EconomyTick', 'W1b', 'W2', 'PlayerExchange'\)\]\[string\[\]\]\`$LedgerCase = @\('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'\)") 'Fixture cases must exist and stay out of the default set.'
+Assert-True ($launcher -match "'Performance', 'Mutation', 'PhysicalRoundtrip', 'Untouched', 'NeverInitialized', 'Withheld', 'LateDeclare', 'PlayerFresh', 'EnableFlow', 'V1Load', 'CompatPause', 'V2InV1', 'PlayerLateDeclare', 'PanelVisual', 'PanelInput', 'Spikes', 'AnchoredPort', 'EconomyTick', 'W1b', 'W2', 'W3', 'PlayerExchange'\)\]\[string\[\]\]\`$LedgerCase = @\('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'\)") 'Fixture cases must exist and stay out of the default set.'
 Assert-True ($launcher.Contains("Mutation did not pass in this invocation.")) 'PhysicalRoundtrip must depend on Mutation.'
 Assert-True ($launcher.Contains("@{ KillAfterObservation = '`"phase`":`"(fixtureDone|fixtureFailed|ledgerFailed)`"' }")) 'Interruption must follow the finished script.'
 Assert-True ($launcher.Contains("throw '-KillAfterObservation is a Ledger-only interruption and excludes window close.'")) 'Kill option must be Ledger-only.'
@@ -167,8 +167,8 @@ Assert-True ($launcher.Contains("'forced stop needs an unsaved fixture launch'")
 Assert-True ($launcher.Contains('The forced stop changed the disposable save directory.')) 'The interrupted save directory must be compared.'
 Assert-True ($launcher.Contains('$Probe | ConvertTo-Json -Depth 8')) 'Nested fixture probe would be truncated.'
 # Mutation's two fresh launches plus phase 6 CompatPause's allowed Deposit launch and R01 W1's Spikes, S8's AnchoredPort,
-# W1b's and W2's surveys, and the PlayerExchange case's W2 seed.
-Assert-True (([regex]::Matches($launcher, "'-startContent:SurvivalNOFTUE'")).Count -eq 8) 'Every fresh fixture launch must use SurvivalNOFTUE, the only content with the EDGE-003 crate.'
+# W1b's, W2's and W3's surveys, and the PlayerExchange case's W2 seed.
+Assert-True (([regex]::Matches($launcher, "'-startContent:SurvivalNOFTUE'")).Count -eq 9) 'Every fresh fixture launch must use SurvivalNOFTUE, the only content with the EDGE-003 crate.'
 Assert-True ($launcher.Contains("@{ MinWorldSeconds = 60 }") -and $launcher.Contains('TotalSeconds -ge $MinWorldSeconds -and')) 'Fixture launches must outlast SurvivalNOFTUE sector streaming before the window close.'
 Assert-True ($launcher.Contains("if (`$protected -contains [int]`$victim.ProcessId) { continue }")) 'The kill must skip protected processes.'
 Assert-True (-not $launcher.Contains('Stop-Process -Name')) 'Kill must target owned PIDs only.'

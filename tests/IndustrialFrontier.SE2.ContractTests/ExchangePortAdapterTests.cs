@@ -687,6 +687,11 @@ public sealed class ExchangePortAdapterTests
         // The survey queries only the cells near the player, never a walk of every block.
         Assert.DoesNotContain("VisitAllBlocksWithComponent", reader);
         Assert.Contains("storage.GetCubeBlocks(query, buffer)", reader);
+        // R01 W3 presence: a known-dead owned character (the corpse) is skipped before it counts toward "exactly one".
+        var presence = reader[reader.IndexOf("public PortPoint? LocalPlayerPosition()", StringComparison.Ordinal)..];
+        presence = presence[..presence.IndexOf("\n    }", StringComparison.Ordinal)];
+        var corpse = presence.IndexOf("entity.TryGet<CharacterLifeComponent>() is { IsAlive: false }) continue;", StringComparison.Ordinal);
+        Assert.True(corpse > 0 && corpse < presence.IndexOf("++matches > 1", StringComparison.Ordinal));
 
         // The decisions file is engine-free: no game namespace, no patching, no reflection, no file or save access.
         var adapter = File.ReadAllText(files.Single(f => f.EndsWith("ExchangePortAdapter.cs")));

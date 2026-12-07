@@ -128,6 +128,6 @@ Assert-True ($launcher.Contains('WorldLoadObserved = ($null -ne $worldLoadedAt -
 Assert-True ($launcher.Contains('Enter-SE2LedgerRun $seedRun -Reenter') -and $launcher.Contains("'ledger run re-entry'")) 'Re-entry must be explicit and accept only this suite''s marked folder.'
 $observeUses = ([regex]::Matches($launcher, 'Observe = \$true')).Count
 # (f), plus the opt-in spike's shared plugin-free/withheld load options, its Untouched plugin-free load and
-# phase 4's PlayerFresh plugin-free load of the Player build's vanilla save.
-Assert-True ($observeUses -eq 4) 'Only the uninstalled and opt-in spike loads may observe instead of asserting.'
+# phase 4's PlayerFresh plugin-free load of the Player build's vanilla save, and W3's NeverEnabled plugin-free load.
+Assert-True ($observeUses -eq 5) 'Only the uninstalled and opt-in spike loads may observe instead of asserting.'
 Write-Host 'PASS: UninstalledLoad is wired: seed with plugins, plugin-free observe load, plugin reload and in-place original reload.'

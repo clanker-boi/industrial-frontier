@@ -1441,8 +1441,13 @@ public sealed class StationTradeTests
         var host = Path.Combine(root, "src", "IndustrialFrontier.SE2.Plugin", "ExchangeHost.cs");
         Assert.Equal([host], production.Where(f => File.ReadAllText(f).Contains(".ApplyStationTrade(", StringComparison.Ordinal)));
         var adapter = Path.Combine(root, "src", "IndustrialFrontier.SE2", "ExchangePortAdapter.cs");
-        Assert.Equal(new[] { host, adapter }.Order(StringComparer.Ordinal),
+        // R01 W3: the Dev-only driver's W3 probe wraps a bound port for its quarantine case; the wrapper passes the host's one
+        // Apply through unchanged (LedgerW3GuardTests pins it) and never ships (Dev driver only).
+        var w3 = Path.Combine(root, "src", "IndustrialFrontier.SE2.LedgerDriver", "LedgerW3Probe.Dev.cs");
+        Assert.Equal(new[] { host, adapter, w3 }.Order(StringComparer.Ordinal),
             production.Where(f => Regex.IsMatch(File.ReadAllText(f), @":\s*IPortInventory\b")).Order(StringComparer.Ordinal));
+        Assert.Single(Regex.Matches(File.ReadAllText(w3), @":\s*IPortInventory\b"));
+        Assert.Contains("private sealed class LyingPort(IPortInventory port) : IPortInventory", File.ReadAllText(w3));
         Assert.Single(Regex.Matches(File.ReadAllText(adapter), @":\s*IPortInventory\b"));
         Assert.Contains("internal sealed class BoundPort(IExchangePortWorld world, string boundKey) : IPortInventory", File.ReadAllText(adapter));
         var hostSource = File.ReadAllText(host);

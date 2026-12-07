@@ -191,6 +191,10 @@ internal sealed class ExchangePortNative(Session server, SessionAgeClock clock) 
         {
             if (++seen > MaxCharacters) return null;
             if (entity.TryGetOwner() is not { } owner || !owner.Equals(local)) continue;
+            // R01 W3: a corpse is not the player. While dead, presence is unknown (never the body's stale position); after a
+            // respawn the corpse stays owned, so counting it would leave presence unknown until the body despawns. An
+            // unreadable life state still counts, so "exactly one" never gets looser.
+            if (entity.TryGet<CharacterLifeComponent>() is { IsAlive: false }) continue;
             if (++matches > 1) return null;
             found = Position(entity);
         }

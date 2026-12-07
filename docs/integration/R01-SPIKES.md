@@ -1074,3 +1074,160 @@ After review, two more fixes, which Run 2 tested:
 - The Player build: W2 ran the Dev pair.
 - The large-base survey cost comes from one base in one world, and varied
   by about 50 % between the two runs.
+
+## W3 results
+
+These are the results for the R01 W3 acceptance window. The window runs
+Dev-only probe cases in the hidden harness, and every case asserts concrete
+outcomes. A truncated or unknown fixture scan fails every case.
+
+**Verdict: all ten W3 cases passed in Run 4** (source `beeb710`, all seven
+launches in one batch). Runs 1 to 3 found one product bug (fixed) and five
+harness faults (fixed). Each failed case was rerun only after a source
+change.
+
+| Item | Value |
+| --- | --- |
+| Date | 2026-12-07, four hidden batches |
+| Command | `-Mode Ledger -LedgerCase W3`, isolated `-appData`, with `-ImportLedger*` set to the phase 6 v2 save (revision 177) for V2Load |
+| Run 1 | `c3f1786`. Survey, perf and kill ran, then the runner threw (harness, fixed). The survey's Iso bind refused `ConveyorUnknown` (see Bugs) |
+| Run 2 | `f1998b8`. Survey and perf completed. Claude Code stopped the runner during the kill launch because the machine was low on memory (another program was using 7.3 GB) |
+| Run 3 | `93f4380`. All seven launches ran. Eight cases passed; Uncertain and NeverEnabled failed on harness verdicts (see Bugs) |
+| Run 4 | `beeb710`. All seven launches ran and **all ten cases passed** |
+| Evidence | Kept local only, outside the repository. Never committed |
+
+Before every batch there was no foreign SE2, no `IF-PAUSE` file and no other
+heavy program. A watcher checked for the last two during runs 3 and 4.
+In Run 4 every launch logged 0 warnings or errors and recorded 0 focus
+samples on an owned process. Every launch exited 0 with a clean shutdown,
+except the kill launch, which was force-stopped by design. The owner ran on
+the current game build, so **every fact below must be re-checked after Keen's
+next update.**
+
+### How the W3 case runs
+
+| Launch | What it does |
+| --- | --- |
+| `W3Survey` | A fresh `SurvivalNOFTUE` world. It spawns the fixtures and runs these checks: the switched-off conveyor, the docked ships (connector), the Iso trades, and bound-port read timing next to the fixtures and next to a large world (a lattice of 300 extra grids and a 2048-block base). It then measures presence before death, while dead and after respawn, and saves its run |
+| `W3Perf` | Loads that save. It calls the panel-rate `CapturePorts` every second and times the reads. It then runs six 10 s ABA windows (trading on/off ×3, an in-memory setting only) and records the frame stats and the capture counts. It never saves; the save manifest is compared |
+| `W3Kill` | Loads the save, applies one buy with a fixed nonce, and is force-stopped as soon as the result is in, before any save. The save manifest is compared around it |
+| `W3Reload` | Loads the killed save. It runs the killed order again (same order id) and retries it. Then a limit trip, then an Uncertain verification through a lying port wrapper (the session quarantines). Then a buy while quarantined (both the panel's Preview and the host must refuse), the Uncertain replay, Acknowledge, and a trade after it |
+| NeverEnabled | The Untouched flow (fresh world, ledger never enabled, start autosave loaded with no plugins), with trading on |
+| V2Load | The phase 6 v2 save loaded with trading on; the save must stay byte-identical |
+
+`LedgerW3GuardTests` pins these:
+
+- the probe's write surface;
+- the one `port.Apply` pass-through;
+- the single in-memory settings write;
+- the Dev-only accessors.
+
+The Player package forbids the new types.
+
+### Per case (Run 4)
+
+| Case | Verdict | Key numbers |
+| --- | --- | --- |
+| PERF-002 | **Pass** | See below. Also passed in Runs 2 and 3 |
+| Switched-off conveyor | **Pass** | Sorter disabled, port read **Shared** (reach 2, physically linked). Bind refused `ConveyorConnected`. Same in Runs 1 to 3 |
+| Docked ship | **Pass** | Before docking, Isolated. Connector connected: **Shared** (reach 6). The bound sell refused `PortRejected/NotIsolated`, with port ore 10→10 and ship ore 10→10. Second ship docked: Shared (reach 6), and the rebind refused `ConveyorConnected`. Same in Runs 2 and 3 |
+| Presence after death | **Pass** | Dead (no live character): no reading, and the buy refused `PresenceUnknown`. The game respawned on its own within 2 s. Every reading after that is the live character's own distance, never the corpse's (`presenceNotLiveCharacter` 0). After the respawn, presence was re-measured at 2.578 m and the buy Applied. Needed the product fix below |
+| Forced stop after an applied, unsaved trade | **Pass** | Kill launch: buy Applied (order `…9000057334b494c4c`, ore 6→11, credits 977.79→958.92), then force-stopped. No save request, and the save manifest is unchanged. Reload reads revision 8, the survey's own end, so the killed trade is gone. The same order id applied **once** (ore 6→11, not 16) |
+| Op id replay | **Pass** | Survey: the retry replayed with no native call (ore change 0). After the reload: the retry of the killed order id replayed with no native call (ore change 0) |
+| Limit trip | **Pass** | Buy limit 0.01 below the quote: refused `DomainRejected` ("Price rose above your limit."), no native call, ore change 0, mode Active |
+| Uncertain quarantine | **Pass** | The lying port made verification fail (`targetDelta`), so the trade came out Uncertain/`StationUncertain`. The native write ran (ore 11→12), credits stayed 958.92, and the mode went to Quarantined. While quarantined, Preview refused ("The Exchange is quarantined…"), and the probe's own order was refused by the host (`Quarantined`, no native call, ore 12→12). The replay stayed Uncertain and never re-ran. Acknowledge was accepted and resumed the session; the next buy Applied (ore 12→13, credits 955.11, receipts 5, revision 13) |
+| NeverEnabled | **Pass** | Trading on (the host notice said so, exactly once), and 0 other Exchange log lines. The Untouched verdict held: the world was never enabled or declared, and the plugin-free load was observed |
+| V2Load | **Pass** | Revision 177. The loaded and saved SHA are both `002CCE9D…F6C51B`, so the save is unchanged |
+
+Reuse: R00 PhysicalRoundtrip covers a forced stop with an unsaved ledger
+change, W2 covers replay after a reload, and R00 Untouched and V1Load cover
+the load mechanics without trading on. W3 reran each of those points with
+trading on and an op id, rather than relying on the older runs.
+
+### PERF-002
+
+The three bound-port reads (`PortFor`, `Observe`, `MeasurePresence`) are timed
+on the server scene. Times are medians in ms, per read, for the Quarry port.
+A refresh is all three reads for every binding.
+
+| Run | Where | Grids / blocks | PortFor | Observe | Presence | Per refresh |
+| --- | --- | --- | --- | --- | --- | --- |
+| 4 | Fixtures | 65 / 14734 | 0.072 | 0.075 | 0.106 | 0.51 ms |
+| 4 | Large world | 329 / 17045 | 0.147 | 0.149 | 0.190 | 1.01 ms |
+| 4 | Perf load | 76 / 16792 | | | | 0.43 ms |
+| 3 | Large world | 340 / 25104 | 0.178 | 0.178 | 0.236 | 1.16 ms |
+| 2 | Large world | 369 / 21497 | 0.236 | 0.252 | 0.326 | 2.05 ms |
+
+At about 1 refresh per second while the panel is open, the cost is 1 to 2 ms
+per second, even next to more than 300 grids. The worst p95 for one port's
+refresh was 1.6 ms (Run 2, the base binding).
+
+Frames: three ABA pairs of 10 s windows, at 60 FPS. With trading on, every
+capture read ports; with trading off, none did. On − off differences:
+
+| Run | Update p50 | Update p95 | Present p50 | Present p95 |
+| --- | --- | --- | --- | --- |
+| 4 | +0.009 ms | +0.004 ms | 0.000 ms | +0.001 ms |
+| 3 | +0.007 ms | +0.006 ms | −0.001 ms | +0.002 ms |
+| 2 | −0.006 ms | −0.020 ms | +0.001 ms | −0.021 ms |
+
+No measurable frame impact: every difference is within ±0.03 ms of a
+16.67 ms frame.
+
+Limits:
+
+- The 300 lattice grids were not in the reloaded world (76 to 97 grids). So
+  the frame windows ran next to the 2048-block base, not next to 300+ grids.
+  The 300+ grid numbers are the survey's read timing.
+- In Run 2's perf load the forced base binding (a Dev lever) did not resolve
+  after the reload ("1 of 2 bound").
+
+### Bugs
+
+Product:
+
+- **Presence read the corpse, then nothing.** This was in
+  `src/IndustrialFrontier.SE2.Plugin/ExchangePortNative.cs`,
+  `LocalPlayerPosition` (lines 182-198 before the fix).
+  - In Run 1, straight after the death, the owned corpse alone measured
+    presence at 2.624 m, with alive 0. That is a stale reading while dead.
+  - After the game's respawn the corpse stayed owned. Two owned characters
+    left presence unknown until the body despawns.
+  - **Fixed** (`f1998b8`): a character whose `CharacterLifeComponent` reads
+    `IsAlive` false is skipped. An unreadable life state still counts.
+  - A source guard is in `ExchangePortAdapterTests`. Runs 2 to 4 showed the
+    fixed behaviour.
+- **Unexplained, seen once: the settle window never closed in Run 1's
+  survey.**
+  - The Iso port read Unknown for over 100 s after the provider's first read,
+    with reach 0 and no physical link.
+  - So the real bind refused `ConveyorUnknown`, and the kill had no Quarry
+    binding.
+  - From Run 2 on, the probe records per-sample clock evidence
+    (`w3SettleSample`). In Runs 2 to 4, Iso read Isolated at about 62-64 s,
+    with wall and game time in step.
+  - Not reproduced. If it comes back, the samples say which clock held it.
+
+Harness, all fixed before the next run:
+
+- `Test-SE2Lifecycle.ps1` threw on an empty `w3KillReady` lookup (Run 1).
+- The presence verdict counted the game's auto-respawned live character as a
+  reading while dead (Run 2). Dead now means no live owned character, and a
+  separate count fails any reading that is not the live character's distance.
+- Uncertain (Run 3): while quarantined the panel's Preview refused, so the
+  host was never asked. The probe now builds the order itself after the
+  Preview refusal, and the case requires both refusals.
+- NeverEnabled (Run 3): the one Exchange log line was the plugin-load host
+  notice ("Exchange host: retail port reader; trading on in settings."),
+  which touches no world. It is excluded from the activity count and required
+  exactly once.
+- The Dev respawn request reports `NoRespawnComponent` (a no-op): the game
+  respawns by itself. The case does not depend on the request.
+
+### Still uncovered
+
+- **The owner check:** a real haul through a connector in a normal window.
+  The hidden run docks a spawned ship by `TryConnect`, not by flying.
+- Seated presence, the panel's own buttons and the Player build, as in W2.
+- The frame windows next to many grids (see the PERF-002 limits).
+- Run 1's settle-window stall, if it recurs.

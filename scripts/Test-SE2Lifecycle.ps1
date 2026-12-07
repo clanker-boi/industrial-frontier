@@ -43,10 +43,12 @@ param(
     # settings.json, drives the product Exchange (set up, bind, buy, sell, retry, trade-time refusals, survey cost, presence)
     # in a fresh disposable SurvivalNOFTUE world, saves, then reloads that save and trades inside and after the settle window
     # (never saving it); never in the default set.
+    # W3 (R01 W3 acceptance window) runs the W3 probe launches (survey, perf, kill, reload) and the never-enabled and
+    # v2-load checks with IFExchangeTrading on; V2Load uses the -ImportLedger* arguments and is not-run without them.
     # PlayerExchange (v0.2.0 release check) seeds a W2 survey save with the Dev pair (Exchange set up, port bound, trades
     # done), then loads copies with the PLAYER plugin alone: once with IFExchangeTrading on (the retail reader must read
     # the bound port) and once with it off (no port read at all). Never saves a Player launch. Needs -PlayerBuildDir.
-    [ValidateSet('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad', 'Rollback', 'DebugPanel', 'UiProbe', 'LedgerPanel', 'Performance', 'Mutation', 'PhysicalRoundtrip', 'Untouched', 'NeverInitialized', 'Withheld', 'LateDeclare', 'PlayerFresh', 'EnableFlow', 'V1Load', 'CompatPause', 'V2InV1', 'PlayerLateDeclare', 'PanelVisual', 'PanelInput', 'Spikes', 'AnchoredPort', 'EconomyTick', 'W1b', 'W2', 'PlayerExchange')][string[]]$LedgerCase = @('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'),
+    [ValidateSet('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad', 'Rollback', 'DebugPanel', 'UiProbe', 'LedgerPanel', 'Performance', 'Mutation', 'PhysicalRoundtrip', 'Untouched', 'NeverInitialized', 'Withheld', 'LateDeclare', 'PlayerFresh', 'EnableFlow', 'V1Load', 'CompatPause', 'V2InV1', 'PlayerLateDeclare', 'PanelVisual', 'PanelInput', 'Spikes', 'AnchoredPort', 'EconomyTick', 'W1b', 'W2', 'W3', 'PlayerExchange')][string[]]$LedgerCase = @('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'),
     [switch]$LedgerDebug,
     [string]$PlayerBuildDir,
     # R00.5 phase 6 V1Load/V2InV1: import a ledger save written by another build; V2InV1 also loads the older (v1) build named here.
@@ -90,8 +92,8 @@ if ($Mode -eq 'Ledger' -and ($LedgerCase -contains 'PlayerFresh' -or $LedgerCase
     }
 } elseif ($PlayerBuildDir) { throw '-PlayerBuildDir is only for the PlayerFresh, PlayerLateDeclare and PlayerExchange ledger cases.' }
 if (($ImportLedgerSave -or $ImportLedgerSha -or $ImportLedgerWorldId -or $ImportLedgerRevision -ne -1) -and
-    ($Mode -ne 'Ledger' -or -not ($LedgerCase -contains 'V1Load' -or $LedgerCase -contains 'V2InV1'))) {
-    throw '-ImportLedger* arguments are only for the V1Load and V2InV1 ledger cases.'
+    ($Mode -ne 'Ledger' -or -not ($LedgerCase -contains 'V1Load' -or $LedgerCase -contains 'V2InV1' -or $LedgerCase -contains 'W3'))) {
+    throw '-ImportLedger* arguments are only for the V1Load, V2InV1 and W3 ledger cases.'
 }
 if (($OldLedgerBuildInfo -or $OldLedgerSource) -and ($Mode -ne 'Ledger' -or $LedgerCase -notcontains 'V2InV1')) {
     throw '-OldLedgerBuildInfo and -OldLedgerSource are only for the V2InV1 ledger case.'
@@ -1194,6 +1196,166 @@ if ($Mode -eq 'Ledger') {
                 $verify = @(Invoke-SE2W2Launch 'verify' (New-SE2LedgerProbe -RunId $runId -Spike W2Verify) ('-start:' + $save) `
                     '"phase":"(spikeDone|spikeFailed|ledgerFailed)"' 300)
                 if ($verify.Count) { $case.failure = 'verify: ' + ($verify -join ', '); return }
+            }
+        }
+        if ($LedgerCase -contains 'W3') {
+            Invoke-SE2LedgerCase 'W3' {
+                param($case)
+                # R01 W3 acceptance window (docs/integration/R01-SPIKES.md "W3 results"). Every launch has IFExchangeTrading on in
+                # the run's own settings.json. Survey: a fresh SurvivalNOFTUE world, the W3 fixtures (switched-off conveyor,
+                # docked ships, load lattice and large base), death and respawn, saved under this run's name. Perf, Kill and
+                # Reload load that save in place and never save; Kill is force-stopped after its applied trade, and the save
+                # manifest must not change. Then NeverEnabled (the Untouched flow) and V2Load (the V1Load first step, with
+                # -ImportLedger*) run with trading on. Each W3 case's verdict comes from Get-SE2W3CaseResults; a failed launch
+                # gate fails the case but later launches still run where they can.
+                function Set-SE2W3Settings {
+                    $dir = Join-Path $appData 'IndustrialFrontier'
+                    New-Item -ItemType Directory -Path $dir -Force | Out-Null
+                    '{"IFExchangeTrading":true}' | Set-Content -LiteralPath (Join-Path $dir 'settings.json') -Encoding ascii
+                }
+                function Get-SE2W3Verdicts([object[]]$Events) {
+                    $summary = @($Events | Where-Object { [string](Get-SE2EventValue $_ 'phase') -ceq 'w3Summary' } | Select-Object -Last 1)
+                    if (-not $summary.Count) { return $null }
+                    $verdicts = [ordered]@{}
+                    foreach ($property in $summary[0].PSObject.Properties) {
+                        # The short verdict fields only; the detail stays in the run's ledger-observations-<label>.jsonl.
+                        if ($null -eq $property.Value -or $property.Value -is [string] -or $property.Value -is [ValueType]) {
+                            if ($property.Name -cnotin 'phase', 'runId', 'utc') { $verdicts[$property.Name] = $property.Value }
+                        }
+                    }
+                    return $verdicts
+                }
+                function Invoke-SE2W3Launch([string]$Label, $Probe, [string]$Start, [hashtable]$Options, [switch]$Kill) {
+                    Set-SE2W3Settings
+                    # The survey saves after spikeDone: it closes on the save's outcome, the others on spikeDone.
+                    $close = $(if ($Kill) { '' } elseif ($Probe.Contains('SaveName')) { '"phase":"(save(Completed|Failed)|spikeFailed|ledgerFailed)"' }
+                        else { '"phase":"(spikeDone|spikeFailed|ledgerFailed)"' })
+                    $read = Invoke-SE2LedgerLaunch $Label $Probe $Start $close $Options
+                    $phases = @($read.Events | ForEach-Object { [string](Get-SE2EventValue $_ 'phase') })
+                    if ($Kill) {
+                        $gate = @(Get-SE2W3KillFailures -Check $read.Check -Events $read.Events -RunId $runId)
+                    } else {
+                        $gate = @(Get-SE2LedgerLaunchFailures -Check $read.Check -Events $read.Events -RunId $runId | Where-Object { $_ -cne 'loggedWarningsOrErrors' })
+                        if ($phases -cnotcontains 'spikeDone') { $gate += 'noSpikeDone' }
+                        if ($Probe.Contains('SaveName') -and -not $read.Check.saveContainerOnDisk) { $gate += 'noSave' }
+                        if (-not $Probe.Contains('SaveName') -and @($phases | Where-Object { $_ -cin 'saveRequested', 'saveCompleted' }).Count) { $gate += 'savedWithoutSaveName' }
+                    }
+                    $verdicts = Get-SE2W3Verdicts $read.Events
+                    if (-not $Kill -and $null -eq $verdicts) { $gate += 'noW3Summary' }
+                    $read.Check['failures'] = @($gate)
+                    $read.Check['spikePhases'] = @($phases | Where-Object { $_ -clike 'spike*' -or $_ -clike 'w3Timeline' })
+                    $read.Check['spikeStepErrors'] = @($phases | Where-Object { $_ -ceq 'spikeStepError' }).Count
+                    $read.Check['w3Timeline'] = @($read.Events | Where-Object { [string](Get-SE2EventValue $_ 'phase') -ceq 'w3Timeline' } |
+                        ForEach-Object { [string](Get-SE2EventValue $_ 'error') })
+                    $read.Check['w3'] = $verdicts
+                    $pluginLog = Get-SE2PluginSessionLog $pluginLogs $read.Check.enginePid
+                    $read.Check['portReadLogLines'] = @(Get-Content -LiteralPath $pluginLog -ErrorAction SilentlyContinue | Where-Object { $_.Contains('Exchange ports read: ') }).Count
+                    $case.launches += $read.Check
+                    return [pscustomobject]@{ gate = @($gate); verdicts = $verdicts; events = $read.Events; check = $read.Check }
+                }
+                $facts = [ordered]@{ killGate = @('not run'); kill = $null; killSaveRewritten = $null; perfWindows = @() }
+                $launchFailures = [System.Collections.Generic.List[string]]::new()
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case.runId = $runId
+                $save = 'IF-R00-' + $runId
+                $survey = Invoke-SE2W3Launch 'survey' (New-SE2LedgerProbe -RunId $runId -Initialize -SaveName $save -Spike W3Survey) '-startContent:SurvivalNOFTUE' `
+                    @{ MinWorldSeconds = 60; CloseCapSeconds = 400; LaunchTimeoutSeconds = 600 }
+                if ($survey.gate.Count) { $launchFailures.Add('survey: ' + ($survey.gate -join ', ')) }
+                $perf = $null; $reload = $null
+                if ($survey.check.saveContainerOnDisk) {
+                    $saveDir = Get-SE2LedgerSaveDir $save
+                    $case['surveySave'] = Copy-SE2LedgerSave -Source $saveDir -Destination (Join-Path $root 'saves/survey')
+                    $manifest = @(Get-SE2LedgerSaveManifest -SaveDir $saveDir)
+                    $perf = Invoke-SE2W3Launch 'perf' (New-SE2LedgerProbe -RunId $runId -Spike W3Perf) ('-start:' + $save) `
+                        @{ MinWorldSeconds = 60; CloseCapSeconds = 330; LaunchTimeoutSeconds = 530 }
+                    if ($perf.gate.Count) { $launchFailures.Add('perf: ' + ($perf.gate -join ', ')) }
+                    $facts.perfWindows = @($perf.events | Where-Object { [string](Get-SE2EventValue $_ 'phase') -ceq 'w3PerfWindow' })
+                    $case['perfSaveChange'] = Compare-SE2LedgerSaveManifest -Before $manifest -After @(Get-SE2LedgerSaveManifest -SaveDir $saveDir)
+                    if ($case.perfSaveChange.rewritten) { $launchFailures.Add('perf: saveRewritten') }
+                    $manifest = @(Get-SE2LedgerSaveManifest -SaveDir $saveDir)
+                    $kill = Invoke-SE2W3Launch 'kill' (New-SE2LedgerProbe -RunId $runId -Spike W3Kill) ('-start:' + $save) `
+                        @{ KillAfterObservation = '"phase":"(w3KillReady|spikeDone|spikeFailed|ledgerFailed)"'; LaunchTimeoutSeconds = 400 } -Kill
+                    $facts.killGate = @($kill.gate)
+                    # No w3KillReady (the kill gate already fails then) leaves $facts.kill null, never an index error.
+                    $facts.kill = $kill.events | Where-Object { [string](Get-SE2EventValue $_ 'phase') -ceq 'w3KillReady' } | Select-Object -First 1
+                    $case['killSaveChange'] = Compare-SE2LedgerSaveManifest -Before $manifest -After @(Get-SE2LedgerSaveManifest -SaveDir $saveDir)
+                    $facts.killSaveRewritten = [bool]$case.killSaveChange.rewritten
+                    $reload = Invoke-SE2W3Launch 'reload' (New-SE2LedgerProbe -RunId $runId -Spike W3Reload) ('-start:' + $save) `
+                        @{ MinWorldSeconds = 60; CloseCapSeconds = 300; LaunchTimeoutSeconds = 500 }
+                    if ($reload.gate.Count) { $launchFailures.Add('reload: ' + ($reload.gate -join ', ')) }
+                }
+                $w3 = Get-SE2W3CaseResults -Survey $survey.verdicts -Perf $(if ($perf) { $perf.verdicts }) -Reload $(if ($reload) { $reload.verdicts }) -Facts $facts
+
+                # NeverEnabled: the Untouched flow (fresh EmptyWorld, ledger disabled, late declaration armed, start autosave
+                # loaded with NO plugins), with trading on. Trading on must not enable, declare, read or write anything.
+                $neverFailures = [System.Collections.Generic.List[string]]::new()
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case['neverEnabledRunId'] = $runId
+                Set-SE2W3Settings
+                $read = Invoke-SE2LedgerLaunch 'never-enabled' (New-SE2LedgerProbe -RunId $runId -Declare OnSavedEntry) '-startContent:EmptyWorld' '' @{
+                    CloseAfterEngineLog = '\[Saving\] Finished (autosave|save) .*: Success'; CloseCapSeconds = 120 }
+                $fresh = Test-SE2WithheldLaunch -Events $read.Events -RunId $runId -Check $read.Check -Declare OnSavedEntry
+                $read.Check['failures'] = $fresh.failures
+                $neverLog = Get-SE2PluginSessionLog $pluginLogs $read.Check.enginePid
+                # The plugin-load host notice ("Exchange host: ...") names the reader and the setting and touches no world;
+                # it must say trading on (the opt-in really was set). Any other Exchange line is world activity.
+                $neverLines = @(Get-Content -LiteralPath $neverLog -ErrorAction SilentlyContinue | Where-Object { $_.Contains('Exchange') })
+                $read.Check['exchangeHostNotice'] = @($neverLines | Where-Object { $_.Contains('Exchange host: retail port reader; trading on in settings.') }).Count
+                $read.Check['exchangeLogLines'] = @($neverLines | Where-Object { -not $_.Contains('Exchange host: ') }).Count
+                $case.launches += $read.Check
+                if ($read.Check.exchangeLogLines -ne 0) { $neverFailures.Add('exchangeActivityLogged') }
+                if ($read.Check.exchangeHostNotice -ne 1) { $neverFailures.Add('tradingOnNotConfirmed') }
+                $saves = @(Get-ChildItem -LiteralPath (Join-Path $appData 'AppData/SaveGames') -Directory -Force -ErrorAction SilentlyContinue)
+                $saveInfo = $null; $plain = $null
+                if ($saves.Count -eq 1) {
+                    $saveInfo = Get-SE2LedgerSaveInfo $saves[0].FullName
+                    $snapshot = Join-Path $root 'saves/fresh'
+                    $null = Copy-SE2LedgerSave -Source $saves[0].FullName -Destination $snapshot
+                    Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                    $case['neverEnabledPlainRunId'] = $runId
+                    $plainSave = 'IF-R00-' + $runId
+                    $null = Copy-SE2LedgerSave -Source $snapshot -Destination (Get-SE2LedgerSaveDir $plainSave)
+                    $plainRead = Invoke-SE2LedgerLaunch 'no-plugins' $null ('-start:' + $plainSave) '' @{ Observe = $true
+                        CloseAfterEngineLog = 'Loading of save .* ended with exception'; CloseCapSeconds = 30; NoLoadCloseSeconds = 150 }
+                    $plainRead.Check['gateFailures'] = @(Get-SE2LedgerLaunchFailures -Check $plainRead.Check -Events $plainRead.Events -RunId $runId -NoPlugins)
+                    $case.launches += $plainRead.Check
+                    $plain = $plainRead.Check
+                } else { $neverFailures.Add('saveCount:' + $saves.Count) }
+                $verdict = Get-SE2UntouchedVerdict -Fresh $fresh -SaveInfo $saveInfo -Plain $plain
+                foreach ($failure in @($verdict.failures)) { $neverFailures.Add($failure) }
+                foreach ($failure in @($fresh.failures)) { $neverFailures.Add('fresh:' + $failure) }
+                $w3['NeverEnabled'] = [ordered]@{ status = $(if ($neverFailures.Count) { 'failed' } else { 'passed' }); failures = @($neverFailures | Select-Object -Unique)
+                    numbers = [ordered]@{ exchangeLogLines = $read.Check.exchangeLogLines; exchangeHostNotice = $read.Check.exchangeHostNotice; pluginFreeLoad = $(if ($plain) { $plain.worldLoadObserved }) } }
+
+                # V2Load: a v2 ledger save written by an older build (-ImportLedger*), loaded and saved with trading on and no
+                # command: Valid/Active, the saved bytes equal the loaded bytes.
+                if ($ImportLedgerSave) {
+                    if ($ImportLedgerSha -cnotmatch '^[0-9A-F]{64}$' -or $ImportLedgerRevision -lt 0 -or $ImportLedgerWorldId -cnotmatch '^[0-9a-f]{32}$') {
+                        throw 'W3 V2Load needs -ImportLedgerSave, -ImportLedgerSha, -ImportLedgerRevision and -ImportLedgerWorldId.'
+                    }
+                    Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                    $case['v2LoadRunId'] = $runId
+                    $v2Save = 'IF-R00-' + $runId
+                    $null = Copy-SE2LedgerSave -Source $ImportLedgerSave -Destination (Get-SE2LedgerSaveDir $v2Save)
+                    Set-SE2W3Settings
+                    $v2 = Invoke-SE2LedgerStep 'v2-load' (New-SE2LedgerProbe -RunId $runId -SaveName $v2Save) ('-start:' + $v2Save) @{
+                        Status = 'Valid'; Mode = 'Active'; Steps = 0; Save = $true; LoadedSha = $ImportLedgerSha
+                        LoadedRevision = $ImportLedgerRevision; WorldId = $ImportLedgerWorldId }
+                    $v2Failures = @($v2.check.failures)
+                    if ($v2.ok -and $v2.facts.savedSha -cne $v2.facts.loadedSha) { $v2Failures += 'v2BytesChangedWithoutCommand' }
+                    $case.launches += $v2.check
+                    $w3['V2Load'] = [ordered]@{ status = $(if ($v2Failures.Count) { 'failed' } else { 'passed' }); failures = @($v2Failures)
+                        numbers = [ordered]@{ loadedSha = $v2.facts.loadedSha; savedSha = $v2.facts.savedSha; revision = $v2.facts.savedRevision } }
+                } else {
+                    $w3['V2Load'] = [ordered]@{ status = 'not-run'; failures = @('no -ImportLedgerSave'); numbers = [ordered]@{} }
+                }
+                $case['w3Cases'] = $w3
+                $case['launchFailures'] = @($launchFailures)
+                foreach ($name in @($w3.Keys)) { Write-Host ("W3 {0}: {1}{2}" -f $name, $w3[$name].status, $(if (@($w3[$name].failures).Count) { ' - ' + (@($w3[$name].failures) -join ', ') })) }
+                $failed = @($w3.Keys | Where-Object { $w3[$_].status -ne 'passed' })
+                if ($launchFailures.Count -or $failed.Count) {
+                    $case.failure = (@($launchFailures) + @($failed | ForEach-Object { $_ + ':' + $w3[$_].status })) -join '; '
+                }
             }
         }
         if ($LedgerCase -contains 'PlayerExchange') {

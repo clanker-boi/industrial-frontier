@@ -49,7 +49,7 @@ function New-SE2LedgerProbe {
     param([string]$RunId, [int]$Steps = 0, [switch]$Fill, [switch]$Initialize, [string]$SaveName, [string]$Plant,
         [ValidateSet('Absent', 'Exercise')][string]$Panel, [ValidateSet('Probe', 'Panel', 'PanelAbsent', 'Visual', 'Input')][string]$Ui, [switch]$Perf,
         [Collections.IDictionary]$Fixture, [ValidateSet('Withhold', 'OnSavedEntry', 'EnableFlow')][string]$Declare, [switch]$FrameHistory,
-        [ValidateSet('Survey', 'Verify', 'AnchorSurvey', 'AnchorVerify', 'W1bSurvey', 'W1bVerify', 'W2Survey', 'W2Verify')][string]$Spike, [ValidateSet('Fresh', 'Reload')][string]$Economy)
+        [ValidateSet('Survey', 'Verify', 'AnchorSurvey', 'AnchorVerify', 'W1bSurvey', 'W1bVerify', 'W2Survey', 'W2Verify', 'W3Survey', 'W3Perf', 'W3Kill', 'W3Reload')][string]$Spike, [ValidateSet('Fresh', 'Reload')][string]$Economy)
     Assert-SE2SaveCondition ($Steps -ge 0 -and $Steps -le 256) 'ledger steps'
     $probe = [ordered]@{ RunId = [Guid]::ParseExact($RunId, 'N').ToString('D'); Steps = $Steps
         Fill = [bool]$Fill; Initialize = [bool]$Initialize }
@@ -94,8 +94,8 @@ function New-SE2LedgerProbe {
         # R01 W1 spike window (docs/integration/R01-SPIKES.md): runs alone. Survey writes in a fresh fixture world and
         # saves its own run; Verify only reads that save and never saves.
         Assert-SE2SaveCondition ($Steps -eq 0 -and -not ($Fill -or $Plant -or $Panel -or $Ui -or $Perf -or $Fixture -or $Declare) -and
-            ([bool]$Initialize -eq ($Spike -ceq 'W2Survey')) -and
-            ([bool]$SaveName -eq ($Spike -cin 'Survey', 'AnchorSurvey', 'W1bSurvey', 'W2Survey'))) 'ledger spike'
+            ([bool]$Initialize -eq ($Spike -cin 'W2Survey', 'W3Survey')) -and
+            ([bool]$SaveName -eq ($Spike -cin 'Survey', 'AnchorSurvey', 'W1bSurvey', 'W2Survey', 'W3Survey'))) 'ledger spike'
         $probe['Spike'] = $Spike
     }
     if ($Economy) {
@@ -1004,4 +1004,239 @@ function Get-SE2W2Inconclusive {
     $truncated = $Verdicts['largeBaseScanTruncated']
     if ($truncated -is [bool] -and -not $truncated) { return @() }
     return @($(if ($truncated -is [bool]) { 'largeBaseScanTruncated' } else { 'largeBaseScanUnknown' }))
+}
+
+# R01 W3 Kill launch gate (Get-SE2FixtureForcedStopFailures' rules, for the W3Kill probe): the launcher force-stopped
+# the owned process after w3KillReady (no window close, no clean shutdown), nothing failed, nothing saved, and no ledger
+# capture happened once the killed trade had a result (a capture is what a save writes).
+function Get-SE2W3KillFailures {
+    param($Check, [object[]]$Events, [string]$RunId)
+    $failures = New-Object 'Collections.Generic.List[string]'
+    if (-not $Check.forcedStop) { $failures.Add('forcedStop') }
+    if ($Check.stoppedProcessCount -lt 1) { $failures.Add('stoppedProcessCount') }
+    if ($Check.closeWindowCount -ne 0) { $failures.Add('closeWindowCount') }
+    if ($Check.cleanEngineShutdown) { $failures.Add('notInterrupted') }
+    if ($Check.exitCode -eq 0) { $failures.Add('exitCode') }
+    if ($Check.worldLoads -lt 1) { $failures.Add('worldLoads') }
+    if ($Check.protectedProcessCount -ne 0) { $failures.Add('protectedProcessCount') }
+    $focusOwned = $(if ($Check -is [Collections.IDictionary]) { $Check['focusOwnedSamples'] } else { Get-SE2EventValue $Check 'focusOwnedSamples' })
+    if ($null -ne $focusOwned -and $focusOwned -ne 0) { $failures.Add('focusOwnedSamples') }
+    if (@($Events).Count -eq 0) { $failures.Add('noEvents') }
+    if (@($Events | Where-Object { (Get-SE2EventValue $_ 'runId') -cne $RunId }).Count) { $failures.Add('foreignRunEvent') }
+    if (@($Events | Where-Object { [string](Get-SE2EventValue $_ 'phase') -match 'Failed$' }).Count) { $failures.Add('failedPhase') }
+    $phases = @($Events | ForEach-Object { [string](Get-SE2EventValue $_ 'phase') })
+    if ($phases -cnotcontains 'w3KillReady') { $failures.Add('killedBeforeKillReady') }
+    if ($phases -ccontains 'spikeDone') { $failures.Add('probeFinishedBeforeKill') }
+    $traded = -1
+    for ($i = 0; $i -lt @($Events).Count; $i++) {
+        if ([string](Get-SE2EventValue $Events[$i] 'phase') -ceq 'w3Result' -and [string](Get-SE2EventValue $Events[$i] 'label') -ceq 'killBuy') { $traded = $i; break }
+    }
+    if ($traded -lt 0) { $failures.Add('noKillTradeResult') }
+    $lateCapture = $traded -ge 0 -and @($phases[$traded..($phases.Count - 1)] | Where-Object { $_ -ceq 'captureCalled' }).Count
+    if (@($phases | Where-Object { $_ -cin 'saveRequested', 'saveCompleted' }).Count -or $lateCapture) { $failures.Add('savedBeforeStop') }
+    return @($failures)
+}
+
+# R01 W3 acceptance window: one verdict per W3 case from the short w3Summary fields of each launch (survey, perf, reload;
+# $null when that launch did not run or gave no summary) and the runner's own facts (Facts: the kill gate, the save
+# manifest after the kill, the kill's w3KillReady fields, the perf windows). A case passes only on concrete outcomes:
+# a missing field fails it, never passes it. Returns an ordered map: case -> @{ status; failures; numbers }.
+function Get-SE2W3CaseResults {
+    param([System.Collections.IDictionary]$Survey, [System.Collections.IDictionary]$Perf, [System.Collections.IDictionary]$Reload,
+        [Parameter(Mandatory)][System.Collections.IDictionary]$Facts)
+    $results = [ordered]@{}
+    function Get-W3([System.Collections.IDictionary]$From, [string]$Name) { if ($null -eq $From) { return $null } return $From[$Name] }
+    function Test-W3Text([System.Collections.IDictionary]$From, [string]$Name, [string[]]$Expected) {
+        $v = Get-W3 $From $Name; return $v -is [string] -and $Expected -ccontains $v }
+    function Test-W3Bool([System.Collections.IDictionary]$From, [string]$Name, [bool]$Expected) {
+        $v = Get-W3 $From $Name; return $v -is [bool] -and $v -eq $Expected }
+    function Test-W3Number([System.Collections.IDictionary]$From, [string]$Name) {
+        $v = Get-W3 $From $Name; return $null -ne $v -and $v -isnot [string] -and $v -isnot [bool] -and $v -is [ValueType] }
+    function Test-W3Refused([System.Collections.IDictionary]$From, [string]$Label) {
+        # Not applied, a named refusal, and the native effect proven skipped.
+        $refusal = Get-W3 $From ($Label + '_refusal')
+        return (Test-W3Text $From ($Label + '_outcome') @('refused')) -and $refusal -is [string] -and $refusal -cne 'None' -and
+            (Test-W3Bool $From ($Label + '_nativeInvoked') $false)
+    }
+    function Add-W3Case([string]$Name, [System.Collections.Generic.List[string]]$Failures, [System.Collections.IDictionary]$Numbers, [string]$NotRun) {
+        $status = $(if ($NotRun) { 'not-run' } elseif ($Failures.Count) { 'failed' } else { 'passed' })
+        $results[$Name] = [ordered]@{ status = $status; failures = @($(if ($NotRun) { $NotRun } else { $Failures.ToArray() })); numbers = $Numbers }
+    }
+
+    # PERF-002: bound-port read cost at the fixtures and in the large world, and the frame windows (trading on vs off).
+    $f = [System.Collections.Generic.List[string]]::new()
+    $n = [ordered]@{}
+    foreach ($where in @('fixtures', 'largeWorld')) {
+        foreach ($k in @('_grids', '_blocks', '_perRefreshMs', '_quarry_portFor_median', '_quarry_observe_median', '_quarry_presence_median',
+                '_quarry_refresh_p95', '_foundry_refresh_median', '_foundry_refresh_p95')) { $n[$where + $k] = Get-W3 $Survey ($where + $k) }
+        if (-not (Test-W3Number $Survey ($where + '_perRefreshMs'))) { $f.Add($where + 'ReadCostMissing') }
+        foreach ($station in @('quarry', 'foundry')) {
+            if (-not (Test-W3Bool $Survey ($where + '_' + $station + '_resolved') $true)) { $f.Add($where + ':' + $station + 'NotResolved') }
+            if (-not (Test-W3Number $Survey ($where + '_' + $station + '_refresh_count'))) { $f.Add($where + ':' + $station + 'NotTimed') }
+        }
+    }
+    $n['baseBlocks'] = Get-W3 $Survey 'baseBlocks'
+    if (-not ((Get-W3 $Survey 'baseBlocks') -ge 2048)) { $f.Add('largeBaseNotBuilt') }
+    if (-not (Test-W3Text $Survey 'forcedBindBase_outcome' @('accepted'))) { $f.Add('largeBasePortNotBound') }
+    if (-not ((Get-W3 $Survey 'largeWorld_grids') -ge 300)) { $f.Add('largeWorldUnder300Grids') }
+    $n['perf_perRefreshMs'] = Get-W3 $Perf 'perf_perRefreshMs'
+    $n['perf_grids'] = Get-W3 $Perf 'perf_grids'
+    $n['perf_blocks'] = Get-W3 $Perf 'perf_blocks'
+    if (-not (Test-W3Number $Perf 'perf_perRefreshMs')) { $f.Add('perfReadCostMissing') }
+    $windows = @($Facts['perfWindows'])
+    if ($windows.Count -ne 6) { $f.Add('perfWindows:' + $windows.Count) }
+    $on = @(); $off = @()
+    foreach ($w in $windows) {
+        $index = Get-SE2EventValue $w 'index'
+        if ([int](Get-SE2EventValue (Get-SE2EventValue $w 'updateMs') 'count') -lt 10) { $f.Add('perfWindow' + $index + 'FewFrames') }
+        $trading = [bool](Get-SE2EventValue $w 'trading')
+        if ((Get-SE2EventValue $w 'tradingSetting') -ne $trading) { $f.Add('perfWindow' + $index + 'SettingMismatch') }
+        $nonEmpty = [int](Get-SE2EventValue $w 'nonEmptyCaptures')
+        if ($trading -and $nonEmpty -lt 1) { $f.Add('perfWindow' + $index + 'NoReadsWhileOn') }
+        if (-not $trading -and $nonEmpty -ne 0) { $f.Add('perfWindow' + $index + 'ReadsWhileOff') }
+        if ($trading) { $on += $w } else { $off += $w }
+    }
+    foreach ($metric in @('updateMs', 'presentMs')) {
+        foreach ($stat in @('p50', 'p95')) {
+            $onValues = @($on | ForEach-Object { Get-SE2EventValue (Get-SE2EventValue $_ $metric) $stat } | Where-Object { $null -ne $_ })
+            $offValues = @($off | ForEach-Object { Get-SE2EventValue (Get-SE2EventValue $_ $metric) $stat } | Where-Object { $null -ne $_ })
+            if ($onValues.Count -and $offValues.Count) {
+                $onMean = ($onValues | Measure-Object -Average).Average; $offMean = ($offValues | Measure-Object -Average).Average
+                $n[$metric + '_' + $stat + '_on'] = [Math]::Round($onMean, 3)
+                $n[$metric + '_' + $stat + '_off'] = [Math]::Round($offMean, 3)
+                $n[$metric + '_' + $stat + '_onMinusOff'] = [Math]::Round($onMean - $offMean, 3)
+            }
+        }
+    }
+    Add-W3Case 'PERF-002' $f $n $(if ($null -eq $Survey) { 'survey gave no summary' } else { $null })
+
+    # Switched-off conveyor: the port reads Shared (never Isolated), and a first bind refuses on the conveyor.
+    $f = [System.Collections.Generic.List[string]]::new()
+    $n = [ordered]@{ sorterEnabled = (Get-W3 $Survey 'offSorterEnabled'); writers = (Get-W3 $Survey 'offWriters'); reach = (Get-W3 $Survey 'offReach')
+        linked = (Get-W3 $Survey 'offLinked'); surveyConveyor = (Get-W3 $Survey 'offSurveyConveyor'); bindRefusal = (Get-W3 $Survey 'bindOff_bindRefusal') }
+    if (-not (Test-W3Bool $Survey 'offSorterEnabled' $false)) { $f.Add('sorterNotSwitchedOff') }
+    if (-not (Test-W3Text $Survey 'offWriters' @('Shared'))) { $f.Add('offPortNotShared') }
+    if (-not (Test-W3Bool $Survey 'offLinked' $true)) { $f.Add('offPortNotLinked') }
+    if (-not (Test-W3Text $Survey 'bindOff_outcome' @('refused')) -or -not (Test-W3Text $Survey 'bindOff_bindRefusal' @('ConveyorConnected'))) { $f.Add('offBindNotRefusedOnConveyor') }
+    Add-W3Case 'OffConveyor' $f $n $(if ($null -eq $Survey) { 'survey gave no summary' } else { $null })
+
+    # Docked ship: binding a docked port refuses; a bound port that gets docked reads Shared or Unknown and moves nothing.
+    $f = [System.Collections.Generic.List[string]]::new()
+    $n = [ordered]@{ beforeWriters = (Get-W3 $Survey 'dockBeforeWriters'); connected = (Get-W3 $Survey 'dockConnected'); writers = (Get-W3 $Survey 'dockWriters')
+        reach = (Get-W3 $Survey 'dockReach'); sellRefusal = (Get-W3 $Survey 'sellDock_refusal'); sellPortRefusal = (Get-W3 $Survey 'sellDock_portRefusal')
+        portOre = ('' + (Get-W3 $Survey 'sellDock_oreBefore') + '->' + (Get-W3 $Survey 'sellDock_oreAfter'))
+        shipOre = ('' + (Get-W3 $Survey 'sellDock_shipOreBefore') + '->' + (Get-W3 $Survey 'sellDock_shipOreAfter'))
+        dock2Connected = (Get-W3 $Survey 'dock2Connected'); dock2Writers = (Get-W3 $Survey 'dock2Writers'); dock2Reach = (Get-W3 $Survey 'dock2Reach')
+        rebindRefusal = (Get-W3 $Survey 'rebindDock2_bindRefusal') }
+    if (-not (Test-W3Text $Survey 'dockBeforeWriters' @('Isolated'))) { $f.Add('dockPortNotIsolatedBeforeDocking') }
+    if (-not (Test-W3Text $Survey 'forcedBindDock_outcome' @('accepted'))) { $f.Add('dockPortNotBound') }
+    if (-not (Test-W3Bool $Survey 'dockConnected' $true)) { $f.Add('shipNotDocked') }
+    if (-not (Test-W3Bool $Survey 'dockKeyEqualsBound' $true)) { $f.Add('dockKeyChanged') }
+    if (-not (Test-W3Text $Survey 'dockWriters' @('Shared', 'Unknown'))) { $f.Add('dockedPortNotSharedOrUnknown') }
+    if (-not (Test-W3Refused $Survey 'sellDock')) { $f.Add('dockedSellNotRefused') }
+    foreach ($pair in @(@('sellDock_oreBefore', 'sellDock_oreAfter'), @('sellDock_shipOreBefore', 'sellDock_shipOreAfter'))) {
+        $before = Get-W3 $Survey $pair[0]; $after = Get-W3 $Survey $pair[1]
+        if ($null -eq $before -or $null -eq $after -or $before -ne $after -or $before -ne 10) { $f.Add('dockedItemsMoved:' + $pair[0]) }
+    }
+    if (-not (Test-W3Bool $Survey 'dock2Connected' $true)) { $f.Add('ship2NotDocked') }
+    if (-not (Test-W3Text $Survey 'rebindDock2_outcome' @('refused')) -or
+        -not (Test-W3Text $Survey 'rebindDock2_bindRefusal' @('ConveyorConnected', 'ConveyorUnknown'))) { $f.Add('dockedBindNotRefused') }
+    Add-W3Case 'Docked' $f $n $(if ($null -eq $Survey) { 'survey gave no summary' } else { $null })
+
+    # Presence after death and respawn: never a reading while no live character exists (deadSamples: alive 0); every
+    # reading is the live character's own distance, never the corpse's; re-measured after the respawn.
+    $f = [System.Collections.Generic.List[string]]::new()
+    $n = [ordered]@{ deadWindowSamples = (Get-W3 $Survey 'deadWindowSamples'); deadSamples = (Get-W3 $Survey 'deadSamples')
+        presenceNotLiveCharacter = (Get-W3 $Survey 'presenceNotLiveCharacter')
+        deadPresenceReadings = (Get-W3 $Survey 'deadPresenceReadings'); deadWindowPresenceReadings = (Get-W3 $Survey 'deadWindowPresenceReadings')
+        buyWhileDead = ('' + (Get-W3 $Survey 'buyWhileDead_outcome') + '/' + (Get-W3 $Survey 'buyWhileDead_refusal'))
+        respawnReport = (Get-W3 $Survey 'respawnReport'); afterRespawnOwned = (Get-W3 $Survey 'afterRespawnOwned'); afterRespawnAlive = (Get-W3 $Survey 'afterRespawnAlive')
+        afterRespawnDead = (Get-W3 $Survey 'afterRespawnDead'); afterRespawnPresence = (Get-W3 $Survey 'afterRespawnPresence')
+        afterRespawnAliveToBlock = (Get-W3 $Survey 'afterRespawnAliveToBlock')
+        buyAfterRespawn = ('' + (Get-W3 $Survey 'buyAfterRespawn_outcome') + '/' + (Get-W3 $Survey 'buyAfterRespawn_refusal')) }
+    if (-not ((Get-W3 $Survey 'deadSamples') -ge 1)) { $f.Add('deathNotObserved') }
+    if ((Get-W3 $Survey 'deadPresenceReadings') -ne 0) { $f.Add('presenceReadWhileDead') }
+    if ((Get-W3 $Survey 'presenceNotLiveCharacter') -ne 0) { $f.Add('presenceNotLiveCharacter') }
+    if (-not (Test-W3Refused $Survey 'buyWhileDead')) { $f.Add('buyWhileDeadNotRefused') }
+    if (-not (Test-W3Bool $Survey 'respawned' $true)) { $f.Add('notRespawned') }
+    if (-not (Test-W3Number $Survey 'afterRespawnPresence')) { $f.Add('presenceNotRemeasuredAfterRespawn') }
+    if (-not (Test-W3Text $Survey 'buyAfterRespawn_outcome' @('Applied'))) { $f.Add('buyAfterRespawnNotApplied') }
+    Add-W3Case 'Presence' $f $n $(if ($null -eq $Survey) { 'survey gave no summary' } else { $null })
+
+    # Forced stop after an applied, unsaved trade: the save is unchanged, the reload holds the survey state, and the same
+    # order (same id) applies exactly once, since the world lost its effect with the ledger, and then replays.
+    $f = [System.Collections.Generic.List[string]]::new()
+    $kill = $Facts['kill']
+    $n = [ordered]@{ killGate = (@($Facts['killGate']) -join ','); killOrderId = (Get-SE2EventValue $kill 'orderId')
+        killOre = ('' + (Get-SE2EventValue $kill 'oreBefore') + '->' + (Get-SE2EventValue $kill 'oreAfter'))
+        saveRewritten = $Facts['killSaveRewritten']; reloadFirstRevision = (Get-W3 $Reload 'first_revision'); surveyEndRevision = (Get-W3 $Survey 'end_revision')
+        reloadOrderId = (Get-W3 $Reload 'reloadBuy_orderId'); reloadOre = ('' + (Get-W3 $Reload 'reloadBuy_oreBefore') + '->' + (Get-W3 $Reload 'reloadBuy_oreAfter')) }
+    if (@($Facts['killGate']).Count) { $f.Add('killGate:' + (@($Facts['killGate']) -join '+')) }
+    if ($null -eq $kill -or (Get-SE2EventValue $kill 'outcome') -cne 'Applied') { $f.Add('killTradeNotApplied') }
+    if ($Facts['killSaveRewritten'] -isnot [bool] -or $Facts['killSaveRewritten']) { $f.Add('saveChangedByKilledLaunch') }
+    foreach ($k in @('mode', 'revision', 'bindings', 'receipts', 'credits', 'isoOre')) {
+        $a = Get-W3 $Reload ('first_' + $k); $b = Get-W3 $Survey ('end_' + $k)
+        if ($null -eq $a -or $null -eq $b -or "$a" -cne "$b") { $f.Add('reloadNotSurveyState:' + $k) }
+    }
+    if (-not (Test-W3Text $Reload 'reloadBuy_outcome' @('Applied'))) { $f.Add('repeatedOrderNotApplied') }
+    if ($null -eq $kill -or (Get-W3 $Reload 'reloadBuy_orderId') -cne (Get-SE2EventValue $kill 'orderId')) { $f.Add('repeatedOrderIdDiffers') }
+    if ($null -eq $kill -or "$(Get-W3 $Reload 'reloadBuy_oreBefore')" -cne "$(Get-SE2EventValue $kill 'oreBefore')" -or
+        (Get-W3 $Reload 'reloadBuy_oreDelta') -ne 5) { $f.Add('duplicatedOrLostItems') }
+    if (-not (Test-W3Bool $Reload 'reloadBuyRetry_replayed' $true) -or -not (Test-W3Bool $Reload 'reloadBuyRetry_nativeInvoked' $false)) { $f.Add('repeatNotReplayed') }
+    Add-W3Case 'ForcedStop' $f $n $(if ($null -eq $Survey) { 'survey gave no summary' } elseif ($null -eq $Reload -and $null -eq $kill) { 'kill and reload did not run' } else { $null })
+
+    # Op id replay: a resubmitted applied order replays (no native effect), in the survey and after the reload.
+    $f = [System.Collections.Generic.List[string]]::new()
+    $n = [ordered]@{ surveyBuy = (Get-W3 $Survey 'buy_outcome'); surveyBuyDelta = (Get-W3 $Survey 'buy_oreDelta'); surveyRetryReplayed = (Get-W3 $Survey 'buyRetry_replayed')
+        surveyRetryNative = (Get-W3 $Survey 'buyRetry_nativeInvoked'); surveyRetryDelta = (Get-W3 $Survey 'buyRetry_oreDelta')
+        reloadRetryReplayed = (Get-W3 $Reload 'reloadBuyRetry_replayed'); reloadRetryDelta = (Get-W3 $Reload 'reloadBuyRetry_oreDelta') }
+    if (-not (Test-W3Text $Survey 'buy_outcome' @('Applied')) -or (Get-W3 $Survey 'buy_oreDelta') -ne 5) { $f.Add('surveyBuyNotApplied') }
+    if (-not (Test-W3Bool $Survey 'buyRetry_replayed' $true) -or -not (Test-W3Bool $Survey 'buyRetry_nativeInvoked' $false) -or
+        (Get-W3 $Survey 'buyRetry_oreDelta') -ne 0) { $f.Add('surveyRetryNotReplayed') }
+    if (-not (Test-W3Bool $Reload 'reloadBuyRetry_replayed' $true) -or (Get-W3 $Reload 'reloadBuyRetry_oreDelta') -ne 0) { $f.Add('reloadRetryNotReplayed') }
+    Add-W3Case 'OpReplay' $f $n $(if ($null -eq $Survey) { 'survey gave no summary' } else { $null })
+
+    # Limit trip: a buy limit 0.01 below the panel's quote refuses before any native effect.
+    $f = [System.Collections.Generic.List[string]]::new()
+    $n = [ordered]@{ outcome = (Get-W3 $Reload 'limitTrip_outcome'); refusal = (Get-W3 $Reload 'limitTrip_refusal'); nativeInvoked = (Get-W3 $Reload 'limitTrip_nativeInvoked')
+        oreDelta = (Get-W3 $Reload 'limitTrip_oreDelta'); source = (Get-W3 $Reload 'limitTrip_source') }
+    if (-not (Test-W3Refused $Reload 'limitTrip') -or (Get-W3 $Reload 'limitTrip_oreDelta') -ne 0) { $f.Add('limitNotTripped') }
+    if (-not (Test-W3Text $Reload 'limitTrip_source' @('direct:limitBelowQuote'))) { $f.Add('limitOrderNotFromPanelQuote') }
+    Add-W3Case 'LimitTrip' $f $n $(if ($null -eq $Reload) { 'reload gave no summary' } else { $null })
+
+    # Uncertain quarantine: a failed verification records Uncertain and quarantines; trades refuse; the Uncertain order
+    # replays as Uncertain; acknowledge resumes; the next trade applies.
+    $f = [System.Collections.Generic.List[string]]::new()
+    $n = [ordered]@{ uncertain = ('' + (Get-W3 $Reload 'uncertainTrade_outcome') + '/' + (Get-W3 $Reload 'uncertainTrade_refusal'))
+        uncertainMode = (Get-W3 $Reload 'uncertainTrade_modeAfter'); uncertainNative = (Get-W3 $Reload 'uncertainTrade_nativeInvoked')
+        whileQuarantined = ('' + (Get-W3 $Reload 'buyWhileQuarantined_outcome') + '/' + (Get-W3 $Reload 'buyWhileQuarantined_refusal'))
+        whileQuarantinedSource = (Get-W3 $Reload 'buyWhileQuarantined_source'); whileQuarantinedPreview = (Get-W3 $Reload 'buyWhileQuarantined_previewRefusal')
+        uncertainReplay = ('' + (Get-W3 $Reload 'uncertainReplay_outcome') + '/' + (Get-W3 $Reload 'uncertainReplay_refusal'))
+        acknowledge = ('' + (Get-W3 $Reload 'acknowledge_outcome') + '/resumed=' + (Get-W3 $Reload 'acknowledge_resumed'))
+        afterAcknowledge = (Get-W3 $Reload 'buyAfterAcknowledge_outcome') }
+    $uncertain = (Test-W3Text $Reload 'uncertainTrade_outcome' @('Uncertain')) -or (Test-W3Text $Reload 'uncertainTrade_refusal' @('StationUncertain'))
+    if (-not $uncertain -or -not (Test-W3Bool $Reload 'uncertainTrade_nativeInvoked' $true)) { $f.Add('verificationFailureNotUncertain') }
+    if (-not (Test-W3Text $Reload 'uncertainTrade_modeAfter' @('Quarantined'))) { $f.Add('notQuarantined') }
+    # Both layers: the panel's Preview gives no confirmation while quarantined, and the probe's own order is then
+    # refused by the host's gate with no native call.
+    if (-not (Test-W3Refused $Reload 'buyWhileQuarantined') -or -not (Test-W3Text $Reload 'buyWhileQuarantined_refusal' @('Quarantined')) -or
+        -not (Test-W3Bool $Reload 'buyWhileQuarantined_nativeInvoked' $false)) { $f.Add('tradeWhileQuarantinedNotRefused') }
+    if ([string]::IsNullOrEmpty([string](Get-W3 $Reload 'buyWhileQuarantined_previewRefusal'))) { $f.Add('previewNotRefusedWhileQuarantined') }
+    if (-not (Test-W3Text $Reload 'uncertainReplay_refusal' @('StationUncertain')) -or -not (Test-W3Bool $Reload 'uncertainReplay_nativeInvoked' $false)) { $f.Add('uncertainReplayNotUncertain') }
+    if (-not (Test-W3Text $Reload 'acknowledge_outcome' @('accepted'))) { $f.Add('acknowledgeNotAccepted') }
+    if (-not (Test-W3Text $Reload 'buyAfterAcknowledge_outcome' @('Applied'))) { $f.Add('tradeAfterAcknowledgeNotApplied') }
+    Add-W3Case 'Uncertain' $f $n $(if ($null -eq $Reload) { 'reload gave no summary' } else { $null })
+
+    # Fixture lookups stop at 512 grids: a truncated lookup may miss a fixture, so every case built on that launch is void.
+    foreach ($pair in @(@('survey', $Survey), @('reload', $Reload))) {
+        if ($null -ne $pair[1] -and -not (Test-W3Bool $pair[1] 'fixtureScanTruncated' $false)) {
+            foreach ($name in @($results.Keys)) {
+                if ($results[$name].status -ne 'not-run') {
+                    $results[$name].status = 'failed'
+                    $results[$name].failures = @($results[$name].failures) + @($pair[0] + 'FixtureScanTruncatedOrUnknown')
+                }
+            }
+        }
+    }
+    return $results
 }
