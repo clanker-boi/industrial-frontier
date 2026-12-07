@@ -272,7 +272,7 @@ $w3Reload = [ordered]@{ fixtureScanTruncated = $false; first_mode = 'Active'; fi
     reloadBuyRetry_replayed = $true; reloadBuyRetry_nativeInvoked = $false; reloadBuyRetry_oreDelta = 0
     limitTrip_outcome = 'refused'; limitTrip_refusal = 'DomainRejected'; limitTrip_nativeInvoked = $false; limitTrip_oreDelta = 0; limitTrip_source = 'direct:limitBelowQuote'
     uncertainTrade_outcome = 'Uncertain'; uncertainTrade_nativeInvoked = $true; uncertainTrade_modeAfter = 'Quarantined'
-    buyWhileQuarantined_outcome = 'refused'; buyWhileQuarantined_refusal = 'Quarantined'; buyWhileQuarantined_nativeInvoked = $false
+    buyWhileQuarantined_outcome = 'refused'; buyWhileQuarantined_refusal = 'Quarantined'; buyWhileQuarantined_nativeInvoked = $false; buyWhileQuarantined_previewRefusal = 'The Exchange is quarantined.'
     uncertainReplay_outcome = 'refused'; uncertainReplay_refusal = 'StationUncertain'; uncertainReplay_nativeInvoked = $false
     acknowledge_outcome = 'accepted'; buyAfterAcknowledge_outcome = 'Applied' }
 function W3Window([int]$index, [bool]$trading, [int]$nonEmpty) {
@@ -290,7 +290,7 @@ $w3Bad = @(
     @('Survey', 'offWriters', 'Isolated', 'OffConveyor'), @('Survey', 'offSorterEnabled', $true, 'OffConveyor'), @('Survey', 'bindOff_bindRefusal', 'TooFar', 'OffConveyor'),
     @('Survey', 'dockWriters', 'Isolated', 'Docked'), @('Survey', 'sellDock_nativeInvoked', $true, 'Docked'), @('Survey', 'sellDock_oreAfter', 9, 'Docked'),
     @('Survey', 'sellDock_shipOreAfter', $null, 'Docked'), @('Survey', 'dockConnected', $false, 'Docked'), @('Survey', 'rebindDock2_bindRefusal', 'None', 'Docked'),
-    @('Survey', 'deadPresenceReadings', 1, 'Presence'), @('Survey', 'presenceNotLiveCharacter', 1, 'Presence'), @('Survey', 'deadSamples', 0, 'Presence'), @('Survey', 'buyWhileDead_outcome', 'Applied', 'Presence'),
+    @('Survey', 'deadPresenceReadings', 1, 'Presence'), @('Survey', 'presenceNotLiveCharacter', 1, 'Presence'), @('Reload', 'buyWhileQuarantined_previewRefusal', $null, 'Uncertain'), @('Reload', 'buyWhileQuarantined_nativeInvoked', $true, 'Uncertain'), @('Survey', 'deadSamples', 0, 'Presence'), @('Survey', 'buyWhileDead_outcome', 'Applied', 'Presence'),
     @('Survey', 'afterRespawnPresence', $null, 'Presence'), @('Survey', 'buyAfterRespawn_outcome', 'refused', 'Presence'),
     @('Survey', 'largeWorld_perRefreshMs', $null, 'PERF-002'), @('Survey', 'largeWorld_foundry_resolved', $false, 'PERF-002'), @('Perf', 'perf_perRefreshMs', $null, 'PERF-002'),
     @('Survey', 'buyRetry_replayed', $false, 'OpReplay'), @('Survey', 'buy_oreDelta', 10, 'OpReplay'),
@@ -361,6 +361,8 @@ Assert-True ($launcher.Contains("-Initialize -SaveName `$save -Spike W3Survey) '
     $launcher.Contains("if (-not `$Kill -and `$null -eq `$verdicts) { `$gate += 'noW3Summary' }") -and
     $launcher.Contains("`$w3 = Get-SE2W3CaseResults -Survey `$survey.verdicts") -and
     @([regex]::Matches($launcher, 'Set-SE2W3Settings')).Count -ge 4) 'W3 launches opt in through the run settings, gate the kill and compare the save around it.'
+Assert-True ($launcher.Contains("Where-Object { -not `$_.Contains('Exchange host: ') }).Count") -and
+    $launcher.Contains("if (`$read.Check.exchangeHostNotice -ne 1) { `$neverFailures.Add('tradingOnNotConfirmed') }")) 'NeverEnabled must count every Exchange line but the host notice, and require that notice to say trading on.'
 Assert-True ($launcher.Contains("'Ledger')][string]`$Mode") -and $launcher.Contains("`$Mode -eq 'SessionMarker' -or `$Mode -eq 'Ledger'")) 'Ledger must share the marker isolation rules.'
 Assert-True ($launcher.Contains('Copy-SE2LedgerSmokeBuild -ManifestPath $MarkerBuildInfo -ExpectedSource $MarkerSource')) 'Ledger manifest validation not wired.'
 Assert-True ($launcher.Contains("(Join-Path `$deploy 'IndustrialFrontier.SE2.Plugin.dll') + ';' + (Join-Path `$deploy 'IndustrialFrontier.SE2.LedgerDriver.dll')")) 'Plugin must load before the driver.'

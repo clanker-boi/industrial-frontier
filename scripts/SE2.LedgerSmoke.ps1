@@ -1210,13 +1210,18 @@ function Get-SE2W3CaseResults {
     $n = [ordered]@{ uncertain = ('' + (Get-W3 $Reload 'uncertainTrade_outcome') + '/' + (Get-W3 $Reload 'uncertainTrade_refusal'))
         uncertainMode = (Get-W3 $Reload 'uncertainTrade_modeAfter'); uncertainNative = (Get-W3 $Reload 'uncertainTrade_nativeInvoked')
         whileQuarantined = ('' + (Get-W3 $Reload 'buyWhileQuarantined_outcome') + '/' + (Get-W3 $Reload 'buyWhileQuarantined_refusal'))
+        whileQuarantinedSource = (Get-W3 $Reload 'buyWhileQuarantined_source'); whileQuarantinedPreview = (Get-W3 $Reload 'buyWhileQuarantined_previewRefusal')
         uncertainReplay = ('' + (Get-W3 $Reload 'uncertainReplay_outcome') + '/' + (Get-W3 $Reload 'uncertainReplay_refusal'))
         acknowledge = ('' + (Get-W3 $Reload 'acknowledge_outcome') + '/resumed=' + (Get-W3 $Reload 'acknowledge_resumed'))
         afterAcknowledge = (Get-W3 $Reload 'buyAfterAcknowledge_outcome') }
     $uncertain = (Test-W3Text $Reload 'uncertainTrade_outcome' @('Uncertain')) -or (Test-W3Text $Reload 'uncertainTrade_refusal' @('StationUncertain'))
     if (-not $uncertain -or -not (Test-W3Bool $Reload 'uncertainTrade_nativeInvoked' $true)) { $f.Add('verificationFailureNotUncertain') }
     if (-not (Test-W3Text $Reload 'uncertainTrade_modeAfter' @('Quarantined'))) { $f.Add('notQuarantined') }
-    if (-not (Test-W3Refused $Reload 'buyWhileQuarantined') -or -not (Test-W3Text $Reload 'buyWhileQuarantined_refusal' @('Quarantined'))) { $f.Add('tradeWhileQuarantinedNotRefused') }
+    # Both layers: the panel's Preview gives no confirmation while quarantined, and the probe's own order is then
+    # refused by the host's gate with no native call.
+    if (-not (Test-W3Refused $Reload 'buyWhileQuarantined') -or -not (Test-W3Text $Reload 'buyWhileQuarantined_refusal' @('Quarantined')) -or
+        -not (Test-W3Bool $Reload 'buyWhileQuarantined_nativeInvoked' $false)) { $f.Add('tradeWhileQuarantinedNotRefused') }
+    if ([string]::IsNullOrEmpty([string](Get-W3 $Reload 'buyWhileQuarantined_previewRefusal'))) { $f.Add('previewNotRefusedWhileQuarantined') }
     if (-not (Test-W3Text $Reload 'uncertainReplay_refusal' @('StationUncertain')) -or -not (Test-W3Bool $Reload 'uncertainReplay_nativeInvoked' $false)) { $f.Add('uncertainReplayNotUncertain') }
     if (-not (Test-W3Text $Reload 'acknowledge_outcome' @('accepted'))) { $f.Add('acknowledgeNotAccepted') }
     if (-not (Test-W3Text $Reload 'buyAfterAcknowledge_outcome' @('Applied'))) { $f.Add('tradeAfterAcknowledgeNotApplied') }

@@ -1297,9 +1297,14 @@ if ($Mode -eq 'Ledger') {
                 $fresh = Test-SE2WithheldLaunch -Events $read.Events -RunId $runId -Check $read.Check -Declare OnSavedEntry
                 $read.Check['failures'] = $fresh.failures
                 $neverLog = Get-SE2PluginSessionLog $pluginLogs $read.Check.enginePid
-                $read.Check['exchangeLogLines'] = @(Get-Content -LiteralPath $neverLog -ErrorAction SilentlyContinue | Where-Object { $_.Contains('Exchange') }).Count
+                # The plugin-load host notice ("Exchange host: ...") names the reader and the setting and touches no world;
+                # it must say trading on (the opt-in really was set). Any other Exchange line is world activity.
+                $neverLines = @(Get-Content -LiteralPath $neverLog -ErrorAction SilentlyContinue | Where-Object { $_.Contains('Exchange') })
+                $read.Check['exchangeHostNotice'] = @($neverLines | Where-Object { $_.Contains('Exchange host: retail port reader; trading on in settings.') }).Count
+                $read.Check['exchangeLogLines'] = @($neverLines | Where-Object { -not $_.Contains('Exchange host: ') }).Count
                 $case.launches += $read.Check
                 if ($read.Check.exchangeLogLines -ne 0) { $neverFailures.Add('exchangeActivityLogged') }
+                if ($read.Check.exchangeHostNotice -ne 1) { $neverFailures.Add('tradingOnNotConfirmed') }
                 $saves = @(Get-ChildItem -LiteralPath (Join-Path $appData 'AppData/SaveGames') -Directory -Force -ErrorAction SilentlyContinue)
                 $saveInfo = $null; $plain = $null
                 if ($saves.Count -eq 1) {
@@ -1320,7 +1325,7 @@ if ($Mode -eq 'Ledger') {
                 foreach ($failure in @($verdict.failures)) { $neverFailures.Add($failure) }
                 foreach ($failure in @($fresh.failures)) { $neverFailures.Add('fresh:' + $failure) }
                 $w3['NeverEnabled'] = [ordered]@{ status = $(if ($neverFailures.Count) { 'failed' } else { 'passed' }); failures = @($neverFailures | Select-Object -Unique)
-                    numbers = [ordered]@{ exchangeLogLines = $read.Check.exchangeLogLines; pluginFreeLoad = $(if ($plain) { $plain.worldLoadObserved }) } }
+                    numbers = [ordered]@{ exchangeLogLines = $read.Check.exchangeLogLines; exchangeHostNotice = $read.Check.exchangeHostNotice; pluginFreeLoad = $(if ($plain) { $plain.worldLoadObserved }) } }
 
                 # V2Load: a v2 ledger save written by an older build (-ImportLedger*), loaded and saved with trading on and no
                 # command: Valid/Active, the saved bytes equal the loaded bytes.

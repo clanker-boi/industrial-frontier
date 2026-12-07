@@ -195,6 +195,7 @@ internal sealed class LedgerW3Probe(LedgerDriverConfig cfg, LedgerSessionState s
     private int pendingTick;
     private ulong nonce = (ulong)Random.Shared.NextInt64(1, long.MaxValue);
     private int providerFirstTick = -1;
+    private readonly Dictionary<string, string?> previewRefusals = new(StringComparer.Ordinal);
     private int isoIsolatedTick = -1;
     private ExchangeConfirmation? buyConfirmation;
     private ExchangeConfirmation? killConfirmation;
@@ -529,7 +530,10 @@ internal sealed class LedgerW3Probe(LedgerDriverConfig cfg, LedgerSessionState s
                 Next(6);
                 break;
             case 6:
-                Step("quarantined", () => Trade("buyWhileQuarantined", Quarry, TradeSide.Buy, 1));
+                // The panel's Preview refuses while quarantined (no confirmation); the probe then builds the order from the
+                // port's last known units so the host's own quarantine gate is exercised too (must refuse, no native call).
+                Step("quarantined", () => Trade("buyWhileQuarantined", Quarry, TradeSide.Buy, 1,
+                    knownUnits: Field(Result("uncertainTrade"), "oreAfter") is { } ore ? Convert.ToDecimal(ore) : null));
                 Next(7);
                 break;
             case 7:
@@ -1073,6 +1077,7 @@ internal sealed class LedgerW3Probe(LedgerDriverConfig cfg, LedgerSessionState s
             source += ":limitBelowQuote";
             confirmation = confirmation with { Order = confirmation.Order with { LimitTotal = confirmation.Order.LimitTotal - limitShortfall } };
         }
+        if (quote.Confirmation is null) previewRefusals[label] = quote.Refusal;
         SubmitTrade(label, confirmation, source, target);
         return confirmation;
     }
@@ -1799,6 +1804,8 @@ internal sealed class LedgerW3Probe(LedgerDriverConfig cfg, LedgerSessionState s
                          "oreAfter", "shipOreBefore", "shipOreAfter", "orderId", "resumed", "modeAfter", "source" })
                 if (r.TryGetValue(field, out var value) && (value is null or string or ValueType)) summary[label + "_" + field] = value;
         }
+        // The panel-layer refusal of an order the probe then built itself (the host decided after it).
+        foreach (var (label, refusal) in previewRefusals) summary[label + "_previewRefusal"] = refusal;
         summary["offSorterEnabled"] = Field(CheckOf("off"), "sorterEnabled");
         summary["offWriters"] = Field(CheckOf("off"), "writers");
         summary["offReach"] = Sub(CheckOf("off"), "links", "reach");
