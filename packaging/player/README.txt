@@ -83,7 +83,7 @@ Space Engineers credits and nothing is bought with real money).
 To try it:
 1. Copy a world first (Save As), or start a new single-player world.
 2. Enable the world (see above).
-3. Panel > Settings > Frontier Exchange: tick
+3. Panel > Settings, scroll down to Frontier Exchange and tick
    "Turn on Frontier Exchange trading (experimental)".
 4. Panel > Exchange: "Set up Exchange". Stand within 50 m of a cargo
    container on a static grid with no conveyor connected, select it and

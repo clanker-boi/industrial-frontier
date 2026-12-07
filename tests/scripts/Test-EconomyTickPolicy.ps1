@@ -137,7 +137,7 @@ Write-Host 'PASS: the economy probe runs alone; only Fresh plants the Exchange l
 # --- Launcher wiring (source checks: the launch itself needs the game) ----------------------------------------------
 $runner = Get-Content -LiteralPath (Join-Path $repo 'scripts/Test-SE2Lifecycle.ps1') -Raw
 $default = [regex]::Match($runner, "\[string\[\]\]\`$LedgerCase = @\(([^)]*)\)")
-Assert-True ($runner.Contains("'AnchoredPort', 'EconomyTick', 'W1b', 'W2')][string[]]`$LedgerCase") -and $default.Success -and $default.Groups[1].Value -cnotmatch 'EconomyTick') 'EconomyTick must exist and never be in the default set.'
+Assert-True ($runner.Contains("'AnchoredPort', 'EconomyTick', 'W1b', 'W2', 'PlayerExchange')][string[]]`$LedgerCase") -and $default.Success -and $default.Groups[1].Value -cnotmatch 'EconomyTick') 'EconomyTick must exist and never be in the default set.'
 Assert-True ($runner.Contains(". (Join-Path `$PSScriptRoot 'SE2.EconomyTick.ps1')")) 'The verdict helpers are not loaded.'
 $body = [regex]::Match($runner, "(?s)Invoke-SE2LedgerCase 'EconomyTick' \{(.*?)\n        \}\r?\n        if \(\`$LedgerCase -contains 'Rollback'\)")
 Assert-True $body.Success 'The EconomyTick case body was not found.'
