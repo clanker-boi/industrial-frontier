@@ -801,31 +801,41 @@ These are the results for the R01 W2 integration window: the ten items of
 
 | Item | Value |
 | --- | --- |
-| Date | 2026-12-06, one hidden batch |
+| Date | 2026-12-06, two hidden batches |
 | Game build | Retail Steam build **26536832** (game 4.0.0.3169) |
-| Source | `63e68d9` |
 | Command | `-Mode Ledger -LedgerCase W2`, isolated `-appData`, the harness defaults |
-| Run | `9814a256`, two launches |
+| Run 1 | `9814a256`, source `63e68d9`, two launches |
+| Run 2 | `648f1318`, source `0a3f818`, two launches |
+
+Run 2 was added after review. Its runner fails a launch unless the key
+outcomes are there (`Get-SE2W2OutcomeFailures`): set-up and bind accepted,
+buy and sell Applied, the retry replayed, the linked sell refused without a
+native write, the dynamic sell refused, and in verify the settle-window
+refusal, the replay and no save. A fixture lookup truncated at 512 grids also
+fails the launch, and a truncated large-base search is marked inconclusive.
+Run 1's evidence passes those outcome checks when re-evaluated, but it
+predates the truncation flags, so Run 2 supplies them. Every verdict below
+held in both runs; where the numbers differ, both are given.
 
 The owner chose to run on the current build, so **every fact below must be
 re-checked after Keen's next update.**
 
-The two launches:
+The two launches of each run:
 
 - **Survey:** a fresh `SurvivalNOFTUE` world. It is the only launch that
   writes, and it saves its own run.
 - **Verify:** loads that save and trades through the product host only. It
   never saves.
 
-Both launches:
+All four launches:
 
 - exited 0 with a clean engine shutdown;
 - logged 0 warnings or errors;
 - had no forced stop and no step error;
 - recorded 0 focus samples on an owned process (25 ms sampling).
 
-No foreign SE2 was running before either launch. The harness verdict was
-**passed**. Raw logs, observations and saves stay local.
+No foreign SE2 was running before any launch. The harness verdict was
+**passed** in both runs, with no truncation and nothing inconclusive. Raw logs, observations and saves stay local.
 
 ### How the W2 case runs
 
@@ -848,6 +858,9 @@ How the probe drives the host:
 - Its own world writes are the fixture spawns (through
   `LedgerSpikeNative.SpawnBlocks`), two ore seeds and the teleports. They all
   sit in one SURVEY WRITES region behind `if (!Survey)`.
+- Every fixture lookup and the large-base search record whether they stopped
+  at 512 grids (`truncated` in `w2Survey` and `w2Teleport`, and three
+  summary fields).
 - `LedgerW2GuardTests` pins that region, the call sets and the Dev-only
   provider accessor. The Player package forbids the new types.
 
@@ -886,7 +899,7 @@ The fixtures:
 | 7 | **Pass** | Every display name resolved |
 | 8 | **Pass** | Lone Cargo150: physical test false, read Isolated after settle |
 | 9 | **Pass** | Damaged or unbuilt sorter and damaged container all read Shared |
-| 10 | **Measured** | Median 0.46 ms at the fixtures; about 5.5 ms next to a 4,150-block base |
+| 10 | **Measured** | Median 0.46 to 0.55 ms at the fixtures; 5.4 to 8.6 ms next to a 4,150-block base |
 
 **1. Buy and sell.**
 
@@ -969,8 +982,9 @@ probe's 2 s ticks, not wall-clock readings.
   11 s after the probe started.
 - The settle window still held `Iso` at Unknown until the provider's session
   was 60 s old.
-- `Iso` read Isolated at 68 s in the verify launch: the next 2 s refresh plus
-  the panel's refresh delay. In the survey launch it was 60 s.
+- `Iso` read Isolated at 68 s (Run 1) and 66 s (Run 2) in the verify
+  launch: the next 2 s refresh plus the panel's refresh delay. In the survey
+  launches it was 60 s.
 - No cross-grid link exists near the spawn, so cross-grid recovery was not
   re-measured. W1b measured it at about 34 to 40 s, inside the 60 s window.
 
@@ -998,16 +1012,19 @@ test is what keeps them out.
 `SurveyBindCandidates` call on the server scene: the nearby scan, including
 `GetCubeBlocks`.
 
-| Where | Cost |
-| --- | --- |
-| At the fixtures | median **0.46 ms** (range 0.36 to 1.87 ms, 47 samples) |
-| Next to a **4,150-block** static base | **5.41, 5.67, 5.71 ms** |
+| Where | Run 1 | Run 2 |
+| --- | --- | --- |
+| At the fixtures (47 samples) | median **0.46 ms** (0.36 to 1.87) | median **0.55 ms** (0.36 to 1.09) |
+| Next to a **4,150-block** static base | **5.41, 5.67, 5.71 ms** | **8.26, 8.37, 8.64 ms** |
 
-The base was the largest static grid within 3 km. It was 124.5 m from `Iso`,
-and the character stood 3 m above it.
+The base was the largest static grid within 3 km of the grids scanned. Run 2
+proves the scan saw them all: it covered 90 grids, below the 512 cap, and
+was not truncated. The base was 124.5 m from `Iso`, and the character stood
+3 m above it. The two runs differ by about 50 % on the same base, so treat
+one refresh as 5 to 9 ms on this machine.
 
 The panel composes once a second (`LedgerPanel.Update`). With the opt-in on,
-that means about one 5.5 ms server-scene hitch a second near such a base. The
+that means about one 5 to 9 ms server-scene hitch a second near such a base. The
 source suggests this happens whenever a world is loaded, whether or not the
 screen is open. It needs a throttle, or a rule to survey only while the
 Exchange screen is open, before Player.
@@ -1035,6 +1052,11 @@ start. The pe-reviewer findings:
 Separately, the survey launch cap was lowered because the launch timeout
 limit is 600 s.
 
+After review, two more fixes, which Run 2 tested:
+
+- the runner asserts the key outcomes, not just a finished probe;
+- fixture lookups and the large-base search record 512-grid truncation.
+
 ### Still uncovered
 
 - Presence after death and respawn (item 4).
@@ -1044,4 +1066,5 @@ limit is 600 s.
 - The panel's own buttons. The probe calls the same host methods and
   `Preview` that the panel calls, but not through the UI.
 - The Player build: W2 ran the Dev pair.
-- The large-base survey cost comes from one base in one world.
+- The large-base survey cost comes from one base in one world, and varied
+  by about 50 % between the two runs.
