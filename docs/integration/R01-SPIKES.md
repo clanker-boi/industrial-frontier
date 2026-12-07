@@ -1237,3 +1237,138 @@ Harness, all fixed before the next run:
 - Seated presence, the panel's own buttons and the Player build, as in W2.
 - The frame windows next to many grids (see the PERF-002 limits).
 - Run 1's settle-window stall, if it recurs.
+
+## W4 results
+
+These are the results for R01-WRAPUP item A1, the W4 "two-station loop"
+hidden case. The case uses the Dev-only probe `LedgerW4Probe.Dev.cs` with the
+`-Mode Ledger -LedgerCase W4` harness, and every case asserts concrete
+outcomes. A truncated or unknown fixture scan fails every case.
+
+**Verdict: all eight W4 cases passed in Batch 2** (source `fdbcb75`, one
+batch of two launches). Batch 1 found one harness fault (fixed). The failed
+case was rerun only after that source change.
+
+| Item | Value |
+| --- | --- |
+| Date | 2026-12-07, two hidden batches |
+| Command | `-Mode Ledger -LedgerCase W4`, isolated `-appData`, pinned `Build-SE2Ledger.ps1` manifest of the clean candidate |
+| Batch 1 | `ee03450`. Both launches ran, and seven cases passed. PriceResponse failed because the foundry stock never fell (a harness fault; see Bugs) |
+| Batch 2 | `fdbcb75`. Both launches ran and **all eight cases passed** |
+| Evidence | Kept local only, outside the repository. Never committed |
+
+Before every batch there was no foreign SE2, no `IF-PAUSE` file, no `cod`
+process, and more than 13 GB of memory was free. A watcher checked for
+`IF-PAUSE` and `cod` throughout each run, and neither appeared. Every launch
+exited 0 with a clean engine shutdown and no forced stop. Every launch also
+recorded 0 focus samples on an owned process. The owner ran on the current
+game build, so **every fact below must be re-checked after Keen's next
+update.**
+
+pe-reviewer reviewed the probe twice before the first launch. The first
+round found that the floating foundry site (250 m up, beside a pad) would be
+converted to dynamic by the one-shot anchor test, as S8's `Float30` was. It
+also found the economy race described below. Both were fixed before
+`ee03450`.
+
+### How the W4 case runs
+
+| Launch | What it does |
+| --- | --- |
+| `W4Survey` | A fresh `SurvivalNOFTUE` world, initialized from the real fixture market (foundry consumption 5 a tick, quarry 1). The quarry port is a lone Cargo150 on its own static grid at the surface ray hit. The foundry port is the same, 2.4 km away. It is centred on the planet's sampled surface (`VoxelPlanetComponent.QuerySurfacePosition`, an analytic shape sample, because no voxel physics exists that far away). The character teleports between them |
+| `W4Copy` | Loads a **copy** of the survey save under a new run name, and never saves. It waits for both ports, reads the bindings, ring and account, checks both ports, and sells one unit at the quarry |
+
+The survey runs in this order:
+
+1. It sets the Exchange up once the clock is past one period.
+2. It binds the quarry through the host. Binding the foundry from the quarry
+   must refuse.
+3. It buys 60 at the quarry. It buys 10 in two halves and sells them back.
+4. It provokes the credits and port-units refusals.
+5. The Dev haul stand-in (`devHaulStandIn`, a labelled withdraw and deposit)
+   moves the 60 units. The character teleports to the foundry, where the probe
+   binds it through the host and sells the 60.
+6. It provokes the station-stock and station-room refusals.
+7. Back at the quarry, it fills the receipt ring to 1,024 with real one-unit
+   host trades. It times a host trade, an economy tick and the panel's port
+   read with the full ring.
+8. It fills the quarry port to its mass limit (the port-room refusal). It
+   waits for two or more ticks after the delivery, then saves.
+
+Every probe trade, the ring fill included, goes through the product
+`ExchangeHost`, which is still the only `ApplyStationTrade` caller. There is
+no forced bind. The probe also calls the product scheduler's `TryTick`
+(timed), but only in periods whose next tick is odd. The even ticks are left
+to the shipped driver alone, so the case can show that the driver ticks.
+
+`LedgerW4GuardTests` pins these:
+
+- the probe's write surface (survey-only writes through the two Dev adapters
+  and the product host, one `TryTick`, no voxel write);
+- the real-fixture seed;
+- the Dev-only accessors;
+- the harness pins, derived from the core's refusal texts and fixture market.
+
+The Player package forbids the new types. `Test-LedgerSmokePolicy` holds a
+good verdict set and a single-failure bad value for each assertion.
+
+### Per case (Batch 2)
+
+| Case | Verdict | Key numbers |
+| --- | --- | --- |
+| Bind | **Pass** | Both bound by the real host bind. Both candidates were static at bind time, including the foundry, which stood static more than 2 minutes after its spawn. The bound-port distance and the block distance are both 2416.1 m. The far bind from the quarry refused `CandidateMissing` |
+| Two-station loop | **Pass** | Buy 60 at the quarry Applied (245.28). The haul stand-in withdrew 60 and deposited 60. The sell of 60 at the foundry Applied (817.70). Credits 1000 → 1563.79 |
+| Price response (MKT-003) | **Pass** | Foundry stock 40 → 100 at the delivery (same tick) → 85 three ticks later (5 a tick). The bid fell 21.95 → 8.91 and rose again to 10.46 |
+| Amendment 7 | **Pass** | Set-up at clock tick 11480 (the world clock was 688,827 s). The ledger Tick was anchored to it with no catch-up: stock was at the defaults (300/40) and nothing was consumed, with consumption live. Over 77 samples there were 3 single steps. The Tick was never ahead of or behind the clock, and the largest step was 1. All 3 Advanced results applied exactly one tick and skipped none, and 1 of them was the shipped driver's own |
+| Refusals (MKT-002) | **Pass** | Credits: `DomainRejected` "Project account has insufficient credits." (quote 3754.52). Port units: `PortRejected/InsufficientUnits`. Station stock: "Station has insufficient stock." Station room: "Station cargo is full." (955 units). Port room: `PortRejected/InsufficientMass` (port filled to 16,800 kg). Each had no native call, nothing moved, and the account and revision were unchanged |
+| Round trip | **Pass** | Two half buys 23.15 + 23.65, at least the whole-order quote of 46.80. Sold back for 38.17: the spread is lost (8.63) |
+| PERF-002 additions | **Pass** | See below |
+| Copied save | **Pass** | The copy holds 2 bindings with the same keys, 1,024 receipts with the same last order, and the same account (1129.44). Both ports resolve and read Isolated, and the copy's sell Applied |
+
+Batch 1 gave the same verdicts and numbers for the seven cases that passed,
+with the same world and seed.
+
+### PERF-002 additions (Batch 2)
+
+| Measure | Value |
+| --- | --- |
+| Ring fill | 1,020 real host trades. 0 failures, 0 stale retries |
+| Payload with the full ring | 436,674 bytes (the copy loads the same) |
+| Host trade, Submit to completion (queue hops included) | Median 16.46 ms on a small ring, 16.42 ms with a full ring, p95 17.42 ms. Maximum 117.8 ms (one outlier) |
+| Single trades with the full ring | Buy 20.4 ms, sell 20.2 ms. The copy's sell took 50.8 ms (its first trade after load) |
+| Economy tick, Advanced | 0.72 ms on a small ring, 1.83 ms with the full ring (one sample each) |
+| Economy tick, NotDue | 0.007 ms median |
+| The panel's port read (`CapturePorts`) | 0.013 ms median on a small ring, 0.008 ms with the full ring |
+
+These numbers are from a near-empty world (two port grids). The cost of the
+read next to many grids is W3's measurement.
+
+### Bugs
+
+No product bug was found.
+
+- Harness fault (Batch 1): the Dev driver initializes every ledger through
+  `LedgerDriverScript.Seed`, which zeroes every station's consumption. The
+  foundry stock therefore stayed at 100 across three ticks, and PriceResponse
+  failed. Amendment 7's "stock at defaults" could not have shown a catch-up
+  either. W4 now seeds from `FrontierState.Fixture`. Both cases require the
+  world's foundry consumption to be the fixture's 5, and the guard test pins
+  the seed.
+- Harness fault (found by review, before launch): the shipped driver runs on
+  a 2 s timer, so the probe's 50 ms boundary poller would have won nearly
+  every boundary. The probe now leaves every other period to the driver.
+- Batch 0 (`ee03450`, no launch): the first runner call lacked `-Run`, so it
+  only prepared the stage. No game started and no case ran.
+
+### Still uncovered
+
+- **The owner check:** a real haul by the player in a normal window. The haul
+  here is a labelled Dev withdraw and deposit, and the trip is a teleport.
+- A populated large world. The W4 world holds the two port grids only.
+- The foundry site comes from the analytic surface sample, which lay 830 m
+  below the quarry's tangent plane at 2.3 km. Its static state was read at
+  bind time, about 2 minutes after the spawn, not sampled over the whole run.
+- One run, one world and one spawn point. The Advanced tick timings are one
+  sample each.
+- Seated presence, the panel's own buttons and the Player build, as in W2
+  and W3.
