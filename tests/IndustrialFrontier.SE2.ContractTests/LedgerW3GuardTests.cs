@@ -129,15 +129,7 @@ public sealed class LedgerW3GuardTests
             Assert.InRange(write.Index, start, end);
         string[] writers = ["SurveyTimeline", "Spawn", "BlocksFor", "Seed", "SeedShip", "SwitchOff", "AttachDockConnector", "SpawnShip", "ConnectShip",
             "SpawnLoad", "SpawnBase", "TeleportNearIso", "Die", "Respawn"];
-        var declared = Regex.Matches(region, @"\n    private [\w<>?.,\s]+? (\w+)\([^)]*\)\n    \{");
-        var guarded = Regex.Matches(region, @"\n    private [\w<>?.,\s]+? (\w+)\([^)]*\)\n    \{\n\s*if \(!Survey\b[^)]*\) return( null)?;");
-        Assert.Equal(writers, declared.Select(m => m.Groups[1].Value).ToArray());
-        Assert.Equal(writers, guarded.Select(m => m.Groups[1].Value).ToArray());
-        var outside = probe[..start] + probe[end..];
-        Assert.Single(Regex.Matches(outside, @"\bSurveyTimeline\(\)"));
-        Assert.Single(Regex.Matches(outside, @"if \(Survey\) SurveyTimeline\(\);"));
-        foreach (var name in writers.Skip(1))
-            Assert.DoesNotMatch(new Regex(@"(?<![\w.])" + name + @"\("), outside);
+        ProbeSourceScan.AssertSurveyRegion(probe, writers, "", 1);
         // The ore seeds go only into the dock port and the ship's cargo, never into the isolated trade port.
         Assert.Equal(2, Regex.Matches(probe, @"LedgerSpikeNative\.Deposit\(").Count);
         Assert.Contains("[\"seed:\" + DockPort] = ore is not null && ports.TryGetValue(DockPort, out var hit)", region, StringComparison.Ordinal);
@@ -186,6 +178,22 @@ public sealed class LedgerW3GuardTests
             .Select(f => Path.GetFileName(f)).Order(StringComparer.Ordinal).ToArray();
         Assert.Equal(["LedgerSpikeNative.Dev.cs"], Naming(@"\.TryConnect\("));
         Assert.Equal(["DevCharacterPlacement.Dev.cs"], Naming(@"\.RequestDeath\(\)|RequestCharacterSpawnAsync\("));
+    }
+
+    /// <summary>Issue #96: the W3 harness compares the Uncertain case's preview refusal with the player's Quarantined text,
+    /// and NeverEnabled excludes only the exact trading-on host notice; both copies must stay equal to the product's.</summary>
+    [Fact]
+    public void HarnessTextPinsMatchTheProduct()
+    {
+        var smoke = File.ReadAllText(Path.Combine(Repo(), "scripts", "SE2.LedgerSmoke.ps1"));
+        string Pinned(string name) =>
+            Regex.Match(smoke, @"(?m)^\$script:" + name + @" = '((?:[^']|'')*)'\s*$") is { Success: true } m
+                ? m.Groups[1].Value.Replace("''", "'", StringComparison.Ordinal) : throw new InvalidOperationException(name + " not found");
+        Assert.Equal(ExchangeRefusalMessages.ForLedger(LedgerCommandRefusal.Quarantined), Pinned("SE2ExchangeQuarantinedMessage"));
+        var panel = File.ReadAllText(Path.Combine(Repo(), "src", "IndustrialFrontier.SE2.Plugin", "LifecyclePlugin.LedgerPanel.cs"));
+        Assert.Contains("$\"Exchange host: retail port reader; trading {(PlayerDiagnostics.Settings.IFExchangeTrading ? \"on\" : \"off\")} in settings.\"",
+            panel, StringComparison.Ordinal);
+        Assert.Equal("Exchange host: retail port reader; trading on in settings.", Pinned("SE2TradingOnHostNotice"));
     }
 
     private static string Repo()

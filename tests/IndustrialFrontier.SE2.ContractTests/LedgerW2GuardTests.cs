@@ -117,15 +117,7 @@ public sealed class LedgerW2GuardTests
         foreach (Match write in Regex.Matches(probe, @"(LedgerSpikeNative|DevCharacterPlacement)\.\w+\("))
             Assert.InRange(write.Index, start, end);
         string[] writers = ["SurveyTimeline", "Spawn", "BlocksFor", "TeleportNearIso", "TeleportToLargeBase", "Seed"];
-        var declared = Regex.Matches(region, @"\n    private [\w<>?.,\s]+? (\w+)\([^)]*\)\n    \{");
-        var guarded = Regex.Matches(region, @"\n    private [\w<>?.,\s]+? (\w+)\([^)]*\)\n    \{\n\s*if \(!Survey\b[^)]*\) return( null)?;");
-        Assert.Equal(writers, declared.Select(m => m.Groups[1].Value).ToArray());
-        Assert.Equal(writers, guarded.Select(m => m.Groups[1].Value).ToArray());
-        var outside = probe[..start] + probe[end..];
-        Assert.Equal(2, Regex.Matches(outside, @"\bSurveyTimeline\(\)").Count);
-        Assert.Equal(2, Regex.Matches(outside, @"if \(Survey\) SurveyTimeline\(\);").Count);
-        foreach (var name in writers.Skip(1))
-            Assert.DoesNotMatch(new Regex(@"(?<![\w.])" + name + @"\("), outside);
+        ProbeSourceScan.AssertSurveyRegion(probe, writers, "", 2);
         // The ore seeds go only into the linked and the dynamic port, never into the isolated trade port.
         Assert.Single(Regex.Matches(probe, @"LedgerSpikeNative\.Deposit\("));
         Assert.Contains("foreach (var name in new[] { LinkPort, DynamicPort })", region, StringComparison.Ordinal);

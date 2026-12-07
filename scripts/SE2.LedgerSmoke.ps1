@@ -151,6 +151,30 @@ function Get-SE2LedgerLaunchFailures {
     return @($failures)
 }
 
+# Engine log lines the launch gate counts as loggedWarningsOrErrors. The spike-style cases (Spikes, AnchoredPort, W1b,
+# W2, W3) do risky writes (a grid spawn, a RemoveBlock that splits a grid) and drop that one gate item, so an engine
+# warning or error that does not crash the game would otherwise leave no trace: every ledger launch keeps the lines
+# themselves (clipped, at most $Max), and every case lists its launches that logged any (Get-SE2CaseEngineWarnings).
+$script:SE2EngineWarningPattern = ' - [^>]*->  (Warning|Error): '
+function Get-SE2LedgerWarningLines {
+    param([string[]]$Lines, [int]$Max = 20, [int]$Clip = 300)
+    return @(@($Lines | Where-Object { $_ -match $script:SE2EngineWarningPattern }) | Select-Object -First $Max |
+        ForEach-Object { if ($_.Length -gt $Clip) { $_.Substring(0, $Clip) } else { $_ } })
+}
+
+# One entry per launch that logged engine warnings or errors ('<label>: <count>'), or whose count is missing or not a
+# number ('<label>: unknown'), so a missing count is never read as none.
+function Get-SE2CaseEngineWarnings {
+    param([object[]]$Launches)
+    return @(foreach ($launch in @($Launches)) {
+            if ($null -eq $launch) { continue }
+            $label = [string]$(if ($launch -is [Collections.IDictionary]) { $launch['label'] } else { Get-SE2EventValue $launch 'label' })
+            $count = $(if ($launch -is [Collections.IDictionary]) { $launch['loggedWarningsOrErrors'] } else { Get-SE2EventValue $launch 'loggedWarningsOrErrors' })
+            if ($null -eq $count -or $count -is [string] -or $count -is [bool] -or $count -isnot [ValueType]) { "${label}: unknown" }
+            elseif ($count -ne 0) { "${label}: $count" }
+        })
+}
+
 # One ledger launch against explicit expectations. Expect keys:
 #   Status, Mode            ledgerInit decode status and session mode
 #   Initialize              an accepted explicit InitializeForWorld is required (else none at all)
@@ -1006,6 +1030,40 @@ function Get-SE2W2Inconclusive {
     return @($(if ($truncated -is [bool]) { 'largeBaseScanTruncated' } else { 'largeBaseScanUnknown' }))
 }
 
+# R01 W1b-K across save, reload and copy: the survey's final key (KkeyFinal) must be the key the saved port has after
+# loading (each Verify's KkeyNow). A missing key is reported on its own (keyFinalMissing, reloadKeyMissing,
+# copyKeyMissing) and leaves the comparison it belongs to $null, never false: false means the key changed.
+function Get-SE2W1bKeyAcrossSave {
+    param([System.Collections.IDictionary]$Survey, [System.Collections.IDictionary]$Reload, [System.Collections.IDictionary]$Copy)
+    function Get-Key([System.Collections.IDictionary]$From, [string]$Name) {
+        if ($null -eq $From) { return $null }
+        $v = $From[$Name]
+        if ($v -is [string] -and $v.Length) { return $v }
+        return $null
+    }
+    # Not $reload / $copy: PowerShell names are case-insensitive, and those are the typed parameters.
+    $final = Get-Key $Survey 'KkeyFinal'; $afterReload = Get-Key $Reload 'KkeyNow'; $afterCopy = Get-Key $Copy 'KkeyNow'
+    return [ordered]@{
+        surveyKeyFinal = $final; reloadKeyNow = $afterReload; copyKeyNow = $afterCopy
+        keyFinalMissing = ($null -eq $final); reloadKeyMissing = ($null -eq $afterReload); copyKeyMissing = ($null -eq $afterCopy)
+        sameAfterReload = $(if ($null -eq $final -or $null -eq $afterReload) { $null } else { $afterReload -ceq $final })
+        sameAfterCopy = $(if ($null -eq $final -or $null -eq $afterCopy) { $null } else { $afterCopy -ceq $final })
+    }
+}
+
+# R01 W3 NeverEnabled: Exchange lines in the never-enabled launch's plugin session log. Only the exact plugin-load host
+# notice saying trading on is not world activity (it names the reader and the setting and touches no world); every
+# other line naming the Exchange counts, including any other "Exchange host: " notice (trading off, no reader).
+$script:SE2TradingOnHostNotice = 'Exchange host: retail port reader; trading on in settings.'
+function Get-SE2NeverEnabledExchangeLines {
+    param([string[]]$Lines)
+    $exchange = @($Lines | Where-Object { $null -ne $_ -and $_.Contains('Exchange') })
+    # The notice is the whole message: it ends the line (the log prefix comes before it).
+    $pattern = '(^|\s)' + [regex]::Escape($script:SE2TradingOnHostNotice) + '\s*$'
+    $notice = @($exchange | Where-Object { $_ -cmatch $pattern })
+    return [ordered]@{ exchangeHostNotice = $notice.Count; exchangeLogLines = $exchange.Count - $notice.Count }
+}
+
 # R01 W3 Kill launch gate (Get-SE2FixtureForcedStopFailures' rules, for the W3Kill probe): the launcher force-stopped
 # the owned process after w3KillReady (no window close, no clean shutdown), nothing failed, nothing saved, and no ledger
 # capture happened once the killed trade had a result (a capture is what a save writes).
@@ -1036,6 +1094,14 @@ function Get-SE2W3KillFailures {
     if (@($phases | Where-Object { $_ -cin 'saveRequested', 'saveCompleted' }).Count -or $lateCapture) { $failures.Add('savedBeforeStop') }
     return @($failures)
 }
+
+# The panel's Preview reason while the ledger is quarantined: ExchangeRefusalMessages.ForLedger(Quarantined), the player
+# text (the probe records the text, not the code). LedgerW3GuardTests pins this copy to the product constant.
+$script:SE2ExchangeQuarantinedMessage = 'The Exchange is quarantined. Save a bug report for review before resuming trades.'
+# PERF-002 frame budget, in ms of p95 frame time, trading on minus trading off. Recorded in Runs 2 to 4: every on - off
+# difference within 0.03 ms (Run 4 within 0.01 ms) at 60 FPS (16.67 ms frames, update p95 about 17.1 ms). 1 ms is about
+# 30 times the largest recorded difference and 6% of a frame, so noise does not trip it and a real per-frame cost does.
+$script:SE2W3FrameBudgetMs = 1.0
 
 # R01 W3 acceptance window: one verdict per W3 case from the short w3Summary fields of each launch (survey, perf, reload;
 # $null when that launch did not run or gave no summary) and the runner's own facts (Facts: the kill gate, the save
@@ -1085,6 +1151,7 @@ function Get-SE2W3CaseResults {
     if (-not (Test-W3Number $Perf 'perf_perRefreshMs')) { $f.Add('perfReadCostMissing') }
     $windows = @($Facts['perfWindows'])
     if ($windows.Count -ne 6) { $f.Add('perfWindows:' + $windows.Count) }
+    # Three ABA pairs: exactly three trading-on and three trading-off windows (counted below).
     $on = @(); $off = @()
     foreach ($w in $windows) {
         $index = Get-SE2EventValue $w 'index'
@@ -1096,6 +1163,7 @@ function Get-SE2W3CaseResults {
         if (-not $trading -and $nonEmpty -ne 0) { $f.Add('perfWindow' + $index + 'ReadsWhileOff') }
         if ($trading) { $on += $w } else { $off += $w }
     }
+    if ($on.Count -ne 3 -or $off.Count -ne 3) { $f.Add('perfWindowsOnOff:' + $on.Count + '/' + $off.Count) }
     foreach ($metric in @('updateMs', 'presentMs')) {
         foreach ($stat in @('p50', 'p95')) {
             $onValues = @($on | ForEach-Object { Get-SE2EventValue (Get-SE2EventValue $_ $metric) $stat } | Where-Object { $null -ne $_ })
@@ -1107,7 +1175,14 @@ function Get-SE2W3CaseResults {
                 $n[$metric + '_' + $stat + '_onMinusOff'] = [Math]::Round($onMean - $offMean, 3)
             }
         }
+        # Frame budget: trading on may not cost more than $script:SE2W3FrameBudgetMs at p95 over trading off. The ABA
+        # windows run in one launch on one machine, so the difference, not the absolute p95 (vsync-bound, machine-bound),
+        # is what the budget can judge. A missing p95 fails: the budget is never passed by default.
+        $delta = $n[$metric + '_p95_onMinusOff']
+        if ($null -eq $delta) { $f.Add('perfFrameStatsMissing:' + $metric) }
+        elseif ($delta -gt $script:SE2W3FrameBudgetMs) { $f.Add('perfFrameBudget:' + $metric) }
     }
+    $n['frameBudgetMs'] = $script:SE2W3FrameBudgetMs
     Add-W3Case 'PERF-002' $f $n $(if ($null -eq $Survey) { 'survey gave no summary' } else { $null })
 
     # Switched-off conveyor: the port reads Shared (never Isolated), and a first bind refuses on the conveyor.
@@ -1158,6 +1233,7 @@ function Get-SE2W3CaseResults {
     if ((Get-W3 $Survey 'deadPresenceReadings') -ne 0) { $f.Add('presenceReadWhileDead') }
     if ((Get-W3 $Survey 'presenceNotLiveCharacter') -ne 0) { $f.Add('presenceNotLiveCharacter') }
     if (-not (Test-W3Refused $Survey 'buyWhileDead')) { $f.Add('buyWhileDeadNotRefused') }
+    elseif (-not (Test-W3Text $Survey 'buyWhileDead_refusal' @('PresenceUnknown'))) { $f.Add('buyWhileDeadNotPresenceUnknown') }
     if (-not (Test-W3Bool $Survey 'respawned' $true)) { $f.Add('notRespawned') }
     if (-not (Test-W3Number $Survey 'afterRespawnPresence')) { $f.Add('presenceNotRemeasuredAfterRespawn') }
     if (-not (Test-W3Text $Survey 'buyAfterRespawn_outcome' @('Applied'))) { $f.Add('buyAfterRespawnNotApplied') }
@@ -1179,7 +1255,11 @@ function Get-SE2W3CaseResults {
         if ($null -eq $a -or $null -eq $b -or "$a" -cne "$b") { $f.Add('reloadNotSurveyState:' + $k) }
     }
     if (-not (Test-W3Text $Reload 'reloadBuy_outcome' @('Applied'))) { $f.Add('repeatedOrderNotApplied') }
-    if ($null -eq $kill -or (Get-W3 $Reload 'reloadBuy_orderId') -cne (Get-SE2EventValue $kill 'orderId')) { $f.Add('repeatedOrderIdDiffers') }
+    # Both order ids must be present: two missing ids are equal, and that is not the same order.
+    $killOrderId = Get-SE2EventValue $kill 'orderId'; $reloadOrderId = Get-W3 $Reload 'reloadBuy_orderId'
+    if ($null -ne $kill -and -not ($killOrderId -is [string] -and $killOrderId.Length)) { $f.Add('killOrderIdMissing') }
+    if (-not ($reloadOrderId -is [string] -and $reloadOrderId.Length)) { $f.Add('reloadOrderIdMissing') }
+    if ($null -eq $kill -or $reloadOrderId -cne $killOrderId) { $f.Add('repeatedOrderIdDiffers') }
     if ($null -eq $kill -or "$(Get-W3 $Reload 'reloadBuy_oreBefore')" -cne "$(Get-SE2EventValue $kill 'oreBefore')" -or
         (Get-W3 $Reload 'reloadBuy_oreDelta') -ne 5) { $f.Add('duplicatedOrLostItems') }
     if (-not (Test-W3Bool $Reload 'reloadBuyRetry_replayed' $true) -or -not (Test-W3Bool $Reload 'reloadBuyRetry_nativeInvoked' $false)) { $f.Add('repeatNotReplayed') }
@@ -1201,6 +1281,7 @@ function Get-SE2W3CaseResults {
     $n = [ordered]@{ outcome = (Get-W3 $Reload 'limitTrip_outcome'); refusal = (Get-W3 $Reload 'limitTrip_refusal'); nativeInvoked = (Get-W3 $Reload 'limitTrip_nativeInvoked')
         oreDelta = (Get-W3 $Reload 'limitTrip_oreDelta'); source = (Get-W3 $Reload 'limitTrip_source') }
     if (-not (Test-W3Refused $Reload 'limitTrip') -or (Get-W3 $Reload 'limitTrip_oreDelta') -ne 0) { $f.Add('limitNotTripped') }
+    elseif (-not (Test-W3Text $Reload 'limitTrip_refusal' @('DomainRejected'))) { $f.Add('limitNotDomainRejected') }
     if (-not (Test-W3Text $Reload 'limitTrip_source' @('direct:limitBelowQuote'))) { $f.Add('limitOrderNotFromPanelQuote') }
     Add-W3Case 'LimitTrip' $f $n $(if ($null -eq $Reload) { 'reload gave no summary' } else { $null })
 
@@ -1222,6 +1303,7 @@ function Get-SE2W3CaseResults {
     if (-not (Test-W3Refused $Reload 'buyWhileQuarantined') -or -not (Test-W3Text $Reload 'buyWhileQuarantined_refusal' @('Quarantined')) -or
         -not (Test-W3Bool $Reload 'buyWhileQuarantined_nativeInvoked' $false)) { $f.Add('tradeWhileQuarantinedNotRefused') }
     if ([string]::IsNullOrEmpty([string](Get-W3 $Reload 'buyWhileQuarantined_previewRefusal'))) { $f.Add('previewNotRefusedWhileQuarantined') }
+    elseif (-not (Test-W3Text $Reload 'buyWhileQuarantined_previewRefusal' @($script:SE2ExchangeQuarantinedMessage))) { $f.Add('previewNotQuarantinedReason') }
     if (-not (Test-W3Text $Reload 'uncertainReplay_refusal' @('StationUncertain')) -or -not (Test-W3Bool $Reload 'uncertainReplay_nativeInvoked' $false)) { $f.Add('uncertainReplayNotUncertain') }
     if (-not (Test-W3Text $Reload 'acknowledge_outcome' @('accepted'))) { $f.Add('acknowledgeNotAccepted') }
     if (-not (Test-W3Text $Reload 'buyAfterAcknowledge_outcome' @('Applied'))) { $f.Add('tradeAfterAcknowledgeNotApplied') }

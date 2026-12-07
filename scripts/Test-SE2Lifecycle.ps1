@@ -766,6 +766,8 @@ if ($Mode -eq 'Ledger') {
             worldLoads = @($lines | Where-Object { $_.Contains('LOADING_TIME_FULL|WorldTransitionToGame') }).Count
             closeWindowCount = $launch.ClosedWindowCount; stoppedProcessCount = $launch.StoppedCount; forcedStop = [bool]$launch.ForcedStop
             protectedProcessCount = $protected.Count; phases = @($events | ForEach-Object { Get-SE2EventValue $_ 'phase' }) }
+        # The counted lines themselves: a case that does not gate on them still records what the engine said.
+        $check['loggedWarningLines'] = @(Get-SE2LedgerWarningLines -Lines $lines)
         if ($launch.Focus) { foreach ($key in @($launch.Focus.Keys)) { $check[$key] = $launch.Focus[$key] } }
         if ($Probe -and $Probe.Contains('FrameHistory') -and $null -ne $launch.EnginePid) {
             # GIFs exist only inside this run's appdata until copied to its git-ignored evidence folder here.
@@ -843,9 +845,13 @@ if ($Mode -eq 'Ledger') {
         $case = [ordered]@{ status = 'failed'; runId = $null; failure = $null; launches = @() }
         $ledgerSummary.cases[$Name] = $case
         & $Body $case
+        # Every launch's engine warning count is in the case output, also where the case does not gate on it (Spikes,
+        # AnchoredPort, W1b, W2, W3 record it; the lines are in each launch's loggedWarningLines).
+        $case['engineWarnings'] = @(Get-SE2CaseEngineWarnings -Launches $case.launches)
         # A body may settle its own status (not-run, blocked); otherwise no failure means passed.
         if (-not $case.failure -and $case.status -eq 'failed') { $case.status = 'passed' }
         Write-Host "Ledger case ${Name}: $($case.status)$(if ($case.failure) { ' - ' + $case.failure })"
+        if (@($case.engineWarnings).Count) { Write-Host ("Ledger case ${Name}: engine warnings or errors logged - " + (@($case.engineWarnings) -join ', ')) }
     }
     $frameHistoryPaths = @()
     $final = $null
@@ -1128,14 +1134,8 @@ if ($Mode -eq 'Ledger') {
                     '"phase":"(spikeDone|spikeFailed|ledgerFailed)"' 240)
                 if ($copy.Count) { $case.failure = 'copy: ' + ($copy -join ', '); return }
                 # W1b-K across save, reload and copy: the survey's final key must be the key the saved port has after loading.
-                $keyFinal = $case.launches[0].w1b['KkeyFinal']
-                $case['w1bKeyAcrossSave'] = [ordered]@{
-                    surveyKeyFinal = $keyFinal
-                    reloadKeyNow = $case.launches[1].w1b['KkeyNow']
-                    copyKeyNow = $case.launches[2].w1b['KkeyNow']
-                    sameAfterReload = [bool]$keyFinal -and $case.launches[1].w1b['KkeyNow'] -ceq $keyFinal
-                    sameAfterCopy = [bool]$keyFinal -and $case.launches[2].w1b['KkeyNow'] -ceq $keyFinal
-                }
+                # A missing key is reported separately (keyFinalMissing) from a changed key (sameAfter* false).
+                $case['w1bKeyAcrossSave'] = Get-SE2W1bKeyAcrossSave -Survey $case.launches[0].w1b -Reload $case.launches[1].w1b -Copy $case.launches[2].w1b
                 $case['w1bInconclusive'] = @(foreach ($launch in $case.launches) {
                         # String verdicts only: a [bool] true on the left would coerce 'inconclusive' to true and match.
                         foreach ($entry in $launch.w1b.GetEnumerator()) { if ($entry.Value -is [string] -and $entry.Value -ceq 'inconclusive') { $launch.label + ':' + $entry.Key } }
@@ -1297,11 +1297,11 @@ if ($Mode -eq 'Ledger') {
                 $fresh = Test-SE2WithheldLaunch -Events $read.Events -RunId $runId -Check $read.Check -Declare OnSavedEntry
                 $read.Check['failures'] = $fresh.failures
                 $neverLog = Get-SE2PluginSessionLog $pluginLogs $read.Check.enginePid
-                # The plugin-load host notice ("Exchange host: ...") names the reader and the setting and touches no world;
-                # it must say trading on (the opt-in really was set). Any other Exchange line is world activity.
-                $neverLines = @(Get-Content -LiteralPath $neverLog -ErrorAction SilentlyContinue | Where-Object { $_.Contains('Exchange') })
-                $read.Check['exchangeHostNotice'] = @($neverLines | Where-Object { $_.Contains('Exchange host: retail port reader; trading on in settings.') }).Count
-                $read.Check['exchangeLogLines'] = @($neverLines | Where-Object { -not $_.Contains('Exchange host: ') }).Count
+                # The plugin-load host notice names the reader and the setting and touches no world; it must say trading on
+                # (the opt-in really was set). Any other Exchange line, another host notice included, is world activity.
+                $neverExchange = Get-SE2NeverEnabledExchangeLines -Lines @(Get-Content -LiteralPath $neverLog -ErrorAction SilentlyContinue)
+                $read.Check['exchangeHostNotice'] = $neverExchange.exchangeHostNotice
+                $read.Check['exchangeLogLines'] = $neverExchange.exchangeLogLines
                 $case.launches += $read.Check
                 if ($read.Check.exchangeLogLines -ne 0) { $neverFailures.Add('exchangeActivityLogged') }
                 if ($read.Check.exchangeHostNotice -ne 1) { $neverFailures.Add('tradingOnNotConfirmed') }
