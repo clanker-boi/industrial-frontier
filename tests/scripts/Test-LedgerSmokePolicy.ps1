@@ -209,6 +209,34 @@ $w2Survey = New-SE2LedgerProbe -RunId $run -Initialize -SaveName ('IF-R00-' + $r
 $w2Verify = New-SE2LedgerProbe -RunId $run -Spike W2Verify
 Assert-True ($w2Survey.Spike -ceq 'W2Survey' -and $w2Survey.Initialize -and $w2Survey.Steps -eq 0 -and $w2Verify.Spike -ceq 'W2Verify' -and
     -not $w2Verify.Initialize -and -not $w2Verify.Contains('SaveName')) 'W2 probe shape.'
+# W2 outcomes: a launch passes only when the key outcomes are there; a run missing any of them fails.
+$w2SurveyGood = [ordered]@{ setUp = 'accepted'; bind = 'accepted'; buy = 'Applied'; sell = 'Applied'; buyRetryReplayed = $true
+    sellLinkedNativeInvoked = $false; sellDynamicRefusal = 'PresenceUnknown'; fixtureScanTruncated = $false; largeBaseScanTruncated = $false }
+$w2VerifyGood = [ordered]@{ verifySettleNativeInvoked = $false; verifyReplayed = $true; fixtureScanTruncated = $false }
+Assert-True (@(Get-SE2W2OutcomeFailures -Label survey -Verdicts $w2SurveyGood -Phases @('spikeDone', 'saveRequested')).Count -eq 0) 'Good W2 survey rejected.'
+Assert-True (@(Get-SE2W2OutcomeFailures -Label verify -Verdicts $w2VerifyGood -Phases @('spikeDone')).Count -eq 0) 'Good W2 verify rejected.'
+Assert-True (@(Get-SE2W2Inconclusive -Label survey -Verdicts $w2SurveyGood).Count -eq 0) 'Good W2 survey marked inconclusive.'
+$w2SurveyBad = @(@{ setUp = $null }, @{ setUp = 'refused' }, @{ bind = 'prerequisite' }, @{ buy = 'noConfirmation' }, @{ buy = $null },
+    @{ sell = 'refused' }, @{ buyRetryReplayed = $false }, @{ buyRetryReplayed = $null }, @{ sellLinkedNativeInvoked = $true },
+    @{ sellLinkedNativeInvoked = $null }, @{ sellDynamicRefusal = $null }, @{ sellDynamicRefusal = 'None' }, @{ sellDynamicRefusal = '' },
+    @{ fixtureScanTruncated = $true }, @{ fixtureScanTruncated = $null }, @{ setUp = 'Accepted' })
+foreach ($change in $w2SurveyBad) {
+    $verdicts = [ordered]@{} + $w2SurveyGood
+    foreach ($key in $change.Keys) { $verdicts[$key] = $change[$key] }
+    Assert-True (@(Get-SE2W2OutcomeFailures -Label survey -Verdicts $verdicts -Phases @('spikeDone')).Count -gt 0) ('W2 survey missing an outcome passed: ' + ($change | ConvertTo-Json -Compress))
+}
+foreach ($change in @(@{ verifySettleNativeInvoked = $true }, @{ verifySettleNativeInvoked = $null }, @{ verifyReplayed = $false },
+        @{ verifyReplayed = $null }, @{ fixtureScanTruncated = $true })) {
+    $verdicts = [ordered]@{} + $w2VerifyGood
+    foreach ($key in $change.Keys) { $verdicts[$key] = $change[$key] }
+    Assert-True (@(Get-SE2W2OutcomeFailures -Label verify -Verdicts $verdicts -Phases @('spikeDone')).Count -gt 0) ('W2 verify missing an outcome passed: ' + ($change | ConvertTo-Json -Compress))
+}
+Assert-True (@(Get-SE2W2OutcomeFailures -Label verify -Verdicts $w2VerifyGood -Phases @('spikeDone', 'saveRequested')) -ccontains 'w2VerifySaved') 'A saving W2 verify passed.'
+Assert-True (@(Get-SE2W2OutcomeFailures -Label survey -Verdicts ([ordered]@{}) -Phases @('spikeDone')).Count -ge 7) 'An empty W2 survey summary passed.'
+$w2Truncated = [ordered]@{} + $w2SurveyGood; $w2Truncated['largeBaseScanTruncated'] = $true
+Assert-True (@(Get-SE2W2Inconclusive -Label survey -Verdicts $w2Truncated) -ccontains 'largeBaseScanTruncated') 'A truncated large-base search must be inconclusive.'
+$w2Truncated['largeBaseScanTruncated'] = $null
+Assert-True (@(Get-SE2W2Inconclusive -Label survey -Verdicts $w2Truncated) -ccontains 'largeBaseScanUnknown') 'An unknown large-base search must be inconclusive.'
 Write-Host 'PASS: spike probes run alone; only the survey saves its own run.'
 
 # ---- Launcher wiring (source checks) ----
@@ -224,7 +252,9 @@ Assert-True ($launcher.Contains("(Get-SE2EventValue `$doneEvent[0] 'coversSplitW
 Assert-True ($launcher.Contains("'{`"IFExchangeTrading`":true}' | Set-Content -LiteralPath (Join-Path `$dir 'settings.json') -Encoding ascii") -and
     $launcher.Contains("`$dir = Join-Path `$appData 'IndustrialFrontier'") -and $launcher.Contains("if (-not `$summary.Count) { `$gate += 'noW2Summary' }") -and
     $launcher.Contains("-Initialize -SaveName `$save -Spike W2Survey) ``") -and
-    $launcher.Contains("(New-SE2LedgerProbe -RunId `$runId -Spike W2Verify) ('-start:' + `$save)")) 'W2 launches opt in through the run settings and gate on spikeDone, w2Summary and the survey save.'
+    $launcher.Contains("(New-SE2LedgerProbe -RunId `$runId -Spike W2Verify) ('-start:' + `$save)") -and
+    $launcher.Contains("if (`$summary.Count) { `$gate += @(Get-SE2W2OutcomeFailures -Label `$Label -Verdicts `$verdicts -Phases `$phases) }") -and
+    $launcher.Contains("`$read.Check['w2Inconclusive'] = @(Get-SE2W2Inconclusive -Label `$Label -Verdicts `$verdicts)")) 'W2 launches opt in through the run settings and gate on spikeDone, w2Summary and the survey save.'
 Assert-True ($launcher.Contains("'Ledger')][string]`$Mode") -and $launcher.Contains("`$Mode -eq 'SessionMarker' -or `$Mode -eq 'Ledger'")) 'Ledger must share the marker isolation rules.'
 Assert-True ($launcher.Contains('Copy-SE2LedgerSmokeBuild -ManifestPath $MarkerBuildInfo -ExpectedSource $MarkerSource')) 'Ledger manifest validation not wired.'
 Assert-True ($launcher.Contains("(Join-Path `$deploy 'IndustrialFrontier.SE2.Plugin.dll') + ';' + (Join-Path `$deploy 'IndustrialFrontier.SE2.LedgerDriver.dll')")) 'Plugin must load before the driver.'

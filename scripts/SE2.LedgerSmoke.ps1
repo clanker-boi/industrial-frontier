@@ -938,3 +938,45 @@ function Test-SE2LedgerPanelInput {
             inputCallbacksWhileOpen = (Get-SE2EventValue $hotkey[0] 'inputCallbacksWhileOpen') } } else { $null })
         focusOwnedSamples = $Check.focusOwnedSamples; focusSamples = $Check.focusSamples }
 }
+
+# R01 W2: the key outcomes a W2 launch must show, from its w2Summary verdicts and its event phases. Empty means the
+# launch tested what it claims; each entry names a missing or wrong outcome. A run that hit a prerequisite or built no
+# confirmation leaves these null, so it fails here instead of passing on spikeDone alone.
+function Get-SE2W2OutcomeFailures {
+    param([Parameter(Mandatory)][ValidateSet('survey', 'verify')][string]$Label,
+        [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.IDictionary]$Verdicts,
+        [AllowEmptyCollection()][string[]]$Phases = @())
+    $failures = [System.Collections.Generic.List[string]]::new()
+    function Test-W2Text([string]$Name, [string]$Expected) { $v = $Verdicts[$Name]; return $v -is [string] -and $v -ceq $Expected }
+    function Test-W2Bool([string]$Name, [bool]$Expected) { $v = $Verdicts[$Name]; return $v -is [bool] -and $v -eq $Expected }
+    if ($Label -ceq 'survey') {
+        if (-not (Test-W2Text 'setUp' 'accepted')) { $failures.Add('w2SetUpNotAccepted') }
+        if (-not (Test-W2Text 'bind' 'accepted')) { $failures.Add('w2BindNotAccepted') }
+        if (-not (Test-W2Text 'buy' 'Applied')) { $failures.Add('w2BuyNotApplied') }
+        if (-not (Test-W2Text 'sell' 'Applied')) { $failures.Add('w2SellNotApplied') }
+        if (-not (Test-W2Bool 'buyRetryReplayed' $true)) { $failures.Add('w2BuyRetryNotReplayed') }
+        if (-not (Test-W2Bool 'sellLinkedNativeInvoked' $false)) { $failures.Add('w2SellLinkedNativeNotProvenSkipped') }
+        $dynamic = $Verdicts['sellDynamicRefusal']
+        if (-not ($dynamic -is [string] -and $dynamic.Length -gt 0 -and $dynamic -cne 'None')) { $failures.Add('w2SellDynamicNotRefused') }
+    } else {
+        if (-not (Test-W2Bool 'verifySettleNativeInvoked' $false)) { $failures.Add('w2VerifySettleNativeNotProvenSkipped') }
+        if (-not (Test-W2Bool 'verifyReplayed' $true)) { $failures.Add('w2VerifyNotReplayed') }
+        if ($Phases -ccontains 'saveRequested') { $failures.Add('w2VerifySaved') }
+    }
+    # Fixture lookups stop at 512 grids: a truncated lookup may miss a fixture, so the launch proves nothing.
+    if (Test-W2Bool 'fixtureScanTruncated' $true) { $failures.Add('w2FixtureScanTruncated') }
+    elseif (-not (Test-W2Bool 'fixtureScanTruncated' $false)) { $failures.Add('w2FixtureScanUnknown') }
+    # Callers wrap the call in @(): an empty result unrolls to nothing.
+    return $failures.ToArray()
+}
+
+# R01 W2: facts that do not fail a launch but make one claim inconclusive. The large-base cost is "the largest grid"
+# only when its search saw every grid.
+function Get-SE2W2Inconclusive {
+    param([Parameter(Mandatory)][ValidateSet('survey', 'verify')][string]$Label,
+        [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.IDictionary]$Verdicts)
+    if ($Label -cne 'survey') { return @() }
+    $truncated = $Verdicts['largeBaseScanTruncated']
+    if ($truncated -is [bool] -and -not $truncated) { return @() }
+    return @($(if ($truncated -is [bool]) { 'largeBaseScanTruncated' } else { 'largeBaseScanUnknown' }))
+}

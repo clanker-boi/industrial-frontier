@@ -1143,9 +1143,10 @@ if ($Mode -eq 'Ledger') {
                 # R01 W2 integration window: the hidden Dev build drives the product ExchangeHost over the retail provider. The
                 # run's own settings.json turns IFExchangeTrading on (the opt-in the host checks); nothing else is set. Survey:
                 # a fresh SurvivalNOFTUE world (the probe's spawns, ore seeds and teleports happen only there), saved under this
-                # run's IF-R00 name. Verify: that save, trading through the host only, never saved. Facts only: a launch fails
-                # only when the probe did not finish (no spikeDone, no w2Summary, or no survey save); each item's verdict is
-                # recorded from the w2Summary for docs/releases/R01.md.
+                # run's IF-R00 name. Verify: that save, trading through the host only, never saved. A launch fails when the
+                # probe did not finish (no spikeDone, no w2Summary, or no survey save), when a key outcome is missing or
+                # wrong, or when a fixture lookup was truncated (Get-SE2W2OutcomeFailures); a truncated large-base search
+                # is recorded as inconclusive. Each item's verdict is recorded from the w2Summary for R01-SPIKES.md.
                 function Set-SE2W2Settings {
                     $dir = Join-Path $appData 'IndustrialFrontier'
                     New-Item -ItemType Directory -Path $dir -Force | Out-Null
@@ -1174,6 +1175,10 @@ if ($Mode -eq 'Ledger') {
                         }
                     }
                     $read.Check['w2'] = $verdicts
+                    # The key outcomes, not just a finished probe: a prerequisite or noConfirmation run fails here.
+                    if ($summary.Count) { $gate += @(Get-SE2W2OutcomeFailures -Label $Label -Verdicts $verdicts -Phases $phases) }
+                    $read.Check['failures'] = @($gate)
+                    $read.Check['w2Inconclusive'] = @(Get-SE2W2Inconclusive -Label $Label -Verdicts $verdicts)
                     $case.launches += $read.Check
                     return @($gate)
                 }

@@ -858,6 +858,9 @@ dynamic port:
 2. It then binds the port through the ledger's `BindPort` with stated facts.
    This is `ForcedBind`, used twice, and no port I/O happens there.
 
+`ForcedBind` writes forged bindings into the disposable survey save and
+bypasses the host's gates. It runs in the survey launch only.
+
 The fixtures:
 
 | Grid | Blocks |
@@ -958,6 +961,9 @@ The character was never seated: a hidden run cannot seat.
   that case as Unknown.
 
 **6. Settle window after a load: pass for same-grid links.**
+
+The settle seconds below and in item 1 are approximations derived from the
+probe's 2 s ticks, not wall-clock readings.
 
 - After the reload, every same-grid link was readable at the first sample,
   11 s after the probe started.

@@ -176,6 +176,11 @@ internal sealed class LedgerW2Probe(LedgerDriverConfig cfg, LedgerSessionState s
     private readonly List<string> hostReports = [];
     private Dictionary<string, object?>? spawnDetail;
     private Dictionary<string, object?>? seedDetail;
+    // Sticky: a fixture lookup (Ports, FindBlock) stopped at MaxGrids or MaxScanBlocks, so a missing fixture may be unseen.
+    private bool fixtureScanTruncated;
+    // The large-base search stopped at MaxGrids: "largest" is then only the largest among the grids scanned.
+    private bool? largeBaseScanTruncated;
+    private int? largeBaseGridsScanned;
     private Dictionary<string, object?>? surveyListing;
     private Dictionary<string, object?>? largeBase;
     private Dictionary<string, object?>? verifyFirstRead;
@@ -393,7 +398,7 @@ internal sealed class LedgerW2Probe(LedgerDriverConfig cfg, LedgerSessionState s
         int grids = 0, blocks = 0;
         foreach (Entity grid in server.GetEntitiesOfType<CubeGridComponent>())
         {
-            if (++grids > MaxGrids || blocks > MaxScanBlocks) break;
+            if (++grids > MaxGrids || blocks > MaxScanBlocks) { fixtureScanTruncated = true; break; }
             if (grid.DebugName is not { } name || !name.StartsWith(Prefix, StringComparison.Ordinal)) continue;
             if (Position(grid) is not { } g || Distance(g, c) > SearchRadius) continue;
             grid.TryGet<CubeGridComponent>()?.VisitAllBlocksWithComponent<CubeBlockComponent>(block =>
@@ -411,6 +416,7 @@ internal sealed class LedgerW2Probe(LedgerDriverConfig cfg, LedgerSessionState s
                 }
             }, includeSubgrids: false);
         }
+        if (blocks > MaxScanBlocks) fixtureScanTruncated = true;
         return hits;
     }
 
@@ -422,7 +428,7 @@ internal sealed class LedgerW2Probe(LedgerDriverConfig cfg, LedgerSessionState s
         var seen = 0;
         foreach (Entity grid in server.GetEntitiesOfType<CubeGridComponent>())
         {
-            if (++seen > MaxGrids) break;
+            if (++seen > MaxGrids) { fixtureScanTruncated = true; break; }
             if (!string.Equals(grid.DebugName, gridName, StringComparison.Ordinal)) continue;
             CubeBlockComponent? found = null;
             grid.TryGet<CubeGridComponent>()?.VisitAllBlocksWithComponent<CubeBlockComponent>(b =>
@@ -548,6 +554,7 @@ internal sealed class LedgerW2Probe(LedgerDriverConfig cfg, LedgerSessionState s
             ["foreignCandidates"] = survey?.Candidates.Count(c => !ports.Values.Any(p => p.Key == c.PortKey)),
             ["boundPorts"] = survey?.BoundPorts?.Select(p => p.Key + "=" + p.Value).ToArray(),
             ["ports"] = rows,
+            ["truncated"] = fixtureScanTruncated,
             ["sorters"] = new[] { ("SortB", "SortBS"), ("SortU", "SortUS"), ("SortD", "SortDS") }.Select(s =>
             {
                 var block = FindBlock(Prefix + s.Item1, Prefix + s.Item2);
@@ -788,15 +795,17 @@ internal sealed class LedgerW2Probe(LedgerDriverConfig cfg, LedgerSessionState s
         if (!surfaces.TryGetValue(IsoGrid, out var iso)) return null;
         (Entity, int)? best = null;
         var seen = 0;
+        largeBaseScanTruncated = false;
         foreach (Entity grid in server.GetEntitiesOfType<CubeGridComponent>())
         {
-            if (++seen > MaxGrids) break;
+            if (++seen > MaxGrids) { largeBaseScanTruncated = true; break; }
             if (grid.DebugName is { } n && n.StartsWith(Prefix, StringComparison.Ordinal)) continue;
             if (grid.TryGet<GridPhysicsComponent>()?.GridMotionType != BodyArgs.Motion.Static) continue;
             if (Position(grid) is not { } p || Distance(p, iso) > LargeBaseMaxMeters) continue;
             var count = grid.TryGet<CubeGridComponent>()?.CubeBlockStorage.CubeBlockCount ?? 0;
             if (best is null || count > best.Value.Item2) best = (grid, count);
         }
+        largeBaseGridsScanned = Math.Min(seen, MaxGrids);
         return best;
     }
 
@@ -910,7 +919,8 @@ internal sealed class LedgerW2Probe(LedgerDriverConfig cfg, LedgerSessionState s
             case 2:
                 if (Exchange is null)
                 {
-                    // Complete (not Fail) so the w2Summary carries the setUp refusal; the runner sees setUp != accepted.
+                    // Complete (not Fail) so the w2Summary carries the setUp refusal; the runner's outcome check
+                    // (Get-SE2W2OutcomeFailures) then fails the launch on setUp != accepted.
                     if (since > 12) { cfg.WriteEvent("w2Timeline", "ExchangeNotSetUp", null); Complete(); }
                     break;
                 }
@@ -1085,6 +1095,7 @@ internal sealed class LedgerW2Probe(LedgerDriverConfig cfg, LedgerSessionState s
         cfg.WriteEvent("w2Teleport", null, new Dictionary<string, object?>
         {
             ["to"] = "iso",
+            ["truncated"] = fixtureScanTruncated,
             ["afterFromTargetMeters"] = after is { } a ? Math.Round(Distance(a, target), 3) : null,
             ["afterToIsoMeters"] = after is { } b ? Math.Round(Distance(b, iso), 3) : null
         });
@@ -1096,7 +1107,13 @@ internal sealed class LedgerW2Probe(LedgerDriverConfig cfg, LedgerSessionState s
         if (!Survey) return;
         var character = FindLocalCharacter();
         var best = LargestStaticGrid();
-        largeBase = new Dictionary<string, object?> { ["found"] = best is not null, ["blocks"] = best?.Blocks };
+        largeBase = new Dictionary<string, object?>
+        {
+            ["found"] = best is not null,
+            ["blocks"] = best?.Blocks,
+            ["truncated"] = largeBaseScanTruncated,
+            ["gridsScanned"] = largeBaseGridsScanned
+        };
         if (character is null || Transform(character) is not { } before || best is null || Position(best.Value.Grid) is not { } origin)
         {
             cfg.WriteEvent("w2Teleport", "Prerequisite", largeBase);
@@ -1203,6 +1220,11 @@ internal sealed class LedgerW2Probe(LedgerDriverConfig cfg, LedgerSessionState s
         summary["verifyReplayed"] = Field(Result("verifyReplay"), "replayed");
         summary["verifyBuyAfterSettle"] = Field(Result("verifyBuyAfterSettle"), "outcome");
         summary["isoOreBefore"] = isoOreBefore;
+        // Truncation: the runner fails a launch whose fixture lookups were truncated and marks the large-base cost
+        // inconclusive when its search was.
+        summary["fixtureScanTruncated"] = fixtureScanTruncated;
+        summary["largeBaseScanTruncated"] = largeBaseScanTruncated;
+        summary["largeBaseGridsScanned"] = largeBaseGridsScanned;
         cfg.WriteEvent("w2Summary", null, summary);
     }
 
