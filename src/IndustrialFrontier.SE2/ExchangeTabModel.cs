@@ -66,6 +66,16 @@ internal sealed class ExchangeTabModel(Func<long>? milliseconds = null)
         _ => null
     });
 
+    // The host reads no port while trading is off, unavailable or paused (ExchangeHost.ReadsAllowed): say so on the board
+    // instead of "Port quantity unavailable", which reads like a broken port.
+    private static string? PortsNotRead(ExchangeTabInput input) => input switch
+    {
+        { TradingEnabled: false } => "Port not read while trading is off",
+        { TradingAvailable: false } => "Port not read while trading is unavailable",
+        { Ledger.Exchange.Paused: true } => "Port not read while the Exchange is paused",
+        _ => null
+    };
+
     public void Apply(ExchangeTabInput updated)
     {
         if (updated == input) return;
@@ -83,7 +93,7 @@ internal sealed class ExchangeTabModel(Func<long>? milliseconds = null)
             market = updated.Ledger is { } next ? MarketBoard.View(next.State) : null;
         input = updated;
         Board = updated.Ledger is { } ledger && market is not null
-            ? ExchangePanelView.Format(ledger, updated.Ports, market) : null;
+            ? ExchangePanelView.Format(ledger, updated.Ports, market, PortsNotRead(updated)) : null;
         if (updated.Ledger is { Mode: WorldLedgerMode.Quarantined, Exchange.Receipts: { } journal })
         {
             var stations = Board?.Rows.ToDictionary(row => row.Station.Id, row => row.Station.Name, StringComparer.Ordinal);

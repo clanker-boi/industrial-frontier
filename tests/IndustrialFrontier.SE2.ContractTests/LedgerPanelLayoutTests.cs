@@ -24,6 +24,25 @@ public sealed class LedgerPanelLayoutTests
     }
 
     [Fact]
+    public void ConfirmingLocksTheDropdownsInsteadOfDisablingThemAndInitializeHidesOnceItCannotApply()
+    {
+        // v0.2.0 hands-on check: SE2's theme draws a disabled ComboBox as a blank grey box, so during a bind
+        // confirmation the station and container were unreadable. The selection combos are locked (still showing their
+        // value) instead, and a change that slips through is put back before the model sees it.
+        var screen = Screen.Replace("\r\n", "\n");
+        foreach (var combo in new[] { "exchangeStation", "exchangeSide", "bindStation", "bindCandidate" })
+        {
+            Assert.DoesNotMatch(new Regex($@"\b{combo}\.IsEnabled\s*="), screen);
+            Assert.Contains($"Lock({combo}, ", screen);
+            Assert.Contains($"RevertLocked({combo})", screen);
+        }
+        Assert.Contains("combo.IsEnabled = true;\n        combo.IsHitTestVisible = combo.Focusable = !locked;", screen);
+        Assert.InRange(LedgerPanelLayout.LockedOpacity, 0.4, 0.9);
+        // Initialize stays in the tree under its name (the drivers look for it) but shows only when it can apply.
+        Assert.Contains("initialize.IsVisible = view.InitializeShown;", screen);
+    }
+
+    [Fact]
     public void EveryButtonLabelFitsOnOneLineInsideThePaddedThemeContentBox()
     {
         Assert.True(LedgerPanelLayout.ButtonTextMaxWidth + 2 * LedgerPanelLayout.ButtonPaddingHorizontal <=

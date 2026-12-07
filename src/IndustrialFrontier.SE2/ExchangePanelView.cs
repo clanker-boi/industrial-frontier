@@ -36,24 +36,32 @@ public sealed record ExchangePanelView(long Tick, decimal Credits, IReadOnlyList
 {
     public const int MaxDisplayedReceipts = 50;
 
-    /// <summary>Formats station rows and the newest receipts from the revision-ordered station journal.</summary>
-    public static ExchangePanelView Format(WorldLedger ledger, IReadOnlyList<ExchangePortView> ports) =>
-        Format(ledger, ports, MarketBoard.View(ledger.State));
+    /// <summary>
+    /// Formats station rows and the newest receipts from the revision-ordered station journal. portsNotRead: why the host
+    /// did not read any port this time (for example trading is off), shown instead of "Port quantity unavailable" for a
+    /// bound port with no observation; null when ports were read.
+    /// </summary>
+    public static ExchangePanelView Format(WorldLedger ledger, IReadOnlyList<ExchangePortView> ports,
+        string? portsNotRead = null) =>
+        Format(ledger, ports, MarketBoard.View(ledger.State), portsNotRead);
 
-    internal static ExchangePanelView Format(WorldLedger ledger, IReadOnlyList<ExchangePortView> ports, MarketBoardView board)
+    internal static ExchangePanelView Format(WorldLedger ledger, IReadOnlyList<ExchangePortView> ports, MarketBoardView board,
+        string? portsNotRead = null)
     {
         var rows = board.Stations.Select(station =>
         {
             var binding = ledger.Exchange?.Ports.FirstOrDefault(candidate => candidate.StationId == station.Id);
             var display = station with { Name = StationLabel(station.Name, station.Id) };
             if (binding is null)
-                return new ExchangeBoardRow(display, Price(station.Bid), Price(station.Ask), "No port bound", Distance(null));
+                return new ExchangeBoardRow(display, BidLabel(station), AskLabel(station), "No port bound", Distance(null));
 
             // A binding is unique in the ledger. Multiple observations of it are ambiguous, so show no live facts.
             var observations = ports.Where(port => port.StationId == station.Id && port.PortKey == binding.PortKey)
                 .Take(2).ToArray();
             var port = observations.Length == 1 ? observations[0] : null;
-            return new ExchangeBoardRow(display, Price(station.Bid), Price(station.Ask), PortLabel(port?.ObservedUnits),
+            var portLabel = observations.Length == 0 && portsNotRead is not null
+                ? portsNotRead : PortLabel(port?.ObservedUnits);
+            return new ExchangeBoardRow(display, BidLabel(station), AskLabel(station), portLabel,
                 Distance(port?.DistanceMeters));
         }).ToArray();
         var names = rows.ToDictionary(row => row.Station.Id, row => row.Station.Name, StringComparer.Ordinal);
@@ -86,7 +94,8 @@ public sealed record ExchangePanelView(long Tick, decimal Credits, IReadOnlyList
         var state = ledger.State;
         var quote = FrontierMarket.Quote(state, stationId, side, units);
         if (quote.Error is { } error)
-            return Refused(ExchangeRefusalMessages.ForDomain(error));
+            return Refused(side == TradeSide.Buy && state.Stations.FirstOrDefault(candidate => candidate.Id == stationId)
+                is { Stock: 0 } ? ExchangeRefusalMessages.OutOfStock : ExchangeRefusalMessages.ForDomain(error));
 
         var station = state.Stations.First(candidate => candidate.Id == stationId);
         var buying = side == TradeSide.Buy;
@@ -154,6 +163,13 @@ public sealed record ExchangePanelView(long Tick, decimal Credits, IReadOnlyList
 
     private static string Price(decimal? value) => value is { } amount
         ? FormattableString.Invariant($"{amount:N2} cr") : "Unavailable";
+
+    // MarketBoard leaves a side null when it cannot trade now: say why instead of a bare "Unavailable".
+    private static string AskLabel(StationView station) => station.Ask is { } ask ? Price(ask)
+        : station.Stock <= 0 ? "None (out of stock)" : "Unavailable";
+
+    private static string BidLabel(StationView station) => station.Bid is { } bid ? Price(bid)
+        : station.Stock >= station.Capacity ? "None (station full)" : "None (station out of credits)";
 
     private static string PortLabel(long? units) => units is >= 0 and <= FrontierMarket.MaxQuantity
         ? FormattableString.Invariant($"Port holds {units:N0} units") : "Port quantity unavailable";

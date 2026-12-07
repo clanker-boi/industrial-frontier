@@ -752,6 +752,151 @@ public sealed class ExchangeBindingTests
         Assert.Empty(panel.Host.Submitted);
     }
 
+    // v0.2.0 hands-on check: an economy tick (one revision every 60 s) landed while the player read the bind
+    // confirmation, and Apply was refused "The Exchange changed". A tick changes nothing a bind depends on.
+    private static void EconomyTick(FakeHost host) =>
+        Assert.True(host.Session.AdvanceEconomy(Context(host.Session), 1, 0).Accepted);
+
+    [Fact]
+    public void AnEconomyTickWhileConfirmingABindKeepsTheConfirmationAtTheNewRevision()
+    {
+        var panel = new Panel(Exchange());
+        panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort));
+        panel.Refresh();
+        panel.Model.SelectCandidate(FakePort.QuarryPort);
+        panel.Model.OfferBind();
+        var prompt = panel.Model.Prompt;
+
+        EconomyTick(panel.Host);
+        EconomyTick(panel.Host);
+        panel.Refresh();
+        Assert.Equal(ExchangeBindStage.ConfirmBind, panel.Model.Stage);
+        Assert.Equal(prompt, panel.Model.Prompt);
+        Assert.Equal(string.Empty, panel.Model.Status);
+
+        var bind = Assert.IsType<PortBindRequest>(panel.ApplyBind());
+        Assert.Equal(new PortBindRequest(panel.Host.Session.SessionGeneration, 5, "quarry", FakePort.QuarryPort, null), bind);
+        panel.Host.Finish();
+        Assert.Equal("Bound Quarry Exchange to Cargo port-quarry.", panel.Model.Status);
+        Assert.Single(panel.Host.Session.Capture().Ledger!.Exchange!.Ports, p => p.StationId == "quarry");
+    }
+
+    [Fact]
+    public void AnEconomyTickAfterApplyOffersTheSameBindAgainWithoutResubmitting()
+    {
+        var panel = new Panel(Exchange());
+        panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort));
+        panel.Refresh();
+        panel.Model.SelectCandidate(FakePort.QuarryPort);
+        panel.Model.OfferBind();
+        var prompt = panel.Model.Prompt;
+        var first = Assert.IsType<PortBindRequest>(panel.ApplyBind());
+
+        // The tick publishes on the server scene between Apply and the bind: the ledger refuses it as stale.
+        EconomyTick(panel.Host);
+        panel.Host.Finish();
+        Assert.Equal(ExchangeBindStage.ConfirmBind, panel.Model.Stage);
+        Assert.Equal(ExchangeBindModel.EconomyMovedOn, panel.Model.Status);
+        Assert.Equal(prompt, panel.Model.Prompt);
+        Assert.Single(panel.Host.Submitted); // nothing is sent again without the player's Apply
+        Assert.Empty(panel.Host.Session.Capture().Ledger!.Exchange!.Ports);
+
+        var second = Assert.IsType<PortBindRequest>(panel.ApplyBind());
+        Assert.Equal(first with { ExpectedRevision = 4 }, second);
+        panel.Host.Finish();
+        Assert.Equal("Bound Quarry Exchange to Cargo port-quarry.", panel.Model.Status);
+    }
+
+    [Fact]
+    public void ATickStillCancelsTheConfirmationWhenTheBindingsOrPauseChangedToo()
+    {
+        var panel = new Panel(Exchange());
+        panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort, (FakePort.FoundryPort, 2_100)), Candidate(FakePort.FoundryPort, (FakePort.QuarryPort, 2_100)));
+        panel.Refresh();
+        panel.Model.SelectCandidate(FakePort.QuarryPort);
+        panel.Model.OfferBind();
+
+        // Another bind (the foundry's) published and a tick followed: the confirmation is reviewed again.
+        var other = new PortBindRequest(panel.Host.Session.SessionGeneration, 3, "foundry", FakePort.FoundryPort, null);
+        Assert.True(ExchangeBindCommands.Bind(panel.Host.Session, LedgerCaller.AuthenticatedServer, other, panel.Host.Survey).Accepted);
+        EconomyTick(panel.Host);
+        panel.Refresh();
+        Assert.Equal(ExchangeBindStage.None, panel.Model.Stage);
+        Assert.Equal("The Exchange changed. Review the port again before confirming.", panel.Model.Status);
+
+        // Paused (then a tick would follow): still stale, pausing is not an economy tick.
+        panel.Model.SelectCandidate(FakePort.QuarryPort);
+        panel.Model.OfferBind();
+        Assert.Equal(ExchangeBindStage.ConfirmBind, panel.Model.Stage);
+        Assert.True(panel.Host.Session.SetExchangePaused(Context(panel.Host.Session), true).Accepted);
+        panel.Refresh();
+        Assert.Equal(ExchangeBindStage.None, panel.Model.Stage);
+        Assert.Null(panel.ApplyBind());
+        Assert.Empty(panel.Host.Submitted);
+    }
+
+    [Fact]
+    public void AStaleBindAfterABindingChangeIsNotOfferedAgain()
+    {
+        var panel = new Panel(Exchange());
+        panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort, (FakePort.FoundryPort, 2_100)), Candidate(FakePort.FoundryPort, (FakePort.QuarryPort, 2_100)));
+        panel.Refresh();
+        panel.Model.SelectCandidate(FakePort.QuarryPort);
+        panel.Model.OfferBind();
+        panel.ApplyBind();
+        var other = new PortBindRequest(panel.Host.Session.SessionGeneration, 3, "foundry", FakePort.FoundryPort, null);
+        Assert.True(ExchangeBindCommands.Bind(panel.Host.Session, LedgerCaller.AuthenticatedServer, other, panel.Host.Survey).Accepted);
+        panel.Host.Finish();
+        Assert.Equal(ExchangeBindStage.None, panel.Model.Stage);
+        Assert.Equal("The Exchange changed. Review the port again before confirming.", panel.Model.Status);
+        Assert.Single(panel.Host.Submitted);
+    }
+
+    [Fact]
+    public void ASettlingSurveySaysItIsStillCheckingConveyorsInsteadOfRefusing()
+    {
+        var panel = new Panel(Exchange());
+        panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort) with { ConveyorConnected = null }) with { Settling = true };
+        panel.Refresh();
+        var row = Assert.Single(panel.Model.Candidates);
+        Assert.False(row.Eligible);
+        Assert.EndsWith("\u00b7 checking conveyors\u2026", row.Label);
+        Assert.Equal(ExchangeRefusalMessages.ConveyorSettling, row.Refusal);
+        Assert.StartsWith("Checking conveyor connections\u2026 (about a minute after loading)", row.Refusal);
+
+        // Settled and still unknown: the plain refusal. Settling but refused for another reason: that reason.
+        panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort) with { ConveyorConnected = null });
+        panel.Refresh();
+        Assert.EndsWith("\u00b7 not eligible", panel.Model.Candidates[0].Label);
+        Assert.Equal(ExchangeRefusalMessages.ForBind(PortBindRefusal.ConveyorUnknown), panel.Model.Candidates[0].Refusal);
+        panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort) with { ConveyorConnected = true }) with { Settling = true };
+        panel.Refresh();
+        Assert.Equal(ExchangeRefusalMessages.ForBind(PortBindRefusal.ConveyorConnected), panel.Model.Candidates[0].Refusal);
+        Assert.False(PortBindSurvey.SameFacts(Survey() with { Settling = true }, Survey()));
+    }
+
+    [Fact]
+    public void ARevisionWithoutAnExchangeKeepsTheSetUpConfirmationButASetUpCancelsIt()
+    {
+        var panel = new Panel(null);
+        panel.Model.OfferSetUp();
+        Assert.True(panel.Host.Session.Advance(Context(panel.Host.Session), 1).Accepted); // another publish, no Exchange yet
+        panel.Refresh();
+        Assert.Equal(ExchangeBindStage.ConfirmSetUp, panel.Model.Stage);
+        Assert.Equal(new ExchangeSetUpRequest(panel.Host.Session.SessionGeneration, 4), panel.ApplySetUp());
+        panel.Host.Finish();
+        Assert.Contains("is set up", panel.Model.Status);
+
+        // Set up elsewhere while confirming: stale (the Exchange now exists).
+        var other = new Panel(null);
+        other.Model.OfferSetUp();
+        Assert.True(ExchangeBindCommands.SetUp(other.Host.Session, LedgerCaller.AuthenticatedServer,
+            new(other.Host.Session.SessionGeneration, 3), Item).Accepted);
+        other.Refresh();
+        Assert.Equal(ExchangeBindStage.None, other.Model.Stage);
+        Assert.Null(other.ApplySetUp());
+    }
+
     [Fact]
     public void AFailedSurveyIsToldApartFromAnEmptyOne()
     {

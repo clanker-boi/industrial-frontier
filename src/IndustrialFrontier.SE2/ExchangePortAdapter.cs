@@ -333,7 +333,7 @@ public static class ExchangePorts
             .Take(MaxCandidates)
             .Select(n => Candidate(world, n.Slot, n.Key, n.Meters, positions))
             .ToArray();
-        return new PortBindSurvey(candidates, states);
+        return new PortBindSurvey(candidates, states) { Settling = !Settled(world) };
     }
 
     private static PortBindCandidate Candidate(IExchangePortWorld world, PortSlot slot, string key, double meters,

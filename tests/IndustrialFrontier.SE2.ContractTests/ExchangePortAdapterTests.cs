@@ -517,6 +517,15 @@ public sealed class ExchangePortAdapterTests
         Assert.Empty(second.Contents!);
         Assert.Equal(PortBindSurvey.MaxCandidateDistanceMeters, world.LastRadius);
         Assert.Equal(ExchangePorts.CargoBlocks.Keys.Order(), world.LastBlockSet!.Order());
+        Assert.False(survey.Settling);
+
+        // Within the settle window conveyor facts are unknown and the survey says it is still settling.
+        world.Age = ExchangePorts.SettleWindow - TimeSpan.FromSeconds(1);
+        var early = ExchangePorts.SurveyBindCandidates(world, Exchange())!;
+        Assert.True(early.Settling);
+        Assert.Null(early.Candidates[1].ConveyorConnected);
+        world.Age = null;
+        Assert.True(ExchangePorts.SurveyBindCandidates(world, Exchange())!.Settling);
     }
 
     [Fact]

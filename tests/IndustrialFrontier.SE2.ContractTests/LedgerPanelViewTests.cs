@@ -79,6 +79,24 @@ public sealed class LedgerPanelViewTests
     }
 
     [Fact]
+    public void InitializeIsShownOnlyWhileTheLedgerIsUninitialized()
+    {
+        // v0.2.0 hands-on check: the Ledger tab offered Initialize on an Active ledger, where it can only be refused.
+        var uninitialized = new LedgerSessionState(isServer: true);
+        uninitialized.Init(string.Empty);
+        Assert.True(LedgerPanelView.Format(uninitialized.Capture(), null, commandsAllowed: true).InitializeShown);
+        Assert.True(LedgerPanelView.Format(uninitialized.Capture(), null, commandsAllowed: false).InitializeShown);
+
+        var active = LedgerPanelView.Format(ActiveSnapshot(), null, commandsAllowed: true);
+        Assert.False(active.InitializeShown);
+        Assert.True(active.CommandsAllowed); // Advance stays available
+        Assert.False(LedgerPanelView.Format(null, null, commandsAllowed: false).InitializeShown);
+        var rejected = new LedgerSessionState(isServer: true);
+        rejected.Init("{unreadable}");
+        Assert.False(LedgerPanelView.Format(rejected.Capture(), null, commandsAllowed: true).InitializeShown);
+    }
+
+    [Fact]
     public void MissingSessionHasAnExplicitReadOnlyState()
     {
         var view = LedgerPanelView.Format(null, null, commandsAllowed: false);
