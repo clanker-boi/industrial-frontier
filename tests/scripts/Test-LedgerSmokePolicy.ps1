@@ -309,6 +309,9 @@ $facts = W3Facts; $facts.killSaveRewritten = $true
 Assert-True ((Get-SE2W3CaseResults -Survey $w3Survey -Perf $w3Perf -Reload $w3Reload -Facts $facts)['ForcedStop'].status -ceq 'failed') 'A save rewritten by the killed launch passed.'
 $facts = W3Facts; $facts.killGate = @('savedBeforeStop')
 Assert-True ((Get-SE2W3CaseResults -Survey $w3Survey -Perf $w3Perf -Reload $w3Reload -Facts $facts)['ForcedStop'].status -ceq 'failed') 'A failed kill gate passed.'
+$facts = W3Facts; $facts.kill = $null
+$noKill = (Get-SE2W3CaseResults -Survey $w3Survey -Perf $w3Perf -Reload $w3Reload -Facts $facts)['ForcedStop']
+Assert-True ($noKill.status -ceq 'failed' -and @($noKill.failures) -ccontains 'killTradeNotApplied') 'A kill launch with no w3KillReady passed.'
 $facts = W3Facts; $facts.perfWindows = @($facts.perfWindows | Select-Object -First 5)
 Assert-True ((Get-SE2W3CaseResults -Survey $w3Survey -Perf $w3Perf -Reload $w3Reload -Facts $facts)['PERF-002'].status -ceq 'failed') 'Five perf windows passed.'
 $facts = W3Facts; $facts.perfWindows = @((W3Window 0 $true 0)) + @($facts.perfWindows | Select-Object -Skip 1)

@@ -104,7 +104,7 @@ public sealed class LedgerW3GuardTests
         // own Apply through unchanged; the raw reader is used for its read members only.
         Assert.Equal(["port.Apply(move)"], Regex.Matches(probe, @"\w+\.Apply\([^)]*\)").Select(m => m.Value).ToArray());
         Assert.Contains("var moved = port.Apply(move);\n                applied = true;\n                return moved;", probe, StringComparison.Ordinal);
-        Assert.Equal(["raw.PhysicallyLinked(", "raw.ReachableInventories("],
+        Assert.Equal(["raw.PhysicallyLinked(", "raw.ReachableInventories(", "raw.SessionAge("],
             Regex.Matches(probe, @"\braw\.\w+\(").Select(m => m.Value).Distinct().Order(StringComparer.Ordinal).ToArray());
         // The provider is the Dev panel's; the hosts are the product's: the probe's, and the quarantine host over the wrapper.
         Assert.DoesNotContain("RetailExchangePortProvider", probe);

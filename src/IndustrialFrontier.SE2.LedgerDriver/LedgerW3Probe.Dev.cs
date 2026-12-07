@@ -17,6 +17,7 @@ using Keen.VRage.Core;
 using Keen.VRage.Core.EngineComponents;
 using Keen.VRage.Core.Game.Components;
 using Keen.VRage.Core.Game.Definitions;
+using Keen.VRage.Core.Game.GameSystems.GameTimes;
 using Keen.VRage.Core.Game.GameSystems.Queries;
 using Keen.VRage.Core.Game.Systems;
 using Keen.VRage.Core.Utils;
@@ -374,7 +375,9 @@ internal sealed class LedgerW3Probe(LedgerDriverConfig cfg, LedgerSessionState s
     private bool WaitForSettle(string where)
     {
         if (providerFirstTick < 0) providerFirstTick = ticks;
-        if ((ticks - providerFirstTick) * TickSeconds >= SettleSeconds && IsoIsolatedNow()) return true;
+        var settled = (ticks - providerFirstTick) * TickSeconds >= SettleSeconds && IsoIsolatedNow();
+        SettleSample(where);
+        if (settled) return true;
         if (InStage * TickSeconds <= SettleGiveUpTicks * 2) return false;
         cfg.WriteEvent("w3Timeline", "IsoNeverIsolated", new Dictionary<string, object?> { ["where"] = where });
         return true;
@@ -661,6 +664,32 @@ internal sealed class LedgerW3Probe(LedgerDriverConfig cfg, LedgerSessionState s
         if (port is null) return (null, "notResolved", false);
         var read = port.Observe(key, exchange.ItemDefinitionId);
         return (read.Observation?.Writers.ToString(), read.Failure, true);
+    }
+
+    /// <summary>
+    /// Settle-window evidence (reads only): the Iso port's provider read, the probe's own session-age clock (started at
+    /// its first sample), the game time the provider's clock uses and the wall clock, so a window that never closes
+    /// shows which clock held it.
+    /// </summary>
+    private void SettleSample(string where)
+    {
+        var key = isoKey ?? Exchange?.Ports.FirstOrDefault(p => p.StationId == Quarry)?.PortKey ?? FindPort(IsoPort)?.Key;
+        var (writers, failure, resolved) = Observe(key);
+        TimeSpan? rawAge = null, frameTime = null;
+        try { rawAge = raw.SessionAge(); frameTime = server.TryGet<IGameTime>()?.FrameTime; }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { failure ??= ex.GetType().Name; }
+        cfg.WriteEvent("w3SettleSample", null, new Dictionary<string, object?>
+        {
+            ["where"] = where,
+            ["inStage"] = InStage,
+            ["sinceProviderFirst"] = (ticks - providerFirstTick) * TickSeconds,
+            ["wallSeconds"] = Math.Round(wall.Elapsed.TotalSeconds, 2),
+            ["rawAgeSeconds"] = rawAge is { } a ? Math.Round(a.TotalSeconds, 2) : null,
+            ["frameTimeSeconds"] = frameTime is { } f ? Math.Round(f.TotalSeconds, 2) : null,
+            ["writers"] = writers,
+            ["failure"] = failure,
+            ["resolved"] = resolved
+        });
     }
 
     private bool IsoIsolatedNow()

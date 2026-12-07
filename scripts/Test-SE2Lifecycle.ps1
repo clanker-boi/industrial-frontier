@@ -1276,7 +1276,8 @@ if ($Mode -eq 'Ledger') {
                     $kill = Invoke-SE2W3Launch 'kill' (New-SE2LedgerProbe -RunId $runId -Spike W3Kill) ('-start:' + $save) `
                         @{ KillAfterObservation = '"phase":"(w3KillReady|spikeDone|spikeFailed|ledgerFailed)"'; LaunchTimeoutSeconds = 400 } -Kill
                     $facts.killGate = @($kill.gate)
-                    $facts.kill = @($kill.events | Where-Object { [string](Get-SE2EventValue $_ 'phase') -ceq 'w3KillReady' } | Select-Object -First 1)[0]
+                    # No w3KillReady (the kill gate already fails then) leaves $facts.kill null, never an index error.
+                    $facts.kill = $kill.events | Where-Object { [string](Get-SE2EventValue $_ 'phase') -ceq 'w3KillReady' } | Select-Object -First 1
                     $case['killSaveChange'] = Compare-SE2LedgerSaveManifest -Before $manifest -After @(Get-SE2LedgerSaveManifest -SaveDir $saveDir)
                     $facts.killSaveRewritten = [bool]$case.killSaveChange.rewritten
                     $reload = Invoke-SE2W3Launch 'reload' (New-SE2LedgerProbe -RunId $runId -Spike W3Reload) ('-start:' + $save) `
