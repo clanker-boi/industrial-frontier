@@ -87,6 +87,10 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
     private readonly IExchangeBindHost binder = bindHost ?? UnavailableExchangeBindHost.Instance;
     private readonly ExchangeBindModel bindTab = new();
     private bool bindReadErrorLogged;
+    // Written on the UI thread, read on the engine queue: the open screen shows its Exchange tab (the set-up and bind
+    // view). The bind survey is asked for only while it does (W2 item 10: a 50 m scan costs 5 to 9 ms near a big base).
+    private volatile bool bindViewOpen;
+    private bool bindViewErrorLogged;
 
     // Called on the engine queue, at the lifecycle probe's one-second cadence.
     internal void Update(GameCoreScene? currentScene)
@@ -366,19 +370,23 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
         var exchangeInput = new ExchangeTabInput(snapshot?.Ledger, generation, ports, settings.IFExchangeTrading,
             exchange.IsTradingAvailable, exchangeBlocked);
         var bindInput = new ExchangeBindInput(snapshot?.Ledger, generation,
-            settings.IFExchangeTrading ? CaptureBindCandidates(snapshot?.Ledger, generation) : null,
+            settings.IFExchangeTrading && BindViewOpen() ? CaptureBindCandidates(snapshot?.Ledger, generation) : null,
             settings.IFExchangeTrading, binder.IsBindingAvailable, exchangeBlocked);
         return new(view, host, snapshot?.Revision ?? -1, extras, exchangeInput, bindInput);
     }
 
-    private PortBindSurvey? CaptureBindCandidates(WorldLedger? ledger, Guid generation)
+    // Engine queue. The screen is open, not closing, and shows its Exchange tab.
+    private bool BindViewOpen() => bindViewOpen && Volatile.Read(ref model) is { IsClosing: false };
+
+    private PortBindSurveyRead? CaptureBindCandidates(WorldLedger? ledger, Guid generation)
     {
         if (ledger?.Exchange is null || generation == Guid.Empty || !binder.IsBindingAvailable) return null;
         try
         {
-            var survey = binder.CaptureBindCandidates(ledger, generation);
-            var previous = lastPresentation?.Binding.Survey;
-            return PortBindSurvey.SameFacts(previous, survey) ? previous : survey;
+            var read = binder.CaptureBindCandidates(ledger, generation);
+            var previous = lastPresentation?.Binding.Survey?.Survey;
+            return read is not null && previous is not null && PortBindSurvey.SameFacts(previous, read.Survey)
+                ? read with { Survey = previous } : read;
         }
         catch (Exception ex)
         {
@@ -435,7 +443,7 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
         }
         var next = new LedgerPanelViewModel(selected.Factory, initial, exchangeTab, bindTab, new LedgerPanelActions(
             Request, OnModelDisposed, Enable, SaveBugReport, SetDiagnostics, SetAllowUntestedBuild,
-            SubmitExchange, AcknowledgeExchange, SubmitSetUp, SubmitBind));
+            SubmitExchange, AcknowledgeExchange, SubmitSetUp, SubmitBind, ShowBindView, RefreshBindSurvey));
         Volatile.Write(ref model, next);
         try
         {
@@ -488,6 +496,51 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
             (maySubmit, completed) => binder.SubmitBind(request, maySubmit, completed),
             refusal => new PortBindResult(refusal, PortBindRefusal.None, null, null, null, false),
             result => bindTab.CompleteBind(request, result), () => binder.IsBindingAvailable);
+
+    // UI thread: the screen's Exchange tab was shown or hidden (or the screen went away). The host surveys only while it
+    // is shown; opening it measures one at once, and the engine-queue refresh queued here picks it up within a frame.
+    private void ShowBindView(LedgerPanelViewModel source, bool shown)
+    {
+        if (ReferenceEquals(model, source)) SetBindView(shown && IsActive(source));
+    }
+
+    // UI thread: the player pressed Refresh list. One survey at the next refresh, whatever the host's interval.
+    private void RefreshBindSurvey(LedgerPanelViewModel source)
+    {
+        if (!IsActive(source) || !bindViewOpen) return;
+        if (TellBinder(binder.RequestBindSurvey)) RefreshSoon();
+    }
+
+    private void SetBindView(bool open)
+    {
+        if (bindViewOpen == open) return;
+        bindViewOpen = open;
+        if (TellBinder(() => binder.SetBindViewOpen(open)) && open) RefreshSoon();
+    }
+
+    private bool TellBinder(Action tell)
+    {
+        try
+        {
+            tell();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            if (!bindViewErrorLogged)
+            {
+                report($"Exchange bind view update failed ({ex.GetType().Name}).");
+                bindViewErrorLogged = true;
+            }
+            return false;
+        }
+    }
+
+    // A recompose on the engine queue (as Update does), so a requested survey is queued now rather than at the next tick.
+    private void RefreshSoon() => LedgerHostCommands.Dispatch(() =>
+    {
+        if (Volatile.Read(ref disposed) == 0) Refresh();
+    }, report);
 
     private void RunExchangeCommand<TResult>(LedgerPanelViewModel source, Guid sessionGeneration,
         Action<Func<bool>, Action<TResult?>> submit, Func<LedgerCommandRefusal, TResult> refuse, Action<TResult?> complete,
@@ -640,6 +693,7 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
     private void OnModelDisposed(LedgerPanelViewModel source) => OnUi(() =>
     {
         if (!ReferenceEquals(model, source)) return;
+        SetBindView(false);
         exchangeTab.Edit();
         exchangeTab.CancelAcknowledgement();
         bindTab.Cancel();
@@ -692,4 +746,6 @@ internal sealed record LedgerPanelActions(
     Action<LedgerPanelViewModel, ExchangeConfirmation> SubmitExchange,
     Action<LedgerPanelViewModel, ExchangeAcknowledgement> AcknowledgeExchange,
     Action<LedgerPanelViewModel, ExchangeSetUpRequest> SubmitSetUp,
-    Action<LedgerPanelViewModel, PortBindRequest> SubmitBind);
+    Action<LedgerPanelViewModel, PortBindRequest> SubmitBind,
+    Action<LedgerPanelViewModel, bool> ShowBindView,
+    Action<LedgerPanelViewModel> RefreshBindSurvey);

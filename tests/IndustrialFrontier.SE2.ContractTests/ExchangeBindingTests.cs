@@ -377,9 +377,19 @@ public sealed class ExchangeBindingTests
         // R01 N1d: ExchangeHost wakes the tick after an accepted set-up (ExchangeHostTests); the panel never wakes it too.
         Assert.Contains("binder.SubmitSetUp(request, maySubmit, completed)", source);
         Assert.Empty(System.Text.RegularExpressions.Regex.Matches(source, @"WakeEconomy\b"));
-        Assert.Contains("PortBindSurvey.SameFacts(previous, survey)", source);
-        // No container scan for a player who has not opted in.
-        Assert.Contains("settings.IFExchangeTrading ? CaptureBindCandidates(", source);
+        Assert.Contains("PortBindSurvey.SameFacts(previous, read.Survey)", source);
+        // No container scan for a player who has not opted in, nor while the screen's Exchange tab is not shown.
+        Assert.Contains("settings.IFExchangeTrading && BindViewOpen() ? CaptureBindCandidates(", source);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(source, @"\bCaptureBindCandidates\(snapshot"));
+        Assert.Contains("private bool BindViewOpen() => bindViewOpen && Volatile.Read(ref model) is { IsClosing: false };", source);
+        // The host hears of every show and hide; a closed screen always hides the view.
+        Assert.Contains("binder.SetBindViewOpen(open)", source);
+        Assert.Contains("if (!ReferenceEquals(model, source)) return;\n        SetBindView(false);", source.Replace("\r\n", "\n"));
+        Assert.Contains("binder.RequestBindSurvey", source);
+        var screen = File.ReadAllText(Path.Combine(Repo(), "src", "IndustrialFrontier.SE2.Plugin", "LedgerPanelScreen.cs"));
+        Assert.Contains("tabs.SelectionChanged += (_, _) => model?.ShowExchangeTab(ReferenceEquals(tabs.SelectedItem, exchangeTab));", screen);
+        Assert.Contains("Volatile.Write(ref closeRequested, 1);\n        ShowExchangeTab(false);", screen.Replace("\r\n", "\n"));
+        Assert.Contains("bindRefresh.Click += (_, _) => model?.RefreshBindCandidates();", screen);
         // Binding is gated like trading: the opt-in, untested-build pause and the host's availability.
         Assert.Contains("PlayerDiagnostics.Settings.IFExchangeTrading &&\n            !LedgerRuntime.CommandsPaused && (available?.Invoke() ?? exchange.IsTradingAvailable)",
             source.Replace("\r\n", "\n"));
@@ -413,9 +423,17 @@ public sealed class ExchangeBindingTests
         public LedgerSessionState Session { get; }
         public bool IsBindingAvailable { get; set; } = true;
         public PortBindSurvey? Survey { get; set; }
+        /// <summary>False: no survey measured yet (pending). AgeSeconds: how old the measured one is.</summary>
+        public bool Measured { get; set; } = true;
+        public int AgeSeconds { get; set; }
         public List<object> Submitted { get; } = [];
 
-        public PortBindSurvey? CaptureBindCandidates(WorldLedger ledger, Guid sessionGeneration) => Survey;
+        public void SetBindViewOpen(bool open) { }
+
+        public void RequestBindSurvey() { }
+
+        public PortBindSurveyRead? CaptureBindCandidates(WorldLedger ledger, Guid sessionGeneration) =>
+            Measured ? new(Survey, AgeSeconds) : null;
 
         public void SubmitSetUp(ExchangeSetUpRequest request, Func<bool> maySubmit, Action<LedgerCommandResult?> completed)
         {
@@ -738,11 +756,43 @@ public sealed class ExchangeBindingTests
         panel.Host.Survey = null;
         panel.Refresh();
         Assert.True(panel.Model.SurveyUnavailable);
+        Assert.False(panel.Model.SurveyPending);
         Assert.Empty(panel.Model.Candidates);
         panel.Host.Survey = PortBindSurvey.Empty;
         panel.Refresh();
         Assert.False(panel.Model.SurveyUnavailable);
         Assert.Empty(panel.Model.Candidates);
+    }
+
+    [Fact]
+    public void APendingSurveyIsToldApartAndTheLastOneShowsItsAge()
+    {
+        var panel = new Panel(Exchange());
+        panel.Host.Measured = false;
+        panel.Refresh();
+        Assert.True(panel.Model.SurveyPending);
+        Assert.False(panel.Model.SurveyUnavailable);
+        Assert.Equal(string.Empty, panel.Model.SurveyAge);
+        Assert.Empty(panel.Model.Candidates);
+
+        panel.Host.Measured = true;
+        panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort));
+        panel.Refresh();
+        Assert.False(panel.Model.SurveyPending);
+        Assert.Equal("Nearby containers listed just now.", panel.Model.SurveyAge);
+        Assert.Single(panel.Model.Candidates);
+
+        // Between surveys the same list stays, with its age.
+        panel.Host.AgeSeconds = 3;
+        panel.Refresh();
+        Assert.Equal("Nearby containers listed 3 s ago.", panel.Model.SurveyAge);
+        Assert.Single(panel.Model.Candidates);
+
+        // Not shown before set-up, nor when the section is hidden.
+        panel.Enabled = false;
+        panel.Refresh();
+        Assert.Equal(string.Empty, panel.Model.SurveyAge);
+        Assert.False(panel.Model.SurveyPending);
     }
 
     [Theory]

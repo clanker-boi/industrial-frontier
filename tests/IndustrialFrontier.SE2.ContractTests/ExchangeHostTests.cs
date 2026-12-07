@@ -44,6 +44,7 @@ public sealed class ExchangeHostTests : IDisposable
     private bool paused;
     private int wakes;
     private ulong nonce = 1;
+    private long now = 10_000_000; // the host's monotonic clock, in milliseconds
 
     public ExchangeHostTests()
     {
@@ -102,7 +103,7 @@ public sealed class ExchangeHostTests : IDisposable
 
     private LedgerSessionState State => ledger.ReadyState!;
 
-    private ExchangeHost Host() => new(provider, log.Add, () => trading, () => paused, () => wakes++);
+    private ExchangeHost Host() => new(provider, log.Add, () => trading, () => paused, () => wakes++, () => now);
 
     private StationOrder Order(string station, TradeSide side, long units, long before)
     {
@@ -681,6 +682,7 @@ public sealed class ExchangeHostTests : IDisposable
     {
         provider.Survey = ExchangeBindingTests.Survey(ExchangeBindingTests.Candidate("port-quarry-2"));
         var host = Host();
+        host.SetBindViewOpen(true);
         var snapshot = State.Capture().Ledger!;
         var generation = State.SessionGeneration;
         host.CapturePorts(snapshot, generation);
@@ -689,9 +691,143 @@ public sealed class ExchangeHostTests : IDisposable
 
         Assert.Null(host.CaptureBindCandidates(snapshot, generation));
         server.Scene.Pump();
-        Assert.Same(provider.Survey, host.CaptureBindCandidates(snapshot, generation));
+        Assert.Same(provider.Survey, host.CaptureBindCandidates(snapshot, generation)!.Survey);
         Assert.Null(host.CaptureBindCandidates(snapshot, Guid.NewGuid()));
         Assert.Single(provider.Calls, call => call == "survey");
+    }
+
+    // ---- survey cadence (W2 item 10: one survey costs 5 to 9 ms next to a 4,150-block base) ---------------------
+
+    private int Surveys => provider.Calls.Count(call => call == "survey");
+
+    /// <summary>One panel tick as LedgerPanel.Compose makes it, then the server scene runs the refresh it queued.</summary>
+    private PortBindSurveyRead? Tick(ExchangeHost host, bool askForSurvey = true)
+    {
+        var snapshot = State.Capture().Ledger!;
+        host.CapturePorts(snapshot, State.SessionGeneration);
+        var read = askForSurvey ? host.CaptureBindCandidates(snapshot, State.SessionGeneration) : null;
+        server.Scene.Pump();
+        return read;
+    }
+
+    [Fact]
+    public void NoSurveyRunsWhileTheBindViewIsClosed()
+    {
+        provider.Survey = ExchangeBindingTests.Survey(ExchangeBindingTests.Candidate("port-quarry-2"));
+        var host = Host();
+
+        // A loaded world with the opt-in on and the panel composing every second, but the view never opened.
+        for (var second = 0; second < 30; second++, now += 1_000) Assert.Null(Tick(host));
+        Assert.Equal(0, Surveys);
+        // The bound ports are still read every refresh: two key resolves, not a scan.
+        Assert.Equal(30, provider.Calls.Count(call => call == "port " + FakePort.QuarryPort));
+
+        // Opened and closed again before its refresh ran: nothing measured.
+        host.SetBindViewOpen(true);
+        var snapshot = State.Capture().Ledger!;
+        host.CaptureBindCandidates(snapshot, State.SessionGeneration);
+        host.SetBindViewOpen(false);
+        server.Scene.Pump();
+        Assert.Equal(0, Surveys);
+
+        // A refresh request while closed is ignored.
+        host.RequestBindSurvey();
+        for (var second = 0; second < 10; second++, now += 1_000) Assert.Null(Tick(host));
+        Assert.Equal(0, Surveys);
+
+        // Open: one survey. Closed: nothing more, and the last one is not shown after a reopen.
+        host.SetBindViewOpen(true);
+        Tick(host);
+        now += 1_000;
+        Assert.NotNull(Tick(host));
+        Assert.Equal(1, Surveys);
+        host.SetBindViewOpen(false);
+        for (var second = 0; second < 30; second++, now += 1_000) Assert.Null(Tick(host));
+        Assert.Equal(1, Surveys);
+        host.SetBindViewOpen(true);
+        Assert.Null(host.CaptureBindCandidates(snapshot, State.SessionGeneration)); // pending: the old one is gone
+        Assert.All(provider.OnServerScene, Assert.True);
+    }
+
+    [Fact]
+    public void WhileTheViewIsOpenSurveysAreThrottledAndTheLastOneIsShownWithItsAge()
+    {
+        provider.Survey = ExchangeBindingTests.Survey(ExchangeBindingTests.Candidate("port-quarry-2"));
+        var host = Host();
+        host.SetBindViewOpen(true);
+        var interval = (long)ExchangeHost.SurveyInterval.TotalMilliseconds;
+        Assert.Equal(5_000, interval);
+
+        var ages = new List<int?>();
+        for (var second = 0; second < 21; second++, now += 1_000) ages.Add(Tick(host)?.AgeSeconds);
+        // Measured at 0, 5, 10, 15 and 20 s: one per interval, against 21 panel refreshes.
+        Assert.Equal(5, Surveys);
+        Assert.Equal([null, 1, 2, 3, 4, 5, 1, 2, 3, 4, 5, 1, 2, 3, 4, 5, 1, 2, 3, 4, 5], ages);
+        Assert.Equal(21, provider.Calls.Count(call => call == "port " + FakePort.QuarryPort));
+
+        // The panel stops asking (a missed close): surveys stop once the last ask is SurveyWantedFor old.
+        for (var second = 0; second < 30; second++, now += 1_000) Tick(host, askForSurvey: false);
+        Assert.Equal(5, Surveys);
+        Assert.All(provider.OnServerScene, Assert.True);
+    }
+
+    [Fact]
+    public void OpeningTheViewOrPressingRefreshMeasuresOneAtOnce()
+    {
+        provider.Survey = ExchangeBindingTests.Survey(ExchangeBindingTests.Candidate("port-quarry-2"));
+        var host = Host();
+        host.SetBindViewOpen(true);
+        Tick(host);
+        Assert.Equal(1, Surveys);
+        now += 1_000;
+        Assert.Equal(1, Tick(host)!.AgeSeconds);
+        Assert.Equal(1, Surveys);
+
+        // Refresh: the next refresh measures one, inside the interval.
+        now += 1_000;
+        host.RequestBindSurvey();
+        Tick(host);
+        Assert.Equal(2, Surveys);
+        now += 1_000;
+        Assert.Equal(1, Tick(host)!.AgeSeconds);
+        Assert.Equal(2, Surveys);
+        // A second request is one more survey, not one per tick.
+        host.RequestBindSurvey();
+        host.RequestBindSurvey();
+        now += 1_000;
+        Tick(host);
+        now += 1_000;
+        Tick(host);
+        Assert.Equal(3, Surveys);
+
+        // Reopening: one at once, even inside the interval.
+        host.SetBindViewOpen(false);
+        host.SetBindViewOpen(true);
+        now += 1_000;
+        Assert.Null(Tick(host));
+        Assert.Equal(4, Surveys);
+        now += 1_000;
+        Assert.Equal(1, Tick(host)!.AgeSeconds);
+        Assert.Equal(4, Surveys);
+        Assert.All(provider.OnServerScene, Assert.True);
+    }
+
+    [Fact]
+    public void ABindMeasuresOneFreshSurveyAndTheRefreshAfterItAddsNone()
+    {
+        provider.Survey = ExchangeBindingTests.Survey(ExchangeBindingTests.Candidate("port-quarry-2"));
+        var host = Host();
+        host.SetBindViewOpen(true);
+        Tick(host);
+        Assert.Equal(1, Surveys);
+        now += 1_000;
+        var done = new Completions<PortBindResult>(server);
+        host.SubmitBind(new(State.SessionGeneration, State.Capture().Revision, "quarry", "port-quarry-2", FakePort.QuarryPort),
+            () => true, done.Add);
+        Pump();
+        Assert.NotNull(done.Single);
+        Assert.Equal(2, Surveys); // the Bind's own, on the server scene; no second scan in the same continuation
+        Assert.All(provider.OnServerScene, Assert.True);
     }
 
     private static string Repo()

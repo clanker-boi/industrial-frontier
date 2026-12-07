@@ -191,6 +191,8 @@ internal sealed class LedgerW2Probe(LedgerDriverConfig cfg, LedgerSessionState s
     public void Start()
     {
         host = ExchangeHost.ForProvider(provider, Report);
+        // The probe reads like a panel whose Exchange tab is open, so the host keeps surveying (throttled, SurveyInterval).
+        host?.SetBindViewOpen(true);
         cfg.WriteEvent("spikeStart", null, new Dictionary<string, object?>
         {
             ["mode"] = cfg.Spike,
@@ -250,7 +252,7 @@ internal sealed class LedgerW2Probe(LedgerDriverConfig cfg, LedgerSessionState s
         if (host is null || Volatile.Read(ref readyTick) < 0 || state.Capture().Ledger is not { Exchange: not null } ledger) return;
         Interlocked.Increment(ref captureCalls);
         Volatile.Write(ref capturedPorts, host.CapturePorts(ledger, state.SessionGeneration));
-        var survey = host.CaptureBindCandidates(ledger, state.SessionGeneration);
+        var survey = host.CaptureBindCandidates(ledger, state.SessionGeneration)?.Survey;
         if (survey is not null) Interlocked.Increment(ref captureSurveys);
         Volatile.Write(ref capturedSurvey, survey);
     }
