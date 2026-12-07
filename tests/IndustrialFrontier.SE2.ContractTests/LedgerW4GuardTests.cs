@@ -144,10 +144,13 @@ public sealed class LedgerW4GuardTests
         // The haul stand-in takes the bought units out of the quarry port and puts the same number into the foundry port;
         // the seeds go only into the foundry port (station room) and the quarry port (port room), after the loop.
         Assert.Single(Regex.Matches(probe, @"LedgerSpikeNative\.Withdraw\("));
-        Assert.Contains("var port = FindPort(QuarryPort);\n        var withdrawn = ore is not null && port is { } hit ? LedgerSpikeNative.Withdraw(hit.Inventory, ore, HaulUnits)",
+        Assert.Contains("var port = FindPort(QuarryPort);\n        var before = Ore(port);\n        var withdrawn = ore is not null && port is { } hit && before is >= HaulUnits\n" +
+            "            ? LedgerSpikeNative.Withdraw(hit.Inventory, ore, HaulUnits)",
             region, StringComparison.Ordinal);
         Assert.Equal(3, Regex.Matches(probe, @"LedgerSpikeNative\.Deposit\(").Count);
-        Assert.Contains("var port = FindPort(FoundryPort);\n        var before = Ore(port);\n        var deposited = ore is not null && port is { } hit ? LedgerSpikeNative.Deposit(hit.Inventory, ore, HaulUnits)",
+        Assert.Contains("Field(withdrawal, \"delta\") is decimal change && change == -HaulUnits;\n" +
+            "        var deposited = ore is not null && port is { } hit && before is not null && hauled\n" +
+            "            ? LedgerSpikeNative.Deposit(hit.Inventory, ore, HaulUnits)",
             region, StringComparison.Ordinal);
         Assert.Contains("var port = FindPort(FoundryPort);\n        stationRoomUnits =", region, StringComparison.Ordinal);
         Assert.Contains("var port = FindPort(QuarryPort);\n        var item = Exchange?.ItemDefinitionId;", region, StringComparison.Ordinal);

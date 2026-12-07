@@ -1245,9 +1245,12 @@ hidden case. The case uses the Dev-only probe `LedgerW4Probe.Dev.cs` with the
 `-Mode Ledger -LedgerCase W4` harness, and every case asserts concrete
 outcomes. A truncated or unknown fixture scan fails every case.
 
-**Verdict: all eight W4 cases passed in Batch 2** (source `fdbcb75`, one
-batch of two launches). Batch 1 found one harness fault (fixed). The failed
-case was rerun only after that source change.
+**Historical verdict:** all eight W4 cases passed the original verifier in
+Batch 2 (source `fdbcb75`, one batch of two launches). Batch 1 found a harness
+fault. Batch 2 changed the economy seed and reran after that source change.
+The strengthened verifier requires evidence the first two batches did not
+collect, including exact full-ring timings and observed haul deltas. Its
+verdict is pending a new hidden batch.
 
 | Item | Value |
 | --- | --- |
@@ -1276,7 +1279,7 @@ also found the economy race described below. Both were fixed before
 | Launch | What it does |
 | --- | --- |
 | `W4Survey` | A fresh `SurvivalNOFTUE` world, initialized from the real fixture market (foundry consumption 5 a tick, quarry 1). The quarry port is a lone Cargo150 on its own static grid at the surface ray hit. The foundry port is the same, 2.4 km away. It is centred on the planet's sampled surface (`VoxelPlanetComponent.QuerySurfacePosition`, an analytic shape sample, because no voxel physics exists that far away). The character teleports between them |
-| `W4Copy` | Loads a **copy** of the survey save under a new run name, and never saves. It waits for both ports, reads the bindings, ring and account, checks both ports, and sells one unit at the quarry |
+| `W4Copy` | Loads a **copy** of the survey save under a new run name and issues no driver save request. It waits for both ports, reads the bindings, ring and account, checks both ports, and sells one unit at the quarry |
 
 The survey runs in this order:
 
@@ -1319,14 +1322,15 @@ good verdict set and a single-failure bad value for each assertion.
 | Bind | **Pass** | Both bound by the real host bind. Both candidates were static at bind time, including the foundry, which stood static more than 2 minutes after its spawn. The bound-port distance and the block distance are both 2416.1 m. The far bind from the quarry refused `CandidateMissing` |
 | Two-station loop | **Pass** | Buy 60 at the quarry Applied (245.28). The haul stand-in withdrew 60 and deposited 60. The sell of 60 at the foundry Applied (817.70). Credits 1000 → 1563.79 |
 | Price response (MKT-003) | **Pass** | Foundry stock 40 → 100 at the delivery (same tick) → 85 three ticks later (5 a tick). The bid fell 21.95 → 8.91 and rose again to 10.46 |
-| Amendment 7 | **Pass** | Set-up at clock tick 11480 (the world clock was 688,827 s). The ledger Tick was anchored to it with no catch-up: stock was at the defaults (300/40) and nothing was consumed, with consumption live. Over 77 samples there were 3 single steps. The Tick was never ahead of or behind the clock, and the largest step was 1. All 3 Advanced results applied exactly one tick and skipped none, and 1 of them was the shipped driver's own |
+| Amendment 7 | **Pass** | Set-up at clock tick 11480 (the world clock was 688,827 s). The ledger Tick was anchored to it with no catch-up. Stock was at the defaults (300/40), with consumption live and no goods consumed yet. Over 77 samples there were 3 single steps. The probe found no tick ahead of the clock or more than one period behind it. All 3 Advanced results applied exactly one tick and skipped none, and 1 of them was the shipped driver's own |
 | Refusals (MKT-002) | **Pass** | Credits: `DomainRejected` "Project account has insufficient credits." (quote 3754.52). Port units: `PortRejected/InsufficientUnits`. Station stock: "Station has insufficient stock." Station room: "Station cargo is full." (955 units). Port room: `PortRejected/InsufficientMass` (port filled to 16,800 kg). Each had no native call, nothing moved, and the account and revision were unchanged |
 | Round trip | **Pass** | Two half buys 23.15 + 23.65, at least the whole-order quote of 46.80. Sold back for 38.17: the spread is lost (8.63) |
 | PERF-002 additions | **Pass** | See below |
 | Copied save | **Pass** | The copy holds 2 bindings with the same keys, 1,024 receipts with the same last order, and the same account (1129.44). Both ports resolve and read Isolated, and the copy's sell Applied |
 
-Batch 1 gave the same verdicts and numbers for the seven cases that passed,
-with the same world and seed.
+Both batches started fresh SurvivalNOFTUE worlds. Batch 1 used the Dev
+driver's zero-consumption seed. Batch 2 used the fixture market with
+consumption enabled.
 
 ### PERF-002 additions (Batch 2)
 
@@ -1334,11 +1338,11 @@ with the same world and seed.
 | --- | --- |
 | Ring fill | 1,020 real host trades. 0 failures, 0 stale retries |
 | Payload with the full ring | 436,674 bytes (the copy loads the same) |
-| Host trade, Submit to completion (queue hops included) | Median 16.46 ms on a small ring, 16.42 ms with a full ring, p95 17.42 ms. Maximum 117.8 ms (one outlier) |
-| Single trades with the full ring | Buy 20.4 ms, sell 20.2 ms. The copy's sell took 50.8 ms (its first trade after load) |
-| Economy tick, Advanced | 0.72 ms on a small ring, 1.83 ms with the full ring (one sample each) |
+| Host trade, Submit to completion (queue hops included) | Median 16.46 ms early in the fill, 16.42 ms at 960 or more receipts, p95 17.42 ms. Maximum 117.8 ms (one outlier) |
+| Single trades after filling the ring | Buy 20.4 ms, sell 20.2 ms. The copy's sell took 50.8 ms (its first trade after load) |
+| Economy tick, Advanced | 0.72 ms below 960 receipts, 1.83 ms at 960 or more receipts (one sample each) |
 | Economy tick, NotDue | 0.007 ms median |
-| The panel's port read (`CapturePorts`) | 0.013 ms median on a small ring, 0.008 ms with the full ring |
+| The panel's port read (`CapturePorts`) | 0.013 ms median below 960 receipts, 0.008 ms at 960 or more receipts |
 
 These numbers are from a near-empty world (two port grids). The cost of the
 read next to many grids is W3's measurement.

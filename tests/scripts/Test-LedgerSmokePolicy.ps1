@@ -396,33 +396,59 @@ Assert-True ($script:SE2W4QuarryDefaultStock -eq 300 -and $script:SE2W4FoundryDe
 $w4Survey = [ordered]@{ fixtureScanTruncated = $false
     bindQuarry_outcome = 'accepted'; bindQuarry_candidateStatic = $true; bindFoundry_outcome = 'accepted'; bindFoundry_candidateStatic = $true
     bindFoundry_separationMeters = 2312.4; atFoundry_portSeparationMeters = 2312.6; bindFoundryFar_outcome = 'refused'; bindFoundryFar_bindRefusal = 'CandidateMissing'
-    buyQuarry_outcome = 'Applied'; buyQuarry_nativeInvoked = $true; buyQuarry_oreDelta = 60; haulLabel = 'devHaulStandIn'; haulWithdrawn = 60; haulDeposited = 60
-    sellFoundry_outcome = 'Applied'; sellFoundry_nativeInvoked = $true; sellFoundry_oreDelta = -60; sellFoundry_creditsBefore = 500.25; sellFoundry_creditsAfter = 620.75
+    buyQuarry_outcome = 'Applied'; buyQuarry_nativeInvoked = $true; buyQuarry_replayed = $false; buyQuarry_oreDelta = 60
+    buyQuarry_oreBefore = 0; buyQuarry_oreAfter = 60
+    buyQuarry_receiptTotal = 245.28; buyQuarry_creditsBefore = 745.53; buyQuarry_creditsAfter = 500.25
+    haulLabel = 'devHaulStandIn'; haulWithdrawn = 60; haulDeposited = 60; haulQuarryDelta = -60; haulFoundryDelta = 60
+    sellFoundry_outcome = 'Applied'; sellFoundry_nativeInvoked = $true; sellFoundry_replayed = $false; sellFoundry_oreDelta = -60
+    sellFoundry_oreBefore = 60; sellFoundry_oreAfter = 0
+    sellFoundry_receiptTotal = 120.5; sellFoundry_creditsBefore = 500.25; sellFoundry_creditsAfter = 620.75
     sellFoundry_stationStockBefore = 30; sellFoundry_stationStockAfter = 90; sellFoundry_tickBefore = 5; sellFoundry_tickAfter = 5
     sellFoundry_bidBefore = 2.4; sellFoundry_bidAfter = 1.9; afterTicks_tick = 7; afterTicks_foundryStock = 80; afterTicks_foundryBid = 2.0
     setUp_outcome = 'accepted'; setUp_tick = 2; setUp_target = 2; setUp_quarryStock = 300; setUp_foundryStock = 40; setUp_consumed = 0; setUp_foundryConsumption = 5
-    tickSteps = 4; tickMaxStep = 1; tickAheadSamples = 0; tickLagSamples = 0; advancedSeen = 4; advancedNotSingle = 0; driverAdvanced = 3
+    economySamples = 15; tickSteps = 4; tickMaxStep = 1; tickAheadSamples = 0; tickLagSamples = 0; tickBackwardsSamples = 0
+    advancedSeen = 4; advancedNotSingle = 0; driverAdvanced = 3
     refuseCredits_quoteTotal = 900.5; refuseUnits_portRefusal = 'InsufficientUnits'; refusePortRoom_portRefusal = 'InsufficientMass'
-    splitBuy1_outcome = 'Applied'; splitBuy1_nativeInvoked = $true; splitBuy1_oreDelta = 5; splitBuy1_receiptTotal = 15.2
-    splitBuy2_outcome = 'Applied'; splitBuy2_nativeInvoked = $true; splitBuy2_oreDelta = 5; splitBuy2_receiptTotal = 15.3
-    roundTripSell_outcome = 'Applied'; roundTripSell_nativeInvoked = $true; roundTripSell_oreDelta = -10; roundTripSell_receiptTotal = 29.0; quote10 = 30.4
+    splitBuy1_outcome = 'Applied'; splitBuy1_nativeInvoked = $true; splitBuy1_replayed = $false; splitBuy1_oreDelta = 5
+    splitBuy1_oreBefore = 0; splitBuy1_oreAfter = 5
+    splitBuy1_receiptTotal = 15.25; splitBuy1_creditsBefore = 620.75; splitBuy1_creditsAfter = 605.5
+    splitBuy2_outcome = 'Applied'; splitBuy2_nativeInvoked = $true; splitBuy2_replayed = $false; splitBuy2_oreDelta = 5
+    splitBuy2_oreBefore = 5; splitBuy2_oreAfter = 10
+    splitBuy2_receiptTotal = 15.25; splitBuy2_creditsBefore = 605.5; splitBuy2_creditsAfter = 590.25
+    roundTripSell_outcome = 'Applied'; roundTripSell_nativeInvoked = $true; roundTripSell_replayed = $false; roundTripSell_oreDelta = -10
+    roundTripSell_oreBefore = 10; roundTripSell_oreAfter = 0
+    roundTripSell_receiptTotal = 29.0; roundTripSell_creditsBefore = 590.25; roundTripSell_creditsAfter = 619.25; quote10 = 30.25
     ringFillDone = $true; ringFillError = $null; ringFillFailures = 0; end_receipts = 1024; end_payloadBytes = 210000
-    fillMs_firstMedian = 40.0; fillMs_fullMedian = 45.0; tickAdvancedFull_medianMs = 0.3; tickNotDueFull_medianMs = 0.01; captureFull_medianMs = 0.8
-    buyFullRing_outcome = 'Applied'; buyFullRing_hostMs = 50.0; buyFullRing_receiptsAfter = 1024
-    sellFullRing_outcome = 'Applied'; sellFullRing_hostMs = 51.0; sellFullRing_receiptsAfter = 1024
+    ringFillTrades = 1019; fillMs_count = 1019; fillMs_nearFullCount = 64
+    fillMs_firstMedian = 40.0; fillMs_nearFullMedian = 45.0; fillMs_nearFullP95 = 50.0; fillMs_max = 60.0
+    tickAdvancedFull_count = 1; tickAdvancedFull_medianMs = 0.3; tickNotDueFull_count = 4; tickNotDueFull_medianMs = 0.01
+    captureFull_count = 10; captureFull_medianMs = 0.8
+    buyFullRing_outcome = 'Applied'; buyFullRing_nativeInvoked = $true; buyFullRing_replayed = $false; buyFullRing_oreDelta = 1
+    buyFullRing_oreBefore = 1; buyFullRing_oreAfter = 2
+    buyFullRing_receiptTotal = 3.75; buyFullRing_creditsBefore = 641.0; buyFullRing_creditsAfter = 637.25
+    buyFullRing_hostMs = 50.0; buyFullRing_receiptsBefore = 1024; buyFullRing_receiptsAfter = 1024
+    sellFullRing_outcome = 'Applied'; sellFullRing_nativeInvoked = $true; sellFullRing_replayed = $false; sellFullRing_oreDelta = -1
+    sellFullRing_oreBefore = 2; sellFullRing_oreAfter = 1
+    sellFullRing_receiptTotal = 3.25; sellFullRing_creditsBefore = 637.25; sellFullRing_creditsAfter = 640.5
+    sellFullRing_hostMs = 51.0; sellFullRing_receiptsBefore = 1024; sellFullRing_receiptsAfter = 1024
     end_quarryKey = 'qk'; end_foundryKey = 'fk'; end_lastReceiptOrderId = 'oid'; end_credits = 640.5 }
 $w4Refusals = @(@('refuseCredits', 'DomainRejected', $script:SE2W4CreditsMessage), @('refuseUnits', 'PortRejected', 'InsufficientUnits'),
     @('refuseStock', 'DomainRejected', $script:SE2W4StockMessage), @('refuseStationRoom', 'DomainRejected', $script:SE2W4StationRoomMessage),
     @('refusePortRoom', 'PortRejected', 'InsufficientMass'))
 foreach ($r in $w4Refusals) {
     $w4Survey[$r[0] + '_outcome'] = 'refused'; $w4Survey[$r[0] + '_refusal'] = $r[1]; $w4Survey[$r[0] + '_error'] = $r[2]; $w4Survey[$r[0] + '_nativeInvoked'] = $false
+    $w4Survey[$r[0] + '_replayed'] = $false
     $w4Survey[$r[0] + '_oreDelta'] = 0; $w4Survey[$r[0] + '_creditsBefore'] = 600.5; $w4Survey[$r[0] + '_creditsAfter'] = 600.5
     $w4Survey[$r[0] + '_tickBefore'] = 3; $w4Survey[$r[0] + '_tickAfter'] = 3; $w4Survey[$r[0] + '_revisionBefore'] = 10; $w4Survey[$r[0] + '_revisionAfter'] = 10
 }
-$w4Copy = [ordered]@{ fixtureScanTruncated = $false; first_receipts = 1024; first_bindings = 2; first_credits = 640.5
+$w4Copy = [ordered]@{ fixtureScanTruncated = $false; first_mode = 'Active'; first_tick = 8
+    first_receipts = 1024; first_bindings = 2; first_credits = 640.5; first_payloadBytes = 210000
     first_quarryKey = 'qk'; first_foundryKey = 'fk'; first_lastReceiptOrderId = 'oid'; first_quarryKeyMatchesPort = $true; first_foundryKeyMatchesPort = $true
     copyPorts_quarryResolved = $true; copyPorts_foundryResolved = $true; copyPorts_quarryWriters = 'Isolated'; copyPorts_foundryWriters = 'Isolated'
-    copySell_outcome = 'Applied'; copySell_nativeInvoked = $true; copySell_oreDelta = -1; copySell_hostMs = 12.5 }
+    copySell_outcome = 'Applied'; copySell_nativeInvoked = $true; copySell_replayed = $false; copySell_oreDelta = -1
+    copySell_oreBefore = 1.000001; copySell_oreAfter = 0.000001
+    copySell_receiptTotal = 3.5; copySell_creditsBefore = 640.5; copySell_creditsAfter = 644.0
+    copySell_hostMs = 12.5; copySell_receiptsBefore = 1024; copySell_receiptsAfter = 1024 }
 $w4Good = Get-SE2W4CaseResults -Survey $w4Survey -Copy $w4Copy
 $w4Names = 'Bind', 'TwoStationLoop', 'PriceResponse', 'Amendment7', 'Refusals', 'RoundTrip', 'PERF-002', 'CopiedSave'
 Assert-True ((@($w4Good.Keys) -join ',') -ceq ($w4Names -join ',')) 'W4 case list.'
@@ -433,19 +459,30 @@ $w4Bad = @(
     @('Survey', 'bindQuarry_outcome', 'refused', 'Bind'), @('Survey', 'bindFoundry_outcome', $null, 'Bind'), @('Survey', 'bindFoundry_candidateStatic', $false, 'Bind'),
     @('Survey', 'bindQuarry_candidateStatic', $null, 'Bind'), @('Survey', 'bindFoundry_separationMeters', 1999.9, 'Bind'), @('Survey', 'atFoundry_portSeparationMeters', $null, 'Bind'),
     @('Survey', 'atFoundry_portSeparationMeters', '2312', 'Bind'), @('Survey', 'bindFoundryFar_outcome', 'accepted', 'Bind'), @('Survey', 'bindFoundryFar_bindRefusal', 'TooFar', 'Bind'),
+    @('Survey', 'bindQuarry_candidateStatic', (,$true), 'Bind'), @('Survey', 'bindFoundry_separationMeters', (,2312.4), 'Bind'),
+    @('Survey', 'bindFoundry_separationMeters', [double]::PositiveInfinity, 'Bind'), @('Survey', 'atFoundry_portSeparationMeters', [double]::NaN, 'Bind'),
     # Two-station loop: buy 60, the labelled haul moves 60, sell 60 for credits.
     @('Survey', 'buyQuarry_outcome', 'refused', 'TwoStationLoop'), @('Survey', 'buyQuarry_oreDelta', 59, 'TwoStationLoop'), @('Survey', 'buyQuarry_nativeInvoked', $false, 'TwoStationLoop'),
+    @('Survey', 'buyQuarry_replayed', $true, 'TwoStationLoop'), @('Survey', 'buyQuarry_receiptTotal', 0, 'TwoStationLoop'),
+    @('Survey', 'buyQuarry_oreAfter', 0, 'TwoStationLoop'), @('Survey', 'buyQuarry_oreBefore', $null, 'TwoStationLoop'),
+    @('Survey', 'buyQuarry_creditsAfter', 1000, 'TwoStationLoop'), @('Survey', 'buyQuarry_creditsBefore', $null, 'TwoStationLoop'),
     @('Survey', 'haulLabel', $null, 'TwoStationLoop'), @('Survey', 'haulWithdrawn', 59, 'TwoStationLoop'), @('Survey', 'haulDeposited', $null, 'TwoStationLoop'),
+    @('Survey', 'haulQuarryDelta', 0, 'TwoStationLoop'), @('Survey', 'haulFoundryDelta', $null, 'TwoStationLoop'),
     @('Survey', 'sellFoundry_oreDelta', -59, 'TwoStationLoop'), @('Survey', 'sellFoundry_outcome', 'Uncertain', 'TwoStationLoop'), @('Survey', 'sellFoundry_creditsAfter', 500.25, 'TwoStationLoop'),
+    @('Survey', 'sellFoundry_receiptTotal', 0, 'TwoStationLoop'), @('Survey', 'sellFoundry_creditsAfter', 620.5, 'TwoStationLoop'),
     # Price response: the delivery adds 60 (less consumption), the bid falls, 2+ ticks of 5 consumption, the bid rises again.
     @('Survey', 'sellFoundry_stationStockAfter', 89, 'PriceResponse'), @('Survey', 'sellFoundry_bidAfter', 2.4, 'PriceResponse'), @('Survey', 'afterTicks_tick', 6, 'PriceResponse'),
     @('Survey', 'afterTicks_foundryStock', 90, 'PriceResponse'), @('Survey', 'afterTicks_foundryBid', 1.9, 'PriceResponse'), @('Survey', 'afterTicks_foundryBid', $null, 'PriceResponse'),
-    @('Survey', 'sellFoundry_bidBefore', $null, 'PriceResponse'),
+    @('Survey', 'sellFoundry_bidBefore', $null, 'PriceResponse'), @('Survey', 'sellFoundry_tickBefore', '5', 'PriceResponse'),
+    @('Survey', 'afterTicks_tick', 7.5, 'PriceResponse'),
     # Amendment 7: defaults after set-up, anchored, one tick a period, no catch-up.
     @('Survey', 'setUp_outcome', 'refused', 'Amendment7'), @('Survey', 'setUp_tick', 0, 'Amendment7'), @('Survey', 'setUp_target', 3, 'Amendment7'),
     @('Survey', 'setUp_quarryStock', 299, 'Amendment7'), @('Survey', 'setUp_foundryStock', 35, 'Amendment7'), @('Survey', 'setUp_consumed', 5, 'Amendment7'),
     @('Survey', 'tickSteps', 1, 'Amendment7'), @('Survey', 'tickMaxStep', 2, 'Amendment7'), @('Survey', 'tickAheadSamples', 1, 'Amendment7'),
+    @('Survey', 'tickMaxStep', 0, 'Amendment7'), @('Survey', 'economySamples', 0, 'Amendment7'), @('Survey', 'economySamples', 3, 'Amendment7'),
+    @('Survey', 'tickBackwardsSamples', 1, 'Amendment7'), @('Survey', 'tickBackwardsSamples', $null, 'Amendment7'), @('Survey', 'tickSteps', 4.5, 'Amendment7'),
     @('Survey', 'tickLagSamples', 1, 'Amendment7'), @('Survey', 'advancedSeen', 0, 'Amendment7'), @('Survey', 'advancedNotSingle', 1, 'Amendment7'),
+    @('Survey', 'advancedSeen', 6, 'Amendment7'), @('Survey', 'driverAdvanced', 5, 'Amendment7'),
     @('Survey', 'tickLagSamples', $null, 'Amendment7'), @('Survey', 'driverAdvanced', 0, 'Amendment7'), @('Survey', 'driverAdvanced', $null, 'Amendment7'),
     # Refusals: each named refusal and text, no native call, nothing moved, account and revision unchanged.
     @('Survey', 'refuseCredits_error', $script:SE2W4StockMessage, 'Refusals'), @('Survey', 'refuseCredits_refusal', 'PortRejected', 'Refusals'),
@@ -455,29 +492,44 @@ $w4Bad = @(
     @('Survey', 'refuseStationRoom_outcome', 'Applied', 'Refusals'), @('Survey', 'refusePortRoom_portRefusal', 'InsufficientUnits', 'Refusals'),
     @('Survey', 'refusePortRoom_refusal', 'DomainRejected', 'Refusals'), @('Survey', 'refuseUnits_oreDelta', 1, 'Refusals'),
     @('Survey', 'refuseStock_creditsAfter', 590.5, 'Refusals'), @('Survey', 'refuseStationRoom_revisionAfter', 11, 'Refusals'),
-    @('Survey', 'refusePortRoom_tickAfter', $null, 'Refusals'),
+    @('Survey', 'refusePortRoom_tickAfter', $null, 'Refusals'), @('Survey', 'refuseStock_tickAfter', 'bogus', 'Refusals'),
+    @('Survey', 'refuseStock_revisionAfter', '10', 'Refusals'), @('Survey', 'refuseStock_revisionBefore', 10.5, 'Refusals'),
     # Round trip: both halves and the sell-back applied, the halves at least the whole quote, the spread lost.
     @('Survey', 'splitBuy1_outcome', 'refused', 'RoundTrip'), @('Survey', 'splitBuy2_oreDelta', 4, 'RoundTrip'), @('Survey', 'roundTripSell_oreDelta', -9, 'RoundTrip'),
     @('Survey', 'roundTripSell_receiptTotal', 30.5, 'RoundTrip'), @('Survey', 'roundTripSell_receiptTotal', $null, 'RoundTrip'), @('Survey', 'quote10', 31.0, 'RoundTrip'),
-    @('Survey', 'quote10', $null, 'RoundTrip'),
+    @('Survey', 'roundTripSell_receiptTotal', -1, 'RoundTrip'), @('Survey', 'roundTripSell_replayed', $true, 'RoundTrip'),
+    @('Survey', 'splitBuy2_creditsAfter', 605.5, 'RoundTrip'), @('Survey', 'quote10', $null, 'RoundTrip'),
     # PERF-002: the ring filled by real trades, the tick, trade and read timed with the ring full, the copy trading with it.
     @('Survey', 'ringFillDone', $false, 'PERF-002'), @('Survey', 'ringFillError', 'gaveUp', 'PERF-002'), @('Survey', 'ringFillFailures', 1, 'PERF-002'),
-    @('Survey', 'fillMs_fullMedian', $null, 'PERF-002'), @('Survey', 'tickAdvancedFull_medianMs', $null, 'PERF-002'), @('Survey', 'tickNotDueFull_medianMs', $null, 'PERF-002'),
-    @('Survey', 'captureFull_medianMs', $null, 'PERF-002'), @('Survey', 'end_payloadBytes', $null, 'PERF-002'), @('Survey', 'buyFullRing_receiptsAfter', 1023, 'PERF-002'),
-    @('Survey', 'sellFullRing_hostMs', $null, 'PERF-002'), @('Survey', 'sellFullRing_outcome', 'refused', 'PERF-002'), @('Copy', 'copySell_hostMs', $null, 'PERF-002'),
+    @('Survey', 'ringFillTrades', 0, 'PERF-002'), @('Survey', 'fillMs_count', 0, 'PERF-002'), @('Survey', 'fillMs_nearFullCount', 0, 'PERF-002'),
+    @('Survey', 'fillMs_nearFullMedian', $null, 'PERF-002'), @('Survey', 'fillMs_nearFullP95', $null, 'PERF-002'),
+    @('Survey', 'fillMs_nearFullMedian', -1, 'PERF-002'), @('Survey', 'fillMs_firstMedian', [double]::PositiveInfinity, 'PERF-002'),
+    @('Survey', 'fillMs_max', [double]::NaN, 'PERF-002'),
+    @('Survey', 'tickAdvancedFull_count', 0, 'PERF-002'), @('Survey', 'tickNotDueFull_count', 0, 'PERF-002'), @('Survey', 'captureFull_count', 0, 'PERF-002'),
+    @('Survey', 'tickAdvancedFull_medianMs', $null, 'PERF-002'), @('Survey', 'tickNotDueFull_medianMs', $null, 'PERF-002'),
+    @('Survey', 'tickAdvancedFull_medianMs', -1, 'PERF-002'), @('Survey', 'captureFull_medianMs', -1, 'PERF-002'), @('Survey', 'captureFull_medianMs', $null, 'PERF-002'),
+    @('Survey', 'end_payloadBytes', $null, 'PERF-002'), @('Survey', 'end_payloadBytes', 0, 'PERF-002'), @('Copy', 'first_payloadBytes', 0, 'PERF-002'),
+    @('Survey', 'buyFullRing_receiptsBefore', 1023, 'PERF-002'), @('Survey', 'buyFullRing_receiptsAfter', 1023, 'PERF-002'),
+    @('Survey', 'buyFullRing_nativeInvoked', $false, 'PERF-002'), @('Survey', 'sellFullRing_oreDelta', 0, 'PERF-002'),
+    @('Survey', 'sellFullRing_oreBefore', -1, 'PERF-002'),
+    @('Survey', 'sellFullRing_hostMs', $null, 'PERF-002'), @('Survey', 'sellFullRing_hostMs', -1, 'PERF-002'),
+    @('Survey', 'sellFullRing_outcome', 'refused', 'PERF-002'), @('Copy', 'copySell_hostMs', $null, 'PERF-002'),
+    @('Copy', 'copySell_receiptsBefore', 1023, 'PERF-002'), @('Copy', 'copySell_receiptsAfter', 1023, 'PERF-002'),
     # Copied save: same keys, last order and account, two bindings, both ports resolved and Isolated, the quarry still trades.
     @('Copy', 'first_quarryKey', 'other', 'CopiedSave'), @('Copy', 'first_foundryKey', $null, 'CopiedSave'), @('Copy', 'first_lastReceiptOrderId', 'other', 'CopiedSave'),
+    @('Copy', 'first_mode', 'Quarantined', 'CopiedSave'), @('Copy', 'first_tick', -99, 'CopiedSave'),
     @('Survey', 'end_lastReceiptOrderId', '', 'CopiedSave'), @('Copy', 'first_credits', 640.25, 'CopiedSave'), @('Survey', 'end_credits', $null, 'CopiedSave'),
     @('Copy', 'first_bindings', 1, 'CopiedSave'), @('Copy', 'first_quarryKeyMatchesPort', $false, 'CopiedSave'), @('Copy', 'copyPorts_foundryResolved', $false, 'CopiedSave'),
-    @('Copy', 'copyPorts_quarryWriters', 'Shared', 'CopiedSave'), @('Copy', 'copyPorts_foundryWriters', $null, 'CopiedSave'), @('Copy', 'copySell_outcome', 'refused', 'CopiedSave'),
-    @('Copy', 'copySell_oreDelta', 0, 'CopiedSave'))
+    @('Copy', 'copyPorts_quarryWriters', 'Shared', 'CopiedSave'), @('Copy', 'copyPorts_foundryWriters', $null, 'CopiedSave'),
+    @('Copy', 'copySell_outcome', 'refused', 'PERF-002,CopiedSave'), @('Copy', 'copySell_oreDelta', 0, 'PERF-002,CopiedSave'),
+    @('Copy', 'copySell_receiptTotal', 0, 'PERF-002,CopiedSave'), @('Copy', 'copySell_creditsAfter', 640.5, 'PERF-002,CopiedSave'))
 foreach ($bad in $w4Bad) {
     $s = [ordered]@{} + $w4Survey; $c = [ordered]@{} + $w4Copy
     $target = @{ Survey = $s; Copy = $c }[$bad[0]]
     $target[$bad[1]] = $bad[2]
     $result = Get-SE2W4CaseResults -Survey $s -Copy $c
-    Assert-True ($result[$bad[3]].status -ceq 'failed') ("W4 bad value passed: " + ($bad -join ' '))
-    Assert-True (@($result.Keys | Where-Object { $result[$_].status -cne 'passed' }).Count -eq 1) ("W4 bad value failed another case: " + ($bad -join ' '))
+    $failed = @($result.Keys | Where-Object { $result[$_].status -ceq 'failed' })
+    Assert-True (($failed -join ',') -ceq $bad[3]) ("W4 bad value failed the wrong cases: " + ($bad -join ' ') + "; actual failures: " + ($failed -join ','))
 }
 # The ring size counts for both PERF-002 and the copy: a short ring fails both, and only those.
 foreach ($where in @('Survey', 'Copy')) {
@@ -492,15 +544,37 @@ foreach ($value in @(0, $null)) {
     $result = Get-SE2W4CaseResults -Survey $s -Copy $w4Copy
     Assert-True ((@($result.Keys | Where-Object { $result[$_].status -cne 'passed' }) -join ',') -ceq 'PriceResponse,Amendment7') "A world with foundry consumption '$value' passed."
 }
-# A refusal with the revision moved by an economy tick in between is still a clean refusal; without the tick it is not.
+# A refusal may span economy ticks, but cannot publish its own revision or wind the clock backward.
 $s = [ordered]@{} + $w4Survey; $s['refuseStock_tickAfter'] = 4; $s['refuseStock_revisionAfter'] = 11
 Assert-True ((Get-SE2W4CaseResults -Survey $s -Copy $w4Copy)['Refusals'].status -ceq 'passed') 'A refusal across an economy tick failed.'
+foreach ($value in @(@(4, 999), @(2, 9), @('bogus', 'bogus'))) {
+    $s = [ordered]@{} + $w4Survey; $s['refuseStock_tickAfter'] = $value[0]; $s['refuseStock_revisionAfter'] = $value[1]
+    Assert-True ((Get-SE2W4CaseResults -Survey $s -Copy $w4Copy)['Refusals'].status -ceq 'failed') ('A refusal with invalid tick and revision deltas passed: ' + ($value -join ','))
+}
+# Sale stock arithmetic can agree even with a backward or fractional delivery tick.
+foreach ($value in @(@(6, 95, 85), @(4.8, 89, 79))) {
+    $s = [ordered]@{} + $w4Survey; $s['sellFoundry_tickBefore'] = $value[0]
+    $s['sellFoundry_stationStockAfter'] = $value[1]; $s['afterTicks_foundryStock'] = $value[2]
+    Assert-True ((Get-SE2W4CaseResults -Survey $s -Copy $w4Copy)['PriceResponse'].status -ceq 'failed') 'Invalid delivery ticks passed despite matching stock arithmetic.'
+}
+# Set-up supplies the first baseline. The last advance can follow the last tick-step sample.
+$s = [ordered]@{} + $w4Survey; $s['economySamples'] = $s['tickSteps']; $s['advancedSeen'] = $s['tickSteps'] + 1
+Assert-True ((Get-SE2W4CaseResults -Survey $s -Copy $w4Copy)['Amendment7'].status -ceq 'passed') 'Valid economy sampling boundaries failed.'
+# Both copies can agree on the wrong binding arrangement, so equality alone cannot pass.
+$s = [ordered]@{} + $w4Survey; $c = [ordered]@{} + $w4Copy
+$s['end_foundryKey'] = $s['end_quarryKey']; $c['first_foundryKey'] = $c['first_quarryKey']
+Assert-True ((Get-SE2W4CaseResults -Survey $s -Copy $c)['CopiedSave'].status -ceq 'failed') 'Two stations with the same copied binding passed.'
+# Zero-cost buys and a negative sale have matching credit deltas, but are still invalid receipts.
+$s = [ordered]@{} + $w4Survey; $s['buyQuarry_receiptTotal'] = 0; $s['buyQuarry_creditsAfter'] = $s['buyQuarry_creditsBefore']
+Assert-True ((Get-SE2W4CaseResults -Survey $s -Copy $w4Copy)['TwoStationLoop'].status -ceq 'failed') 'A zero-cost buy passed.'
+$s = [ordered]@{} + $w4Survey; $s['roundTripSell_receiptTotal'] = -1; $s['roundTripSell_creditsAfter'] = $s['roundTripSell_creditsBefore'] - 1
+Assert-True ((Get-SE2W4CaseResults -Survey $s -Copy $w4Copy)['RoundTrip'].status -ceq 'failed') 'A negative sale receipt passed.'
 # Named failures.
 $s = [ordered]@{} + $w4Survey; $s['tickMaxStep'] = 2
 Assert-True (@((Get-SE2W4CaseResults -Survey $s -Copy $w4Copy)['Amendment7'].failures) -ccontains 'catchUpStep') 'A catch-up step was not named.'
 $s = [ordered]@{} + $w4Survey; $s['afterTicks_foundryBid'] = 1.9
 Assert-True (@((Get-SE2W4CaseResults -Survey $s -Copy $w4Copy)['PriceResponse'].failures) -ccontains 'bidDidNotRise') 'A bid that did not rise was not named.'
-$s = [ordered]@{} + $w4Survey; $s['roundTripSell_receiptTotal'] = 30.5
+$s = [ordered]@{} + $w4Survey; $s['roundTripSell_receiptTotal'] = 30.5; $s['roundTripSell_creditsAfter'] = 620.75
 Assert-True (@((Get-SE2W4CaseResults -Survey $s -Copy $w4Copy)['RoundTrip'].failures) -ccontains 'spreadNotLost') 'A round trip that gained was not named.'
 # Truncated or unknown fixture scans void every case; missing launches leave no case passing.
 foreach ($where in @('Survey', 'Copy')) {

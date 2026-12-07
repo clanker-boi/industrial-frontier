@@ -118,7 +118,7 @@ internal sealed class LedgerW4Probe(LedgerDriverConfig cfg, LedgerSessionState s
     private const int RingFillMaxTicks = 80;
     private const decimal FillLimitSlack = 1.00m;
     private const int FillStaleRetries = 16;
-    private const int RingFullFrom = StationExchange.MaxReceipts - 64;
+    private const int RingNearFullFrom = StationExchange.MaxReceipts - 64;
     // Boundary poller: armed when the next period boundary is at most PollLeadMs away, polls every PollMs, gives up after PollGiveUpMs.
     private const long PollLeadMs = 3_000;
     private const int PollMs = 50;
@@ -184,6 +184,7 @@ internal sealed class LedgerW4Probe(LedgerDriverConfig cfg, LedgerSessionState s
     private int economySamples;
     private int tickAheadSamples;
     private int tickLagSamples;
+    private int tickBackwardsSamples;
     private long tickMaxStep;
     private long tickSteps;
     private int advancedSeen;
@@ -269,7 +270,7 @@ internal sealed class LedgerW4Probe(LedgerDriverConfig cfg, LedgerSessionState s
         finally { if (!submitted) Interlocked.Exchange(ref queued, 0); }
     }
 
-    /// <summary>Engine queue: the panel's port read, timed, split by whether the receipt ring is (nearly) full.</summary>
+    /// <summary>Engine queue: the panel's port read, timed, split by whether the receipt ring is full.</summary>
     private void CaptureLikeThePanel()
     {
         if (host is null || Volatile.Read(ref readyTick) < 0 ||
@@ -279,7 +280,7 @@ internal sealed class LedgerW4Probe(LedgerDriverConfig cfg, LedgerSessionState s
         host.CapturePorts(ledger, state.SessionGeneration);
         var ms = clock.Elapsed.TotalMilliseconds;
         lock (captureTimes)
-            if (captureTimes.Count < MaxTimings) captureTimes.Add(((ledger.Exchange.Receipts?.Length ?? 0) >= RingFullFrom, ms));
+            if (captureTimes.Count < MaxTimings) captureTimes.Add((ledger.Exchange.Receipts?.Length == StationExchange.MaxReceipts, ms));
     }
 
     /// <summary>Server scene thread, under gate.</summary>
@@ -556,6 +557,7 @@ internal sealed class LedgerW4Probe(LedgerDriverConfig cfg, LedgerSessionState s
             var step = tick - previousTick;
             if (step > tickMaxStep) tickMaxStep = step;
             if (step > 0) tickSteps += step;
+            if (step < 0) tickBackwardsSamples++;
         }
         previousTick = tick;
         if (Component()?.LastEconomyTick is { } last && !ReferenceEquals(last, lastDriverResult))
@@ -596,7 +598,7 @@ internal sealed class LedgerW4Probe(LedgerDriverConfig cfg, LedgerSessionState s
         var clock = Stopwatch.StartNew();
         var result = scheduler.TryTick();
         var ms = clock.Elapsed.TotalMilliseconds;
-        if (tickTimings.Count < MaxTimings) tickTimings.Add((result.Outcome.ToString(), receipts >= RingFullFrom, ms));
+        if (tickTimings.Count < MaxTimings) tickTimings.Add((result.Outcome.ToString(), receipts == StationExchange.MaxReceipts, ms));
         if (result.Outcome == EconomyTickOutcome.Advanced)
         {
             Advanced(result, where);
@@ -731,6 +733,7 @@ internal sealed class LedgerW4Probe(LedgerDriverConfig cfg, LedgerSessionState s
             if (result is { Accepted: true } && ledger is not null)
             {
                 setUpTick = ledger.State.Tick;
+                previousTick = setUpTick;
                 setUpFacts = new Dictionary<string, object?>
                 {
                     ["tick"] = ledger.State.Tick,
@@ -897,6 +900,7 @@ internal sealed class LedgerW4Probe(LedgerDriverConfig cfg, LedgerSessionState s
                 ["bidBefore"] = stationBefore is null ? null : FrontierMarket.Bid(stationBefore),
                 ["bidAfter"] = stationAfter is null ? null : FrontierMarket.Bid(stationAfter),
                 ["askBefore"] = stationBefore is null ? null : FrontierMarket.Ask(stationBefore),
+                ["receiptsBefore"] = snapshot.Ledger?.Exchange is { } exchange ? exchange.Receipts?.Length ?? 0 : null,
                 ["receiptsAfter"] = published.Ledger?.Exchange?.Receipts?.Length,
                 ["hostMs"] = Math.Round(hostMs, 3),
                 ["modeAfter"] = state.Mode.ToString()
@@ -1038,18 +1042,25 @@ internal sealed class LedgerW4Probe(LedgerDriverConfig cfg, LedgerSessionState s
         return true;
     }
 
-    /// <summary>Stage 25's gate: two or more economy ticks since the delivery and one timed Advanced tick with a full ring.</summary>
+    /// <summary>Stage 25's gate: two or more economy ticks since delivery and timing samples taken at exactly 1,024 receipts.</summary>
     private bool TicksAfterDelivery()
     {
         bidWaitTicks++;
         var deliveryTick = Field(Result("sellFoundry"), "tickAfter") is long d ? d : (long?)null;
         var tick = state.Capture().Ledger?.State.Tick;
         var enough = deliveryTick is { } dt && tick is { } t && t - dt >= BidTicks;
-        var timedFull = tickTimings.Any(t => t.FullRing && t.Outcome == nameof(EconomyTickOutcome.Advanced));
+        var timedFull = HaveFullRingTimings();
         if (enough && timedFull) return true;
         if (bidWaitTicks <= BidWaitGiveUpTicks) return false;
         cfg.WriteEvent("w4Timeline", "BidWaitGaveUp", new Dictionary<string, object?> { ["enough"] = enough, ["timedFull"] = timedFull });
         return true;
+    }
+
+    private bool HaveFullRingTimings()
+    {
+        if (!tickTimings.Any(timing => timing.FullRing && timing.Outcome == nameof(EconomyTickOutcome.Advanced)) ||
+            !tickTimings.Any(timing => timing.FullRing && timing.Outcome == nameof(EconomyTickOutcome.NotDue))) return false;
+        lock (captureTimes) return captureTimes.Any(timing => timing.FullRing);
     }
 
     private void RecordAfterTicks()
@@ -1299,16 +1310,23 @@ internal sealed class LedgerW4Probe(LedgerDriverConfig cfg, LedgerSessionState s
         if (!Survey) return;
         var ore = Item(IronOre);
         var port = FindPort(QuarryPort);
-        var withdrawn = ore is not null && port is { } hit ? LedgerSpikeNative.Withdraw(hit.Inventory, ore, HaulUnits) : (decimal?)null;
-        checks[HaulLabel + ":withdraw"] = new Dictionary<string, object?> { ["withdrawn"] = withdrawn, ["quarryOreAfter"] = Ore(port) };
-        cfg.WriteEvent("w4Haul", withdrawn is null ? "Prerequisite" : null, new Dictionary<string, object?>
+        var before = Ore(port);
+        var withdrawn = ore is not null && port is { } hit && before is >= HaulUnits
+            ? LedgerSpikeNative.Withdraw(hit.Inventory, ore, HaulUnits) : (decimal?)null;
+        var after = Ore(port);
+        var delta = withdrawn is not null && before is { } b && after is { } a ? a - b : (decimal?)null;
+        var detail = new Dictionary<string, object?>
         {
             ["label"] = HaulLabel,
             ["step"] = "withdraw",
             ["requested"] = HaulUnits,
             ["withdrawn"] = withdrawn,
-            ["quarryOreAfter"] = Ore(port)
-        });
+            ["quarryOreBefore"] = before,
+            ["quarryOreAfter"] = after,
+            ["delta"] = delta
+        };
+        checks[HaulLabel + ":withdraw"] = detail;
+        cfg.WriteEvent("w4Haul", withdrawn is null ? "Prerequisite" : delta is null ? "MissingOreObservation" : null, detail);
     }
 
     /// <summary>The Dev haul stand-in, part two: the same units arrive in the (now bound) foundry port.</summary>
@@ -1318,17 +1336,25 @@ internal sealed class LedgerW4Probe(LedgerDriverConfig cfg, LedgerSessionState s
         var ore = Item(IronOre);
         var port = FindPort(FoundryPort);
         var before = Ore(port);
-        var deposited = ore is not null && port is { } hit ? LedgerSpikeNative.Deposit(hit.Inventory, ore, HaulUnits) : (decimal?)null;
-        checks[HaulLabel + ":deposit"] = new Dictionary<string, object?> { ["deposited"] = deposited, ["foundryOreBefore"] = before, ["foundryOreAfter"] = Ore(port) };
-        cfg.WriteEvent("w4Haul", deposited is null ? "Prerequisite" : null, new Dictionary<string, object?>
+        var withdrawal = CheckOf(HaulLabel + ":withdraw");
+        var hauled = Field(withdrawal, "withdrawn") is decimal removed && removed == HaulUnits &&
+            Field(withdrawal, "delta") is decimal change && change == -HaulUnits;
+        var deposited = ore is not null && port is { } hit && before is not null && hauled
+            ? LedgerSpikeNative.Deposit(hit.Inventory, ore, HaulUnits) : (decimal?)null;
+        var after = Ore(port);
+        var delta = deposited is not null && before is { } b && after is { } a ? a - b : (decimal?)null;
+        var detail = new Dictionary<string, object?>
         {
             ["label"] = HaulLabel,
             ["step"] = "deposit",
             ["requested"] = HaulUnits,
             ["deposited"] = deposited,
             ["foundryOreBefore"] = before,
-            ["foundryOreAfter"] = Ore(port)
-        });
+            ["foundryOreAfter"] = after,
+            ["delta"] = delta
+        };
+        checks[HaulLabel + ":deposit"] = detail;
+        cfg.WriteEvent("w4Haul", deposited is null ? "Prerequisite" : delta is null ? "MissingOreObservation" : null, detail);
     }
 
     /// <summary>Dev seed: StationRoomMargin units more than the foundry station has room for go into the foundry port, so a
@@ -1575,7 +1601,7 @@ internal sealed class LedgerW4Probe(LedgerDriverConfig cfg, LedgerSessionState s
             if (Result(label) is not { } r) continue;
             foreach (var field in new[] { "outcome", "refusal", "bindRefusal", "portRefusal", "error", "nativeInvoked", "replayed", "units", "oreDelta",
                          "oreBefore", "oreAfter", "creditsBefore", "creditsAfter", "revisionBefore", "revisionAfter", "tickBefore", "tickAfter",
-                         "stationStockBefore", "stationStockAfter", "bidBefore", "bidAfter", "receiptTotal", "receiptsAfter", "hostMs", "source",
+                         "stationStockBefore", "stationStockAfter", "bidBefore", "bidAfter", "receiptTotal", "receiptsBefore", "receiptsAfter", "hostMs", "source",
                          "candidateListed", "candidateStatic", "candidateDistance", "separationMeters", "otherBound" })
                 if (r.TryGetValue(field, out var value) && (value is null or string or ValueType)) summary[label + "_" + field] = value;
         }
@@ -1587,6 +1613,7 @@ internal sealed class LedgerW4Probe(LedgerDriverConfig cfg, LedgerSessionState s
         summary["economySamples"] = economySamples;
         summary["tickAheadSamples"] = tickAheadSamples;
         summary["tickLagSamples"] = tickLagSamples;
+        summary["tickBackwardsSamples"] = tickBackwardsSamples;
         summary["tickMaxStep"] = tickMaxStep;
         summary["tickSteps"] = tickSteps;
         summary["advancedSeen"] = advancedSeen;
@@ -1598,6 +1625,8 @@ internal sealed class LedgerW4Probe(LedgerDriverConfig cfg, LedgerSessionState s
         summary["refuseCredits_quoteTotal"] = creditsQuoteTotal;
         summary["haulWithdrawn"] = Field(CheckOf(HaulLabel + ":withdraw"), "withdrawn");
         summary["haulDeposited"] = Field(CheckOf(HaulLabel + ":deposit"), "deposited");
+        summary["haulQuarryDelta"] = Field(CheckOf(HaulLabel + ":withdraw"), "delta");
+        summary["haulFoundryDelta"] = Field(CheckOf(HaulLabel + ":deposit"), "delta");
         summary["haulLabel"] = HaulLabel;
         summary["stationRoomUnits"] = Field(CheckOf("stationRoomSeed"), "units");
         summary["stationRoomDeposited"] = Field(CheckOf("stationRoomSeed"), "deposited");
@@ -1619,12 +1648,12 @@ internal sealed class LedgerW4Probe(LedgerDriverConfig cfg, LedgerSessionState s
         summary["ringFillError"] = ringFillError;
         summary["ringFillDone"] = ringFillDone;
         var fillFirst = fillTimes.Take(64).Select(t => t.Ms).ToArray();
-        var fillFull = fillTimes.Where(t => t.Receipts >= RingFullFrom).Select(t => t.Ms).ToArray();
+        var fillNearFull = fillTimes.Where(t => t.Receipts >= RingNearFullFrom).Select(t => t.Ms).ToArray();
         summary["fillMs_count"] = fillTimes.Count;
         summary["fillMs_firstMedian"] = Median(fillFirst);
-        summary["fillMs_fullCount"] = fillFull.Length;
-        summary["fillMs_fullMedian"] = Median(fillFull);
-        summary["fillMs_fullP95"] = Percentile(fillFull, 0.95);
+        summary["fillMs_nearFullCount"] = fillNearFull.Length;
+        summary["fillMs_nearFullMedian"] = Median(fillNearFull);
+        summary["fillMs_nearFullP95"] = Percentile(fillNearFull, 0.95);
         summary["fillMs_max"] = fillTimes.Count == 0 ? null : Math.Round(fillTimes.Max(t => t.Ms), 4);
         foreach (var (name, full, outcome) in new[] { ("tickAdvancedFull", true, "Advanced"), ("tickAdvancedSmall", false, "Advanced"), ("tickNotDueFull", true, "NotDue"),
                      ("tickNotDueSmall", false, "NotDue") })

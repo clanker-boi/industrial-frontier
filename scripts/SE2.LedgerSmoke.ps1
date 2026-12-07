@@ -1346,19 +1346,70 @@ function Get-SE2W4CaseResults {
     $results = [ordered]@{}
     function Get-W4([System.Collections.IDictionary]$From, [string]$Name) { if ($null -eq $From) { return $null } return $From[$Name] }
     function Test-W4Text([System.Collections.IDictionary]$From, [string]$Name, [string[]]$Expected) {
-        $v = Get-W4 $From $Name; return $v -is [string] -and $Expected -ccontains $v }
+        if ($null -eq $From) { return $false }
+        $v = $From[$Name]; return $v -is [string] -and $Expected -ccontains $v
+    }
     function Test-W4Bool([System.Collections.IDictionary]$From, [string]$Name, [bool]$Expected) {
-        $v = Get-W4 $From $Name; return $v -is [bool] -and $v -eq $Expected }
+        if ($null -eq $From) { return $false }
+        $v = $From[$Name]; return $v -is [bool] -and $v -eq $Expected
+    }
     function Test-W4Number([System.Collections.IDictionary]$From, [string]$Name) {
-        $v = Get-W4 $From $Name; return $null -ne $v -and $v -isnot [string] -and $v -isnot [bool] -and $v -is [ValueType] }
+        if ($null -eq $From -or $null -eq $From[$Name]) { return $false }
+        $v = $From[$Name]
+        $type = [Type]::GetTypeCode($v.GetType())
+        if ($type -notin @([TypeCode]::Int32, [TypeCode]::Int64, [TypeCode]::Decimal, [TypeCode]::Double, [TypeCode]::Single)) {
+            return $false
+        }
+        return -not ([double]::IsNaN($v) -or [double]::IsInfinity($v))
+    }
+    function Convert-W4Decimal($Value) {
+        # JSON deserializes fractional numbers as floating point. Recover the printed decimal before comparing cents or ore.
+        if ($Value -is [double] -or $Value -is [single]) {
+            $culture = [Globalization.CultureInfo]::InvariantCulture
+            return [decimal]::Parse($Value.ToString('R', $culture), [Globalization.NumberStyles]::Float, $culture)
+        }
+        return [decimal]$Value
+    }
+    function Test-W4Count([System.Collections.IDictionary]$From, [string]$Name, [long]$Minimum = 0) {
+        if (-not (Test-W4Number $From $Name)) { return $false }
+        $v = $From[$Name]
+        if ($v -lt $Minimum -or $v -gt [long]::MaxValue) { return $false }
+        $decimal = Convert-W4Decimal $v
+        return ($decimal -ne 0 -or $v -eq 0) -and [decimal]::Truncate($decimal) -eq $decimal
+    }
+    function Test-W4Money([System.Collections.IDictionary]$From, [string]$Name) {
+        if (-not (Test-W4Number $From $Name)) { return $false }
+        $v = $From[$Name]
+        if ($v -lt 0 -or $v -gt 1000000000000) { return $false }
+        $decimal = Convert-W4Decimal $v
+        return ($decimal -ne 0 -or $v -eq 0) -and [decimal]::Round($decimal, 2) -eq $decimal
+    }
+    function Test-W4Timing([System.Collections.IDictionary]$From, [string]$Name) {
+        return (Test-W4Number $From $Name) -and $From[$Name] -ge 0
+    }
     function Test-W4Equal([System.Collections.IDictionary]$From, [string]$Name, $Expected) {
         return (Test-W4Number $From $Name) -and (Get-W4 $From $Name) -eq $Expected }
-    function Test-W4Applied([System.Collections.IDictionary]$From, [string]$Label, $OreDelta) {
-        return (Test-W4Text $From ($Label + '_outcome') @('Applied')) -and (Test-W4Bool $From ($Label + '_nativeInvoked') $true) -and
-            (Test-W4Equal $From ($Label + '_oreDelta') $OreDelta)
+    function Test-W4Applied([System.Collections.IDictionary]$From, [string]$Label, [long]$OreDelta) {
+        if (-not (Test-W4Text $From ($Label + '_outcome') @('Applied')) -or
+            -not (Test-W4Bool $From ($Label + '_nativeInvoked') $true) -or
+            -not (Test-W4Bool $From ($Label + '_replayed') $false) -or
+            -not (Test-W4Equal $From ($Label + '_oreDelta') $OreDelta)) { return $false }
+        foreach ($fact in @('oreBefore', 'oreAfter')) {
+            $key = $Label + '_' + $fact
+            if (-not (Test-W4Number $From $key) -or $From[$key] -lt 0 -or $From[$key] -gt [long]::MaxValue) { return $false }
+        }
+        $before = Convert-W4Decimal $From[$Label + '_oreBefore']
+        $after = Convert-W4Decimal $From[$Label + '_oreAfter']
+        if ($after - $before -ne $OreDelta) { return $false }
+        foreach ($fact in @('creditsBefore', 'creditsAfter', 'receiptTotal')) {
+            if (-not (Test-W4Money $From ($Label + '_' + $fact))) { return $false }
+        }
+        $total = Convert-W4Decimal $From[$Label + '_receiptTotal']
+        $accountDelta = (Convert-W4Decimal $From[$Label + '_creditsAfter']) - (Convert-W4Decimal $From[$Label + '_creditsBefore'])
+        return $total -gt 0 -and $accountDelta -eq (-[Math]::Sign($OreDelta) * $total)
     }
     # Refused with the named refusal and text, no native call, no item moved and the account unchanged; the revision
-    # unchanged unless an economy tick landed between submit and completion (a tick publishes, a refusal does not).
+    # changes only for economy ticks between submit and completion, each publishing exactly one revision.
     function Get-W4RefusalFailures([System.Collections.IDictionary]$From, [string]$Label, [string]$Refusal, [string[]]$Text) {
         $out = @()
         if (-not (Test-W4Text $From ($Label + '_outcome') @('refused'))) { $out += $Label + ':notRefused' }
@@ -1367,11 +1418,16 @@ function Get-SE2W4CaseResults {
         if (-not (Test-W4Bool $From ($Label + '_nativeInvoked') $false)) { $out += $Label + ':nativeInvoked' }
         if (-not (Test-W4Equal $From ($Label + '_oreDelta') 0)) { $out += $Label + ':itemsMoved' }
         $cb = Get-W4 $From ($Label + '_creditsBefore'); $ca = Get-W4 $From ($Label + '_creditsAfter')
-        if (-not (Test-W4Number $From ($Label + '_creditsBefore')) -or -not (Test-W4Number $From ($Label + '_creditsAfter')) -or $cb -ne $ca) { $out += $Label + ':creditsChanged' }
+        if (-not (Test-W4Money $From ($Label + '_creditsBefore')) -or -not (Test-W4Money $From ($Label + '_creditsAfter')) -or
+            (Convert-W4Decimal $cb) -ne (Convert-W4Decimal $ca)) { $out += $Label + ':creditsChanged' }
         $tb = Get-W4 $From ($Label + '_tickBefore'); $ta = Get-W4 $From ($Label + '_tickAfter')
         $rb = Get-W4 $From ($Label + '_revisionBefore'); $ra = Get-W4 $From ($Label + '_revisionAfter')
-        if ($null -eq $tb -or $null -eq $ta -or $null -eq $rb -or $null -eq $ra) { $out += $Label + ':revisionMissing' }
-        elseif ($tb -eq $ta -and $rb -ne $ra) { $out += $Label + ':revisionChanged' }
+        $invalid = @('tickBefore', 'tickAfter', 'revisionBefore', 'revisionAfter' |
+            Where-Object { -not (Test-W4Count $From ($Label + '_' + $_)) })
+        if ($invalid.Count) { $out += $Label + ':invalidTickOrRevision' }
+        elseif ($ta -lt $tb -or $ra -lt $rb -or
+            (Convert-W4Decimal $ra) - (Convert-W4Decimal $rb) -ne
+            (Convert-W4Decimal $ta) - (Convert-W4Decimal $tb)) { $out += $Label + ':revisionChanged' }
         return $out
     }
     function Add-W4Case([string]$Name, [System.Collections.Generic.List[string]]$Failures, [System.Collections.IDictionary]$Numbers, [string]$NotRun) {
@@ -1407,9 +1463,9 @@ function Get-SE2W4CaseResults {
     if (-not (Test-W4Applied $Survey 'buyQuarry' $script:SE2W4HaulUnits)) { $f.Add('quarryBuyNotApplied') }
     if (-not (Test-W4Text $Survey 'haulLabel' @('devHaulStandIn'))) { $f.Add('haulNotLabelled') }
     if (-not (Test-W4Equal $Survey 'haulWithdrawn' $script:SE2W4HaulUnits) -or -not (Test-W4Equal $Survey 'haulDeposited' $script:SE2W4HaulUnits)) { $f.Add('haulIncomplete') }
+    if (-not (Test-W4Equal $Survey 'haulQuarryDelta' (-$script:SE2W4HaulUnits)) -or
+        -not (Test-W4Equal $Survey 'haulFoundryDelta' $script:SE2W4HaulUnits)) { $f.Add('haulOreDelta') }
     if (-not (Test-W4Applied $Survey 'sellFoundry' (-$script:SE2W4HaulUnits))) { $f.Add('foundrySellNotApplied') }
-    if (-not (Test-W4Number $Survey 'sellFoundry_creditsAfter') -or -not (Test-W4Number $Survey 'sellFoundry_creditsBefore') -or
-        (Get-W4 $Survey 'sellFoundry_creditsAfter') -le (Get-W4 $Survey 'sellFoundry_creditsBefore')) { $f.Add('sellDidNotPay') }
     Add-W4Case 'TwoStationLoop' $f $n $noSurvey
 
     # Price response (MKT-003): the delivery raises the foundry's stock by 60 and lowers its bid; two or more economy ticks
@@ -1420,23 +1476,29 @@ function Get-SE2W4CaseResults {
     $bb = Get-W4 $Survey 'sellFoundry_bidBefore'; $ba = Get-W4 $Survey 'sellFoundry_bidAfter'
     $tt = Get-W4 $Survey 'afterTicks_tick'; $st = Get-W4 $Survey 'afterTicks_foundryStock'; $bt = Get-W4 $Survey 'afterTicks_foundryBid'
     $n = [ordered]@{ stock = ('' + $sb + '->' + $sa + '->' + $st); bid = ('' + $bb + '->' + $ba + '->' + $bt); tick = ('' + $tb + '->' + $ta + '->' + $tt) }
-    $all = @('sellFoundry_stationStockBefore', 'sellFoundry_stationStockAfter', 'sellFoundry_tickBefore', 'sellFoundry_tickAfter', 'sellFoundry_bidBefore',
-        'sellFoundry_bidAfter', 'afterTicks_tick', 'afterTicks_foundryStock', 'afterTicks_foundryBid')
-    $missing = @($all | Where-Object { -not (Test-W4Number $Survey $_) })
-    if ($missing.Count) { $f.Add('missing:' + ($missing -join '+')) }
+    $invalidStocks = @('sellFoundry_stationStockBefore', 'sellFoundry_stationStockAfter', 'afterTicks_foundryStock' |
+        Where-Object { -not (Test-W4Count $Survey $_) })
+    $invalidBids = @('sellFoundry_bidBefore', 'sellFoundry_bidAfter', 'afterTicks_foundryBid' |
+        Where-Object { -not (Test-W4Money $Survey $_) })
+    $invalidTicks = @('sellFoundry_tickBefore', 'sellFoundry_tickAfter', 'afterTicks_tick' |
+        Where-Object { -not (Test-W4Count $Survey $_) })
+    if ($invalidTicks.Count -or $ta -lt $tb) { $f.Add('invalidDeliveryTick') }
+    elseif ($invalidStocks.Count -or $invalidBids.Count) { $f.Add('invalidStockOrBid') }
     else {
-        $n['ticksAfterDelivery'] = $tt - $ta
-        if ($sa -ne $sb + $script:SE2W4HaulUnits - $script:SE2W4FoundryConsumption * ($ta - $tb)) { $f.Add('deliveryStockWrong') }
+        $duringDelivery = (Convert-W4Decimal $ta) - (Convert-W4Decimal $tb)
+        $ticksAfter = (Convert-W4Decimal $tt) - (Convert-W4Decimal $ta)
+        $n['ticksAfterDelivery'] = $ticksAfter
+        if ($sa -ne [decimal]$sb + $script:SE2W4HaulUnits - $script:SE2W4FoundryConsumption * $duringDelivery) { $f.Add('deliveryStockWrong') }
         if (-not ($ba -lt $bb)) { $f.Add('bidDidNotFall') }
-        if ($tt - $ta -lt 2) { $f.Add('fewerThan2Ticks') }
-        if ($st -ne $sa - $script:SE2W4FoundryConsumption * ($tt - $ta)) { $f.Add('consumptionWrong') }
+        if ($ticksAfter -lt 2) { $f.Add('fewerThan2Ticks') }
+        if ($st -ne [decimal]$sa - $script:SE2W4FoundryConsumption * $ticksAfter) { $f.Add('consumptionWrong') }
         if (-not ($bt -gt $ba)) { $f.Add('bidDidNotRise') }
     }
     if (-not (Test-W4Equal $Survey 'setUp_foundryConsumption' $script:SE2W4FoundryConsumption)) { $f.Add('consumptionNotFixture') }
     Add-W4Case 'PriceResponse' $f $n $noSurvey
 
     # Amendment 7 (ADR-010): stock at the defaults right after set-up, Tick anchored to the clock (no catch-up), then one
-    # tick a period: never ahead of the clock, never a period behind, never more than one step between samples, and every
+    # tick a period: never ahead of the clock or more than one period behind, exactly one tick per forward step, and every
     # Advanced result applied exactly one tick and skipped none.
     $f = [System.Collections.Generic.List[string]]::new()
     $n = [ordered]@{ setUpFrameSeconds = (Get-W4 $Survey 'setUp_frameSeconds'); setUpTick = (Get-W4 $Survey 'setUp_tick'); setUpTarget = (Get-W4 $Survey 'setUp_target')
@@ -1446,22 +1508,33 @@ function Get-SE2W4CaseResults {
         advancedSeen = (Get-W4 $Survey 'advancedSeen'); advancedNotSingle = (Get-W4 $Survey 'advancedNotSingle')
         driverAdvanced = (Get-W4 $Survey 'driverAdvanced') }
     if (-not (Test-W4Text $Survey 'setUp_outcome' @('accepted'))) { $f.Add('setUpNotAccepted') }
-    if (-not (Test-W4Number $Survey 'setUp_tick') -or -not (Test-W4Number $Survey 'setUp_target') -or
+    if (-not (Test-W4Count $Survey 'setUp_tick') -or -not (Test-W4Count $Survey 'setUp_target') -or
         (Get-W4 $Survey 'setUp_tick') -ne (Get-W4 $Survey 'setUp_target')) { $f.Add('tickNotAnchored') }
-    if (-not (Test-W4Number $Survey 'setUp_tick') -or (Get-W4 $Survey 'setUp_tick') -lt 1) { $f.Add('setUpBeforeFirstPeriod') }
+    if (-not (Test-W4Count $Survey 'setUp_tick' 1)) { $f.Add('setUpBeforeFirstPeriod') }
     if (-not (Test-W4Equal $Survey 'setUp_quarryStock' $script:SE2W4QuarryDefaultStock) -or
         -not (Test-W4Equal $Survey 'setUp_foundryStock' $script:SE2W4FoundryDefaultStock) -or
         -not (Test-W4Equal $Survey 'setUp_consumed' 0)) { $f.Add('stockNotDefaultAfterSetUp') }
-    if (-not (Test-W4Number $Survey 'tickSteps') -or (Get-W4 $Survey 'tickSteps') -lt 2) { $f.Add('fewerThan2TickSteps') }
-    if (-not (Test-W4Number $Survey 'tickMaxStep') -or (Get-W4 $Survey 'tickMaxStep') -gt 1) { $f.Add('catchUpStep') }
+    $sampleCount = Get-W4 $Survey 'economySamples'
+    $steps = Get-W4 $Survey 'tickSteps'
+    $advanced = Get-W4 $Survey 'advancedSeen'
+    if (-not (Test-W4Count $Survey 'tickSteps' 2)) { $f.Add('fewerThan2TickSteps') }
+    if (-not (Test-W4Count $Survey 'economySamples' 2) -or
+        -not (Test-W4Count $Survey 'tickSteps' 2) -or $sampleCount -lt $steps) { $f.Add('inconsistentEconomySamples') }
+    if (-not (Test-W4Equal $Survey 'tickMaxStep' 1)) { $f.Add('catchUpStep') }
+    if (-not (Test-W4Equal $Survey 'tickBackwardsSamples' 0)) { $f.Add('tickWentBackward') }
     if (-not (Test-W4Equal $Survey 'tickAheadSamples' 0)) { $f.Add('tickAheadOfClock') }
     if (-not (Test-W4Equal $Survey 'tickLagSamples' 0)) { $f.Add('tickBehindClock') }
-    if (-not (Test-W4Number $Survey 'advancedSeen') -or (Get-W4 $Survey 'advancedSeen') -lt 1) { $f.Add('noAdvancedTickSeen') }
+    if (-not (Test-W4Count $Survey 'advancedSeen' 1)) { $f.Add('noAdvancedTickSeen') }
+    # The final timed tick may run after the final observation of the ledger's Tick.
+    if ((Test-W4Count $Survey 'advancedSeen' 1) -and (Test-W4Count $Survey 'tickSteps' 2) -and
+        [decimal]$advanced -gt [decimal]$steps + 1) { $f.Add('inconsistentAdvancedCount') }
     if (-not (Test-W4Equal $Survey 'advancedNotSingle' 0)) { $f.Add('advancedNotOneTick') }
     # With consumption zeroed a catch-up would not show in the stock: the world must consume like the fixture.
     if (-not (Test-W4Equal $Survey 'setUp_foundryConsumption' $script:SE2W4FoundryConsumption)) { $f.Add('consumptionNotFixture') }
     # The probe also calls the scheduler (timed); the shipped driver must have ticked on its own at least once.
-    if (-not (Test-W4Number $Survey 'driverAdvanced') -or (Get-W4 $Survey 'driverAdvanced') -lt 1) { $f.Add('driverNeverTicked') }
+    if (-not (Test-W4Count $Survey 'driverAdvanced' 1)) { $f.Add('driverNeverTicked') }
+    elseif ((Test-W4Count $Survey 'advancedSeen' 1) -and
+        (Get-W4 $Survey 'driverAdvanced') -gt $advanced) { $f.Add('inconsistentDriverCount') }
     Add-W4Case 'Amendment7' $f $n $noSurvey
 
     # Refusals (MKT-002): funds, units in the port, station stock, station room and port room, each refused with its own
@@ -1494,12 +1567,14 @@ function Get-SE2W4CaseResults {
     $n = [ordered]@{ splitBuy1 = $t1; splitBuy2 = $t2; sellBack = $ts; quote10 = $q }
     foreach ($label in @('splitBuy1', 'splitBuy2')) { if (-not (Test-W4Applied $Survey $label 5)) { $f.Add($label + 'NotApplied') } }
     if (-not (Test-W4Applied $Survey 'roundTripSell' (-10))) { $f.Add('sellBackNotApplied') }
-    if (-not ((Test-W4Number $Survey 'splitBuy1_receiptTotal') -and (Test-W4Number $Survey 'splitBuy2_receiptTotal') -and (Test-W4Number $Survey 'roundTripSell_receiptTotal'))) {
+    if (-not ((Test-W4Money $Survey 'splitBuy1_receiptTotal') -and (Test-W4Money $Survey 'splitBuy2_receiptTotal') -and
+        (Test-W4Money $Survey 'roundTripSell_receiptTotal'))) {
         $f.Add('totalsMissing')
     } else {
-        $n['loss'] = $t1 + $t2 - $ts
-        if (-not ($t1 + $t2 - $ts -gt 0)) { $f.Add('spreadNotLost') }
-        if (-not (Test-W4Number $Survey 'quote10') -or $t1 + $t2 -lt $q) { $f.Add('splitCheaperThanQuote') }
+        $cost = (Convert-W4Decimal $t1) + (Convert-W4Decimal $t2)
+        $n['loss'] = $cost - (Convert-W4Decimal $ts)
+        if ($n['loss'] -le 0) { $f.Add('spreadNotLost') }
+        if (-not (Test-W4Money $Survey 'quote10') -or $q -le 0 -or $cost -lt (Convert-W4Decimal $q)) { $f.Add('splitCheaperThanQuote') }
     }
     Add-W4Case 'RoundTrip' $f $n $noSurvey
 
@@ -1507,23 +1582,30 @@ function Get-SE2W4CaseResults {
     # ring filled by real trades, and the copy loading and trading with the full ring.
     $f = [System.Collections.Generic.List[string]]::new()
     $n = [ordered]@{ receipts = (Get-W4 $Survey 'end_receipts'); payloadBytes = (Get-W4 $Survey 'end_payloadBytes'); fillTrades = (Get-W4 $Survey 'ringFillTrades')
-        fillFirstMedianMs = (Get-W4 $Survey 'fillMs_firstMedian'); fillFullMedianMs = (Get-W4 $Survey 'fillMs_fullMedian'); fillFullP95Ms = (Get-W4 $Survey 'fillMs_fullP95')
+        fillFirstMedianMs = (Get-W4 $Survey 'fillMs_firstMedian'); fillNearFullMedianMs = (Get-W4 $Survey 'fillMs_nearFullMedian'); fillNearFullP95Ms = (Get-W4 $Survey 'fillMs_nearFullP95')
         fillMaxMs = (Get-W4 $Survey 'fillMs_max'); buyFullRingHostMs = (Get-W4 $Survey 'buyFullRing_hostMs'); sellFullRingHostMs = (Get-W4 $Survey 'sellFullRing_hostMs')
         tickAdvancedFullMedianMs = (Get-W4 $Survey 'tickAdvancedFull_medianMs'); tickAdvancedFullCount = (Get-W4 $Survey 'tickAdvancedFull_count')
         tickAdvancedSmallMedianMs = (Get-W4 $Survey 'tickAdvancedSmall_medianMs'); tickNotDueFullMedianMs = (Get-W4 $Survey 'tickNotDueFull_medianMs')
         captureFullMedianMs = (Get-W4 $Survey 'captureFull_medianMs'); captureSmallMedianMs = (Get-W4 $Survey 'captureSmall_medianMs')
         copyReceipts = (Get-W4 $Copy 'first_receipts'); copyPayloadBytes = (Get-W4 $Copy 'first_payloadBytes'); copySellHostMs = (Get-W4 $Copy 'copySell_hostMs') }
-    if (-not (Test-W4Bool $Survey 'ringFillDone' $true) -or $null -ne (Get-W4 $Survey 'ringFillError') -or -not (Test-W4Equal $Survey 'ringFillFailures' 0)) { $f.Add('ringFillFailed') }
+    if (-not (Test-W4Bool $Survey 'ringFillDone' $true) -or $null -ne (Get-W4 $Survey 'ringFillError') -or
+        -not (Test-W4Equal $Survey 'ringFillFailures' 0) -or -not (Test-W4Count $Survey 'ringFillTrades' 1)) { $f.Add('ringFillFailed') }
     if (-not (Test-W4Equal $Survey 'end_receipts' $script:SE2W4RingSize)) { $f.Add('ringNotFull') }
-    foreach ($k in @('fillMs_firstMedian', 'fillMs_fullMedian', 'end_payloadBytes', 'tickAdvancedFull_medianMs', 'tickNotDueFull_medianMs', 'captureFull_medianMs')) {
-        if (-not (Test-W4Number $Survey $k)) { $f.Add('notTimed:' + $k) }
+    if (-not (Test-W4Count $Survey 'end_payloadBytes' 1) -or -not (Test-W4Count $Copy 'first_payloadBytes' 1)) { $f.Add('missingPayload') }
+    foreach ($k in @('fillMs_count', 'fillMs_nearFullCount', 'tickAdvancedFull_count', 'tickNotDueFull_count', 'captureFull_count')) {
+        if (-not (Test-W4Count $Survey $k 1)) { $f.Add('noTimingSamples:' + $k) }
     }
-    foreach ($label in @('buyFullRing', 'sellFullRing')) {
-        if (-not (Test-W4Text $Survey ($label + '_outcome') @('Applied')) -or -not (Test-W4Number $Survey ($label + '_hostMs')) -or
-            -not (Test-W4Equal $Survey ($label + '_receiptsAfter') $script:SE2W4RingSize)) { $f.Add($label + 'NotAppliedWithFullRing') }
+    foreach ($k in @('fillMs_firstMedian', 'fillMs_nearFullMedian', 'fillMs_nearFullP95', 'fillMs_max',
+        'tickAdvancedFull_medianMs', 'tickNotDueFull_medianMs', 'captureFull_medianMs')) {
+        if (-not (Test-W4Timing $Survey $k)) { $f.Add('notTimed:' + $k) }
+    }
+    foreach ($trade in @(@($Survey, 'buyFullRing', 1), @($Survey, 'sellFullRing', -1), @($Copy, 'copySell', -1))) {
+        $from = $trade[0]; $label = $trade[1]
+        if (-not (Test-W4Applied $from $label $trade[2]) -or -not (Test-W4Timing $from ($label + '_hostMs')) -or
+            -not (Test-W4Equal $from ($label + '_receiptsBefore') $script:SE2W4RingSize) -or
+            -not (Test-W4Equal $from ($label + '_receiptsAfter') $script:SE2W4RingSize)) { $f.Add($label + 'NotAppliedWithFullRing') }
     }
     if (-not (Test-W4Equal $Copy 'first_receipts' $script:SE2W4RingSize)) { $f.Add('copyRingNotFull') }
-    if (-not (Test-W4Number $Copy 'copySell_hostMs')) { $f.Add('copyTradeNotTimed') }
     Add-W4Case 'PERF-002' $f $n $noSurvey
 
     # Copied save: a copy of the survey save under a new run name holds both bindings (same keys), the full ring (same last
@@ -1535,15 +1617,18 @@ function Get-SE2W4CaseResults {
         quarryWriters = (Get-W4 $Copy 'copyPorts_quarryWriters'); foundryWriters = (Get-W4 $Copy 'copyPorts_foundryWriters')
         copySell = (Get-W4 $Copy 'copySell_outcome') }
     foreach ($k in @('quarryKey', 'foundryKey', 'lastReceiptOrderId')) {
-        $a = Get-W4 $Survey ('end_' + $k); $b = Get-W4 $Copy ('first_' + $k)
-        $same = $a -is [string] -and $a.Length -gt 0 -and $a -ceq $b
+        $a = Get-W4 $Survey ('end_' + $k)
+        $same = $a -is [string] -and -not [string]::IsNullOrWhiteSpace($a) -and
+            (Test-W4Text $Survey ('end_' + $k) @($a)) -and (Test-W4Text $Copy ('first_' + $k) @($a))
         $n[$k + 'Same'] = $same
         if (-not $same) { $f.Add('changedAcrossCopy:' + $k) }
     }
+    if ((Get-W4 $Copy 'first_quarryKey') -ceq (Get-W4 $Copy 'first_foundryKey')) { $f.Add('copyPortKeysNotDistinct') }
     foreach ($k in @('receipts', 'credits')) {
         if (-not (Test-W4Number $Survey ('end_' + $k)) -or -not (Test-W4Number $Copy ('first_' + $k)) -or
             (Get-W4 $Survey ('end_' + $k)) -ne (Get-W4 $Copy ('first_' + $k))) { $f.Add('changedAcrossCopy:' + $k) }
     }
+    if (-not (Test-W4Text $Copy 'first_mode' @('Active')) -or -not (Test-W4Count $Copy 'first_tick')) { $f.Add('copyLedgerNotActive') }
     if (-not (Test-W4Equal $Copy 'first_bindings' 2)) { $f.Add('copyBindingsNot2') }
     foreach ($station in @('quarry', 'foundry')) {
         if (-not (Test-W4Bool $Copy ('first_' + $station + 'KeyMatchesPort') $true)) { $f.Add($station + 'KeyNotThePort') }
