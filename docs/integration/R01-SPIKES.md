@@ -1029,6 +1029,12 @@ source suggests this happens whenever a world is loaded, whether or not the
 screen is open. It needs a throttle, or a rule to survey only while the
 Exchange screen is open, before Player.
 
+**Follow-up (done after W2).** The host now surveys only while the panel is
+open on its Exchange tab: once when the tab opens or the player presses
+Refresh list, otherwise at most once every 5 s, and never while the panel
+is closed. In between, the panel shows the last list with its age. See
+`docs/releases/R01.md`, "W2 follow-ups". Not re-measured in game.
+
 **Capture thread (R01 gate).** Every native capture of the ledger component
 ran on the server scene. That includes the capture for the save after the
 host trades (revision 9, a 0.75 s save). This was the Dev build driving the

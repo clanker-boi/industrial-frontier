@@ -5,8 +5,11 @@ namespace IndustrialFrontier.SE2;
 // R01 N1 binding: the Exchange tab's "Set up ports" workflow, engine-free. PLAYER BUILD: listed in PluginSources.props.
 // The panel owns it on the UI thread; the host (IExchangeBindHost) owns every measurement and write.
 
-/// <summary>What the panel captured for the set-up section. Enabled is the IFExchangeTrading opt-in.</summary>
-internal sealed record ExchangeBindInput(WorldLedger? Ledger, Guid SessionGeneration, PortBindSurvey? Survey, bool Enabled,
+/// <summary>
+/// What the panel captured for the set-up section. Enabled is the IFExchangeTrading opt-in. Survey is the host's last
+/// survey with its age, or null while none was measured yet for the open view (pending).
+/// </summary>
+internal sealed record ExchangeBindInput(WorldLedger? Ledger, Guid SessionGeneration, PortBindSurveyRead? Survey, bool Enabled,
     bool Available, LedgerCommandRefusal Blocked)
 {
     internal static readonly ExchangeBindInput Empty = new(null, Guid.Empty, null, false, false, LedgerCommandRefusal.NotReady);
@@ -47,8 +50,18 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
 
     public bool SetUpRequired => Visible && input.Ledger!.Exchange is null;
 
+    /// <summary>No survey was measured yet since the view opened (or the bindings changed): one is on its way.</summary>
+    public bool SurveyPending => Visible && !SetUpRequired && input.Survey is null;
+
     /// <summary>The host could not list nearby containers (it failed or returned nothing), as opposed to listing none.</summary>
-    public bool SurveyUnavailable => Visible && !SetUpRequired && input.Survey is null;
+    public bool SurveyUnavailable => Visible && !SetUpRequired && input.Survey is { Survey: null };
+
+    /// <summary>When the list shown was measured; empty while none is shown. The host re-measures it every few seconds.</summary>
+    public string SurveyAge => !Visible || SetUpRequired || input.Survey is not { } read ? string.Empty
+        : read.AgeSeconds <= 0 ? "Nearby containers listed just now."
+        : FormattableString.Invariant($"Nearby containers listed {read.AgeSeconds} s ago.");
+
+    private PortBindSurvey? Survey => input.Survey?.Survey;
 
     private bool Editable => Visible && ReadOnlyReason is null && input.Ledger!.Mode == WorldLedgerMode.Active &&
         Stage == ExchangeBindStage.None;
@@ -224,7 +237,8 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
 
     private void Evaluate()
     {
-        if (input.Ledger is not { Exchange: not null } ledger || SelectedStation is not { } station || input.Survey?.Candidates is not { } listed)
+        var survey = Survey;
+        if (input.Ledger is not { Exchange: not null } ledger || SelectedStation is not { } station || survey?.Candidates is not { } listed)
         {
             Candidates = [];
             SelectedPortKey = null;
@@ -235,7 +249,7 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
             .Select(c =>
             {
                 // A key listed twice is ambiguous: Find refuses it, so the row says so.
-                var verdict = PortBindRules.Evaluate(ledger, station.Id, station.PortKey, input.Survey.Find(c.PortKey), input.Survey);
+                var verdict = PortBindRules.Evaluate(ledger, station.Id, station.PortKey, survey.Find(c.PortKey), survey);
                 var distance = double.IsFinite(c.DistanceMeters) ? FormattableString.Invariant($"{c.DistanceMeters:N0} m") : "distance unknown";
                 var label = $"{Label(c.DisplayName, "Container")} · {distance} · {PortBindRules.ContentsLabel(c.Contents)} · " +
                     (verdict.Eligible ? "eligible" : "not eligible");
@@ -245,7 +259,7 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
     }
 
     private string NameOf(string portKey) =>
-        input.Survey?.Find(portKey) is { } candidate ? Label(candidate.DisplayName, "the container") : "the container";
+        Survey?.Find(portKey) is { } candidate ? Label(candidate.DisplayName, "the container") : "the container";
 
     private static string Label(string? name, string fallback)
     {

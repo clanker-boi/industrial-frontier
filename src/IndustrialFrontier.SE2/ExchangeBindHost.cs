@@ -20,6 +20,13 @@ public sealed record PortBindRequest(Guid SessionGeneration, long ExpectedRevisi
     public bool Rebind => ReplacesPortKey is not null;
 }
 
+/// <summary>
+/// The last bind survey the host measured, and how many whole seconds ago. Survey null: the host tried and nothing could
+/// be measured. A null <see cref="PortBindSurveyRead"/> (from CaptureBindCandidates) means no survey was measured yet for
+/// this view, session and bindings: one is pending.
+/// </summary>
+public sealed record PortBindSurveyRead(PortBindSurvey? Survey, int AgeSeconds);
+
 /// <summary>Host seam for Exchange set-up and port binding. Every write runs on the server scene.</summary>
 public interface IExchangeBindHost
 {
@@ -27,11 +34,25 @@ public interface IExchangeBindHost
     bool IsBindingAvailable { get; }
 
     /// <summary>
-    /// The containers within 50 m of the player and the state of each bound port, measured on the server scene for
-    /// this world and session (D1, D2). The UI host calls this on the engine queue. Null when nothing could be measured.
-    /// A container whose facts cannot be read is listed with unknown (null) facts or left out, never guessed.
+    /// The panel's set-up and bind view (the Exchange tab of an open panel) was shown (true) or hidden (false). The bind
+    /// survey is measured only while it is shown: once as soon as it opens, then at most once per the host's survey
+    /// interval. Hiding it stops the survey and drops the last result. Any thread; only records the state.
     /// </summary>
-    PortBindSurvey? CaptureBindCandidates(WorldLedger ledger, Guid sessionGeneration);
+    void SetBindViewOpen(bool open);
+
+    /// <summary>
+    /// The player asked to refresh the list: while the view is open, the next refresh measures a survey whatever the
+    /// interval. Ignored while it is closed. Any thread; only records the request.
+    /// </summary>
+    void RequestBindSurvey();
+
+    /// <summary>
+    /// The last survey of the containers within 50 m of the player and the state of each bound port, measured on the
+    /// server scene for this world and session (D1, D2), with its age. The UI host calls this on the engine queue, and
+    /// only while the bind view is open. Null while the view is closed or no survey was measured yet (pending). A
+    /// container whose facts cannot be read is listed with unknown (null) facts or left out, never guessed.
+    /// </summary>
+    PortBindSurveyRead? CaptureBindCandidates(WorldLedger ledger, Guid sessionGeneration);
 
     /// <summary>
     /// On the server scene, recheck maySubmit and the same authority and settings as a trade, then set up the Exchange
@@ -84,7 +105,11 @@ internal sealed class UnavailableExchangeBindHost : IExchangeBindHost
 
     public bool IsBindingAvailable => false;
 
-    public PortBindSurvey? CaptureBindCandidates(WorldLedger ledger, Guid sessionGeneration) => null;
+    public void SetBindViewOpen(bool open) { }
+
+    public void RequestBindSurvey() { }
+
+    public PortBindSurveyRead? CaptureBindCandidates(WorldLedger ledger, Guid sessionGeneration) => null;
 
     public void SubmitSetUp(ExchangeSetUpRequest request, Func<bool> maySubmit, Action<LedgerCommandResult?> completed) =>
         completed(new LedgerCommandResult(LedgerCommandRefusal.NotReady, null, null, null));

@@ -75,11 +75,13 @@ public sealed class LedgerPanelScreen : ScreenView
     private readonly TextBlock bindDetail = Field("IfPanelExchangeBindDetail");
     private readonly TextBlock bindPrompt = Field("IfPanelExchangeBindPrompt");
     private readonly TextBlock bindFeedback = Field("IfPanelExchangeBindFeedback");
+    private readonly TextBlock bindSurveyAge = Field("IfPanelExchangeBindSurveyAge");
     private readonly Button setUp = ActionButton(LedgerPanelView.ExchangeSetUpName, LedgerPanelView.ExchangeSetUpLabel);
     private readonly Button bindPort = ActionButton(LedgerPanelView.ExchangeBindName, LedgerPanelView.ExchangeBindLabel);
     private readonly Button rebindPort = ActionButton(LedgerPanelView.ExchangeRebindName, LedgerPanelView.ExchangeRebindLabel);
     private readonly Button bindApply = ActionButton(LedgerPanelView.ExchangeApplyBindName, LedgerPanelView.ExchangeApplyBindLabel);
     private readonly Button bindCancel = ActionButton(LedgerPanelView.ExchangeCancelBindName, LedgerPanelView.EnableCancelLabel);
+    private readonly Button bindRefresh = ActionButton(LedgerPanelView.ExchangeRefreshBindName, LedgerPanelView.ExchangeRefreshBindLabel);
     private IReadOnlyList<ExchangeBindStation> bindStations = [];
     private IReadOnlyList<ExchangeBindRow> bindRows = [];
 
@@ -110,6 +112,7 @@ public sealed class LedgerPanelScreen : ScreenView
     private readonly TextBlock compatibility = Field("IfPanelCompatibility");
 
     private readonly TabControl tabs;
+    private readonly TabItem exchangeTab;
     private LedgerPanelViewModel? model;
     private bool applying;
     private int wasDisposed;
@@ -183,13 +186,15 @@ public sealed class LedgerPanelScreen : ScreenView
         rebindPort.Click += (_, _) => model?.OfferBind();
         bindApply.Click += (_, _) => model?.ApplyBind();
         bindCancel.Click += (_, _) => model?.CancelBind();
+        bindRefresh.Click += (_, _) => model?.RefreshBindCandidates();
         bindSection.Children.Add(Heading("Set up ports"));
         bindSection.Children.Add(bindAccess);
         bindSection.Children.Add(bindStation);
         bindSection.Children.Add(bindCandidate);
+        bindSection.Children.Add(bindSurveyAge);
         bindSection.Children.Add(bindDetail);
         bindSection.Children.Add(bindPrompt);
-        bindSection.Children.Add(Buttons(setUp, bindPort, rebindPort, bindApply, bindCancel));
+        bindSection.Children.Add(Buttons(setUp, bindPort, rebindPort, bindRefresh, bindApply, bindCancel));
         bindSection.Children.Add(bindFeedback);
 
         notEnabled.Text = LedgerPanelView.NotEnabledText;
@@ -221,7 +226,7 @@ public sealed class LedgerPanelScreen : ScreenView
             Items =
             {
                 Tab("Ledger", new StackPanel { Spacing = 12, Children = { compatibility, notEnabledSection, ledgerSection } }),
-                Tab("Exchange", new StackPanel
+                (exchangeTab = Tab("Exchange", new StackPanel
                 {
                     Spacing = 10,
                     Children =
@@ -230,7 +235,7 @@ public sealed class LedgerPanelScreen : ScreenView
                         acknowledgement, acknowledgementFeedback, bindSection,
                         Heading("Recent receipts"), exchangeReceipts
                     }
-                }),
+                })),
                 Tab("Diagnostics", new StackPanel
                 {
                     Spacing = 10,
@@ -296,12 +301,16 @@ public sealed class LedgerPanelScreen : ScreenView
         // scrolls it only when nothing below (the tab's own ScrollViewer) already did.
         AddHandler(PointerWheelChangedEvent, OnWheelTunnel, RoutingStrategies.Tunnel, handledEventsToo: true);
         AddHandler(PointerWheelChangedEvent, OnWheelBubble, RoutingStrategies.Bubble, handledEventsToo: true);
+        // The bind survey runs only while the Exchange tab is shown. SelectionChanged also bubbles up from the tabs'
+        // combo boxes; the model only passes on a change of the shown state.
+        tabs.SelectionChanged += (_, _) => model?.ShowExchangeTab(ReferenceEquals(tabs.SelectedItem, exchangeTab));
         // ScreenManager supplies the initial model in the base constructor.
         if (DataContext is LedgerPanelViewModel initial)
         {
             model = initial;
             initial.InitializeControls();
             initial.AttachScreen(this);
+            initial.ShowExchangeTab(ReferenceEquals(tabs.SelectedItem, exchangeTab));
         }
     }
 
@@ -373,12 +382,15 @@ public sealed class LedgerPanelScreen : ScreenView
             var idle = bind.Stage == ExchangeBindStage.None;
             var confirming = bind.Stage is ExchangeBindStage.ConfirmSetUp or ExchangeBindStage.ConfirmBind;
             bindAccess.Text = bind.ReadOnlyReason ?? (bind.SetUpRequired ? "Set up the Frontier Exchange before binding ports." :
+                bind.SurveyPending ? "Listing nearby containers…" :
                 bind.SurveyUnavailable ? "Nearby containers could not be read. Try again in a moment." :
                 bind.SelectedStation is not null && bindRows.Count == 0
                     ? "No containers found within 50 m. Stand near a cargo container on a static grid." : string.Empty);
             bindAccess.IsVisible = bindAccess.Text.Length > 0;
             bindStation.IsVisible = bindCandidate.IsVisible = !bind.SetUpRequired;
             bindStation.IsEnabled = bindCandidate.IsEnabled = idle && bind.ReadOnlyReason is null;
+            bindSurveyAge.Text = bind.SurveyAge;
+            bindSurveyAge.IsVisible = bindSurveyAge.Text.Length > 0;
             bindDetail.Text = bind.SelectedCandidate?.Refusal ?? string.Empty;
             bindPrompt.Text = bind.Prompt;
             setUp.IsVisible = bind.SetUpRequired && idle;
@@ -387,6 +399,8 @@ public sealed class LedgerPanelScreen : ScreenView
             bindPort.IsEnabled = bind.CanBind;
             rebindPort.IsVisible = !bind.SetUpRequired && idle && bind.SelectedStation is { PortKey: not null };
             rebindPort.IsEnabled = bind.CanRebind;
+            bindRefresh.IsVisible = !bind.SetUpRequired && idle;
+            bindRefresh.IsEnabled = bind.ReadOnlyReason is null;
             bindApply.IsVisible = bindCancel.IsVisible = confirming;
             bindFeedback.Text = bind.Status;
         }
@@ -605,6 +619,7 @@ internal sealed class LedgerPanelViewModel : ScreenViewModel
     private LedgerPanel.Presentation displayed;
     private LedgerPanelScreen? screen;
     private int closeRequested;
+    private bool exchangeTabShown;
     private readonly ExchangeTabModel exchange;
     private readonly ExchangeBindModel binding;
 
@@ -741,6 +756,19 @@ internal sealed class LedgerPanelViewModel : ScreenViewModel
         screen?.ApplyBinding(binding);
     }
 
+    // UI thread. Passes on only a change: the panel tells the host, which surveys only while the tab is shown.
+    internal void ShowExchangeTab(bool shown)
+    {
+        if (shown == exchangeTabShown || (shown && IsClosing)) return;
+        exchangeTabShown = shown;
+        actions.ShowBindView(this, shown);
+    }
+
+    internal void RefreshBindCandidates()
+    {
+        if (!IsClosing) actions.RefreshBindSurvey(this);
+    }
+
     // R01 N1 binding: every write waits for the player's explicit Apply after the confirmation prompt.
     internal void SelectBindStation(string stationId)
     {
@@ -816,6 +844,7 @@ internal sealed class LedgerPanelViewModel : ScreenViewModel
     public override void OnClosing()
     {
         Volatile.Write(ref closeRequested, 1);
+        ShowExchangeTab(false);
         base.OnClosing();
     }
 

@@ -18,7 +18,11 @@ namespace IndustrialFrontier.SE2.Plugin;
 /// most once, after the port facts were refreshed, and null means the outcome could not be established.
 ///
 /// Reads. CapturePorts and CaptureBindCandidates run on the engine queue and only return what an earlier server-scene
-/// refresh measured for the same session generation and the same bindings; each call queues at most one refresh.
+/// refresh measured for the same session generation and the same bindings; each call queues at most one refresh. The
+/// bound ports are read on every refresh (about once a second while a world is loaded): a key resolve per port. The bind
+/// survey (a 50 m scan, 5 to 9 ms next to a large base in W2) runs only while the panel's bind view is open
+/// (SetBindViewOpen) and the panel keeps asking: once when the view opens or the player asks to refresh, otherwise at
+/// most once per <see cref="SurveyInterval"/>. In between the panel shows the last survey with its age.
 ///
 /// Economy. An accepted Set up, and an accepted Acknowledge that leaves the ledger Active (a replay included, since its
 /// first response may have been lost), wake the tick (LedgerRuntime.WakeEconomy, idempotent): its in-memory gate cannot
@@ -35,9 +39,16 @@ internal sealed class ExchangeHost : IExchangePanelHost, IExchangeBindHost
     /// <summary>A bind survey is measured only while the panel asked for one within this window.</summary>
     internal static readonly TimeSpan SurveyWantedFor = TimeSpan.FromSeconds(5);
 
+    /// <summary>
+    /// While the bind view stays open, a survey is re-measured at most this often. Opening the view, a refresh request or
+    /// a change of bindings measures one at the next refresh instead.
+    /// </summary>
+    internal static readonly TimeSpan SurveyInterval = TimeSpan.FromSeconds(5);
+
     private sealed record PortCache(Guid Generation, PortBinding[] Bindings, IReadOnlyList<ExchangePortObservation> Ports);
 
-    private sealed record SurveyCache(Guid Generation, PortBinding[] Bindings, PortBindSurvey? Survey);
+    // View: the bind-view epoch it was measured for, so a survey from before a close is never shown after a reopen.
+    private sealed record SurveyCache(Guid Generation, PortBinding[] Bindings, PortBindSurvey? Survey, long MeasuredAt, long View);
 
     private sealed record Refresh(LedgerHostCommands.Host Host, long QueuedAt);
 
@@ -46,10 +57,13 @@ internal sealed class ExchangeHost : IExchangePanelHost, IExchangeBindHost
     private readonly Func<bool> tradingEnabled;
     private readonly Func<bool> commandsPaused;
     private readonly Action wake;
+    private readonly Func<long> clock;
     private PortCache? ports;
     private SurveyCache? survey;
     private Refresh? refreshing;
-    private long surveyWantedAt; // Environment.TickCount64 of the panel's last survey read; 0: never asked
+    private long surveyWantedAt; // clock of the panel's last survey read; 0: never asked
+    private long bindView; // even: the bind view is closed; odd: open. Each open or close adds one (the epoch).
+    private int surveyRequested; // 1: measure a survey at the next refresh, whatever the interval
 
     /// <summary>
     /// The host for an available provider, or null: the panel then keeps its unavailable defaults. Production passes
@@ -64,7 +78,7 @@ internal sealed class ExchangeHost : IExchangePanelHost, IExchangeBindHost
     /// </summary>
 #if IF_CONTRACT_TESTS
     internal ExchangeHost(IExchangePortProvider provider, Action<string> report, Func<bool>? tradingEnabled = null,
-        Func<bool>? commandsPaused = null, Action? wake = null)
+        Func<bool>? commandsPaused = null, Action? wake = null, Func<long>? milliseconds = null)
 #else
     internal ExchangeHost(IExchangePortProvider provider, Action<string> report)
 #endif
@@ -75,10 +89,12 @@ internal sealed class ExchangeHost : IExchangePanelHost, IExchangeBindHost
         this.tradingEnabled = tradingEnabled ?? (() => PlayerDiagnostics.Settings.IFExchangeTrading);
         this.commandsPaused = commandsPaused ?? (() => LedgerRuntime.CommandsPaused);
         this.wake = wake ?? LedgerRuntime.WakeEconomy;
+        clock = milliseconds ?? (static () => Environment.TickCount64);
 #else
         this.tradingEnabled = () => PlayerDiagnostics.Settings.IFExchangeTrading;
         this.commandsPaused = () => LedgerRuntime.CommandsPaused;
         this.wake = LedgerRuntime.WakeEconomy;
+        clock = static () => Environment.TickCount64;
 #endif
     }
 
@@ -107,17 +123,41 @@ internal sealed class ExchangeHost : IExchangePanelHost, IExchangeBindHost
             ? cached.Ports : [];
     }
 
-    public PortBindSurvey? CaptureBindCandidates(WorldLedger ledger, Guid sessionGeneration)
+    public void SetBindViewOpen(bool open)
     {
-        if (ledger?.Exchange is not { } exchange || sessionGeneration == Guid.Empty || !ReadsAllowed()) return null;
-        var now = Environment.TickCount64;
+        // Only the state is recorded here (any thread). A survey measured for an earlier epoch is never shown again.
+        while (true)
+        {
+            var view = Volatile.Read(ref bindView);
+            if (IsOpen(view) == open) return;
+            if (Interlocked.CompareExchange(ref bindView, view + 1, view) != view) continue;
+            Volatile.Write(ref survey, null);
+            Volatile.Write(ref surveyRequested, open ? 1 : 0);
+            return;
+        }
+    }
+
+    public void RequestBindSurvey()
+    {
+        if (IsOpen(Volatile.Read(ref bindView))) Volatile.Write(ref surveyRequested, 1);
+    }
+
+    private static bool IsOpen(long view) => (view & 1) != 0;
+
+    public PortBindSurveyRead? CaptureBindCandidates(WorldLedger ledger, Guid sessionGeneration)
+    {
+        var view = Volatile.Read(ref bindView);
+        if (!IsOpen(view) || ledger?.Exchange is not { } exchange || sessionGeneration == Guid.Empty || !ReadsAllowed()) return null;
+        var now = clock();
         // A survey is kept fresh only while the panel keeps asking: after a gap the old one is not shown again.
         var wantedBefore = Interlocked.Exchange(ref surveyWantedAt, now);
         QueueRefresh(sessionGeneration);
         if (wantedBefore == 0 || now - wantedBefore >= (long)SurveyWantedFor.TotalMilliseconds) return null;
         var cached = Volatile.Read(ref survey);
-        return cached is not null && cached.Generation == sessionGeneration && cached.Bindings.SequenceEqual(exchange.Ports)
-            ? cached.Survey : null;
+        return cached is not null && cached.View == view && cached.Generation == sessionGeneration &&
+            cached.Bindings.SequenceEqual(exchange.Ports)
+            ? new PortBindSurveyRead(cached.Survey, (int)Math.Clamp((now - cached.MeasuredAt) / 1000, 0, int.MaxValue))
+            : null;
     }
 
     // Engine queue (the panel's Compose). At most one refresh per host is pending; one presumed dropped is replaced.
@@ -127,7 +167,7 @@ internal sealed class ExchangeHost : IExchangePanelHost, IExchangeBindHost
         {
             var selected = LedgerHostCommands.FindHost(CurrentScene(), out _);
             if (selected is null || selected.State.SessionGeneration != sessionGeneration) return;
-            var now = Environment.TickCount64;
+            var now = clock();
             var pending = Volatile.Read(ref refreshing);
             if (pending is not null && pending.Host == selected && now - pending.QueuedAt < (long)RefreshStuckAfter.TotalMilliseconds)
                 return;
@@ -143,7 +183,7 @@ internal sealed class ExchangeHost : IExchangePanelHost, IExchangeBindHost
             {
                 selected.Server.Scene.MoveToDCS().OnCompleted(() =>
                 {
-                    try { if (OnServerScene(selected)) RefreshOnServerScene(selected); }
+                    try { if (OnServerScene(selected)) RefreshOnServerScene(selected, maySurvey: true); }
                     catch (Exception ex) when (ex is not OutOfMemoryException) { report($"Exchange port refresh failed ({ex.GetType().Name})."); }
                     finally { Interlocked.CompareExchange(ref refreshing, null, ticket); }
                 });
@@ -157,8 +197,10 @@ internal sealed class ExchangeHost : IExchangePanelHost, IExchangeBindHost
         catch (Exception ex) when (ex is not OutOfMemoryException) { report($"Exchange port refresh not queued ({ex.GetType().Name})."); }
     }
 
-    // Server scene only. Read-only: observes each bound port and, while the panel wants one, the bind survey.
-    private void RefreshOnServerScene(LedgerHostCommands.Host selected)
+    // Server scene only. Read-only: observes each bound port and, when one is due (SurveyDue), the bind survey. The
+    // refresh after a command passes maySurvey false: a Bind has just measured its own, and a second scan in the same
+    // continuation would double the hitch; the next periodic refresh measures one if the bindings changed.
+    private void RefreshOnServerScene(LedgerHostCommands.Host selected, bool maySurvey)
     {
         if (!ReadsAllowed()) return;
         var generation = selected.State.SessionGeneration;
@@ -166,7 +208,7 @@ internal sealed class ExchangeHost : IExchangePanelHost, IExchangeBindHost
         if (exchange is null)
         {
             Volatile.Write(ref ports, new PortCache(generation, [], []));
-            Volatile.Write(ref survey, new SurveyCache(generation, [], null));
+            Volatile.Write(ref survey, null);
             return;
         }
         var observed = new List<ExchangePortObservation>(exchange.Ports.Length);
@@ -179,10 +221,26 @@ internal sealed class ExchangeHost : IExchangePanelHost, IExchangeBindHost
             observed.Add(new(binding.StationId, observation, presence?.PortKey == binding.PortKey ? presence.DistanceMeters : null));
         }
         Volatile.Write(ref ports, new PortCache(generation, exchange.Ports, observed.ToArray()));
+        if (!maySurvey || !SurveyDue(generation, exchange.Ports, out var view)) return;
+        var measured = Read(() => provider.SurveyBindCandidates(selected.Server, exchange), "bind survey");
+        // Measured for the epoch read before the scan: a close or reopen meanwhile makes it unreadable.
+        Volatile.Write(ref survey, new SurveyCache(generation, exchange.Ports, measured, clock(), view));
+    }
+
+    // Server scene. A survey is due only while the bind view is open and the panel asked within SurveyWantedFor, and then
+    // only when the player asked for one (opening the view counts), none is held for this view, session and bindings, or
+    // the one held is SurveyInterval old.
+    private bool SurveyDue(Guid generation, PortBinding[] bindings, out long view)
+    {
+        view = Volatile.Read(ref bindView);
+        var now = clock();
         var wanted = Volatile.Read(ref surveyWantedAt);
-        if (wanted != 0 && Environment.TickCount64 - wanted < (long)SurveyWantedFor.TotalMilliseconds)
-            Volatile.Write(ref survey, new SurveyCache(generation, exchange.Ports,
-                Read(() => provider.SurveyBindCandidates(selected.Server, exchange), "bind survey")));
+        if (!IsOpen(view) || wanted == 0 || now - wanted >= (long)SurveyWantedFor.TotalMilliseconds) return false;
+        var requested = Interlocked.Exchange(ref surveyRequested, 0) != 0;
+        var cached = Volatile.Read(ref survey);
+        var current = cached is not null && cached.View == view && cached.Generation == generation &&
+            cached.Bindings.SequenceEqual(bindings) && now - cached.MeasuredAt < (long)SurveyInterval.TotalMilliseconds;
+        return requested || !current;
     }
 
     // A provider call that throws is an unknown fact (null), never an exception into the ledger command or the engine.
@@ -298,7 +356,7 @@ internal sealed class ExchangeHost : IExchangePanelHost, IExchangeBindHost
                         // The caller is resolved here, on the server scene; the client UI contributes no identity.
                         result = execute(selected, LedgerHostCommands.ResolveCaller(selected.Server, selected.Client));
                         if (wakeAfter(result)) Wake();
-                        try { RefreshOnServerScene(selected); }
+                        try { RefreshOnServerScene(selected, maySurvey: false); }
                         catch (Exception ex) when (ex is not OutOfMemoryException) { report($"Exchange port refresh failed ({ex.GetType().Name})."); }
                     }
                 }

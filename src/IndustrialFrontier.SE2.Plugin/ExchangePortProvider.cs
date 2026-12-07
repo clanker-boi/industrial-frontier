@@ -50,8 +50,9 @@ internal interface IExchangePortProvider
     /// <summary>
     /// The bind survey (owner decisions D1, D2, D4; ExchangeBinding.cs): every container within
     /// <see cref="PortBindSurvey.MaxCandidateDistanceMeters"/> of the player with its facts, and the state of each port
-    /// in <paramref name="exchange"/>.Ports. Null when nothing could be measured. Bounded: the host calls it at most once
-    /// per panel refresh (about once a second) while the opt-in is on and the Exchange is set up, and once per Bind.
+    /// in <paramref name="exchange"/>.Ports. Null when nothing could be measured. Bounded: the host calls it only while the
+    /// panel's bind view is open (opt-in on, Exchange set up), once when it opens or the player refreshes and otherwise at
+    /// most once per ExchangeHost.SurveyInterval (5 s), and once per Bind. Never while the panel or its Exchange tab is closed.
     /// </summary>
     PortBindSurvey? SurveyBindCandidates(Session server, WorldExchange exchange);
 }
