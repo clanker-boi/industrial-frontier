@@ -49,7 +49,7 @@ function New-SE2LedgerProbe {
     param([string]$RunId, [int]$Steps = 0, [switch]$Fill, [switch]$Initialize, [string]$SaveName, [string]$Plant,
         [ValidateSet('Absent', 'Exercise')][string]$Panel, [ValidateSet('Probe', 'Panel', 'PanelAbsent', 'Visual', 'Input')][string]$Ui, [switch]$Perf,
         [Collections.IDictionary]$Fixture, [ValidateSet('Withhold', 'OnSavedEntry', 'EnableFlow')][string]$Declare, [switch]$FrameHistory,
-        [ValidateSet('Survey', 'Verify', 'AnchorSurvey', 'AnchorVerify', 'W1bSurvey', 'W1bVerify', 'W2Survey', 'W2Verify', 'W3Survey', 'W3Perf', 'W3Kill', 'W3Reload')][string]$Spike, [ValidateSet('Fresh', 'Reload')][string]$Economy)
+        [ValidateSet('Survey', 'Verify', 'AnchorSurvey', 'AnchorVerify', 'W1bSurvey', 'W1bVerify', 'W2Survey', 'W2Verify', 'W3Survey', 'W3Perf', 'W3Kill', 'W3Reload', 'W4Survey', 'W4Copy')][string]$Spike, [ValidateSet('Fresh', 'Reload')][string]$Economy)
     Assert-SE2SaveCondition ($Steps -ge 0 -and $Steps -le 256) 'ledger steps'
     $probe = [ordered]@{ RunId = [Guid]::ParseExact($RunId, 'N').ToString('D'); Steps = $Steps
         Fill = [bool]$Fill; Initialize = [bool]$Initialize }
@@ -94,8 +94,8 @@ function New-SE2LedgerProbe {
         # R01 W1 spike window (docs/integration/R01-SPIKES.md): runs alone. Survey writes in a fresh fixture world and
         # saves its own run; Verify only reads that save and never saves.
         Assert-SE2SaveCondition ($Steps -eq 0 -and -not ($Fill -or $Plant -or $Panel -or $Ui -or $Perf -or $Fixture -or $Declare) -and
-            ([bool]$Initialize -eq ($Spike -cin 'W2Survey', 'W3Survey')) -and
-            ([bool]$SaveName -eq ($Spike -cin 'Survey', 'AnchorSurvey', 'W1bSurvey', 'W2Survey', 'W3Survey'))) 'ledger spike'
+            ([bool]$Initialize -eq ($Spike -cin 'W2Survey', 'W3Survey', 'W4Survey')) -and
+            ([bool]$SaveName -eq ($Spike -cin 'Survey', 'AnchorSurvey', 'W1bSurvey', 'W2Survey', 'W3Survey', 'W4Survey'))) 'ledger spike'
         $probe['Spike'] = $Spike
     }
     if ($Economy) {
@@ -1312,6 +1312,244 @@ function Get-SE2W3CaseResults {
     # Fixture lookups stop at 512 grids: a truncated lookup may miss a fixture, so every case built on that launch is void.
     foreach ($pair in @(@('survey', $Survey), @('reload', $Reload))) {
         if ($null -ne $pair[1] -and -not (Test-W3Bool $pair[1] 'fixtureScanTruncated' $false)) {
+            foreach ($name in @($results.Keys)) {
+                if ($results[$name].status -ne 'not-run') {
+                    $results[$name].status = 'failed'
+                    $results[$name].failures = @($results[$name].failures) + @($pair[0] + 'FixtureScanTruncatedOrUnknown')
+                }
+            }
+        }
+    }
+    return $results
+}
+
+# R01 W4 refusal texts: the Core settlement's DomainRejected error for each refusal the W4 survey provokes (the probe records
+# the text the host returns). LedgerW4GuardTests pins these copies to Core (FrontierMarket.Quote and StationExchange.Settle).
+$script:SE2W4CreditsMessage = 'Project account has insufficient credits.'
+$script:SE2W4StockMessage = 'Station has insufficient stock.'
+$script:SE2W4StationRoomMessage = 'Station cargo is full.'
+# The W4 market facts the verdicts use: FrontierState.Fixture's default stocks and the foundry's consumption a tick, the haul
+# size, the receipt ring size (StationExchange.MaxReceipts) and the minimum separation. LedgerW4GuardTests pins them.
+$script:SE2W4QuarryDefaultStock = 300
+$script:SE2W4FoundryDefaultStock = 40
+$script:SE2W4FoundryConsumption = 5
+$script:SE2W4HaulUnits = 60
+$script:SE2W4RingSize = 1024
+$script:SE2W4MinSeparationMeters = 2000
+
+# R01 W4 two-station loop (docs/releases/R01-WRAPUP.md item A1): one verdict per W4 case from the short w4Summary fields of
+# the survey and the copy launch ($null when that launch did not run or gave no summary). Like Get-SE2W3CaseResults, a
+# case passes only on concrete outcomes: a missing field fails it, never passes it. Returns an ordered map:
+# case -> @{ status; failures; numbers }.
+function Get-SE2W4CaseResults {
+    param([System.Collections.IDictionary]$Survey, [System.Collections.IDictionary]$Copy)
+    $results = [ordered]@{}
+    function Get-W4([System.Collections.IDictionary]$From, [string]$Name) { if ($null -eq $From) { return $null } return $From[$Name] }
+    function Test-W4Text([System.Collections.IDictionary]$From, [string]$Name, [string[]]$Expected) {
+        $v = Get-W4 $From $Name; return $v -is [string] -and $Expected -ccontains $v }
+    function Test-W4Bool([System.Collections.IDictionary]$From, [string]$Name, [bool]$Expected) {
+        $v = Get-W4 $From $Name; return $v -is [bool] -and $v -eq $Expected }
+    function Test-W4Number([System.Collections.IDictionary]$From, [string]$Name) {
+        $v = Get-W4 $From $Name; return $null -ne $v -and $v -isnot [string] -and $v -isnot [bool] -and $v -is [ValueType] }
+    function Test-W4Equal([System.Collections.IDictionary]$From, [string]$Name, $Expected) {
+        return (Test-W4Number $From $Name) -and (Get-W4 $From $Name) -eq $Expected }
+    function Test-W4Applied([System.Collections.IDictionary]$From, [string]$Label, $OreDelta) {
+        return (Test-W4Text $From ($Label + '_outcome') @('Applied')) -and (Test-W4Bool $From ($Label + '_nativeInvoked') $true) -and
+            (Test-W4Equal $From ($Label + '_oreDelta') $OreDelta)
+    }
+    # Refused with the named refusal and text, no native call, no item moved and the account unchanged; the revision
+    # unchanged unless an economy tick landed between submit and completion (a tick publishes, a refusal does not).
+    function Get-W4RefusalFailures([System.Collections.IDictionary]$From, [string]$Label, [string]$Refusal, [string[]]$Text) {
+        $out = @()
+        if (-not (Test-W4Text $From ($Label + '_outcome') @('refused'))) { $out += $Label + ':notRefused' }
+        if (-not (Test-W4Text $From ($Label + '_refusal') @($Refusal))) { $out += $Label + ':refusal' }
+        if (-not (Test-W4Text $From ($Label + '_error') $Text)) { $out += $Label + ':text' }
+        if (-not (Test-W4Bool $From ($Label + '_nativeInvoked') $false)) { $out += $Label + ':nativeInvoked' }
+        if (-not (Test-W4Equal $From ($Label + '_oreDelta') 0)) { $out += $Label + ':itemsMoved' }
+        $cb = Get-W4 $From ($Label + '_creditsBefore'); $ca = Get-W4 $From ($Label + '_creditsAfter')
+        if (-not (Test-W4Number $From ($Label + '_creditsBefore')) -or -not (Test-W4Number $From ($Label + '_creditsAfter')) -or $cb -ne $ca) { $out += $Label + ':creditsChanged' }
+        $tb = Get-W4 $From ($Label + '_tickBefore'); $ta = Get-W4 $From ($Label + '_tickAfter')
+        $rb = Get-W4 $From ($Label + '_revisionBefore'); $ra = Get-W4 $From ($Label + '_revisionAfter')
+        if ($null -eq $tb -or $null -eq $ta -or $null -eq $rb -or $null -eq $ra) { $out += $Label + ':revisionMissing' }
+        elseif ($tb -eq $ta -and $rb -ne $ra) { $out += $Label + ':revisionChanged' }
+        return $out
+    }
+    function Add-W4Case([string]$Name, [System.Collections.Generic.List[string]]$Failures, [System.Collections.IDictionary]$Numbers, [string]$NotRun) {
+        $status = $(if ($NotRun) { 'not-run' } elseif ($Failures.Count) { 'failed' } else { 'passed' })
+        $results[$Name] = [ordered]@{ status = $status; failures = @($(if ($NotRun) { $NotRun } else { $Failures.ToArray() })); numbers = $Numbers }
+    }
+    $noSurvey = $(if ($null -eq $Survey) { 'survey gave no summary' } else { $null })
+
+    # Bind: both ports bound by the real host bind (the W4 probe has no forced bind), each candidate static; the two ports
+    # at least 2 km apart (the host's own bound-port distance and the probe's block-to-block distance); the far port cannot
+    # be bound from the quarry (not a candidate).
+    $f = [System.Collections.Generic.List[string]]::new()
+    $n = [ordered]@{ quarry = (Get-W4 $Survey 'bindQuarry_outcome'); foundry = (Get-W4 $Survey 'bindFoundry_outcome')
+        separationMeters = (Get-W4 $Survey 'bindFoundry_separationMeters'); portSeparationMeters = (Get-W4 $Survey 'atFoundry_portSeparationMeters')
+        farBind = ('' + (Get-W4 $Survey 'bindFoundryFar_outcome') + '/' + (Get-W4 $Survey 'bindFoundryFar_bindRefusal'))
+        foundryCandidateDistance = (Get-W4 $Survey 'bindFoundry_candidateDistance') }
+    foreach ($label in @('bindQuarry', 'bindFoundry')) {
+        if (-not (Test-W4Text $Survey ($label + '_outcome') @('accepted'))) { $f.Add($label + 'NotAccepted') }
+        if (-not (Test-W4Bool $Survey ($label + '_candidateStatic') $true)) { $f.Add($label + 'NotStatic') }
+    }
+    foreach ($k in @('bindFoundry_separationMeters', 'atFoundry_portSeparationMeters')) {
+        if (-not (Test-W4Number $Survey $k) -or (Get-W4 $Survey $k) -lt $script:SE2W4MinSeparationMeters) { $f.Add('under2km:' + $k) }
+    }
+    if (-not (Test-W4Text $Survey 'bindFoundryFar_outcome' @('refused')) -or -not (Test-W4Text $Survey 'bindFoundryFar_bindRefusal' @('CandidateMissing'))) { $f.Add('farBindNotRefused') }
+    Add-W4Case 'Bind' $f $n $noSurvey
+
+    # Two-station loop: buy 60 at the quarry, the Dev haul stand-in moves the same 60 (labelled), sell 60 at the foundry.
+    $f = [System.Collections.Generic.List[string]]::new()
+    $n = [ordered]@{ buy = (Get-W4 $Survey 'buyQuarry_outcome'); buyTotal = (Get-W4 $Survey 'buyQuarry_receiptTotal'); haul = (Get-W4 $Survey 'haulLabel')
+        withdrawn = (Get-W4 $Survey 'haulWithdrawn'); deposited = (Get-W4 $Survey 'haulDeposited'); sell = (Get-W4 $Survey 'sellFoundry_outcome')
+        sellTotal = (Get-W4 $Survey 'sellFoundry_receiptTotal')
+        credits = ('' + (Get-W4 $Survey 'buyQuarry_creditsBefore') + '->' + (Get-W4 $Survey 'sellFoundry_creditsAfter')) }
+    if (-not (Test-W4Applied $Survey 'buyQuarry' $script:SE2W4HaulUnits)) { $f.Add('quarryBuyNotApplied') }
+    if (-not (Test-W4Text $Survey 'haulLabel' @('devHaulStandIn'))) { $f.Add('haulNotLabelled') }
+    if (-not (Test-W4Equal $Survey 'haulWithdrawn' $script:SE2W4HaulUnits) -or -not (Test-W4Equal $Survey 'haulDeposited' $script:SE2W4HaulUnits)) { $f.Add('haulIncomplete') }
+    if (-not (Test-W4Applied $Survey 'sellFoundry' (-$script:SE2W4HaulUnits))) { $f.Add('foundrySellNotApplied') }
+    if (-not (Test-W4Number $Survey 'sellFoundry_creditsAfter') -or -not (Test-W4Number $Survey 'sellFoundry_creditsBefore') -or
+        (Get-W4 $Survey 'sellFoundry_creditsAfter') -le (Get-W4 $Survey 'sellFoundry_creditsBefore')) { $f.Add('sellDidNotPay') }
+    Add-W4Case 'TwoStationLoop' $f $n $noSurvey
+
+    # Price response (MKT-003): the delivery raises the foundry's stock by 60 and lowers its bid; two or more economy ticks
+    # later consumption has taken 5 a tick and the bid is up again.
+    $f = [System.Collections.Generic.List[string]]::new()
+    $sb = Get-W4 $Survey 'sellFoundry_stationStockBefore'; $sa = Get-W4 $Survey 'sellFoundry_stationStockAfter'
+    $tb = Get-W4 $Survey 'sellFoundry_tickBefore'; $ta = Get-W4 $Survey 'sellFoundry_tickAfter'
+    $bb = Get-W4 $Survey 'sellFoundry_bidBefore'; $ba = Get-W4 $Survey 'sellFoundry_bidAfter'
+    $tt = Get-W4 $Survey 'afterTicks_tick'; $st = Get-W4 $Survey 'afterTicks_foundryStock'; $bt = Get-W4 $Survey 'afterTicks_foundryBid'
+    $n = [ordered]@{ stock = ('' + $sb + '->' + $sa + '->' + $st); bid = ('' + $bb + '->' + $ba + '->' + $bt); tick = ('' + $tb + '->' + $ta + '->' + $tt) }
+    $all = @('sellFoundry_stationStockBefore', 'sellFoundry_stationStockAfter', 'sellFoundry_tickBefore', 'sellFoundry_tickAfter', 'sellFoundry_bidBefore',
+        'sellFoundry_bidAfter', 'afterTicks_tick', 'afterTicks_foundryStock', 'afterTicks_foundryBid')
+    $missing = @($all | Where-Object { -not (Test-W4Number $Survey $_) })
+    if ($missing.Count) { $f.Add('missing:' + ($missing -join '+')) }
+    else {
+        $n['ticksAfterDelivery'] = $tt - $ta
+        if ($sa -ne $sb + $script:SE2W4HaulUnits - $script:SE2W4FoundryConsumption * ($ta - $tb)) { $f.Add('deliveryStockWrong') }
+        if (-not ($ba -lt $bb)) { $f.Add('bidDidNotFall') }
+        if ($tt - $ta -lt 2) { $f.Add('fewerThan2Ticks') }
+        if ($st -ne $sa - $script:SE2W4FoundryConsumption * ($tt - $ta)) { $f.Add('consumptionWrong') }
+        if (-not ($bt -gt $ba)) { $f.Add('bidDidNotRise') }
+    }
+    Add-W4Case 'PriceResponse' $f $n $noSurvey
+
+    # Amendment 7 (ADR-010): stock at the defaults right after set-up, Tick anchored to the clock (no catch-up), then one
+    # tick a period: never ahead of the clock, never a period behind, never more than one step between samples, and every
+    # Advanced result applied exactly one tick and skipped none.
+    $f = [System.Collections.Generic.List[string]]::new()
+    $n = [ordered]@{ setUpFrameSeconds = (Get-W4 $Survey 'setUp_frameSeconds'); setUpTick = (Get-W4 $Survey 'setUp_tick'); setUpTarget = (Get-W4 $Survey 'setUp_target')
+        stocks = ('' + (Get-W4 $Survey 'setUp_quarryStock') + '/' + (Get-W4 $Survey 'setUp_foundryStock')); consumed = (Get-W4 $Survey 'setUp_consumed')
+        periodMs = (Get-W4 $Survey 'setUp_periodMs'); samples = (Get-W4 $Survey 'economySamples'); steps = (Get-W4 $Survey 'tickSteps')
+        maxStep = (Get-W4 $Survey 'tickMaxStep'); ahead = (Get-W4 $Survey 'tickAheadSamples'); lag = (Get-W4 $Survey 'tickLagSamples')
+        advancedSeen = (Get-W4 $Survey 'advancedSeen'); advancedNotSingle = (Get-W4 $Survey 'advancedNotSingle') }
+    if (-not (Test-W4Text $Survey 'setUp_outcome' @('accepted'))) { $f.Add('setUpNotAccepted') }
+    if (-not (Test-W4Number $Survey 'setUp_tick') -or -not (Test-W4Number $Survey 'setUp_target') -or
+        (Get-W4 $Survey 'setUp_tick') -ne (Get-W4 $Survey 'setUp_target')) { $f.Add('tickNotAnchored') }
+    if (-not (Test-W4Number $Survey 'setUp_tick') -or (Get-W4 $Survey 'setUp_tick') -lt 1) { $f.Add('setUpBeforeFirstPeriod') }
+    if (-not (Test-W4Equal $Survey 'setUp_quarryStock' $script:SE2W4QuarryDefaultStock) -or
+        -not (Test-W4Equal $Survey 'setUp_foundryStock' $script:SE2W4FoundryDefaultStock) -or
+        -not (Test-W4Equal $Survey 'setUp_consumed' 0)) { $f.Add('stockNotDefaultAfterSetUp') }
+    if (-not (Test-W4Number $Survey 'tickSteps') -or (Get-W4 $Survey 'tickSteps') -lt 2) { $f.Add('fewerThan2TickSteps') }
+    if (-not (Test-W4Number $Survey 'tickMaxStep') -or (Get-W4 $Survey 'tickMaxStep') -gt 1) { $f.Add('catchUpStep') }
+    if (-not (Test-W4Equal $Survey 'tickAheadSamples' 0)) { $f.Add('tickAheadOfClock') }
+    if (-not (Test-W4Equal $Survey 'tickLagSamples' 0)) { $f.Add('tickBehindClock') }
+    if (-not (Test-W4Number $Survey 'advancedSeen') -or (Get-W4 $Survey 'advancedSeen') -lt 1) { $f.Add('noAdvancedTickSeen') }
+    if (-not (Test-W4Equal $Survey 'advancedNotSingle' 0)) { $f.Add('advancedNotOneTick') }
+    Add-W4Case 'Amendment7' $f $n $noSurvey
+
+    # Refusals (MKT-002): funds, units in the port, station stock, station room and port room, each refused with its own
+    # refusal and text, before any native effect.
+    $f = [System.Collections.Generic.List[string]]::new()
+    $n = [ordered]@{ credits = ('' + (Get-W4 $Survey 'refuseCredits_refusal') + '/' + (Get-W4 $Survey 'refuseCredits_error'))
+        creditsQuoteTotal = (Get-W4 $Survey 'refuseCredits_quoteTotal')
+        units = ('' + (Get-W4 $Survey 'refuseUnits_refusal') + '/' + (Get-W4 $Survey 'refuseUnits_portRefusal'))
+        stock = ('' + (Get-W4 $Survey 'refuseStock_refusal') + '/' + (Get-W4 $Survey 'refuseStock_error'))
+        stationRoom = ('' + (Get-W4 $Survey 'refuseStationRoom_refusal') + '/' + (Get-W4 $Survey 'refuseStationRoom_error'))
+        stationRoomUnits = (Get-W4 $Survey 'stationRoomUnits')
+        portRoom = ('' + (Get-W4 $Survey 'refusePortRoom_refusal') + '/' + (Get-W4 $Survey 'refusePortRoom_portRefusal'))
+        portFillDeposited = (Get-W4 $Survey 'portFillDeposited') }
+    foreach ($x in @(Get-W4RefusalFailures $Survey 'refuseCredits' 'DomainRejected' @($script:SE2W4CreditsMessage))) { $f.Add($x) }
+    foreach ($x in @(Get-W4RefusalFailures $Survey 'refuseUnits' 'PortRejected' @('InsufficientUnits'))) { $f.Add($x) }
+    foreach ($x in @(Get-W4RefusalFailures $Survey 'refuseStock' 'DomainRejected' @($script:SE2W4StockMessage))) { $f.Add($x) }
+    foreach ($x in @(Get-W4RefusalFailures $Survey 'refuseStationRoom' 'DomainRejected' @($script:SE2W4StationRoomMessage))) { $f.Add($x) }
+    foreach ($x in @(Get-W4RefusalFailures $Survey 'refusePortRoom' 'PortRejected' @('InsufficientMass', 'InsufficientVolume'))) { $f.Add($x) }
+    if (-not (Test-W4Text $Survey 'refuseUnits_portRefusal' @('InsufficientUnits'))) { $f.Add('refuseUnits:portRefusal') }
+    if (-not (Test-W4Text $Survey 'refusePortRoom_portRefusal' @('InsufficientMass', 'InsufficientVolume'))) { $f.Add('refusePortRoom:portRefusal') }
+    if (-not (Test-W4Number $Survey 'refuseCredits_quoteTotal') -or -not (Test-W4Number $Survey 'refuseCredits_creditsBefore') -or
+        (Get-W4 $Survey 'refuseCredits_quoteTotal') -le (Get-W4 $Survey 'refuseCredits_creditsBefore')) { $f.Add('refuseCredits:quoteNotAboveCredits') }
+    Add-W4Case 'Refusals' $f $n $noSurvey
+
+    # Round trip at one station: two half buys cost at least the whole order's quote (splitting does not dodge the edge
+    # pricing), and selling the units straight back returns less than they cost: the spread is lost.
+    $f = [System.Collections.Generic.List[string]]::new()
+    $t1 = Get-W4 $Survey 'splitBuy1_receiptTotal'; $t2 = Get-W4 $Survey 'splitBuy2_receiptTotal'; $ts = Get-W4 $Survey 'roundTripSell_receiptTotal'
+    $q = Get-W4 $Survey 'quote10'
+    $n = [ordered]@{ splitBuy1 = $t1; splitBuy2 = $t2; sellBack = $ts; quote10 = $q }
+    foreach ($label in @('splitBuy1', 'splitBuy2')) { if (-not (Test-W4Applied $Survey $label 5)) { $f.Add($label + 'NotApplied') } }
+    if (-not (Test-W4Applied $Survey 'roundTripSell' (-10))) { $f.Add('sellBackNotApplied') }
+    if (-not ((Test-W4Number $Survey 'splitBuy1_receiptTotal') -and (Test-W4Number $Survey 'splitBuy2_receiptTotal') -and (Test-W4Number $Survey 'roundTripSell_receiptTotal'))) {
+        $f.Add('totalsMissing')
+    } else {
+        $n['loss'] = $t1 + $t2 - $ts
+        if (-not ($t1 + $t2 - $ts -gt 0)) { $f.Add('spreadNotLost') }
+        if (-not (Test-W4Number $Survey 'quote10') -or $t1 + $t2 -lt $q) { $f.Add('splitCheaperThanQuote') }
+    }
+    Add-W4Case 'RoundTrip' $f $n $noSurvey
+
+    # PERF-002 additions: the economy tick, a host trade and the panel's port read with the receipt ring full (1,024), the
+    # ring filled by real trades, and the copy loading and trading with the full ring.
+    $f = [System.Collections.Generic.List[string]]::new()
+    $n = [ordered]@{ receipts = (Get-W4 $Survey 'end_receipts'); payloadBytes = (Get-W4 $Survey 'end_payloadBytes'); fillTrades = (Get-W4 $Survey 'ringFillTrades')
+        fillFirstMedianMs = (Get-W4 $Survey 'fillMs_firstMedian'); fillFullMedianMs = (Get-W4 $Survey 'fillMs_fullMedian'); fillFullP95Ms = (Get-W4 $Survey 'fillMs_fullP95')
+        fillMaxMs = (Get-W4 $Survey 'fillMs_max'); buyFullRingHostMs = (Get-W4 $Survey 'buyFullRing_hostMs'); sellFullRingHostMs = (Get-W4 $Survey 'sellFullRing_hostMs')
+        tickAdvancedFullMedianMs = (Get-W4 $Survey 'tickAdvancedFull_medianMs'); tickAdvancedFullCount = (Get-W4 $Survey 'tickAdvancedFull_count')
+        tickAdvancedSmallMedianMs = (Get-W4 $Survey 'tickAdvancedSmall_medianMs'); tickNotDueFullMedianMs = (Get-W4 $Survey 'tickNotDueFull_medianMs')
+        captureFullMedianMs = (Get-W4 $Survey 'captureFull_medianMs'); captureSmallMedianMs = (Get-W4 $Survey 'captureSmall_medianMs')
+        copyReceipts = (Get-W4 $Copy 'first_receipts'); copyPayloadBytes = (Get-W4 $Copy 'first_payloadBytes'); copySellHostMs = (Get-W4 $Copy 'copySell_hostMs') }
+    if (-not (Test-W4Bool $Survey 'ringFillDone' $true) -or $null -ne (Get-W4 $Survey 'ringFillError') -or -not (Test-W4Equal $Survey 'ringFillFailures' 0)) { $f.Add('ringFillFailed') }
+    if (-not (Test-W4Equal $Survey 'end_receipts' $script:SE2W4RingSize)) { $f.Add('ringNotFull') }
+    foreach ($k in @('fillMs_firstMedian', 'fillMs_fullMedian', 'end_payloadBytes', 'tickAdvancedFull_medianMs', 'tickNotDueFull_medianMs', 'captureFull_medianMs')) {
+        if (-not (Test-W4Number $Survey $k)) { $f.Add('notTimed:' + $k) }
+    }
+    foreach ($label in @('buyFullRing', 'sellFullRing')) {
+        if (-not (Test-W4Text $Survey ($label + '_outcome') @('Applied')) -or -not (Test-W4Number $Survey ($label + '_hostMs')) -or
+            -not (Test-W4Equal $Survey ($label + '_receiptsAfter') $script:SE2W4RingSize)) { $f.Add($label + 'NotAppliedWithFullRing') }
+    }
+    if (-not (Test-W4Equal $Copy 'first_receipts' $script:SE2W4RingSize)) { $f.Add('copyRingNotFull') }
+    if (-not (Test-W4Number $Copy 'copySell_hostMs')) { $f.Add('copyTradeNotTimed') }
+    Add-W4Case 'PERF-002' $f $n $noSurvey
+
+    # Copied save: a copy of the survey save under a new run name holds both bindings (same keys), the full ring (same last
+    # order) and the same account; both ports resolve there and read Isolated; the quarry port still trades.
+    $f = [System.Collections.Generic.List[string]]::new()
+    $n = [ordered]@{ bindings = (Get-W4 $Copy 'first_bindings')
+        receipts = ('' + (Get-W4 $Survey 'end_receipts') + '->' + (Get-W4 $Copy 'first_receipts'))
+        credits = ('' + (Get-W4 $Survey 'end_credits') + '->' + (Get-W4 $Copy 'first_credits'))
+        quarryWriters = (Get-W4 $Copy 'copyPorts_quarryWriters'); foundryWriters = (Get-W4 $Copy 'copyPorts_foundryWriters')
+        copySell = (Get-W4 $Copy 'copySell_outcome') }
+    foreach ($k in @('quarryKey', 'foundryKey', 'lastReceiptOrderId')) {
+        $a = Get-W4 $Survey ('end_' + $k); $b = Get-W4 $Copy ('first_' + $k)
+        $same = $a -is [string] -and $a.Length -gt 0 -and $a -ceq $b
+        $n[$k + 'Same'] = $same
+        if (-not $same) { $f.Add('changedAcrossCopy:' + $k) }
+    }
+    foreach ($k in @('receipts', 'credits')) {
+        if (-not (Test-W4Number $Survey ('end_' + $k)) -or -not (Test-W4Number $Copy ('first_' + $k)) -or
+            (Get-W4 $Survey ('end_' + $k)) -ne (Get-W4 $Copy ('first_' + $k))) { $f.Add('changedAcrossCopy:' + $k) }
+    }
+    if (-not (Test-W4Equal $Copy 'first_bindings' 2)) { $f.Add('copyBindingsNot2') }
+    foreach ($station in @('quarry', 'foundry')) {
+        if (-not (Test-W4Bool $Copy ('first_' + $station + 'KeyMatchesPort') $true)) { $f.Add($station + 'KeyNotThePort') }
+        if (-not (Test-W4Bool $Copy ('copyPorts_' + $station + 'Resolved') $true)) { $f.Add($station + 'NotResolvedInCopy') }
+        if (-not (Test-W4Text $Copy ('copyPorts_' + $station + 'Writers') @('Isolated'))) { $f.Add($station + 'NotIsolatedInCopy') }
+    }
+    if (-not (Test-W4Applied $Copy 'copySell' (-1))) { $f.Add('copySellNotApplied') }
+    Add-W4Case 'CopiedSave' $f $n $(if ($null -eq $Survey) { 'survey gave no summary' } elseif ($null -eq $Copy) { 'copy gave no summary' } else { $null })
+
+    # Fixture lookups stop at 512 grids or 40,000 blocks: a truncated lookup may miss a fixture, so every case is void.
+    foreach ($pair in @(@('survey', $Survey), @('copy', $Copy))) {
+        if ($null -ne $pair[1] -and -not (Test-W4Bool $pair[1] 'fixtureScanTruncated' $false)) {
             foreach ($name in @($results.Keys)) {
                 if ($results[$name].status -ne 'not-run') {
                     $results[$name].status = 'failed'
