@@ -316,19 +316,22 @@ public sealed class ExchangeTabModelTests
 
     [Theory]
     [InlineData(false, true, false, "Port not read while trading is off")]
-    [InlineData(true, false, false, "Port not read while trading is unavailable")]
-    [InlineData(true, true, true, "Port not read while the Exchange is paused")]
+    [InlineData(false, false, true, "Port not read while trading is off")]
+    [InlineData(true, false, true, "Port not read while trading is unavailable")]
+    [InlineData(true, true, true, "Port not read while trading is paused on this game version")]
     [InlineData(true, true, false, "Port quantity unavailable")]
-    public void TheBoardSaysWhyPortsWereNotRead(bool enabled, bool available, bool paused, string port)
+    public void TheBoardSaysWhyPortsWereNotRead(bool enabled, bool available, bool untestedBuild, string port)
     {
-        // The host reads no port while trading is off, unavailable or paused, and returns none.
+        // The host reads no port while trading is off, unavailable or paused on an untested build, and returns none.
+        // The ledger's own Paused flag does not stop reads, so it gives no reason.
         var ledger = WorldLedger.Create(23, FrontierState.Fixture(), exchange: WorldExchange.Create(Commodity) with
         {
             Ports = [new(Station, Port, 1)],
-            Paused = paused
+            Paused = true
         });
         var model = new ExchangeTabModel(() => 0);
-        model.Apply(new(ledger, Generation, [], enabled, available, LedgerCommandRefusal.None));
+        model.Apply(new(ledger, Generation, [], enabled, available,
+            untestedBuild ? LedgerCommandRefusal.UntestedGameBuild : LedgerCommandRefusal.None));
         Assert.Equal(port, model.Board!.Rows.Single(row => row.Station.Id == Station).Port);
     }
 

@@ -89,6 +89,10 @@ public sealed class ExchangePanelViewTests
         var low = state with { Stations = [state.Stations[0] with { Stock = 3 }, state.Stations[1]] };
         Assert.Equal(ExchangeRefusalMessages.ForDomain("Station has insufficient stock."),
             ExchangePanelView.Preview(Ledger(low), Quarry.StationId, TradeSide.Buy, 4, Quarry, Generation, Nonce).Refusal);
+        // Another refusal at an empty station keeps its own reason.
+        Assert.Equal(ExchangeRefusalMessages.ForDomain($"Trade quantity must be 1..{FrontierMarket.MaxUnitsPerTrade} and side must be Buy or Sell."),
+            ExchangePanelView.Preview(Ledger(empty), Quarry.StationId, TradeSide.Buy, FrontierMarket.MaxUnitsPerTrade + 1, Quarry,
+                Generation, Nonce).Refusal);
         // Selling to an empty station is still offered.
         Assert.Null(ExchangePanelView.Preview(Ledger(empty), Quarry.StationId, TradeSide.Sell, 1, Quarry, Generation, Nonce).Refusal);
     }

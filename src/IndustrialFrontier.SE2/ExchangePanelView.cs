@@ -94,8 +94,9 @@ public sealed record ExchangePanelView(long Tick, decimal Credits, IReadOnlyList
         var state = ledger.State;
         var quote = FrontierMarket.Quote(state, stationId, side, units);
         if (quote.Error is { } error)
-            return Refused(side == TradeSide.Buy && state.Stations.FirstOrDefault(candidate => candidate.Id == stationId)
-                is { Stock: 0 } ? ExchangeRefusalMessages.OutOfStock : ExchangeRefusalMessages.ForDomain(error));
+            return Refused(error == "Station has insufficient stock." &&
+                state.Stations.FirstOrDefault(candidate => candidate.Id == stationId) is { Stock: 0 }
+                ? ExchangeRefusalMessages.OutOfStock : ExchangeRefusalMessages.ForDomain(error));
 
         var station = state.Stations.First(candidate => candidate.Id == stationId);
         var buying = side == TradeSide.Buy;

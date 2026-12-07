@@ -66,13 +66,14 @@ internal sealed class ExchangeTabModel(Func<long>? milliseconds = null)
         _ => null
     });
 
-    // The host reads no port while trading is off, unavailable or paused (ExchangeHost.ReadsAllowed): say so on the board
-    // instead of "Port quantity unavailable", which reads like a broken port.
+    // The host reads no port while trading is off, unavailable or paused on an untested game build
+    // (ExchangeHost.ReadsAllowed; the panel reports that pause as Blocked UntestedGameBuild): say so on the board instead
+    // of "Port quantity unavailable", which reads like a broken port. The ledger's own Paused flag does not stop reads.
     private static string? PortsNotRead(ExchangeTabInput input) => input switch
     {
         { TradingEnabled: false } => "Port not read while trading is off",
         { TradingAvailable: false } => "Port not read while trading is unavailable",
-        { Ledger.Exchange.Paused: true } => "Port not read while the Exchange is paused",
+        { Blocked: LedgerCommandRefusal.UntestedGameBuild } => "Port not read while trading is paused on this game version",
         _ => null
     };
 

@@ -135,6 +135,8 @@ public sealed class LedgerPanelScreen : ScreenView
         ledgerSection.Children.Add(status);
         ledgerSection.Children.Add(buttons);
 
+        foreach (var combo in new[] { exchangeStation, exchangeSide, bindStation, bindCandidate })
+            combo.DropDownOpened += (_, _) => CloseIfLocked(combo);
         exchangeStation.SelectionChanged += (_, _) => { if (!RevertLocked(exchangeStation)) ExchangeEdited(); };
         exchangeSide.SelectionChanged += (_, _) => { if (!RevertLocked(exchangeSide)) ExchangeEdited(); };
         exchangeQuantity.TextChanged += (_, _) => ExchangeEdited();
@@ -485,6 +487,14 @@ public sealed class LedgerPanelScreen : ScreenView
         }
         combo.IsDropDownOpen = false;
         lockedSelection[combo] = combo.SelectedIndex;
+        // Keyboard focus held from before the lock could still open the drop-down (F4, Alt+Down) or step the selection.
+        if (combo.IsKeyboardFocusWithin) TopLevel.GetTopLevel(combo)?.FocusManager?.ClearFocus();
+    }
+
+    // A locked combo's drop-down never stays open, however it was opened.
+    private void CloseIfLocked(ComboBox combo)
+    {
+        if (lockedSelection.ContainsKey(combo)) combo.IsDropDownOpen = false;
     }
 
     private bool RevertLocked(ComboBox combo)

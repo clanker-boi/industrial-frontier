@@ -37,6 +37,8 @@ public sealed class LedgerPanelLayoutTests
             Assert.Contains($"RevertLocked({combo})", screen);
         }
         Assert.Contains("combo.IsEnabled = true;\n        combo.IsHitTestVisible = combo.Focusable = !locked;", screen);
+        Assert.Contains("if (combo.IsKeyboardFocusWithin) TopLevel.GetTopLevel(combo)?.FocusManager?.ClearFocus();", screen);
+        Assert.Contains("combo.DropDownOpened += (_, _) => CloseIfLocked(combo);", screen);
         Assert.InRange(LedgerPanelLayout.LockedOpacity, 0.4, 0.9);
         // Initialize stays in the tree under its name (the drivers look for it) but shows only when it can apply.
         Assert.Contains("initialize.IsVisible = view.InitializeShown;", screen);
