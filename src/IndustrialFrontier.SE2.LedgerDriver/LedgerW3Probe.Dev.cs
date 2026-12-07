@@ -1814,7 +1814,11 @@ internal sealed class LedgerW3Probe(LedgerDriverConfig cfg, LedgerSessionState s
         summary["dock2Writers"] = Field(CheckOf("docked2"), "writers");
         summary["dock2Reach"] = Sub(CheckOf("docked2"), "links", "reach");
         var whileDead = presenceSamples.Where(p => Field(p, "when") is string w && w.StartsWith("dead", StringComparison.Ordinal)).ToArray();
-        var dead = whileDead.Where(p => Field(p, "dead") is > 0).ToArray();
+        // Dead = no live owned character at all (the game may respawn on its own within one tick of the death; a sample
+        // with a live character is that new character, and presence must then measure it, never the corpse).
+        var dead = whileDead.Where(p => Field(p, "dead") is > 0 && Field(p, "alive") is 0).ToArray();
+        summary["presenceNotLiveCharacter"] = presenceSamples.Count(p => Field(p, "measuredMeters") is { } m &&
+            !(Field(p, "aliveToBlockMeters") is { } a && Math.Abs(Convert.ToDouble(m) - Convert.ToDouble(a)) < 0.01));
         summary["deadWindowSamples"] = whileDead.Length;
         summary["deadWindowPresenceReadings"] = whileDead.Count(p => Field(p, "measuredMeters") is not null);
         summary["deadSamples"] = dead.Length;

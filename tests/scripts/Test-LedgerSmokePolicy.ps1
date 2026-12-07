@@ -258,7 +258,7 @@ $w3Survey = [ordered]@{ fixtureScanTruncated = $false; baseBlocks = 2048; forced
     dockBeforeWriters = 'Isolated'; forcedBindDock_outcome = 'accepted'; dockConnected = $true; dockKeyEqualsBound = $true; dockWriters = 'Shared'
     sellDock_outcome = 'refused'; sellDock_refusal = 'PortRejected'; sellDock_nativeInvoked = $false; sellDock_oreBefore = 10; sellDock_oreAfter = 10
     sellDock_shipOreBefore = 10; sellDock_shipOreAfter = 10; dock2Connected = $true; rebindDock2_outcome = 'refused'; rebindDock2_bindRefusal = 'ConveyorConnected'
-    deadSamples = 2; deadPresenceReadings = 0; buyWhileDead_outcome = 'refused'; buyWhileDead_refusal = 'PresenceUnknown'; buyWhileDead_nativeInvoked = $false
+    deadSamples = 2; deadPresenceReadings = 0; presenceNotLiveCharacter = 0; buyWhileDead_outcome = 'refused'; buyWhileDead_refusal = 'PresenceUnknown'; buyWhileDead_nativeInvoked = $false
     respawned = $true; afterRespawnPresence = 3.1; buyAfterRespawn_outcome = 'Applied'
     buy_outcome = 'Applied'; buy_oreDelta = 5; buyRetry_replayed = $true; buyRetry_nativeInvoked = $false; buyRetry_oreDelta = 0
     end_mode = 'Active'; end_revision = 9; end_bindings = 2; end_receipts = 2; end_credits = 100.5; end_isoOre = 6 }
@@ -290,7 +290,7 @@ $w3Bad = @(
     @('Survey', 'offWriters', 'Isolated', 'OffConveyor'), @('Survey', 'offSorterEnabled', $true, 'OffConveyor'), @('Survey', 'bindOff_bindRefusal', 'TooFar', 'OffConveyor'),
     @('Survey', 'dockWriters', 'Isolated', 'Docked'), @('Survey', 'sellDock_nativeInvoked', $true, 'Docked'), @('Survey', 'sellDock_oreAfter', 9, 'Docked'),
     @('Survey', 'sellDock_shipOreAfter', $null, 'Docked'), @('Survey', 'dockConnected', $false, 'Docked'), @('Survey', 'rebindDock2_bindRefusal', 'None', 'Docked'),
-    @('Survey', 'deadPresenceReadings', 1, 'Presence'), @('Survey', 'deadSamples', 0, 'Presence'), @('Survey', 'buyWhileDead_outcome', 'Applied', 'Presence'),
+    @('Survey', 'deadPresenceReadings', 1, 'Presence'), @('Survey', 'presenceNotLiveCharacter', 1, 'Presence'), @('Survey', 'deadSamples', 0, 'Presence'), @('Survey', 'buyWhileDead_outcome', 'Applied', 'Presence'),
     @('Survey', 'afterRespawnPresence', $null, 'Presence'), @('Survey', 'buyAfterRespawn_outcome', 'refused', 'Presence'),
     @('Survey', 'largeWorld_perRefreshMs', $null, 'PERF-002'), @('Survey', 'largeWorld_foundry_resolved', $false, 'PERF-002'), @('Perf', 'perf_perRefreshMs', $null, 'PERF-002'),
     @('Survey', 'buyRetry_replayed', $false, 'OpReplay'), @('Survey', 'buy_oreDelta', 10, 'OpReplay'),

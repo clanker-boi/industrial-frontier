@@ -1143,9 +1143,11 @@ function Get-SE2W3CaseResults {
         -not (Test-W3Text $Survey 'rebindDock2_bindRefusal' @('ConveyorConnected', 'ConveyorUnknown'))) { $f.Add('dockedBindNotRefused') }
     Add-W3Case 'Docked' $f $n $(if ($null -eq $Survey) { 'survey gave no summary' } else { $null })
 
-    # Presence after death and respawn: never a reading while dead; re-measured after the respawn.
+    # Presence after death and respawn: never a reading while no live character exists (deadSamples: alive 0); every
+    # reading is the live character's own distance, never the corpse's; re-measured after the respawn.
     $f = [System.Collections.Generic.List[string]]::new()
     $n = [ordered]@{ deadWindowSamples = (Get-W3 $Survey 'deadWindowSamples'); deadSamples = (Get-W3 $Survey 'deadSamples')
+        presenceNotLiveCharacter = (Get-W3 $Survey 'presenceNotLiveCharacter')
         deadPresenceReadings = (Get-W3 $Survey 'deadPresenceReadings'); deadWindowPresenceReadings = (Get-W3 $Survey 'deadWindowPresenceReadings')
         buyWhileDead = ('' + (Get-W3 $Survey 'buyWhileDead_outcome') + '/' + (Get-W3 $Survey 'buyWhileDead_refusal'))
         respawnReport = (Get-W3 $Survey 'respawnReport'); afterRespawnOwned = (Get-W3 $Survey 'afterRespawnOwned'); afterRespawnAlive = (Get-W3 $Survey 'afterRespawnAlive')
@@ -1154,6 +1156,7 @@ function Get-SE2W3CaseResults {
         buyAfterRespawn = ('' + (Get-W3 $Survey 'buyAfterRespawn_outcome') + '/' + (Get-W3 $Survey 'buyAfterRespawn_refusal')) }
     if (-not ((Get-W3 $Survey 'deadSamples') -ge 1)) { $f.Add('deathNotObserved') }
     if ((Get-W3 $Survey 'deadPresenceReadings') -ne 0) { $f.Add('presenceReadWhileDead') }
+    if ((Get-W3 $Survey 'presenceNotLiveCharacter') -ne 0) { $f.Add('presenceNotLiveCharacter') }
     if (-not (Test-W3Refused $Survey 'buyWhileDead')) { $f.Add('buyWhileDeadNotRefused') }
     if (-not (Test-W3Bool $Survey 'respawned' $true)) { $f.Add('notRespawned') }
     if (-not (Test-W3Number $Survey 'afterRespawnPresence')) { $f.Add('presenceNotRemeasuredAfterRespawn') }
