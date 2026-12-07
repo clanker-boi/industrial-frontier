@@ -813,7 +813,8 @@ function Get-SE2PlayerLogFacts {
 }
 
 # PlayerExchange: the PLAYER plugin's Exchange host on a W2-seeded save. Trading on: the host was built over the retail
-# reader with trading on, and a later summary read every bound port as Isolated (after the settle window). Trading off:
+# reader with trading on, and the LAST summary read at least one bound port, every one it read Isolated (after the
+# settle window; a bound port whose container is gone, like the W2 seed's Shared-refusal port, is not read). Trading off:
 # the host says off and no port was ever read. Either way no reader exception or refresh failure was logged.
 function Get-SE2PlayerExchangeFailures {
     param($Player, [switch]$TradingOn)
@@ -823,8 +824,10 @@ function Get-SE2PlayerExchangeFailures {
     if ((@($Player.exchangeHost) -join '|') -cne $expected) { $failures.Add('exchangeHost:' + (@($Player.exchangeHost) -join '+')) }
     $reads = @($Player.exchangePortReads)
     if ($TradingOn) {
-        $isolated = @($reads | Where-Object { $_ -match '^(\d+) of (\d+) bound; writers ((Isolated)(,Isolated)*)$' -and $Matches[1] -ceq $Matches[2] -and [int]$Matches[1] -ge 1 })
-        if (-not $isolated.Count) { $failures.Add('noIsolatedPortRead:' + ($reads -join '+')) }
+        $last = if ($reads.Count) { [string]$reads[-1] } else { '' }
+        if (-not ($last -match '^(\d+) of (\d+) bound; writers Isolated(,Isolated)*$' -and [int]$Matches[1] -ge 1 -and [int]$Matches[1] -le [int]$Matches[2])) {
+            $failures.Add('noIsolatedPortRead:' + ($reads -join '+'))
+        }
     } elseif ($reads.Count) { $failures.Add('portReadWhileOff:' + ($reads -join '+')) }
     if ($Player.exchangeUnavailable -ne 0) { $failures.Add('exchangeReadErrors') }
     return @($failures)

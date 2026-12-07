@@ -245,7 +245,10 @@ function ExchangeFacts([string[]]$Host_ = @('retail port reader; trading on in s
 }
 Assert-True (@(Get-SE2PlayerExchangeFailures -Player (ExchangeFacts -Reads @('1 of 1 bound; writers Unknown')) -TradingOn) -contains 'noIsolatedPortRead:1 of 1 bound; writers Unknown') 'A port that never read Isolated accepted.'
 Assert-True (@(Get-SE2PlayerExchangeFailures -Player (ExchangeFacts -Reads @('0 of 1 bound; writers none')) -TradingOn).Count -eq 1) 'An unread bound port accepted.'
-Assert-True (@(Get-SE2PlayerExchangeFailures -Player (ExchangeFacts -Reads @('1 of 2 bound; writers Isolated')) -TradingOn).Count -eq 1) 'One of two bound ports accepted.'
+# The W2 seed binds a second (Shared-refusal) port whose container is gone by the end; it is bound but not read.
+Assert-True (@(Get-SE2PlayerExchangeFailures -Player (ExchangeFacts -Reads @('1 of 2 bound; writers Unknown', '1 of 2 bound; writers Isolated')) -TradingOn).Count -eq 0) 'The W2 seed (one read port of two bound, Isolated after the settle) rejected.'
+Assert-True (@(Get-SE2PlayerExchangeFailures -Player (ExchangeFacts -Reads @('1 of 1 bound; writers Isolated', '1 of 1 bound; writers Unknown')) -TradingOn).Count -eq 1) 'A port that fell back from Isolated accepted (the last read decides).'
+Assert-True (@(Get-SE2PlayerExchangeFailures -Player (ExchangeFacts -Reads @('3 of 2 bound; writers Isolated,Isolated,Isolated')) -TradingOn).Count -eq 1) 'More read ports than bound accepted.'
 Assert-True (@(Get-SE2PlayerExchangeFailures -Player (ExchangeFacts -Reads @('2 of 2 bound; writers Isolated,Shared')) -TradingOn).Count -eq 1) 'A shared port accepted as isolated.'
 Assert-True (@(Get-SE2PlayerExchangeFailures -Player (ExchangeFacts -Errors 1) -TradingOn) -contains 'exchangeReadErrors') 'A reader exception accepted.'
 Assert-True (@(Get-SE2PlayerExchangeFailures -Player (ExchangeFacts -Host_ @('unavailable (no port reader); the Exchange tab stays read-only')) -TradingOn).Count -ge 1) 'A Player build without the reader accepted.'
