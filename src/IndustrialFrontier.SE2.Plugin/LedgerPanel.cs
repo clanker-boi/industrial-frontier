@@ -363,7 +363,8 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
                 LedgerCommandRefusal.UpdateRequired,
             LedgerSessionMode.Rejected => LedgerCommandRefusal.Rejected,
             _ when host is null => LedgerHostCommands.RefusalFor(gate),
-            _ when paused => LedgerCommandRefusal.UntestedGameBuild,
+            // R01 D2: the Exchange stays off on an untested build even when "Allow on untested build" lifts the pause.
+            _ when paused || LedgerRuntime.ExchangePaused => LedgerCommandRefusal.UntestedGameBuild,
             LedgerSessionMode.Quarantined => LedgerCommandRefusal.Quarantined,
             _ => LedgerHostCommands.RefusalFor(gate)
         };
@@ -553,7 +554,7 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
         var completed = 0;
         bool SameRoute() => routeAtSubmit is not null && ReferenceEquals(Volatile.Read(ref route), routeAtSubmit);
         bool MaySubmit() => SameRoute() && IsActive(source) && PlayerDiagnostics.Settings.IFExchangeTrading &&
-            !LedgerRuntime.CommandsPaused && (available?.Invoke() ?? exchange.IsTradingAvailable);
+            !LedgerRuntime.ExchangePaused && (available?.Invoke() ?? exchange.IsTradingAvailable);
 
         void Deliver(Presentation? updated, TResult? result) => OnUi(() =>
         {

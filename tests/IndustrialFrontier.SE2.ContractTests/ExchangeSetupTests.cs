@@ -375,6 +375,57 @@ public sealed class ExchangeSetupTests
         Assert.True(Run(command, session, Context(session)).Accepted);
     }
 
+    // R01 D2 ("unknown means refuse"): with "Allow on untested build" on, CommandsPaused is false but the Exchange pause
+    // still refuses every trading command; pausing the Exchange itself stays allowed, and so do other ledger commands.
+    [Theory]
+    [MemberData(nameof(Commands))]
+    public void AllowOnUntestedBuildDoesNotLiftTheExchangePause(string command)
+    {
+        var untested = true;
+        var session = new LedgerSessionState(true, WorldLedgerCodec.MaxPayloadBytes, () => LedgerAuthorityEnvironment.SinglePlayer)
+        {
+            CommandsPaused = () => false, // the player's override is on
+            ExchangePaused = () => untested
+        };
+        session.Init(Encoding.UTF8.GetString(WorldLedgerCodec.Encode(Ledger(command))));
+        session.MarkReady();
+        var before = session.Capture();
+        if (command == "pause")
+        {
+            Assert.True(Run(command, session, Context(session)).Accepted);
+            return;
+        }
+        Unchanged(session, before, Run(command, session, Context(session)), LedgerCommandRefusal.UntestedGameBuild);
+        var advance = session.Advance(Context(session), 1);
+        Assert.True(advance.Accepted, advance.Error); // other ledger commands follow the override
+        untested = false;
+        Assert.True(Run(command, session, Context(session)).Accepted);
+    }
+
+    [Fact]
+    public void OnlyATestedBuildLiftsTheExchangePause()
+    {
+        var tested = GameCompatibilityCheck.Evaluate("0.2.0", "4.0.0.3169", null, new Version(4, 0, 0, 3169));
+        Assert.False(tested.ExchangePaused);
+        foreach (var running in new Version?[] { new(4, 1, 0, 1), new(4, 0, 0, 3000), null })
+        {
+            var untested = GameCompatibilityCheck.Evaluate("0.2.0", "4.0.0.3169", null, running);
+            Assert.NotEqual(GameCompatibilityState.Tested, untested.State);
+            Assert.False(untested.CommandsPaused(allowUntestedBuild: true));
+            Assert.True(untested.ExchangePaused);
+            Assert.Contains("Frontier Exchange trading stays off on an untested build", untested.Banner(true));
+        }
+        var root = ExchangeBindingTests.Repo();
+        var component = File.ReadAllText(Path.Combine(root, "src", "IndustrialFrontier.SE2.Plugin", "LedgerSessionComponent.cs"));
+        Assert.Contains("public static bool ExchangePaused => Compatibility.ExchangePaused;", component);
+        Assert.Contains("ExchangePaused = () => LedgerRuntime.ExchangePaused", component);
+        var host = File.ReadAllText(Path.Combine(root, "src", "IndustrialFrontier.SE2.Plugin", "ExchangeHost.cs"));
+        Assert.Contains("this.exchangePaused = () => LedgerRuntime.ExchangePaused;", host);
+        Assert.DoesNotContain("LedgerRuntime.CommandsPaused", host);
+        Assert.Equal("Trading is off on this untested game build, even with \"Allow on untested build\" on. Update Industrial Frontier for this game build.",
+            ExchangeRefusalMessages.ForLedger(LedgerCommandRefusal.UntestedGameBuild));
+    }
+
     [Theory]
     [MemberData(nameof(Commands))]
     public void EveryExchangeCommandRefusesAStaleRevision(string command)

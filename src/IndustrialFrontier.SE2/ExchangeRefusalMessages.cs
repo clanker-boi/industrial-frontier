@@ -51,7 +51,8 @@ public static class ExchangeRefusalMessages
         LedgerCommandRefusal.OperationConflict => "This order ID belongs to a different order. Check recent receipts before placing a new one.",
         LedgerCommandRefusal.FixtureUncertain => Uncertain,
         LedgerCommandRefusal.UpdateRequired => "Update Industrial Frontier. This world was saved by a newer version of the mod.",
-        LedgerCommandRefusal.UntestedGameBuild => "Trading is paused on this untested game build. See the panel's Settings tab.",
+        // R01 D2: "Allow on untested build" does not lift this one.
+        LedgerCommandRefusal.UntestedGameBuild => "Trading is off on this untested game build, even with \"Allow on untested build\" on. Update Industrial Frontier for this game build.",
         LedgerCommandRefusal.ExchangeNotSetUp => ExchangeNotSetUp,
         LedgerCommandRefusal.ExchangePaused => ExchangePaused,
         LedgerCommandRefusal.PortNotBound => PortNotBound,

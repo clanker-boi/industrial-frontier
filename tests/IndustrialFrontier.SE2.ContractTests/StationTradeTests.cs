@@ -269,7 +269,7 @@ public sealed class StationTradeTests
     // ---- 1. Authority (no revision check yet) -------------------------------------------------------------
 
     public static TheoryData<string> AuthorityCases => new() { "notServer", "notReady", "ended", "generation", "remote",
-        "unknownCaller", "unauthenticated", "multiplayer", "listen", "dedicated", "unknownEnvironment", "uninitialized", "untested" };
+        "unknownCaller", "unauthenticated", "multiplayer", "listen", "dedicated", "unknownEnvironment", "uninitialized", "untested", "untestedAllowed" };
 
     [Theory]
     [MemberData(nameof(AuthorityCases))]
@@ -292,7 +292,7 @@ public sealed class StationTradeTests
             "dedicated" => LedgerCommandRefusal.DedicatedServerUnsupported,
             "unknownEnvironment" => LedgerCommandRefusal.UnknownAuthorityEnvironment,
             "uninitialized" => LedgerCommandRefusal.Uninitialized,
-            "untested" => LedgerCommandRefusal.UntestedGameBuild,
+            "untested" or "untestedAllowed" => LedgerCommandRefusal.UntestedGameBuild,
             _ => throw new ArgumentOutOfRangeException(nameof(name))
         };
         var environment = name switch
@@ -305,7 +305,9 @@ public sealed class StationTradeTests
         };
         session = new LedgerSessionState(name != "notServer", WorldLedgerCodec.MaxPayloadBytes, () => environment)
         {
-            CommandsPaused = name == "untested" ? () => true : null
+            CommandsPaused = name == "untested" ? () => true : null,
+            // R01 D2: "Allow on untested build" lifts CommandsPaused, never the Exchange pause.
+            ExchangePaused = name is "untested" or "untestedAllowed" ? () => true : null
         };
         session.Init(name == "uninitialized" ? "" : text);
         if (name != "notReady") session.MarkReady();

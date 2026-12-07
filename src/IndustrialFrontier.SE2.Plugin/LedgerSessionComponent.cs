@@ -96,6 +96,12 @@ public static partial class LedgerRuntime
     /// <summary>Ledger commands pause on an untested build unless the player opted in. Reading never pauses.</summary>
     public static bool CommandsPaused => Compatibility.CommandsPaused(AllowUntestedBuild);
 
+    /// <summary>
+    /// R01 D2: Frontier Exchange trading (and its port reads) stops on any untested build, whatever "Allow on untested
+    /// build" says (<see cref="GameCompatibility.ExchangePaused"/>).
+    /// </summary>
+    public static bool ExchangePaused => Compatibility.ExchangePaused;
+
     // R01 N2a: the ledger component of the live server session that runs the economy tick, if any. Set when its
     // driver starts, cleared (only by that component) when it stops.
     private static LedgerSessionComponent? economyOwner;
@@ -316,7 +322,9 @@ public sealed partial class LedgerSessionComponent : SessionComponent
                 () => ClassifyAuthority(Session, multiplayerAtLoad))
             {
                 // Untested game build: commands pause, reading and capture stay as loaded (phase 6, Q3).
-                CommandsPaused = () => LedgerRuntime.CommandsPaused
+                CommandsPaused = () => LedgerRuntime.CommandsPaused,
+                // R01 D2: Exchange trading refuses on an untested build even with "Allow on untested build" on.
+                ExchangePaused = () => LedgerRuntime.ExchangePaused
             };
             var payload = ob?.Payload;
             if (string.IsNullOrEmpty(payload)) PlantForMissingLedger(ref payload);

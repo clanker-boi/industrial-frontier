@@ -158,6 +158,14 @@ public sealed partial class LedgerSessionState
     /// </summary>
     public Func<bool>? CommandsPaused { get; init; }
 
+    /// <summary>
+    /// R01 D2: evaluated on every Exchange trading command (SetUpExchange, BindPort, BindStationPort, ApplyStationTrade,
+    /// AcknowledgeUncertain), after <see cref="CommandsPaused"/>: true refuses it with UntestedGameBuild. The plugin wires
+    /// it to "this game build is not tested", which the player's "Allow on untested build" does not lift. SetExchangePaused
+    /// is not gated by it (pausing only stops trades). Null never pauses.
+    /// </summary>
+    public Func<bool>? ExchangePaused { get; init; }
+
     public LedgerSessionMode Mode => current?.Mode ?? LedgerSessionMode.Unloaded;
     public bool IsReady => ready;
     public Guid SessionGeneration { get; } = Guid.NewGuid();
@@ -298,8 +306,9 @@ public sealed partial class LedgerSessionState
     }
 
     // checkRevision false: station orders (LedgerSessionState.Station.cs) check the revision only after replay resolution.
+    // exchange true: an Exchange trading command, also refused by ExchangePaused (R01 D2).
     private LedgerCommandRefusal Gate(LedgerSnapshot? snapshot, LedgerSessionMode required, LedgerCommandContext context,
-        bool checkRevision = true)
+        bool checkRevision = true, bool exchange = false)
     {
         if (snapshot is null) return LedgerCommandRefusal.NotLoaded;
         if (!server) return LedgerCommandRefusal.NotServer;
@@ -311,6 +320,7 @@ public sealed partial class LedgerSessionState
             : LedgerCommandAuthority.CheckCaller(context, authorityEnvironment(), SessionGeneration);
         if (authority != LedgerCommandRefusal.None) return authority;
         if (CommandsPaused?.Invoke() == true) return LedgerCommandRefusal.UntestedGameBuild;
+        if (exchange && ExchangePaused?.Invoke() == true) return LedgerCommandRefusal.UntestedGameBuild;
         if (snapshot.Mode == required) return LedgerCommandRefusal.None;
         return snapshot.Mode switch
         {

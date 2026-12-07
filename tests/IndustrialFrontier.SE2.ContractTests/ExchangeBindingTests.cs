@@ -390,9 +390,12 @@ public sealed class ExchangeBindingTests
         Assert.Contains("tabs.SelectionChanged += (_, _) => model?.ShowExchangeTab(ReferenceEquals(tabs.SelectedItem, exchangeTab));", screen);
         Assert.Contains("Volatile.Write(ref closeRequested, 1);\n        ShowExchangeTab(false);", screen.Replace("\r\n", "\n"));
         Assert.Contains("bindRefresh.Click += (_, _) => model?.RefreshBindCandidates();", screen);
-        // Binding is gated like trading: the opt-in, untested-build pause and the host's availability.
-        Assert.Contains("PlayerDiagnostics.Settings.IFExchangeTrading &&\n            !LedgerRuntime.CommandsPaused && (available?.Invoke() ?? exchange.IsTradingAvailable)",
+        // Binding is gated like trading: the opt-in, the untested-build Exchange pause (R01 D2: "Allow on untested build"
+        // does not lift it) and the host's availability.
+        Assert.Contains("PlayerDiagnostics.Settings.IFExchangeTrading &&\n            !LedgerRuntime.ExchangePaused && (available?.Invoke() ?? exchange.IsTradingAvailable)",
             source.Replace("\r\n", "\n"));
+        Assert.DoesNotContain("!LedgerRuntime.CommandsPaused && (available", source);
+        Assert.Contains("_ when paused || LedgerRuntime.ExchangePaused => LedgerCommandRefusal.UntestedGameBuild,", source);
         var lifecycle = File.ReadAllText(Path.Combine(Repo(), "src", "IndustrialFrontier.SE2.Plugin", "LifecyclePlugin.LedgerPanel.cs"));
         Assert.Contains("new LedgerPanel(Log, PlayerDiagnostics.Settings.Hotkey, exchangeHost, exchangeHost)", lifecycle);
         // Both builds start from the fallback and swap in the retail provider (ExchangeHostTests pins how).
@@ -400,7 +403,7 @@ public sealed class ExchangeBindingTests
         Assert.Contains("ExchangeHost.ForProvider(provider, Log)", lifecycle);
     }
 
-    private static string Repo()
+    internal static string Repo()
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);
         while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "IndustrialFrontier.slnx"))) directory = directory.Parent;

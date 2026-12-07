@@ -24,6 +24,14 @@ public sealed record GameCompatibility(GameCompatibilityState State, string ModV
 
     public bool CommandsPaused(bool allowUntestedBuild) => !IsTested && !allowUntestedBuild;
 
+    /// <summary>
+    /// R01 D2 ("unknown means refuse"): Frontier Exchange trading (Set up, Bind, trades, Acknowledge and every port read)
+    /// stops on any build that is not Tested, Unknown included. "Allow on untested build" does NOT lift it: that override
+    /// is for the other ledger commands only, because a trade moves real items through native reads and writes that were
+    /// verified on the tested build alone. Pausing the Exchange itself stays allowed (it only stops trades).
+    /// </summary>
+    public bool ExchangePaused => !IsTested;
+
     /// <summary>The panel banner (and HUD text once phase 4 adds notifications); null on a tested build.</summary>
     public string? Banner(bool allowUntestedBuild)
     {
@@ -38,7 +46,7 @@ public sealed record GameCompatibility(GameCompatibilityState State, string ModV
             _ => $"Industrial Frontier {ModVersion} could not confirm which Space Engineers 2 build is running (tested on {tested})."
         };
         return allowUntestedBuild
-            ? $"{situation} Ledger commands are allowed because \"{AllowSettingName}\" is on in Settings. Your world data is preserved."
+            ? $"{situation} Ledger commands are allowed because \"{AllowSettingName}\" is on in Settings; Frontier Exchange trading stays off on an untested build. Your world data is preserved."
             : $"{situation} Ledger commands are paused until a compatible version is installed. Your world data is preserved.";
     }
 

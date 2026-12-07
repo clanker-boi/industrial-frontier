@@ -150,6 +150,8 @@ public sealed class ExchangeHostTests : IDisposable
         public double? Distance { get; set; } = 12;
         public PortBindSurvey? Survey { get; set; }
         public bool ThrowOnPort { get; set; }
+        /// <summary>Runs inside a port read, after the refresh passed its gate (to interleave a stop with it).</summary>
+        public Action? OnPort { get; set; }
         public List<string> Calls { get; } = [];
         public List<bool> OnServerScene { get; } = [];
 
@@ -164,6 +166,7 @@ public sealed class ExchangeHostTests : IDisposable
         public IPortInventory? PortFor(Session session, string portKey)
         {
             Call("port " + portKey);
+            OnPort?.Invoke();
             if (ThrowOnPort) throw new InvalidOperationException("native");
             return Ports.GetValueOrDefault(portKey);
         }
@@ -679,6 +682,103 @@ public sealed class ExchangeHostTests : IDisposable
         Assert.Empty(host.CapturePorts(snapshot, generation));
         Assert.Null(host.CaptureBindCandidates(snapshot, generation));
         Assert.Equal(0, server.Scene.Pending);
+    }
+
+    [Theory]
+    [InlineData("optOut")]
+    [InlineData("untested")]
+    public void TurningTradingOffDropsThePortFactsAndTurningItBackOnShowsOnlyFreshOnes(string gate)
+    {
+        provider.Ports[FakePort.QuarryPort].With((Item, 7m));
+        provider.Survey = ExchangeBindingTests.Survey(ExchangeBindingTests.Candidate("port-quarry-2"));
+        var host = Host();
+        host.SetBindViewOpen(true);
+        var snapshot = State.Capture().Ledger!;
+        var generation = State.SessionGeneration;
+        Tick(host);
+        now += 1_000;
+        Tick(host);
+        Assert.Equal(7m, host.CapturePorts(snapshot, generation)[0].Observation.Amount(Item));
+        Assert.NotNull(host.CaptureBindCandidates(snapshot, generation));
+        server.Scene.Pump();
+
+        // Off: nothing is shown, nothing is queued, nothing is read.
+        if (gate == "optOut") trading = false; else paused = true;
+        var calls = provider.Calls.Count;
+        Assert.Empty(host.CapturePorts(snapshot, generation));
+        Assert.Null(host.CaptureBindCandidates(snapshot, generation));
+        Assert.Equal(0, server.Scene.Pending);
+        Assert.Equal(calls, provider.Calls.Count);
+
+        // The port changes while trading is off. Back on: the old 7 is never shown, only what the next refresh measures.
+        provider.Ports[FakePort.QuarryPort] = new FakePort(FakePort.QuarryPort).With((Item, 2m));
+        if (gate == "optOut") trading = true; else paused = false;
+        Assert.Empty(host.CapturePorts(snapshot, generation));
+        Assert.Null(host.CaptureBindCandidates(snapshot, generation));
+        server.Scene.Pump();
+        var fresh = host.CapturePorts(snapshot, generation);
+        Assert.Equal(["quarry", "foundry"], fresh.Select(o => o.StationId));
+        Assert.Equal(2m, fresh[0].Observation.Amount(Item));
+    }
+
+    [Fact]
+    public void ARefreshThatPassedItsGateBeforeAStopNeverRepopulatesTheCaches()
+    {
+        provider.Ports[FakePort.QuarryPort].With((Item, 7m));
+        var host = Host();
+        var snapshot = State.Capture().Ledger!;
+        var generation = State.SessionGeneration;
+        Assert.Empty(host.CapturePorts(snapshot, generation)); // queues the refresh
+        Assert.Equal(1, server.Scene.Pending);
+
+        // Inside the refresh, after ReadsAllowed() passed: the player turns trading off (the panel's next tick clears)
+        // and straight back on, all before the refresh writes what it measured.
+        var interleaved = false;
+        provider.OnPort = () =>
+        {
+            if (interleaved) return;
+            interleaved = true;
+            trading = false;
+            Assert.Empty(host.CapturePorts(snapshot, generation));
+            trading = true;
+        };
+        server.Scene.Pump();
+        Assert.True(interleaved);
+        provider.OnPort = null;
+
+        // What that refresh measured belongs to the stopped epoch: not shown, and not logged either.
+        Assert.Empty(host.CapturePorts(snapshot, generation));
+        Assert.DoesNotContain(log, line => line.StartsWith("Exchange ports read:", StringComparison.Ordinal));
+        server.Scene.Pump();
+        Assert.Equal(7m, host.CapturePorts(snapshot, generation)[0].Observation.Amount(Item));
+        Assert.Single(log, line => line == "Exchange ports read: 2 of 2 bound; writers Isolated,Isolated.");
+    }
+
+    [Fact]
+    public void ThePortSummaryIsLoggedOnChangeAtMostOncePerInterval()
+    {
+        var host = Host();
+        var interval = (long)ExchangeHost.PortSummaryInterval.TotalMilliseconds;
+        Assert.Equal(30_000, interval);
+        string[] Summaries() => log.Where(line => line.StartsWith("Exchange ports read:", StringComparison.Ordinal)).ToArray();
+
+        // Unchanged reads every second: one line.
+        for (var second = 0; second < 90; second++, now += 1_000) Tick(host, askForSurvey: false);
+        Assert.Equal(["Exchange ports read: 2 of 2 bound; writers Isolated,Isolated."], Summaries());
+
+        // A port goes missing and comes back inside the interval, then goes missing again: each change waits out the
+        // interval and only a state that still holds is logged.
+        provider.Ports.Remove(FakePort.FoundryPort, out var foundry);
+        Tick(host, askForSurvey: false); // 90 s after the first line: logged at once
+        Assert.Equal(2, Summaries().Length);
+        now += 1_000;
+        provider.Ports[FakePort.FoundryPort] = foundry!;
+        for (var second = 0; second < 10; second++, now += 1_000) Tick(host, askForSurvey: false);
+        Assert.Equal(2, Summaries().Length); // back to 2 of 2 inside 30 s: held
+        for (var second = 0; second < 25; second++, now += 1_000) Tick(host, askForSurvey: false);
+        Assert.Equal(["Exchange ports read: 2 of 2 bound; writers Isolated,Isolated.",
+            "Exchange ports read: 1 of 2 bound; writers Isolated.",
+            "Exchange ports read: 2 of 2 bound; writers Isolated,Isolated."], Summaries());
     }
 
     [Fact]
