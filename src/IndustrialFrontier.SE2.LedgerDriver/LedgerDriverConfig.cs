@@ -57,6 +57,16 @@ internal sealed class LedgerDriverConfig
     // W4Survey and W4Copy (R01 W4, the W4 case: the two-station loop) follow the same split: W4Survey is the survey (fresh
     // SurvivalNOFTUE world, REQUIRES Initialize, saves); W4Copy runs on this run's own save (a COPY of the survey's), trades
     // through the product ExchangeHost and never saves.
+    // VisibleSeed and Visible (the R01 visible real-input check, probes/visible-check/README.md, never in a default set) follow
+    // the same split: VisibleSeed is the survey (fresh SurvivalNOFTUE world, REQUIRES Initialize, places W4's two ports 2.3 km
+    // apart with the character beside the quarry port, saves); Visible loads this run's own save (a COPY of the seed) in a
+    // VISIBLE window (-windowed, never -hiddenWindow, and only with IF_R00_LEDGER_VISIBLE=1; every other launch keeps
+    // -hiddenWindow and the flag unset), never saves, issues no ledger command and builds no host: it only publishes the
+    // ledger, ports and panel layout for the external driver (visible-state.json) and runs the Dev teleport and haul
+    // stand-ins that driver requests (visible-request.json). Every trade, bind and set-up is the player's click on the panel.
+    // FlightSeed (the B1 owner playtest seed, probes/visible-check/OWNER-PLAYTEST.md, never in a default set) is a survey
+    // like VisibleSeed (same probe, same ports) that also gives each port a dock connector and parks one small player-owned
+    // ship near the quarry port; it saves. Its save is only ever loaded by the released Player package, by hand.
     // Economy (R01 N2a, the EconomyTick case): optional, Fresh or Reload. Runs alone (Steps 0, no Fill, Initialize, panel,
     // UI, performance, fixture, declare or spike), single-player, and issues no ledger command: it only samples the
     // product economy tick (FrameTime, Tick, revision, the driver's last result) on the server scene. Fresh needs the
@@ -102,13 +112,25 @@ internal sealed class LedgerDriverConfig
     public const string SpikeW3Reload = "W3Reload";
     public const string SpikeW4Survey = "W4Survey";
     public const string SpikeW4Copy = "W4Copy";
+    public const string SpikeVisibleSeed = "VisibleSeed";
+    public const string SpikeVisible = "Visible";
+    /// <summary>The B1 owner playtest seed (probes/visible-check/OWNER-PLAYTEST.md): VisibleSeed's two ports, each with a
+    /// dock connector, plus one small player-owned ship parked near the quarry port. A survey like VisibleSeed.</summary>
+    public const string SpikeFlightSeed = "FlightSeed";
+    /// <summary>The run-folder file the Visible probe publishes (atomically replaced) for the external visible driver.</summary>
+    public const string VisibleStateName = "visible-state.json";
+    /// <summary>The run-folder file the external visible driver writes to request one Dev stand-in (teleport or haul).</summary>
+    public const string VisibleRequestName = "visible-request.json";
+    public const int MaxVisibleRequestBytes = 4096;
+    public const int MaxVisibleStateChars = 1 << 20;
     internal static bool IsSurveySpike(string? spike) =>
-        spike is SpikeSurvey or SpikeAnchorSurvey or SpikeW1bSurvey or SpikeW2Survey or SpikeW3Survey or SpikeW4Survey;
+        spike is SpikeSurvey or SpikeAnchorSurvey or SpikeW1bSurvey or SpikeW2Survey or SpikeW3Survey or SpikeW4Survey or SpikeVisibleSeed or SpikeFlightSeed;
     internal static bool IsW2Spike(string? spike) => spike is SpikeW2Survey or SpikeW2Verify;
     internal static bool IsW3Spike(string? spike) => spike is SpikeW3Survey or SpikeW3Perf or SpikeW3Kill or SpikeW3Reload;
     internal static bool IsW4Spike(string? spike) => spike is SpikeW4Survey or SpikeW4Copy;
+    internal static bool IsVisibleSpike(string? spike) => spike is SpikeVisibleSeed or SpikeVisible or SpikeFlightSeed;
     /// <summary>The spikes whose fresh world the driver initializes (an Active ledger for the Exchange): only these, always.</summary>
-    internal static bool IsInitializingSpike(string? spike) => spike is SpikeW2Survey or SpikeW3Survey or SpikeW4Survey;
+    internal static bool IsInitializingSpike(string? spike) => spike is SpikeW2Survey or SpikeW3Survey or SpikeW4Survey or SpikeVisibleSeed or SpikeFlightSeed;
     /// <summary>A spike saves exactly when it is a survey: a Verify (W2Verify trades) must never overwrite the survey's save.</summary>
     internal static bool IsValidSpikeSave(string? spike, string? saveName) => spike is null || IsSurveySpike(spike) == saveName is not null;
     internal static bool IsAnchorSpike(string? spike) => spike is SpikeAnchorSurvey or SpikeAnchorVerify;
@@ -150,13 +172,14 @@ internal sealed class LedgerDriverConfig
 
     /// <summary>Returns null unless every private-run guard matches. Never throws.</summary>
     public static LedgerDriverConfig? TryLoadGuarded(string? configPath, IReadOnlyList<string> args, string? ledgerDebug = null,
-        string? ledgerPanel = null)
+        string? ledgerPanel = null, string? ledgerVisible = null)
     {
-        try { return LoadGuarded(configPath, args, ledgerDebug, ledgerPanel); }
+        try { return LoadGuarded(configPath, args, ledgerDebug, ledgerPanel, ledgerVisible); }
         catch (Exception) { return null; }
     }
 
-    private static LedgerDriverConfig? LoadGuarded(string? configPath, IReadOnlyList<string> args, string? ledgerDebug, string? ledgerPanel)
+    private static LedgerDriverConfig? LoadGuarded(string? configPath, IReadOnlyList<string> args, string? ledgerDebug, string? ledgerPanel,
+        string? ledgerVisible)
     {
         if (string.IsNullOrEmpty(configPath) || !Path.IsPathFullyQualified(configPath)) return null;
         configPath = Path.GetFullPath(configPath);
@@ -183,7 +206,9 @@ internal sealed class LedgerDriverConfig
             markerRunId != folderRunId)
             return null;
         var fixtureWorld = input.Fixture is not null || input.Spike is not null;
-        if (!IsGuardedLaunch(args, appData, fixtureWorld) || !IsRunBoundStart(args, input.RunId, input.SaveName, fixtureWorld))
+        if (!IsValidVisible(input.Spike, ledgerVisible, ledgerDebug, ledgerPanel)) return null;
+        if (!IsGuardedLaunch(args, appData, fixtureWorld, input.Spike == SpikeVisible) ||
+            !IsRunBoundStart(args, input.RunId, input.SaveName, fixtureWorld))
             return null;
         if (!IsValidPlant(args, input.Plant, input.Fill, input.Initialize)) return null;
         if (!IsValidPanel(args, input.Panel, ledgerDebug, input.Steps, input.Fill, input.Initialize, input.SaveName, input.Plant)) return null;
@@ -210,14 +235,29 @@ internal sealed class LedgerDriverConfig
     internal static bool IsFreshStart(string start, bool fixtureWorld) =>
         start == "-startContent:EmptyWorld" || (fixtureWorld && start == FixtureContentStart);
 
-    internal static bool IsGuardedLaunch(IReadOnlyList<string> args, string appData, bool fixtureWorld = false)
+    /// <summary>
+    /// The visible flag (IF_R00_LEDGER_VISIBLE) is exactly "1" for the Visible spike and unset for every other run; a visible
+    /// run also has neither the Debug Menu nor the panel-probe flag, so the shipped panel and its hotkey are the only UI.
+    /// </summary>
+    internal static bool IsValidVisible(string? spike, string? ledgerVisible, string? ledgerDebug, string? ledgerPanel) =>
+        spike == SpikeVisible
+            ? ledgerVisible == "1" && ledgerDebug is null && ledgerPanel is null
+            : ledgerVisible is null;
+
+    /// <summary>
+    /// Every guarded launch has -allowMultiple, -forceDisableCrashReporting, one start and this run's -appData. A hidden run
+    /// (every run but the Visible spike) has -hiddenWindow; the visible run has -windowed and never -hiddenWindow.
+    /// </summary>
+    internal static bool IsGuardedLaunch(IReadOnlyList<string> args, string appData, bool fixtureWorld = false, bool visible = false)
     {
         var starts = args.Where(a => a.StartsWith("-startContent:", StringComparison.Ordinal) ||
             a.StartsWith("-start:", StringComparison.Ordinal) ||
             a.Equals("-startLast", StringComparison.Ordinal)).ToArray();
         var appDataArgs = args.Where(a => a.StartsWith("-appData:", StringComparison.Ordinal)).ToArray();
         return args.Contains("-allowMultiple", StringComparer.Ordinal) &&
-            args.Contains("-hiddenWindow", StringComparer.Ordinal) &&
+            (visible
+                ? !args.Contains("-hiddenWindow", StringComparer.OrdinalIgnoreCase) && args.Contains("-windowed", StringComparer.Ordinal)
+                : args.Contains("-hiddenWindow", StringComparer.Ordinal)) &&
             args.Contains("-forceDisableCrashReporting", StringComparer.Ordinal) &&
             starts.Length == 1 &&
             (IsFreshStart(starts[0], fixtureWorld) ||
@@ -361,9 +401,10 @@ internal sealed class LedgerDriverConfig
     {
         if (spike is null) return true;
         if (spike is not (SpikeSurvey or SpikeVerify or SpikeAnchorSurvey or SpikeAnchorVerify or SpikeW1bSurvey or SpikeW1bVerify or
-                SpikeW2Survey or SpikeW2Verify or SpikeW3Survey or SpikeW3Perf or SpikeW3Kill or SpikeW3Reload or SpikeW4Survey or SpikeW4Copy))
+                SpikeW2Survey or SpikeW2Verify or SpikeW3Survey or SpikeW3Perf or SpikeW3Kill or SpikeW3Reload or SpikeW4Survey or SpikeW4Copy or
+                SpikeVisibleSeed or SpikeVisible or SpikeFlightSeed))
             return false;
-        // Only W2Survey, W3Survey and W4Survey initialize the fresh world's ledger, and they always do.
+        // Only W2Survey, W3Survey, W4Survey, VisibleSeed and FlightSeed initialize the fresh world's ledger, and they always do.
         if (initialize != IsInitializingSpike(spike)) return false;
         if (steps != 0 || fill || plant is not null || panel is not null || ui is not null || perf || fixture ||
             declare is not null) return false;
@@ -421,6 +462,43 @@ internal sealed class LedgerDriverConfig
     }
 
     internal bool NativeSaveSignalReady() => SignalReady(PerfSignalName);
+
+    /// <summary>
+    /// Visible spike only: the external driver's request file in this run folder (at most MaxVisibleRequestBytes), or null.
+    /// Never follows a reparse point.
+    /// </summary>
+    internal string? ReadVisibleRequest()
+    {
+        if (Spike != SpikeVisible) return null;
+        try
+        {
+            var path = Path.Combine(Path.GetDirectoryName(reportFile)!, VisibleRequestName);
+            if (HasReparseAncestor(path) || !File.Exists(path) || new FileInfo(path).Length > MaxVisibleRequestBytes) return null;
+            return File.ReadAllText(path);
+        }
+        catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
+    }
+
+    /// <summary>
+    /// Visible spike only: replaces visible-state.json in this run folder atomically (a temporary sibling, then a move), so
+    /// the external driver never reads a half-written file. At most MaxVisibleStateChars. Never follows a reparse point.
+    /// </summary>
+    internal bool WriteVisibleState(string json)
+    {
+        if (Spike != SpikeVisible || json.Length > MaxVisibleStateChars) return false;
+        try
+        {
+            var path = Path.Combine(Path.GetDirectoryName(reportFile)!, VisibleStateName);
+            var temporary = path + ".tmp";
+            if (HasReparseAncestor(path) || HasReparseAncestor(temporary)) return false;
+            File.WriteAllText(temporary, json);
+            File.Move(temporary, path, overwrite: true);
+            return true;
+        }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
+    }
 
     /// <summary>True once the runner asked for the end-of-case GIF of THIS run (FrameHistory runs only).</summary>
     internal bool FrameHistoryEndRequested() => FrameHistory && SignalReady(FrameHistorySignalName);

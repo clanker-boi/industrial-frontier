@@ -300,7 +300,10 @@ public sealed class LedgerSpikeGuardTests
         Assert.Equal(["DevCharacterPlacement.Dev.cs"], Naming(@"(?<!DevCharacterPlacement)\.Teleport\("));
         var native = File.ReadAllText(sources.Single(f => f.EndsWith("LedgerSpikeNative.Dev.cs", StringComparison.Ordinal)));
         Assert.Single(Regex.Matches(native, @"grid\.RemoveBlock\(block\)"));
-        Assert.Single(Regex.Matches(native, @"builder\.AddBlock\(cell, IntegerOrientation\.Identity, block\)"));
+        Assert.Single(Regex.Matches(native, @"builder\.AddBlock\(cell, orientation \?\? IntegerOrientation\.Identity, block\)"));
+        // The B1 FlightSeed ship: its owner and dampener state each go through one GridBuilder call, nowhere else.
+        Assert.Single(Regex.Matches(native, @"builder\.SetOwner\(identity\)"));
+        Assert.Single(Regex.Matches(native, @"builder\.SetDampeners\(dampening\)"));
         var placement = sources.Single(f => f.EndsWith("DevCharacterPlacement.Dev.cs", StringComparison.Ordinal));
         Assert.Contains(Path.Combine("src", "IndustrialFrontier.SE2.LedgerDriver", "DevCharacterPlacement.Dev.cs"), placement, StringComparison.Ordinal);
         Assert.Single(Regex.Matches(File.ReadAllText(placement), @"character\.Data\.Teleport\("));
