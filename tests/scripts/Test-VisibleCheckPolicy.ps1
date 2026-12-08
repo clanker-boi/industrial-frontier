@@ -51,7 +51,7 @@ Assert-True ($driver.Contains("`$WorkDir -match '[\s"";]'")) 'the work folder mu
 foreach ($needle in @(
         'Get-ForeignSE2', "Get-Process -Name 'cod'", 'FreePhysicalMemory', "Join-Path `$WorkDir 'STOP'",
         "Stop-R01 'STOP file'", "Stop-R01 ('pause file '", "Stop-R01 'a cod process started'", "Stop-R01 'deadline passed'",
-        "Suspend-R01 'human keyboard or mouse input'", "Suspend-R01 'the game window lost the foreground'", "Suspend-R01 'the game window is minimized'",
+        "Suspend-R01 ('human keyboard or mouse input (", "Suspend-R01 'the game window lost the foreground'", "Suspend-R01 'the game window is minimized'",
         "Suspend-R01 ('another window is under the click point", '[VcNative]::RootAt($c.X, $c.Y)', 'GetAncestor(WindowFromPoint(p), 2)',
         "Join-Path `$RunDir 'PAUSED'", '-Action Watchdog -RunDir', '-DriverPid {4} -DriverTicks {5}', "'the driver exited'",
         'Test-CodRunning', '(Test-Path -LiteralPath $PauseFile)', "Stop-R01 'no engine window after 300 s'")) {
@@ -119,9 +119,80 @@ foreach ($needle in @('Assert-R01Running', 'GetForegroundWindow()', 'GetWindowTh
     Assert-True ($guard.Contains($needle)) "the per-input guard misses $needle"
 }
 Assert-True ($driver.Contains('$script:InputGuard = { param($i, $c) Assert-R01InputGuard $i $c }')) 'R01 arms the per-input guard'
-# No unconditional re-arm: the input baseline moves only at start (Connect-Game) and on an owner resume (Enter-R01Pause).
+# No unconditional re-arm: the input baseline moves only when the window appears (Connect-Game) and in Wait-R01Ready (the
+# start and every owner resume), after the game is in front and input has been quiet.
 $resets = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -ceq 'Reset-InputBaseline' }, $true))
-Assert-True ((@($resets | ForEach-Object { Get-EnclosingFunctionName $_ } | Sort-Object) -join ',') -ceq 'Connect-Game,Enter-R01Pause') 'the input baseline may move only at start and on an owner resume'
+Assert-True ((@($resets | ForEach-Object { Get-EnclosingFunctionName $_ } | Sort-Object) -join ',') -ceq 'Connect-Game,Wait-R01Ready') 'the input baseline may move only at start and on an owner resume'
+$waitReady = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -ceq 'Wait-R01Ready' }, $true))
+Assert-True ((@($waitReady | ForEach-Object { Get-EnclosingFunctionName $_ } | Sort-Object) -join ',') -ceq 'Enter-R01Pause,Invoke-R01Check') 'Wait-R01Ready runs at the start and on every resume, nowhere else'
+
+# Fix 2: the driver never takes the foreground. No focus API anywhere in it (OwnerPlay included); a window move never activates.
+foreach ($focus in @('SetForegroundWindow', 'LockSetForegroundWindow', 'AllowSetForegroundWindow', 'AttachThreadInput', 'keybd_event', 'BringWindowToTop',
+        'SetActiveWindow', 'SetFocus', 'SwitchToThisWindow', 'ShowWindow', 'ForegroundGuard', 'ForegroundLockTimeout')) {
+    Assert-True (-not $driver.Contains($focus)) "the visible driver must not use $focus"
+}
+Assert-True ((Get-DriverFunction 'Connect-Game').Extent.Text.Contains('0x0001 -bor 0x0004 -bor 0x0010')) 'the window move passes SWP_NOACTIVATE'
+$ready = (Get-DriverFunction 'Wait-R01Ready').Extent.Text
+foreach ($needle in @('Test-R01InFront', '[VcNative]::InputAgeMs() -ge $script:VCReadyQuietMs', 'Click the SE2 title bar once', 'click the SE2 title bar once',
+        'Set-Content -LiteralPath $paused', 'Write-R01 "PAUSED ($When): click the SE2 title bar once', 'do not delete it', "Invoke-Notify 'pause'",
+        'if ($asked) { Remove-Item -LiteralPath $paused')) {
+    Assert-True ($ready.Contains($needle)) "Wait-R01Ready misses: $needle"
+}
+Assert-True ($ready.IndexOf('if ($front -and [VcNative]::InputAgeMs() -ge $script:VCReadyQuietMs) { break }') -lt $ready.IndexOf('Reset-InputBaseline')) 'the baseline comes only after the game is in front and input was quiet'
+$inFront = (Get-DriverFunction 'Test-R01InFront').Extent.Text
+Assert-True ($inFront.Contains('[int]$fgPid -eq [int]$script:R.run.pid') -and $inFront.Contains('-not [VcNative]::IsIconic($h)')) 'in front means the owned process window, not minimized'
+# One delete resumes: after the owner deletes PAUSED, the pause never writes it again (Wait-R01Ready's own PAUSED removes itself).
+$pause = (Get-DriverFunction 'Enter-R01Pause').Extent.Text
+$loopAt = $pause.IndexOf('while (Test-Path -LiteralPath $paused)')
+Assert-True ($loopAt -gt 0 -and $pause.IndexOf('Set-Content', $loopAt) -lt 0 -and $pause.IndexOf("Wait-R01Ready 'resume'") -gt $loopAt) 'a resume needs exactly one delete of PAUSED'
+Assert-True ((Get-DriverFunction 'Assert-R01Guard').Extent.Text -notmatch 'refocus|SetFore') 'a lost foreground pauses; the driver never takes it back'
+$check = (Get-DriverFunction 'Invoke-R01Check').Extent.Text
+Assert-True ($check -match "(?s)420 'world loaded' -Loading\s+if \(-not \`$s\) \{ Stop-R01 [^\n]*\}\s+Wait-R01Ready 'start'") 'the load waits without input guards, then Wait-R01Ready before any input'
+Assert-True ((Get-DriverFunction 'Wait-R01State').Extent.Text.Contains('if ($Loading) { Assert-R01Running } else { $null = Assert-R01Guard }')) 'only the load skips the input guards'
+
+# Fix 1: the preflight refuses while input keeps arriving and names known tools by process name.
+$pre = (Get-DriverFunction 'Test-R01Preflight').Extent.Text
+Assert-True ($pre.Contains('Get-VCInputBusyProblem -AgesMs (Measure-InputAges) -Tools $tools') -and $pre.Contains('if ($busy) { $problems.Add($busy) }')) 'the preflight checks for input that keeps arriving'
+Assert-True ((Get-DriverFunction 'Measure-InputAges').Extent.Text -notmatch 'Send|SetCursor') 'the input sample only reads'
+Assert-True ((Get-DriverFunction 'Get-InputToolsRunning').Extent.Text.Contains('ForEach-Object ProcessName')) 'tools are matched by process name only'
+
+# Fix 3: every human-input pause logs its diagnostics.
+$human = (Get-DriverFunction 'Assert-R01NoHumanInput').Extent.Text
+Assert-True ($human.IndexOf('Write-R01InputDiagnostics') -gt 0 -and $human.IndexOf('Write-R01InputDiagnostics') -lt $human.IndexOf('Suspend-R01')) 'diagnostics are written before the pause'
+$diag = (Get-DriverFunction 'Write-R01InputDiagnostics').Extent.Text
+foreach ($needle in @('lastInputTick = $LastInput', 'driverLastSendTick = [long]$script:Sent.tick', 'driverLastSent = $script:Sent.what', 'msSinceDriverSent',
+        'cursor = @($Cursor.X, $Cursor.Y)', 'driverCursor', 'foregroundIsGame', "'pauses.jsonl'", "Write-R01 ('input diagnostics: '")) {
+    Assert-True ($diag.Contains($needle)) "pause diagnostics miss: $needle"
+}
+Assert-True ((Get-DriverFunction 'Send-GuardedInput').Extent.Text.Contains('$script:Sent.what = if ($Inputs.Count) { [VcNative]::Describe($Inputs[-1]) }')) 'the driver records what it sent last'
+
+# Fix 4: -NotifyCommand, default none, on every pause and at the end; a command line runs hidden and is waited on 30 s at most.
+Assert-True ($driver.Contains('[object]$NotifyCommand = $null')) 'NotifyCommand defaults to none'
+$notifyCalls = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -ceq 'Invoke-Notify' }, $true))
+Assert-True ((@($notifyCalls | ForEach-Object { Get-EnclosingFunctionName $_ } | Sort-Object -Unique) -join ',') -ceq 'Enter-R01Pause,Fail,Invoke-OwnerPlay,Invoke-R01,Wait-R01Ready') 'notify on every pause and at every end'
+$notify = (Get-DriverFunction 'Invoke-Notify').Extent.Text
+Assert-True ($notify.Contains('-WindowStyle Hidden -PassThru') -and $notify.Contains('$p.WaitForExit(30000)') -and $notify.Contains('} catch { Write-Step "notify command failed')) 'the notify command is hidden, bounded and never fatal'
+# Run the real function (lifted from the driver) on stubs: a script block, braced text, none, and a failing block.
+$script:NotifyLog = [Collections.Generic.List[string]]::new()
+function Write-Step([string]$Text) { $script:NotifyLog.Add($Text) }
+. ([scriptblock]::Create($notify))
+$RunDir = 'run-folder'
+$script:Got = $null
+$NotifyCommand = { param($e, $m, $r) $script:Got = "$e|$m|$r|$env:IF_VC_EVENT" }
+Invoke-Notify 'pause' 'why'
+Assert-True ($script:Got -ceq 'pause|why|run-folder|pause') "a script block gets the event, message and run folder ($script:Got)"
+Assert-True ($null -eq $env:IF_VC_EVENT) 'the notify environment is cleared afterwards'
+$NotifyCommand = '{ param($e, $m) $script:Got = "text-$e-$m" }'
+Invoke-Notify 'end' 'done'
+Assert-True ($script:Got -ceq 'text-end-done') "braced text runs as a script block ($script:Got)"
+$NotifyCommand = $null; $script:NotifyLog.Clear()
+Invoke-Notify 'end' 'x'
+Assert-True ($script:NotifyLog.Count -eq 0) 'no notify command, nothing runs'
+$NotifyCommand = { throw 'boom' }
+Invoke-Notify 'end' 'x'
+Assert-True (@($script:NotifyLog | Where-Object { $_ -like 'notify command failed (end): boom' }).Count -eq 1) 'a failing notify is logged, not thrown'
+Remove-Item function:Write-Step, function:Invoke-Notify
+Write-Host 'PASS: no focus calls, ready waits, one-delete resume, input preflight, pause diagnostics and notify are in place.'
 Assert-True (-not $driver.Contains('Set-Armed') -and -not $driver.Contains('Set-R01Armed')) 'no unconditional re-arm after actions'
 Assert-True ((Get-DriverFunction 'Confirm-R01Armed').Extent.Text.Contains('Assert-R01NoHumanInput')) 'after an action the driver checks for human input'
 Assert-True ((Get-DriverFunction 'Send-GuardedInput').Extent.Text.Contains('$script:Sent.tick = [long][VcNative]::LastInput()')) 'the tick is recorded right after the driver''s own input'
@@ -220,6 +291,24 @@ Assert-True (-not (Test-VCHumanInput -ArmedLastInput 7 -LastInput 7 -ArmedCursor
 Assert-True (Test-VCOwnedRoot 0x1234 0x1234) 'the owned window under the click point'
 Assert-True (-not (Test-VCOwnedRoot 0x9999 0x1234)) 'another window on top refuses the click'
 Assert-True (-not (Test-VCOwnedRoot 0 0)) 'no owned window refuses the click'
+# Which test fired (pause diagnostics).
+$cause = Get-VCHumanInputCause -ArmedLastInput 1000 -LastInput 1250 -ArmedCursor @(10, 10) -Cursor @(10, 10) -ToleranceMs $tol
+Assert-True ($cause.Cause -ceq 'tick' -and $cause.TickDeltaMs -eq 250) 'a new tick is reported with its delta'
+$cause = Get-VCHumanInputCause -ArmedLastInput 1000 -LastInput 1000 -ArmedCursor @(10, 10) -Cursor @(30, 10) -ToleranceMs $tol
+Assert-True ($cause.Cause -ceq 'cursor' -and $cause.CursorMoved -eq 20) 'a moved cursor is reported with its distance'
+Assert-True ($null -eq (Get-VCHumanInputCause -ArmedLastInput 1000 -LastInput 1000 -ArmedCursor @(10, 10) -Cursor @(11, 11) -ToleranceMs $tol)) 'no cause when quiet'
+
+# Preflight: input that keeps arriving, and the known tools by process name.
+Assert-True ($script:VCBusyInputMs -eq 3000 -and $script:VCBusyInputWindowMs -eq 5000 -and $script:VCReadyQuietMs -eq 5000) 'busy 3 s over 5 s; ready after 5 s quiet'
+$busy = Get-VCInputBusyProblem -AgesMs @(120, 900, 40, 2600, 300) -Tools @('deskflow')
+Assert-True ($busy -and $busy.Contains('keeps arriving') -and $busy.Contains('running: deskflow')) "constant input refuses and names the tool ($busy)"
+Assert-True ($null -eq (Get-VCInputBusyProblem -AgesMs @(120, 900, 3100, 300) -Tools @('deskflow'))) 'one quiet gap of 3 s passes (a tool alone is not refused)'
+Assert-True ($null -eq (Get-VCInputBusyProblem -AgesMs @(60000, 60250))) 'an idle desk passes'
+Assert-True ($null -eq (Get-VCInputBusyProblem -AgesMs @(10))) 'too few samples never refuse'
+$tools = @(Get-VCInputTools @('explorer', 'Deskflow-Core', 'deskflow-core', 'barrierc', 'Input-Leap', 'MyMouseJiggler', 'synergy', 'code', 'jigsaw'))
+Assert-True (($tools -join ',') -ceq 'barrierc,deskflow-core,input-leap,mymousejiggler,synergy') ('known tools by process name: ' + ($tools -join ','))
+Assert-True (@(Get-VCInputTools @('explorer', 'pwsh')).Count -eq 0) 'no tools, no names'
+foreach ($name in $script:VCInputToolNames) { Assert-True ($name -notmatch '[\\/:]') "tool names are process names, not paths: $name" }
 
 # Pixel mapping.
 $pt = Get-VCClientPoint -Box @(100, 50, 40, 20) -ClientDip @(1280, 720) -ClientPxW 1920 -ClientPxH 1080

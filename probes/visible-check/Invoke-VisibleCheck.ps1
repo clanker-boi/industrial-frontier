@@ -12,7 +12,8 @@
 
   Actions:
     R01Preflight  Checks only (no launch): no SpaceEngineers2 process, no pause file, no cod process, free RAM, no STOP
-                  file, the Dev build manifest (Build-SE2Ledger.ps1) against this game, and the seed save.
+                  file, no input that keeps arriving (5 s sample; known relay and jiggler tools named by process name),
+                  the Dev build manifest (Build-SE2Ledger.ps1) against this game, and the seed save.
     R01           The whole R01 check in one call: fresh run folder, the Dev pair (Plugin + LedgerDriver, Visible spike)
                   launched visibly on a copy of the VisibleSeed save, then the steps below with real input and a verdict
                   each, then the game closed. Exit 0 all steps passed, 1 a step failed, 2 refused or aborted.
@@ -39,7 +40,13 @@
       deadline, the owned window (and its process) in the foreground and not minimized, no input since the driver's own
       last one (GetLastInputInfo tick, and the cursor while the panel is open), and for a click or wheel the root
       window under the cursor is the owned window. A failed guard sends nothing more (held keys or buttons get their up
-      event only while the game is still the foreground), then the run pauses: <run>\PAUSED, delete it to resume;
+      event only while the game is still the foreground), then the run pauses: <run>\PAUSED, delete it to resume (once);
+    - never takes the foreground (no focus call, foreground lock, thread-input attach or synthetic Alt): at the start and after a
+      resume, when the game is not in front it writes "click the SE2 title bar once" into PAUSED and actions.log, waits
+      for the game in front plus 5 s without input, removes that PAUSED itself, and only then takes its input baseline;
+    - every pause logs its diagnostics (which test fired, the GetLastInputInfo tick, the driver's last-send tick and
+      what it sent, the cursor) to actions.log and <run>\pauses.jsonl;
+    - -NotifyCommand (default none) runs on every pause and at the end;
     - after a committing click (Confirm, Apply, the trading and untested checkboxes) a pause never redoes the step: it
       waits on the result instead (a receipt that landed during the pause fails the trade step);
     - clicks only allowlisted panel controls (VisibleCheck.Verdicts.ps1), the four tab headers and items of allowlisted
@@ -66,6 +73,11 @@ param(
     # omitted. Either way its SHA-256 must equal the published one ($VCOwnerPlayZipSha256).
     [string]$PlayerPackage,
     [ValidateRange(10, 300)][int]$TimeoutSeconds = 90,
+    # R01 and OwnerPlay: run on every pause and at the end; default none. A script block (or text in braces, '{ ... }')
+    # runs in this process with the arguments event, message and run folder; any other text is a command line for
+    # cmd.exe, started hidden so it never takes the foreground. Both see IF_VC_EVENT (pause or end), IF_VC_MESSAGE and
+    # IF_VC_RUNDIR. Waited on for at most 30 s; a failure is logged and never stops the run.
+    [object]$NotifyCommand = $null,
     # Watchdog only: the driver process it watches (pid and start time).
     [int]$DriverPid = 0,
     [long]$DriverTicks = 0
@@ -105,7 +117,6 @@ public static class VcNative {
     [StructLayout(LayoutKind.Sequential)] public struct INPUT { public uint type; public INPUTUNION u; }
     [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr v);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
@@ -120,6 +131,12 @@ public static class VcNative {
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
     [DllImport("user32.dll", SetLastError = true)] public static extern uint SendInput(uint n, INPUT[] inputs, int size);
     public static uint LastInput() { var i = new LASTINPUTINFO(); i.cbSize = 8; GetLastInputInfo(ref i); return i.dwTime; }
+    // Both are the same 32-bit millisecond clock (GetTickCount); the age wraps with it.
+    public static uint Now() { return unchecked((uint)Environment.TickCount); }
+    public static uint InputAgeMs() { return unchecked(Now() - LastInput()); }
+    public static string Describe(INPUT i) {
+        if (i.type == 1) return "key scan 0x" + i.u.ki.wScan.ToString("X2") + ((i.u.ki.dwFlags & 2u) != 0 ? " up" : " down");
+        return "mouse flags 0x" + i.u.mi.dwFlags.ToString("X4") + " dx " + i.u.mi.dx + " dy " + i.u.mi.dy + " data " + i.u.mi.mouseData; }
     public static uint Send(INPUT[] inputs) { return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT))); }
     public static IntPtr RootAt(int x, int y) { var p = new POINT(); p.X = x; p.Y = y; return GetAncestor(WindowFromPoint(p), 2); }   // GA_ROOT
     public static INPUT Key(ushort scan, bool ext, bool up) {
@@ -263,6 +280,7 @@ $script:Launcher = $null
 function Fail([string]$Text) {
     Write-Step ('REFUSED: ' + $Text)
     Stop-OwnedOnExit 'refused after the launch'
+    if ($Action -cin 'R01', 'OwnerPlay') { Invoke-Notify 'end' ("$Action refused: " + $Text) }
     exit 2
 }
 
@@ -276,7 +294,8 @@ function Get-Cursor { $c = [VcNative+POINT]::new(); $null = [VcNative]::GetCurso
 # ---- input: the ONLY place that calls SendInput or moves the cursor ----
 $script:InputGuard = $null                                  # runs before every input; throws to refuse it
 $script:Held = [Collections.Specialized.OrderedDictionary]::new()   # hold id -> its up event
-$script:Sent = @{ tick = [long]0; cursor = $null }          # GetLastInputInfo tick and cursor right after the driver's own last input
+# GetLastInputInfo tick and cursor right after the driver's own last input, what that input was and when (tick clock).
+$script:Sent = @{ tick = [long]0; cursor = $null; what = 'baseline'; sentAtTick = [long]0 }
 
 function Test-OwnedForeground {
     if (-not $script:R) { return $false }
@@ -320,6 +339,8 @@ function Send-GuardedInput {
     $script:Sent.tick = [long][VcNative]::LastInput()
     $c = Get-Cursor
     $script:Sent.cursor = @($c.X, $c.Y)
+    $script:Sent.what = if ($Inputs.Count) { [VcNative]::Describe($Inputs[-1]) } else { 'cursor move' }
+    $script:Sent.sentAtTick = [long][VcNative]::Now()
 }
 
 function Send-MoveTo($pt) {
@@ -362,6 +383,26 @@ function Reset-InputBaseline {
     $script:Sent.tick = [long][VcNative]::LastInput()
     $c = Get-Cursor
     $script:Sent.cursor = @($c.X, $c.Y)
+    $script:Sent.what = 'baseline'
+    $script:Sent.sentAtTick = [long][VcNative]::Now()
+}
+
+# -NotifyCommand on a pause or at the end. Never fatal, never focuses anything (a command line runs in a hidden window).
+function Invoke-Notify([string]$Event, [string]$Message) {
+    if ($null -eq $NotifyCommand -or ($NotifyCommand -is [string] -and -not $NotifyCommand.Trim())) { return }
+    $env:IF_VC_EVENT = $Event; $env:IF_VC_MESSAGE = $Message; $env:IF_VC_RUNDIR = [string]$RunDir
+    try {
+        $block = if ($NotifyCommand -is [scriptblock]) { $NotifyCommand }
+            elseif (([string]$NotifyCommand).Trim() -match '^\{(?s)(.*)\}$') { [scriptblock]::Create($Matches[1]) } else { $null }
+        if ($block) {
+            $null = & $block $Event $Message ([string]$RunDir)
+        } else {
+            $p = Start-Process -FilePath $env:ComSpec -ArgumentList ('/d /c ' + ([string]$NotifyCommand).Trim()) -WindowStyle Hidden -PassThru
+            if (-not $p.WaitForExit(30000)) { Write-Step "notify command still running after 30 s ($Event); not waiting for it" }
+        }
+        Write-Step "notified ($Event)"
+    } catch { Write-Step "notify command failed ($Event): $($_.Exception.Message)" }
+    finally { foreach ($n in 'IF_VC_EVENT', 'IF_VC_MESSAGE', 'IF_VC_RUNDIR') { Remove-Item -LiteralPath "env:$n" -ErrorAction SilentlyContinue } }
 }
 
 # SpaceEngineers2.exe is a launcher: the engine (window, logs, plugins) is its child process. Owns that child.
@@ -387,7 +428,7 @@ function Connect-Game($run, [switch]$NoMove) {
     Save-Run $run
     Write-Step "engine pid $($p.Id)"
     # OwnerPlay leaves the owner's window where the game put it.
-    if (-not $NoMove) { $null = [VcNative]::SetWindowPos($p.MainWindowHandle, [IntPtr]::Zero, 0, 0, 0, 0, 0x0001 -bor 0x0004) }   # NOSIZE | NOZORDER
+    if (-not $NoMove) { $null = [VcNative]::SetWindowPos($p.MainWindowHandle, [IntPtr]::Zero, 0, 0, 0, 0, 0x0001 -bor 0x0004 -bor 0x0010) }   # NOSIZE | NOZORDER | NOACTIVATE
     $cl = Get-Client $p.MainWindowHandle
     Write-Step ("window 0x{0:X} client {1}x{2} at ({3},{4})" -f $p.MainWindowHandle.ToInt64(), $cl.W, $cl.H, $cl.X, $cl.Y)
     Reset-InputBaseline
@@ -409,9 +450,23 @@ function Start-Watchdog($run) {
 # R01 real-input check
 # =====================================================================================================================
 
+# The age of the newest input (any source), sampled every 250 ms for $VCBusyInputWindowMs. Reads only; sends nothing.
+function Measure-InputAges {
+    $ages = [Collections.Generic.List[long]]::new()
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    while ($sw.ElapsedMilliseconds -lt $VCBusyInputWindowMs) { $ages.Add([long][VcNative]::InputAgeMs()); Start-Sleep -Milliseconds 250 }
+    $ages.Add([long][VcNative]::InputAgeMs())
+    , $ages.ToArray()
+}
+# Running input relay or jiggler tools, by process name only.
+function Get-InputToolsRunning { Get-VCInputTools @(Get-Process -ErrorAction SilentlyContinue | ForEach-Object ProcessName) }
+
 function Test-R01Preflight {
     $problems = [Collections.Generic.List[string]]::new()
     foreach ($p in @(Get-SafetyProblems)) { $problems.Add($p) }
+    $tools = @(Get-InputToolsRunning)
+    $busy = Get-VCInputBusyProblem -AgesMs (Measure-InputAges) -Tools $tools
+    if ($busy) { $problems.Add($busy) }
     $installation = $null; $identity = $null
     try {
         $installation = Resolve-SE2Installation -Game2Dir $Game2Dir -SteamDir $SteamDir
@@ -430,7 +485,7 @@ function Test-R01Preflight {
     if (-not $SeedSave -or -not (Test-Path -LiteralPath $SeedSave -PathType Container)) { $problems.Add('-SeedSave (the VisibleSeed saves\visible-seed folder) missing') }
     elseif (@(Get-ChildItem -LiteralPath $SeedSave -Recurse -Force -File).Count -eq 0) { $problems.Add('-SeedSave is empty') }
     [pscustomobject]@{ Problems = @($problems); Installation = $installation; Identity = $identity; FreeRamGB = [Math]::Round((Get-FreeRamGB), 1)
-        OwnerNewestWrite = Get-NewestOwnerWrite }
+        OwnerNewestWrite = Get-NewestOwnerWrite; InputTools = ($tools -join ', ') }
 }
 
 $script:R = $null
@@ -460,11 +515,30 @@ function Get-R01Window {
 # recentres a captured cursor otherwise); the tick counts always.
 function Assert-R01NoHumanInput {
     $c = Get-Cursor
+    $last = [long][VcNative]::LastInput()
     $cursor = if ($script:R.panelOpen) { [int[]]@($c.X, $c.Y) } else { $null }
-    if (Test-VCHumanInput -ArmedLastInput ([long]$script:Sent.tick) -LastInput ([long][VcNative]::LastInput()) -ArmedCursor $script:Sent.cursor `
-            -Cursor $cursor -ToleranceMs $script:VCDriverInputToleranceMs) {
-        Suspend-R01 'human keyboard or mouse input'
+    $cause = Get-VCHumanInputCause -ArmedLastInput ([long]$script:Sent.tick) -LastInput $last -ArmedCursor $script:Sent.cursor `
+        -Cursor $cursor -ToleranceMs $script:VCDriverInputToleranceMs
+    if ($cause) {
+        $null = Write-R01InputDiagnostics $cause $last $c
+        Suspend-R01 ('human keyboard or mouse input ({0}: last input tick {1} is {2} ms after the driver''s last-send tick {3} ({4}); cursor ({5},{6}), driver left it at ({7}))' -f
+            $cause.Cause, $last, $cause.TickDeltaMs, $script:Sent.tick, $script:Sent.what, $c.X, $c.Y, (@($script:Sent.cursor) -join ','))
     }
+}
+
+# Pause diagnostics, to tell the game or the driver from a person or a relay tool: the input tick against the driver's own
+# last stamp, what the driver sent last and how long ago, the cursor against where the driver left it, the foreground.
+function Write-R01InputDiagnostics($Cause, [long]$LastInput, $Cursor) {
+    $fg = [VcNative]::GetForegroundWindow(); $fgPid = 0u; $null = [VcNative]::GetWindowThreadProcessId($fg, [ref]$fgPid)
+    $now = [long][VcNative]::Now()
+    $since = $now - [long]$script:Sent.sentAtTick; if ($since -lt 0) { $since += 4294967296 }
+    $d = [ordered]@{ utc = [DateTime]::UtcNow.ToString('o'); cause = $Cause.Cause; lastInputTick = $LastInput; driverLastSendTick = [long]$script:Sent.tick
+        tickDeltaMs = $Cause.TickDeltaMs; driverLastSent = $script:Sent.what; msSinceDriverSent = $since; nowTick = $now; inputAgeMs = [long][VcNative]::InputAgeMs()
+        cursor = @($Cursor.X, $Cursor.Y); driverCursor = @($script:Sent.cursor); cursorMoved = $Cause.CursorMoved; panelOpen = [bool]$script:R.panelOpen
+        foregroundIsGame = ([int]$fgPid -eq [int]$script:R.run.pid); inputTools = (@(Get-InputToolsRunning) -join ', ') }
+    try { Add-Content -LiteralPath (Join-Path $RunDir 'pauses.jsonl') -Value ($d | ConvertTo-Json -Compress) } catch { }
+    Write-R01 ('input diagnostics: ' + ($d | ConvertTo-Json -Compress))
+    $d
 }
 
 # The per-input guard (Send-GuardedInput runs it right before every SendInput and cursor move).
@@ -483,39 +557,65 @@ function Assert-R01InputGuard($Inputs, $CursorTo) {
     }
 }
 
-# Between actions and while waiting: the stop conditions, no human input, the game in the foreground (a lost foreground
-# with no input seen is regained up to three times; the input baseline is NOT reset by that).
+# Between actions and while waiting: the stop conditions, no human input, the game in the foreground. The driver never
+# takes the foreground back itself: a lost foreground pauses, and the resume asks the owner to click the title bar.
 function Assert-R01Guard {
     Assert-R01Running
     $h = Get-R01Window
     Assert-R01NoHumanInput
-    if ([VcNative]::GetForegroundWindow() -ne $h) {
-        if ($script:R.refocused -lt 3) {
-            $script:R.refocused++
-            $null = [VcNative]::SetForegroundWindow($h); Start-Sleep -Milliseconds 500
-            Assert-R01NoHumanInput
-            if ([VcNative]::GetForegroundWindow() -eq $h) { Write-R01 'foreground regained (no human input seen)'; return $h }
-        }
-        Suspend-R01 'the game window lost the foreground'
-    }
+    if ([VcNative]::GetForegroundWindow() -ne $h) { Suspend-R01 'the game window lost the foreground' }
     if ([VcNative]::IsIconic($h)) { Suspend-R01 'the game window is minimized' }
     $h
+}
+
+# The game window is in front, not minimized, and its process is the owned engine.
+function Test-R01InFront {
+    $h = Get-R01Window
+    $fg = [VcNative]::GetForegroundWindow()
+    $fgPid = 0u; $null = [VcNative]::GetWindowThreadProcessId($fg, [ref]$fgPid)
+    $h -ne [IntPtr]::Zero -and $fg -eq $h -and [int]$fgPid -eq [int]$script:R.run.pid -and -not [VcNative]::IsIconic($h)
+}
+
+# At the start and after every resume: never takes the foreground. When the game is not in front it writes "click the SE2
+# title bar once" into PAUSED and actions.log, then waits for the game in front plus $VCReadyQuietMs without any input,
+# removes that PAUSED itself (the owner never deletes it) and only then takes the input baseline.
+function Wait-R01Ready([string]$When) {
+    $paused = Join-Path $RunDir 'PAUSED'
+    $asked = $false; $toldQuiet = $false
+    while ($true) {
+        Assert-R01Running
+        $front = Test-R01InFront
+        if ($front -and [VcNative]::InputAgeMs() -ge $script:VCReadyQuietMs) { break }
+        if (-not $front -and -not $asked) {
+            $asked = $true
+            $text = ('{0:o} {1}: the game is not in front. Click the SE2 title bar once, then keep hands off the keyboard and mouse for {2} s. ' +
+                'This file goes away by itself: do not delete it. Create {3} to stop.') -f [DateTime]::UtcNow, $When, ($script:VCReadyQuietMs / 1000), $StopFile
+            Set-Content -LiteralPath $paused -Value $text
+            Write-R01 "PAUSED ($When): click the SE2 title bar once; the run goes on by itself once the game is in front and input has been quiet for $($script:VCReadyQuietMs / 1000) s"
+            Invoke-Notify 'pause' "$When`: click the SE2 title bar once"
+        }
+        if ($front -and -not $toldQuiet) { $toldQuiet = $true; Write-R01 "$When`: the game is in front; waiting for $($script:VCReadyQuietMs / 1000) s without input" }
+        Start-Sleep -Milliseconds 250
+    }
+    if ($asked) { Remove-Item -LiteralPath $paused -Force -ErrorAction SilentlyContinue }
+    Reset-InputBaseline
+    Write-R01 "ready ($When): the game is in front, no input for $($script:VCReadyQuietMs / 1000) s; input baseline taken"
 }
 
 # After an action: confirm the only input since was the driver's own (else pause). Never re-arms on its own.
 function Confirm-R01Armed { Assert-R01NoHumanInput }
 
-# Writes PAUSED and waits for the owner to delete it; then refocuses and takes a new input baseline (the owner's own
-# resume is the only point where the baseline moves without driver input).
+# Writes PAUSED and waits for the owner to delete it, once. Then Wait-R01Ready (never a focus call): if the game is not in
+# front it asks for one title-bar click in a PAUSED it removes itself, and takes the new input baseline after 5 s quiet.
 function Enter-R01Pause([string]$Why) {
     $paused = Join-Path $RunDir 'PAUSED'
-    Set-Content -LiteralPath $paused -Value ("{0:o} {1}. Delete this file to resume; create {2} to stop." -f [DateTime]::UtcNow, $Why, $StopFile)
+    Set-Content -LiteralPath $paused -Value (('{0:o} {1}. Delete this file to resume (once is enough; if the game is not in front, then click ' +
+        'the SE2 title bar once). Create {2} to stop.') -f [DateTime]::UtcNow, $Why, $StopFile)
     Write-R01 "PAUSED: $Why (delete $paused to resume)"
+    Invoke-Notify 'pause' $Why
     while (Test-Path -LiteralPath $paused) { Assert-R01Running; Start-Sleep -Seconds 1 }
-    $h = Get-R01Window
-    $null = [VcNative]::SetForegroundWindow($h)
-    Start-Sleep -Milliseconds 800
-    Reset-InputBaseline
+    Write-R01 'PAUSED deleted by the owner'
+    Wait-R01Ready 'resume'
     Write-R01 'resumed by the owner'
 }
 function Get-R01PauseReason($ErrorRecord) {
@@ -548,12 +648,13 @@ function Read-R01State {
     } catch { return $null }
 }
 
-# Waits for a FRESH state (a newer seq) that satisfies $Until; $null on timeout. Guards run every poll.
-function Wait-R01State([scriptblock]$Until, [int]$Seconds, [string]$What) {
+# Waits for a FRESH state (a newer seq) that satisfies $Until; $null on timeout. Guards run every poll. -Loading (the world
+# load, before any input and before the input baseline): only the stop conditions, so the owner may use the PC meanwhile.
+function Wait-R01State([scriptblock]$Until, [int]$Seconds, [string]$What, [switch]$Loading) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $last = $null
     while ($sw.Elapsed.TotalSeconds -lt $Seconds) {
-        $null = Assert-R01Guard
+        if ($Loading) { Assert-R01Running } else { $null = Assert-R01Guard }
         $s = Read-R01State
         if ($s -and (Test-VCStateUsable $s) -and [long]$s.seq -gt $script:R.seq) {
             $script:R.seq = [long]$s.seq
@@ -880,10 +981,9 @@ function Invoke-R01Check {
     $all = $true
 
     $loaded = Invoke-R01Step 'load' 'visible-state: Active ledger, no Exchange, trading off, both seeded ports keyed >= 2 km apart, character <= 10 m from the quarry port' {
-        $s = Wait-R01State { param($x) (Get-VCProp $x.server 'characterFound') -eq $true -and $null -ne (Get-VCProp $x.server 'ledgerMode') } 420 'world loaded'
+        $s = Wait-R01State { param($x) (Get-VCProp $x.server 'characterFound') -eq $true -and $null -ne (Get-VCProp $x.server 'ledgerMode') } 420 'world loaded' -Loading
         if (-not $s) { Stop-R01 'the world did not load (no visible state with a character in 420 s)' }
-        Assert-R01NoHumanInput
-        $null = [VcNative]::SetForegroundWindow((Get-R01Window)); Start-Sleep -Seconds 2
+        Wait-R01Ready 'start'
         $null = Assert-R01Guard
         Test-VCLoadVerdict (Get-R01Fresh)
     }
@@ -1070,7 +1170,7 @@ function Invoke-R01 {
     $start.EnvironmentVariables['IF_R00_LEDGER_CONFIG'] = $probePath
     $start.EnvironmentVariables['IF_R00_LEDGER_VISIBLE'] = '1'
 
-    $script:R = @{ run = $run; seq = 0; panelOpen = $false; refocused = 0; requestSeq = 0; evidenceIndex = 0; lastText = $null; lastTimeout = $null
+    $script:R = @{ run = $run; seq = 0; panelOpen = $false; requestSeq = 0; evidenceIndex = 0; lastText = $null; lastTimeout = $null
         verdicts = [Collections.Generic.List[object]]::new(); afterSell = $null; allowedUntested = $false; commit = $null }
     $outcome = 2; $aborted = $null
     $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -1122,6 +1222,9 @@ function Invoke-R01 {
     foreach ($v in $script:R.verdicts) { Write-Output ('{0,-5} {1,-18} {2}' -f $(if ($v.pass) { 'PASS' } else { 'FAIL' }), $v.step, $v.detail) }
     Write-Output ('R01 {0} in {1} min; owner %APPDATA%\SpaceEngineers2 {2}; result {3}' -f $summary.outcome.ToUpperInvariant(), $summary.minutes,
         $(if ($summary.ownerAppDataUntouched) { 'untouched' } else { 'CHANGED' }), (Join-Path $RunDir 'r01-result.json'))
+    $passed = @($script:R.verdicts | Where-Object { $_.pass }).Count
+    Invoke-Notify 'end' ('R01 {0}: {1}/{2} steps passed in {3} min{4}' -f $summary.outcome.ToUpperInvariant(), $passed, @($script:R.verdicts).Count, $summary.minutes,
+        $(if ($aborted) { '; aborted: ' + $aborted } else { '' }))
     exit $outcome
 }
 
@@ -1266,6 +1369,7 @@ function Invoke-OwnerPlay {
     foreach ($k in $summary.Keys) { Write-Output ('{0,-22} {1}' -f $k, $summary[$k]) }
     Write-Output ('OwnerPlay ended ({0}) after {1} min; owner %APPDATA%\SpaceEngineers2 {2}; result {3}' -f $why, $summary.minutes,
         $(if ($summary.ownerAppDataUntouched) { 'untouched' } else { 'CHANGED' }), (Join-Path $RunDir 'owner-play-result.json'))
+    Invoke-Notify 'end' ('OwnerPlay ended ({0}) after {1} min' -f $why, $summary.minutes)
     exit $(if ($summary.ownerAppDataUntouched -and $why -cnotlike 'driver error*') { 0 } else { 1 })
 }
 
@@ -1273,7 +1377,7 @@ switch ($Action) {
     'R01Preflight' {
         $pf = Test-R01Preflight
         $pf | Select-Object Problems, @{ n = 'Game2Dir'; e = { if ($_.Installation) { $_.Installation.Game2Dir } } },
-            @{ n = 'SteamBuildId'; e = { if ($_.Installation) { $_.Installation.SteamBuildId } } }, FreeRamGB, OwnerNewestWrite |
+            @{ n = 'SteamBuildId'; e = { if ($_.Installation) { $_.Installation.SteamBuildId } } }, FreeRamGB, OwnerNewestWrite, InputTools |
             Format-List | Out-String -Width 400 | Write-Output
         if ($pf.Problems.Count) { exit 2 }
         Write-Output 'R01 PREFLIGHT OK'

@@ -96,6 +96,15 @@ Enter. Controls below the fold are scrolled into view with the wheel first.
 
 - Refuses to start when a SpaceEngineers2 process is already running, the pause file (`-PauseFile`, default `~\IF-PAUSE`)
   exists, a `cod` process is running, free RAM is under 6 GB (`-MinFreeRamGB`), or `<WorkDir>\STOP` exists.
+- R01 (and R01Preflight) also refuses while input keeps arriving: it samples the age of the newest input for 5 s, and
+  if it never reached 3 s, something is sending input (hands on the keyboard, an input relay, a jiggler). The refusal and
+  the preflight's `InputTools` line name running relay and jiggler tools by process name (Deskflow, Synergy, Barrier,
+  Input Leap, mouse jigglers). A relay that is only running is not refused; one that keeps sending input is.
+- Never takes the foreground: no focus call, foreground lock, thread-input attach or synthetic Alt key. After the world
+  loads (the load itself has no input checks, so the PC may be used meanwhile), and after every resume, the run waits
+  for the game in front and 5 s without any input before it takes its input baseline. If the game is not in front it
+  writes "click the SE2 title bar once" into `<run>\PAUSED` and `actions.log`; that PAUSED goes away by itself once the
+  game is in front and input has been quiet. Do not delete it.
 - Owns only what it started: the launcher, by pid and start time written to `run.json` right at launch, and the launcher's
   SpaceEngineers2 children (the engine, by pid and start time once its window appears). Every exit after the launch (a
   failed step, an abort, a refusal, no window within 300 s, STOP during the load, Ctrl+C) closes them: WM_CLOSE, then a kill.
@@ -105,7 +114,12 @@ Enter. Controls below the fold are scrolled into view with the wheel first.
   process) in the foreground and not minimized, no input since the driver's own last one (the GetLastInputInfo tick, and the
   cursor while the panel is open), and for a click or wheel notch the root window under the cursor must be the game. A
   failed guard sends nothing more; a held key or button gets its up event only while the game is still the foreground.
-- Then the run pauses: it writes `<run>\PAUSED` and waits. Delete PAUSED to resume. A step is redone from fresh state only
+- Then the run pauses: it writes `<run>\PAUSED` and waits. Delete PAUSED once to resume (if the game is not in front,
+  click its title bar once afterwards; the run goes on after 5 s without input). Every human-input pause first logs its
+  diagnostics to `actions.log` and `<run>\pauses.jsonl`: which test fired (the input tick or the cursor), the
+  GetLastInputInfo tick against the driver's own last-send tick and what it sent, the time since, the cursor against
+  where the driver left it, whether the game was in front and the running input tools. A tick a few ms after a driver
+  send points at the driver's own stamp; ticks with no driver send near them point at a person or a relay. A step is redone from fresh state only
   if nothing committing was clicked yet; after Confirm, Apply or a settings checkbox went down the step instead waits on
   that click's result, and a receipt that landed during the pause fails the trade step. Nothing is ever clicked twice.
 - Clicks only allowlisted panel controls (never Advance, Initialize, Enable, Acknowledge or the bug-report button), the tab
@@ -119,11 +133,16 @@ Enter. Controls below the fold are scrolled into view with the wheel first.
 - Reads no pixels: no screenshots, no frame capture, no desktop or window reads. The owner's `%APPDATA%\SpaceEngineers2`
   is never used; the result records whether its newest write changed.
 - `-Action State`, `Close` and `Kill` (with `-RunDir`) show, close or kill a run's owned processes and nothing else.
+- `-NotifyCommand` (R01 and OwnerPlay; default none) runs on every pause and at the end. A script block, or text in braces,
+  runs in the driver with the arguments event, message and run folder. Any other text is a command line for `cmd.exe`,
+  started in a hidden window so it never takes the foreground. Both see `IF_VC_EVENT` (`pause` or `end`),
+  `IF_VC_MESSAGE` and `IF_VC_RUNDIR`. It is waited on for 30 s at most, and a failure is only logged. Example:
+  `-NotifyCommand '{ param($e, $m) [console]::Beep() }'`.
 
 ### Where files go
 
 Everything goes under `-WorkDir` (default `%LOCALAPPDATA%\IndustrialFrontier\visible-check`; no spaces, never inside the
 repo): `STOP`, and one `artifacts\se2-playtests\<run>\` per R01 check with `appdata\`, `deploy\`, `ledger-probe.json`,
 `visible-state.json`, `ledger-observations.jsonl`, `evidence\` (a state snapshot per step), `verdicts.json`,
-`r01-result.json`, `actions.log`, `watchdog.log` and `run.json`.
+`r01-result.json`, `actions.log`, `pauses.jsonl` (only after a human-input pause), `watchdog.log` and `run.json`.
 

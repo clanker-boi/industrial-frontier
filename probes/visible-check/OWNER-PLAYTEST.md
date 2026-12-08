@@ -9,6 +9,7 @@ minutes. The result is a short note: pass, or what broke and where.
    `pwsh scripts/Test-SE2Lifecycle.ps1 -Mode Ledger -LedgerCase FlightSeed -MarkerBuildInfo <ledger-build-info.json> -MarkerSource <revision> -Run`
 2. The game (PowerShell 7, with no other Space Engineers 2 running):
    `pwsh probes/visible-check/Invoke-VisibleCheck.ps1 -Action OwnerPlay -SeedSave <the printed seed folder>`
+   (optional: `-NotifyCommand <command>` runs when the session ends; see README.md, Safety)
 
 OwnerPlay downloads `IndustrialFrontier-0.2.1-se2-4.0.0.3169.zip` from the v0.2.1 GitHub release (or takes
 `-PlayerPackage <zip>`). It refuses the zip unless its SHA-256 is the published `213a99dd...1b79`, and unless every file

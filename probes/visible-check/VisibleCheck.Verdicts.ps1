@@ -52,13 +52,48 @@ function Get-VCPreflightProblems {
 $script:VCDriverInputToleranceMs = 16
 function Test-VCHumanInput {
     param([long]$ArmedLastInput, [long]$LastInput, [int[]]$ArmedCursor, [int[]]$Cursor, [int]$ToleranceMs = 0)
+    $null -ne (Get-VCHumanInputCause -ArmedLastInput $ArmedLastInput -LastInput $LastInput -ArmedCursor $ArmedCursor -Cursor $Cursor -ToleranceMs $ToleranceMs)
+}
+
+# Which test saw the foreign input, for the pause diagnostics: Cause 'tick' (a newer GetLastInputInfo stamp; TickDeltaMs is
+# how long after the driver's own last stamp) or 'cursor' (CursorMoved pixels, Manhattan); $null when there is none.
+function Get-VCHumanInputCause {
+    param([long]$ArmedLastInput, [long]$LastInput, [int[]]$ArmedCursor, [int[]]$Cursor, [int]$ToleranceMs = 0)
     $delta = $LastInput - $ArmedLastInput
     if ($delta -lt 0) { $delta += 4294967296 }
-    if ($delta -gt $ToleranceMs) { return $true }
-    if ($null -eq $Cursor -or @($Cursor).Count -lt 2 -or $null -eq $ArmedCursor -or @($ArmedCursor).Count -lt 2) { return $false }
+    if ($delta -gt $ToleranceMs) { return [pscustomobject]@{ Cause = 'tick'; TickDeltaMs = $delta; CursorMoved = $null } }
+    if ($null -eq $Cursor -or @($Cursor).Count -lt 2 -or $null -eq $ArmedCursor -or @($ArmedCursor).Count -lt 2) { return $null }
     $moved = [Math]::Abs($Cursor[0] - $ArmedCursor[0]) + [Math]::Abs($Cursor[1] - $ArmedCursor[1])
-    return $moved -gt $script:VCHumanCursorPixels
+    if ($moved -gt $script:VCHumanCursorPixels) { return [pscustomobject]@{ Cause = 'cursor'; TickDeltaMs = $delta; CursorMoved = $moved } }
+    $null
 }
+
+# Preflight: input that keeps arriving with nobody at the keys (an input relay or a jiggler) would pause every step. The
+# driver samples the age of the newest input (now minus the GetLastInputInfo tick) for $VCBusyInputWindowMs; when it never
+# reached $VCBusyInputMs the run is refused. Known relay and jiggler tools are named by process name only (no paths).
+$script:VCBusyInputMs = 3000
+$script:VCBusyInputWindowMs = 5000
+$script:VCInputToolNames = @('deskflow', 'deskflow-core', 'deskflow-server', 'deskflow-client', 'synergy', 'synergy-core', 'synergys', 'synergyc',
+    'barrier', 'barriers', 'barrierc', 'input-leap', 'input-leaps', 'input-leapc', 'MouseJiggler', 'mousejiggle', 'MoveMouse', 'caffeine')
+function Get-VCInputTools([string[]]$ProcessNames) {
+    $known = @($script:VCInputToolNames | ForEach-Object { $_.ToLowerInvariant() })
+    @(@($ProcessNames) | Where-Object { $_ -and ($known -contains $_.ToLowerInvariant() -or $_ -match '(?i)jiggl') } |
+        ForEach-Object { $_.ToLowerInvariant() } | Sort-Object -Unique)
+}
+function Get-VCInputBusyProblem([long[]]$AgesMs, [string[]]$Tools = @()) {
+    $ages = @($AgesMs)
+    if ($ages.Count -lt 2) { return $null }
+    if (@($ages | Where-Object { $_ -ge $script:VCBusyInputMs }).Count) { return $null }
+    $max = ($ages | Measure-Object -Maximum).Maximum
+    $text = ('keyboard or mouse input keeps arriving (the newest input stayed under {0} s old for {1} s, at most {2} ms): keep hands off ' +
+        'the keyboard and mouse and stop any input relay or jiggler, then retry') -f ($script:VCBusyInputMs / 1000), ($script:VCBusyInputWindowMs / 1000), $max
+    if (@($Tools).Count) { $text += '; running: ' + (@($Tools) -join ', ') }
+    $text
+}
+
+# The driver never takes the foreground: at the start and after every resume it waits for the game in front and this
+# long without any input before it takes its input baseline.
+$script:VCReadyQuietMs = 5000
 
 # The root window under the click point must be the owned game window (nothing on top of it).
 function Test-VCOwnedRoot([long]$RootAtPoint, [long]$Owned) { $Owned -ne 0 -and $RootAtPoint -eq $Owned }
