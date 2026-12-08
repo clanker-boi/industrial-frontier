@@ -1,0 +1,103 @@
+# Visible hands-on checks (test-only)
+
+Real game, visible, real panel, real keyboard and mouse. This folder holds the tooling for the R01 real-input check and
+the earlier v0.2.0 check. None of it is in the solution, the Player package, the release gate or CI. No Harmony, no
+reflection. It runs only with the owner's explicit permission for a visible run, and never drives a game it did not start.
+
+## R01 real-input check
+
+What it proves, with the shipped panel and real input only: trading is turned on in Settings, the Frontier Exchange is set
+up, both stations get a port with the panel's bind flow (the two seeded ports are 2.3 km apart, so the 2 km rule holds),
+the player buys at the Quarry and sells at the Foundry with Preview/Confirm, the Foundry bid falls after the delivery and
+rises again after an economy tick, the mouse wheel scrolls the panel, and trading is turned off again. Two steps are Dev
+stand-ins the panel has no button for: carrying the ore from the quarry port to the foundry port (`haul`) and the 2.3 km
+trip (`teleport-foundry`); they are requests to the test probe, not input.
+
+Every step's verdict comes from in-game state that the test probe publishes once a second to the run folder's
+`visible-state.json` (ledger mode, credits, station stock, bid and ask, bindings, receipts, port contents and keys, the
+character's distance to each port, and the panel's own controls: names, boxes, checked/selected/text). No screenshots.
+
+### Pieces
+
+- `src/IndustrialFrontier.SE2.LedgerDriver/LedgerVisibleProbe.Dev.cs` and `LedgerVisibleUi.Dev.cs` (Dev build only, guarded
+  by `LedgerVisibleGuardTests` and the Player package policy): the `VisibleSeed` spike builds the seed (W4's placement); the
+  `Visible` spike publishes `visible-state.json` and handles the three Dev requests in `visible-request.json`.
+- `Invoke-VisibleCheck.ps1 -Action R01`: the whole check in one call. `VisibleCheck.Verdicts.ps1`: its pure verdicts, the
+  click allowlist and the pins the contract test keeps equal to the probe's constants.
+- `tests/scripts/Test-VisibleCheckPolicy.ps1`: no personal paths, no capture APIs, the safety checks present, the verdicts
+  on synthetic states (PowerShell 7 and 5.1).
+
+### Running it
+
+From a clean checkout of the revision to check (PowerShell 7):
+
+```powershell
+# 1. The Dev build (compile-only, hash-pinned manifest).
+pwsh scripts/Build-SE2Ledger.ps1 -Game2Dir <Game2 folder>
+# 2. The seed (hidden, about 5 minutes): prints the case folder; the seed is <case folder>\saves\visible-seed.
+pwsh scripts/Test-SE2Lifecycle.ps1 -Game2Dir <Game2 folder> -Mode Ledger -LedgerCase VisibleSeed `
+    -MarkerBuildInfo <artifacts\se2-ledger-builds\<id>\ledger-build-info.json> -MarkerSource <revision> -Run
+# 3. Checks only, then the visible check (about 10-15 minutes).
+pwsh probes/visible-check/Invoke-VisibleCheck.ps1 -Action R01Preflight -Game2Dir <Game2 folder> `
+    -LedgerBuildManifest <ledger-build-info.json> -LedgerSource <revision> -SeedSave <case folder>\saves\visible-seed
+pwsh probes/visible-check/Invoke-VisibleCheck.ps1 -Action R01 -Game2Dir <Game2 folder> `
+    -LedgerBuildManifest <ledger-build-info.json> -LedgerSource <revision> -SeedSave <case folder>\saves\visible-seed
+```
+
+`-Game2Dir` may be left out when `SE2_GAME2_DIR` is set or Steam's library list finds the game. Exit code 0: every step
+passed; 1: a step failed; 2: refused or aborted.
+
+### Steps and verdicts
+
+| Step | Input | Verdict (from visible-state.json) |
+|---|---|---|
+| load | none | Active ledger, no Exchange, trading off, both seeded ports keyed, >= 2000 m apart, character <= 10 m from the quarry port |
+| open-panel | Ctrl+Shift+I | `ui.panel` is Open |
+| allow-untested (only if commands are paused on this game build) | Settings tab, Allow on untested build | `commandsPaused` false |
+| trading-on | Settings tab, Frontier Exchange trading checkbox | checkbox checked, session setting true, `settings.json` IFExchangeTrading true |
+| setup | Exchange tab, Set up Exchange, Apply | Exchange exists, no bindings, not paused |
+| bind-quarry | bind station Quarry, the candidate row at the probe-measured distance (eligible), Bind port, Apply | quarry binding = the seeded quarry port's key |
+| buy-quarry | order Quarry / Buy / 30, Preview, Confirm | one new Applied Buy receipt for 30, credits minus its total, quarry port ore +30, quarry stock -30 |
+| haul (Dev) | request | quarry port ore -30, foundry port ore +30 |
+| teleport-foundry (Dev) | request | character <= 10 m from the foundry port |
+| bind-foundry | Refresh list, bind station Foundry, candidate, Bind port, Apply | both bindings = the seeded keys, distinct, >= 2000 m apart |
+| sell-foundry | order Foundry / Sell / 30, Preview, Confirm | one new Applied Sell receipt for 30, credits plus its total, foundry port ore -30, foundry stock +30, foundry bid lower |
+| bid-recovers | none (waits up to two economy periods) | tick advanced, foundry bid above its post-sale value |
+| wheel | wheel over the tab's scroll area, 3 down then 3 up | scroll offset rises, then falls |
+| trading-off | Settings tab, trading checkbox | checkbox, session setting and `settings.json` all false |
+| close-panel | the panel's Close button | `ui.panel` no longer Open |
+| game-exit | WM_CLOSE | the engine exits within 120 s |
+
+Combo boxes are opened with a click; the item is clicked when the popup reports its box, else picked with Down/Up and
+Enter. Controls below the fold are scrolled into view with the wheel first.
+
+### Safety
+
+- Refuses to start when a SpaceEngineers2 process is already running, the pause file (`-PauseFile`, default `~\IF-PAUSE`)
+  exists, a `cod` process is running, free RAM is under 6 GB (`-MinFreeRamGB`), or `<WorkDir>\STOP` exists.
+- Closes the game cleanly (WM_CLOSE, kill after 60-120 s) when STOP or the pause file appears, a `cod` process starts, the
+  deadline (`-MaxMinutes`, default 50) passes, or on any driver error. A hidden watchdog does the same if the driver dies.
+- Human keyboard or mouse input (or a lost foreground) pauses the run: it writes `<run>\PAUSED` and waits. Delete PAUSED to
+  resume; the interrupted step is redone from fresh state.
+- Clicks only allowlisted panel controls (never Advance, Initialize, Enable, Acknowledge or the bug-report button), at the
+  boxes the panel reports. Keys: Ctrl+Shift+I, Ctrl+A, Enter, Up, Down and digits.
+- Takes no screenshots and reads no other window. The owner's `%APPDATA%\SpaceEngineers2` is never used; the result records
+  whether its newest write changed.
+
+### Where files go
+
+Everything goes under `-WorkDir` (default `%LOCALAPPDATA%\IndustrialFrontier\visible-check`; no spaces, never inside the
+repo): `STOP`, and one `artifacts\se2-playtests\<run>\` per R01 check with `appdata\`, `deploy\`, `ledger-probe.json`,
+`visible-state.json`, `ledger-observations.jsonl`, `evidence\` (a state snapshot per step), `verdicts.json`,
+`r01-result.json`, `actions.log`, `watchdog.log` and `run.json`.
+
+## v0.2.0 check
+
+- `VisibleCheckProbe/`: a capture-only companion plugin for the v0.2.0 check. It loads beside the unmodified, hash-checked
+  Player plugin, and is inert unless `IF_VCHECK_DIR` is set. Request files make it take game-render stills (the main render
+  target's `TakeScreenshotAsync`) or frame-history GIFs (`DumpFrameHistoryAnim`). Neither reads the desktop or another
+  window. It never touches the ledger, the world or input.
+- `Invoke-VisibleCheck.ps1` actions Preflight, Launch, Relaunch, State, Focus, Resume, Click, Wheel, Keys, Text, Still,
+  Gif, Evidence, Close, Kill and Adopt: one action per call, same guards as above. Inputs default to `<WorkDir>\v020\`
+  (`package\`, `probe-build\VisibleCheckProbe.dll`, `seed\` holding one `IF-R00-*` save) or `-PackageDir`, `-ProbeDll`
+  and `-SeedDir`; one `run-<stamp>\` per check goes there too.
