@@ -16,10 +16,15 @@
     R01           The whole R01 check in one call: fresh run folder, the Dev pair (Plugin + LedgerDriver, Visible spike)
                   launched visibly on a copy of the VisibleSeed save, then the steps below with real input and a verdict
                   each, then the game closed. Exit 0 all steps passed, 1 a step failed, 2 refused or aborted.
-    State         Read-only (-RunDir): the run's owned processes, the foreground window, PAUSED, STOP, the pause file.
+    OwnerPlay     B1 owner playtest (OWNER-PLAYTEST.md): the RELEASED v0.2.1 player package (-PlayerPackage, or downloaded
+                  from the GitHub release; refused unless its SHA-256 is the published one) launched visibly on a copy of
+                  the FlightSeed save (-SeedSave) in an isolated -appData. Sends NO input and never moves or focuses the
+                  window: the owner plays by hand and quits normally. Closes the game on STOP, the pause file, cod or the
+                  deadline (-MaxMinutes, default 75). Then a read-only summary from the player plugin's own log.
+    State        Read-only (-RunDir): the run's owned processes, the foreground window, PAUSED, STOP, the pause file.
     Close         (-RunDir) WM_CLOSE to the run's owned processes, then kill them after -TimeoutSeconds.
     Kill          (-RunDir) kill the run's owned processes now.
-  Watchdog is internal: R01 starts it hidden right after the launch.
+  Watchdog is internal: R01 and OwnerPlay start it hidden right after the launch.
   The earlier v0.2.0 one-action-per-call tooling (coordinate clicks, keys, text, render-target stills and GIFs) is gone.
 
   Safety:
@@ -42,7 +47,7 @@
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('R01Preflight', 'R01', 'State', 'Close', 'Kill', 'Watchdog')][string]$Action,
+    [Parameter(Mandatory)][ValidateSet('R01Preflight', 'R01', 'OwnerPlay', 'State', 'Close', 'Kill', 'Watchdog')][string]$Action,
     # Every run folder and the STOP file live here. Outside the repo; no spaces or quotes.
     [string]$WorkDir = (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'IndustrialFrontier\visible-check'),
     [string]$Game2Dir = $env:SE2_GAME2_DIR,
@@ -50,12 +55,16 @@ param(
     [string]$PauseFile = (Join-Path $HOME 'IF-PAUSE'),
     [ValidateRange(1, 64)][double]$MinFreeRamGB = 6,
     # The Build-SE2Ledger.ps1 manifest (ledger-build-info.json) of a clean checkout, its 40-hex source revision and the
-    # VisibleSeed save folder (Test-SE2Lifecycle.ps1 -LedgerCase VisibleSeed: <run>\saves\visible-seed).
+    # seed save folder: R01 the VisibleSeed (Test-SE2Lifecycle.ps1 -LedgerCase VisibleSeed: <case run>\saves\visible-seed),
+    # OwnerPlay the FlightSeed (-LedgerCase FlightSeed: <case run>\saves\flight-seed). Each case prints its exact folder.
     [string]$LedgerBuildManifest,
     [ValidatePattern('^([0-9a-f]{40})?$')][string]$LedgerSource = '',
     [string]$SeedSave,
     [string]$RunDir,
     [ValidateRange(10, 90)][int]$MaxMinutes = 50,
+    # OwnerPlay only: the released v0.2.1 player zip; downloaded from the GitHub release into <WorkDir>\packages when
+    # omitted. Either way its SHA-256 must equal the published one ($VCOwnerPlayZipSha256).
+    [string]$PlayerPackage,
     [ValidateRange(10, 300)][int]$TimeoutSeconds = 90,
     # Watchdog only: the driver process it watches (pid and start time).
     [int]$DriverPid = 0,
@@ -63,6 +72,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3
+$MaxMinutesGiven = $PSBoundParameters.ContainsKey('MaxMinutes')
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $Scripts = Join-Path $RepoRoot 'scripts'
@@ -355,7 +365,7 @@ function Reset-InputBaseline {
 }
 
 # SpaceEngineers2.exe is a launcher: the engine (window, logs, plugins) is its child process. Owns that child.
-function Connect-Game($run) {
+function Connect-Game($run, [switch]$NoMove) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $engine = $null
     while ($sw.Elapsed.TotalSeconds -lt 300 -and -not $engine) {
@@ -376,7 +386,8 @@ function Connect-Game($run) {
     $run.pid = $p.Id; $run.startTicks = $p.StartTime.ToUniversalTime().Ticks
     Save-Run $run
     Write-Step "engine pid $($p.Id)"
-    $null = [VcNative]::SetWindowPos($p.MainWindowHandle, [IntPtr]::Zero, 0, 0, 0, 0, 0x0001 -bor 0x0004)   # NOSIZE | NOZORDER
+    # OwnerPlay leaves the owner's window where the game put it.
+    if (-not $NoMove) { $null = [VcNative]::SetWindowPos($p.MainWindowHandle, [IntPtr]::Zero, 0, 0, 0, 0, 0x0001 -bor 0x0004) }   # NOSIZE | NOZORDER
     $cl = Get-Client $p.MainWindowHandle
     Write-Step ("window 0x{0:X} client {1}x{2} at ({3},{4})" -f $p.MainWindowHandle.ToInt64(), $cl.W, $cl.H, $cl.X, $cl.Y)
     Reset-InputBaseline
@@ -1114,6 +1125,150 @@ function Invoke-R01 {
     exit $outcome
 }
 
+# =====================================================================================================================
+# B1 owner playtest (OWNER-PLAYTEST.md): the released v0.2.1 player package on a copy of the FlightSeed save, visible in a
+# normal window. The owner plays by hand. This action sends NO input and never moves, raises or focuses the window: it
+# launches, watches and closes, and it reads only the player plugin's own log afterwards.
+# =====================================================================================================================
+
+# The released zip: -PlayerPackage, or downloaded once from the GitHub release into <WorkDir>\packages. The caller checks
+# its SHA-256 against the published one before anything is extracted from it.
+function Get-OwnerPlayZip {
+    if ($PlayerPackage) {
+        $zip = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($PlayerPackage)
+        if (-not (Test-Path -LiteralPath $zip -PathType Leaf)) { Fail "-PlayerPackage not found: $zip" }
+        return $zip
+    }
+    $dir = Join-Path $WorkDir 'packages'
+    $null = New-Item -ItemType Directory -Path $dir -Force
+    $zip = Join-Path $dir $VCOwnerPlayZipName
+    if (-not (Test-Path -LiteralPath $zip -PathType Leaf)) {
+        Write-Step "downloading the released package: $VCOwnerPlayZipUrl"
+        $part = $zip + '.part'
+        try { Invoke-WebRequest -Uri $VCOwnerPlayZipUrl -OutFile $part -UseBasicParsing }
+        catch { Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue; Fail ('download failed: ' + $_.Exception.Message) }
+        Move-Item -LiteralPath $part -Destination $zip -Force
+    }
+    $zip
+}
+
+# Get-IFLaunchDecision (the package launcher's own game-version gate), dot-sourced in this function's scope only: it sets
+# StrictMode Latest.
+function Get-OwnerPlayDecision([string]$BuildInfo, [string]$Game2) {
+    . (Join-Path $Scripts 'SE2.LauncherVersion.ps1')
+    Get-IFLaunchDecision -BuildInfoPath $BuildInfo -Game2Dir $Game2
+}
+
+function Invoke-OwnerPlay {
+    $problems = [Collections.Generic.List[string]]::new()
+    foreach ($p in @(Get-SafetyProblems)) { $problems.Add($p) }
+    $installation = $null
+    try { $installation = Resolve-SE2Installation -Game2Dir $Game2Dir -SteamDir $SteamDir } catch { $problems.Add('game: ' + $_.Exception.Message) }
+    if (-not $SeedSave -or -not (Test-Path -LiteralPath $SeedSave -PathType Container)) { $problems.Add('-SeedSave (the FlightSeed saves\flight-seed folder) missing') }
+    elseif (@(Get-ChildItem -LiteralPath $SeedSave -Recurse -Force -File).Count -eq 0) { $problems.Add('-SeedSave is empty') }
+    if ($problems.Count) { Fail ($problems -join '; ') }
+
+    $zip = Get-OwnerPlayZip
+    $zipSha = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($zipSha -cne $VCOwnerPlayZipSha256) { Fail "the package $zip has SHA-256 $zipSha, not the published v$VCOwnerPlayVersion $VCOwnerPlayZipSha256 (delete it to download again)" }
+
+    $runId = [Guid]::NewGuid().ToString('N')
+    $script:RunDir = Join-Path $WorkDir ('artifacts\owner-play\' + $runId)
+    $appData = Join-Path $RunDir 'appdata'
+    $deploy = Join-Path $RunDir 'deploy'
+    foreach ($d in @($RunDir, $appData, $deploy)) {
+        Assert-SE2NoReparseAncestor $d
+        $null = New-Item -ItemType Directory -Path $d -Force
+    }
+    $runId | Set-Content -LiteralPath (Join-Path $RunDir 'disposable.marker') -Encoding ascii
+    '1133870' | Set-Content -LiteralPath (Join-Path $RunDir 'steam_appid.txt') -Encoding ascii
+    Expand-Archive -LiteralPath $zip -DestinationPath $deploy
+    if (@(Get-ChildItem -LiteralPath $deploy -Directory -Force).Count) { Fail 'the package has subfolders; not the released player zip' }
+    $files = @{}
+    foreach ($f in @(Get-ChildItem -LiteralPath $deploy -File -Force)) { $files[$f.Name] = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
+    $info = try { Get-Content -LiteralPath (Join-Path $deploy 'build-info.json') -Raw | ConvertFrom-Json } catch { $null }
+    $sums = Get-Content -LiteralPath (Join-Path $deploy 'SHA256SUMS.txt') -Raw -ErrorAction SilentlyContinue
+    $packageProblems = @(Get-VCOwnerPackageProblems -ZipSha256 $zipSha -FileSha256 $files -Sums $sums -BuildInfo $info)
+    if ($packageProblems.Count) { Fail ('package: ' + ($packageProblems -join '; ')) }
+    $decision = Get-OwnerPlayDecision (Join-Path $deploy 'build-info.json') $installation.Game2Dir
+    if (-not $decision.CanLaunch) { Fail ("the package's launch decision is $($decision.Status): $($decision.Message)") }
+    Write-Step "released package v$VCOwnerPlayVersion verified (zip $zipSha, SHA256SUMS and build-info match); game build: $($decision.Status)"
+    if ($decision.Status -cne 'Tested') { Write-Step "NOTE: $($decision.Message)" }
+
+    $save = 'IF-B1-' + $runId
+    $null = Copy-SE2LedgerSave -Source $SeedSave -Destination (Join-Path $appData ('AppData\SaveGames\' + $save))
+    $minutes = if ($MaxMinutesGiven) { $MaxMinutes } else { $VCOwnerPlayDefaultMinutes }
+    $deadline = [DateTime]::UtcNow.AddMinutes($minutes)
+    $run = @{ mode = 'OwnerPlay'; runId = $runId; appData = $appData; save = $save; deadlineTicks = $deadline.Ticks; deadlineUtc = $deadline.ToString('u')
+        ownerNewestBefore = Get-NewestOwnerWrite; package = $VCOwnerPlayZipName; packageSha256 = $zipSha; gameDecision = $decision.Status; launches = @()
+        launcherPid = 0; launcherTicks = 0; pid = 0; startTicks = 0; watchdogPid = 0 }
+    Save-Run $run
+    Write-Step "run folder $RunDir (closes at $($run.deadlineUtc), $minutes min)"
+
+    # The player plugin alone (it loads Core from its own folder); a single instance, as a player launches it.
+    $arguments = @('-nosplash', '-windowed', '-forceDisableCrashReporting', ('-start:' + $save), ('-appData:' + $appData),
+        ('-plugins:' + (Join-Path $deploy 'IndustrialFrontier.SE2.Plugin.dll')))
+    if (@($arguments | Where-Object { $_.Contains('"') }).Count) { Fail 'quote in launch arguments' }
+    $start = [Diagnostics.ProcessStartInfo]::new()
+    $start.FileName = Join-Path $installation.Game2Dir 'SpaceEngineers2.exe'
+    $start.WorkingDirectory = $RunDir
+    $start.UseShellExecute = $false
+    $start.Arguments = ($arguments | ForEach-Object { '"' + $_ + '"' }) -join ' '
+    # No test hook reaches the player build: every IF_R00_* and IF_VCHECK_* variable and the private .NET root are removed.
+    foreach ($n in @($start.EnvironmentVariables.Keys)) {
+        if ($n -like 'IF_R00_*' -or $n -like 'IF_VCHECK*' -or $n -like 'DOTNET_ROOT*') { $start.EnvironmentVariables.Remove($n) }
+    }
+    $start.EnvironmentVariables['SteamAppId'] = '1133870'
+    $start.EnvironmentVariables['SteamGameId'] = '1133870'
+
+    $why = $null
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    try {
+        $script:OwnedRun = $run
+        $launcher = [Diagnostics.Process]::Start($start)
+        $script:Launcher = $launcher
+        $script:OwnsGame = $true
+        $run.launcherPid = $launcher.Id
+        $run.launcherTicks = $launcher.StartTime.ToUniversalTime().Ticks
+        $run.launches += , @{ launcherPid = $launcher.Id; launcherTicks = $run.launcherTicks; args = $arguments }
+        Save-Run $run
+        Write-Step ("started launcher pid {0}: {1}" -f $launcher.Id, ($arguments -join ' '))
+        try {
+            Start-Watchdog $run
+            Connect-Game $run -NoMove
+            Write-Step "the game is yours: play by hand (this driver sends no input). Quit the game normally to end, or create $StopFile"
+            $empty = 0
+            while (-not $why) {
+                Start-Sleep -Seconds 2
+                $empty = if (@(Get-OwnedTree $run).Count) { 0 } else { $empty + 1 }
+                $why = Get-VCOwnerPlayStop -EmptyLooks $empty -StopExists (Test-Path -LiteralPath $StopFile) -PauseExists (Test-Path -LiteralPath $PauseFile) `
+                    -CodRunning (Test-CodRunning) -NowTicks ([DateTime]::UtcNow.Ticks) -DeadlineTicks ([long]$run.deadlineTicks)
+            }
+        } catch {
+            $msg = $_.Exception.Message
+            $why = if ($msg.StartsWith('VC-ABORT: ')) { $msg.Substring(10) } else { 'driver error: ' + $msg }
+        }
+        Write-Step "ending: $why"
+        if ($why -cne 'owner quit') { $null = Stop-OwnedTree $run 60 $why }
+        $script:OwnsGame = $false
+    } finally {
+        Stop-OwnedOnExit 'the driver is exiting'
+    }
+    $now = Get-NewestOwnerWrite
+    $player = Get-SE2PlayerLogFacts (Join-Path $appData 'IndustrialFrontier\logs')
+    $last = { param($list) if (@($list).Count) { @($list)[-1] } else { $null } }
+    $summary = [ordered]@{ runId = $runId; ended = $why; minutes = [Math]::Round($clock.Elapsed.TotalMinutes, 1); package = $VCOwnerPlayZipName
+        packageSha256 = $zipSha; gameDecision = $decision.Status; ownerAppDataUntouched = ($now -eq $run.ownerNewestBefore)
+        pluginConstructed = $player.constructed; ledgerLoaded = (& $last $player.ledgerLoaded); exchangeHost = (& $last $player.exchangeHost)
+        lastPortRead = (& $last $player.exchangePortReads); portReadChanges = @($player.exchangePortReads).Count; failureLines = $player.failures }
+    $summary | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $RunDir 'owner-play-result.json') -Encoding utf8
+    Write-Output ''
+    foreach ($k in $summary.Keys) { Write-Output ('{0,-22} {1}' -f $k, $summary[$k]) }
+    Write-Output ('OwnerPlay ended ({0}) after {1} min; owner %APPDATA%\SpaceEngineers2 {2}; result {3}' -f $why, $summary.minutes,
+        $(if ($summary.ownerAppDataUntouched) { 'untouched' } else { 'CHANGED' }), (Join-Path $RunDir 'owner-play-result.json'))
+    exit $(if ($summary.ownerAppDataUntouched -and $why -cnotlike 'driver error*') { 0 } else { 1 })
+}
+
 switch ($Action) {
     'R01Preflight' {
         $pf = Test-R01Preflight
@@ -1124,6 +1279,7 @@ switch ($Action) {
         Write-Output 'R01 PREFLIGHT OK'
     }
     'R01' { Invoke-R01 }
+    'OwnerPlay' { Invoke-OwnerPlay }
     'State' {
         $run = Read-Run
         $tree = @(Get-OwnedTree $run)

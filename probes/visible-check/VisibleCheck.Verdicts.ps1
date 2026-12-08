@@ -297,3 +297,53 @@ function Test-VCWheelVerdict($Before, $After, [int]$Direction) {
     $pass = if ($Direction -lt 0) { [double]$a -gt [double]$b } else { [double]$a -lt [double]$b }
     return New-VCVerdict $pass ('offset {0} -> {1}' -f $b, $a)
 }
+
+# ---- B1 owner playtest (Invoke-VisibleCheck.ps1 -Action OwnerPlay, OWNER-PLAYTEST.md) ----
+# The released v0.2.1 player package, pinned to the SHA-256 published with the GitHub release. OwnerPlay launches only
+# this package's two DLLs, never a Dev build, and sends no input at all.
+$script:VCOwnerPlayVersion = '0.2.1'
+$script:VCOwnerPlayZipName = 'IndustrialFrontier-0.2.1-se2-4.0.0.3169.zip'
+$script:VCOwnerPlayZipUrl = 'https://github.com/clanker-boi/industrial-frontier/releases/download/v0.2.1/' + $script:VCOwnerPlayZipName
+$script:VCOwnerPlayZipSha256 = '213a99dd39c13b930b744728d68fbbeecaecebe5b4e19c2fa1e4ee214ec61b79'
+$script:VCOwnerPlayFiles = @('IndustrialFrontier.Core.dll', 'IndustrialFrontier.SE2.Plugin.dll')
+$script:VCOwnerPlayDefaultMinutes = 75
+
+# Problems with an extracted package: the zip's SHA-256 is not the pinned one, a file disagrees with SHA256SUMS.txt (or
+# is missing from it), or build-info.json is not the v0.2.1 player build with the two DLLs' hashes. Empty when clean.
+function Get-VCOwnerPackageProblems {
+    param([string]$ZipSha256, [hashtable]$FileSha256, [string]$Sums, $BuildInfo)
+    $problems = @()
+    if ($ZipSha256 -cne $script:VCOwnerPlayZipSha256) { $problems += ('package SHA-256 ' + $ZipSha256 + ' is not the published v0.2.1 ' + $script:VCOwnerPlayZipSha256) }
+    $listed = @{}
+    foreach ($line in @(([string]$Sums -split "`r?`n") | Where-Object { $_.Trim() })) {
+        if ($line -cnotmatch '^([0-9a-f]{64})  (\S+)$') { $problems += ('SHA256SUMS.txt line unreadable: ' + $line); continue }
+        $name = $Matches[2]; $hash = $Matches[1]
+        $listed[$name] = $hash
+        if (-not $FileSha256.ContainsKey($name)) { $problems += ($name + ' is listed in SHA256SUMS.txt but not in the package') }
+        elseif ([string]$FileSha256[$name] -cne $hash) { $problems += ($name + ' does not match SHA256SUMS.txt') }
+    }
+    foreach ($name in @($FileSha256.Keys)) {
+        if ($name -cne 'SHA256SUMS.txt' -and -not $listed.ContainsKey($name)) { $problems += ($name + ' is not in SHA256SUMS.txt') }
+    }
+    if ($null -eq $BuildInfo) { return @($problems + 'build-info.json unreadable') }
+    if ([string](Get-VCProp $BuildInfo 'flavor') -cne 'player') { $problems += 'build-info.json is not a player build' }
+    if ([string](Get-VCProp $BuildInfo 'modVersion') -cne $script:VCOwnerPlayVersion) { $problems += ('build-info.json is not v' + $script:VCOwnerPlayVersion) }
+    foreach ($name in $script:VCOwnerPlayFiles) {
+        $entry = @(@(Get-VCProp $BuildInfo 'files') | Where-Object { [string](Get-VCProp $_ 'name') -ceq $name }) | Select-Object -First 1
+        if ($null -eq $entry) { $problems += ($name + ' is not in build-info.json') }
+        elseif (-not $FileSha256.ContainsKey($name) -or [string](Get-VCProp $entry 'sha256') -cne [string]$FileSha256[$name]) { $problems += ($name + ' does not match build-info.json') }
+    }
+    return @($problems)
+}
+
+# Why the owner playtest ends now, or $null to keep watching: the owner quit (no owned process for three looks in a row:
+# the launcher hands over to the engine between looks), STOP, the pause file, a cod process, or the deadline.
+function Get-VCOwnerPlayStop {
+    param([int]$EmptyLooks, [bool]$StopExists, [bool]$PauseExists, [bool]$CodRunning, [long]$NowTicks, [long]$DeadlineTicks)
+    if ($EmptyLooks -ge 3) { return 'owner quit' }
+    if ($StopExists) { return 'STOP file' }
+    if ($PauseExists) { return 'pause file' }
+    if ($CodRunning) { return 'cod process' }
+    if ($NowTicks -gt $DeadlineTicks) { return 'deadline' }
+    return $null
+}

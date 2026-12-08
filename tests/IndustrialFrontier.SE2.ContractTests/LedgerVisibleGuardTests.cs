@@ -53,7 +53,20 @@ public sealed class LedgerVisibleGuardTests
         Assert.False(LedgerDriverConfig.IsSurveySpike(visible));
         Assert.True(LedgerDriverConfig.IsInitializingSpike(seed));
         Assert.False(LedgerDriverConfig.IsInitializingSpike(visible));
-        foreach (var spike in new[] { seed, visible })
+        // B1: the FlightSeed (the owner playtest seed) is gated exactly as the VisibleSeed.
+        const string flight = LedgerDriverConfig.SpikeFlightSeed;
+        Assert.Equal("FlightSeed", flight);
+        Assert.True(Valid(LedgerDriverConfig.FixtureContentStart, flight, initialize: true));
+        Assert.False(Valid(LedgerDriverConfig.FixtureContentStart, flight, initialize: false));
+        Assert.False(Valid(own, flight, initialize: true));
+        Assert.False(Valid(LedgerDriverConfig.FixtureContentStart, flight, initialize: true, extra: "-enableMultiplayer"));
+        Assert.False(Valid(LedgerDriverConfig.FixtureContentStart, flight, initialize: true, steps: 1));
+        Assert.False(Valid(LedgerDriverConfig.FixtureContentStart, flight, initialize: true, fill: true));
+        Assert.True(LedgerDriverConfig.IsValidSpikeSave(flight, save));
+        Assert.False(LedgerDriverConfig.IsValidSpikeSave(flight, null));
+        Assert.True(LedgerDriverConfig.IsSurveySpike(flight));
+        Assert.True(LedgerDriverConfig.IsInitializingSpike(flight));
+        foreach (var spike in new[] { seed, visible, flight })
         {
             Assert.True(LedgerDriverConfig.IsVisibleSpike(spike));
             Assert.False(LedgerDriverConfig.IsW4Spike(spike));
@@ -223,8 +236,12 @@ public sealed class LedgerVisibleGuardTests
         var visibleStart = probe.IndexOf("// ==== VISIBLE WRITES", StringComparison.Ordinal);
         var visibleEnd = probe.IndexOf("// ==== END VISIBLE WRITES", StringComparison.Ordinal);
         Assert.True(start > 0 && end > start && visibleStart > end && visibleEnd > visibleStart);
-        ProbeSourceScan.AssertSurveyRegion(probe, ["SurveyTimeline", "Spawn", "BlocksFor", "TeleportTo"], "", 1);
-        Assert.Contains("private bool Survey => cfg.Spike == LedgerDriverConfig.SpikeVisibleSeed;", probe, StringComparison.Ordinal);
+        ProbeSourceScan.AssertSurveyRegion(probe, ["SurveyTimeline", "Spawn", "SpawnFlight", "BlocksFor", "TeleportTo"], "", 1);
+        Assert.Contains("private bool Survey => cfg.Spike is LedgerDriverConfig.SpikeVisibleSeed or LedgerDriverConfig.SpikeFlightSeed;", probe, StringComparison.Ordinal);
+        Assert.Contains("private bool Flight => cfg.Spike == LedgerDriverConfig.SpikeFlightSeed;", probe, StringComparison.Ordinal);
+        // The B1 ship and dock pads spawn only in FlightSeed: SpawnFlight checks Flight too, and is called only behind it.
+        Assert.Contains("if (!Survey || !Flight) return;", probe, StringComparison.Ordinal);
+        Assert.Single(Regex.Matches(probe, @"if \(Flight\) SpawnFlight\("));
         Assert.Contains("private bool Visible => cfg.Spike == LedgerDriverConfig.SpikeVisible;", probe, StringComparison.Ordinal);
         foreach (Match write in Regex.Matches(probe, @"(LedgerSpikeNative|DevCharacterPlacement)\.\w+\("))
             Assert.True(write.Index > start && write.Index < end || write.Index > visibleStart && write.Index < visibleEnd, write.Value);

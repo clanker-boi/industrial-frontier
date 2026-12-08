@@ -6,12 +6,16 @@ using IndustrialFrontier.SE2.Plugin;
 using Keen.Game2.Game.SessionComponents;
 using Keen.Game2.Simulation.GameSystems.GridPrefabs;
 using Keen.Game2.Simulation.GameSystems.Identities;
+using Keen.Game2.Simulation.GameSystems.Ownership;
 using Keen.Game2.Simulation.RuntimeSystems.CoreScenes;
 using Keen.Game2.Simulation.Utils;
 using Keen.Game2.Simulation.WorldObjects.Characters;
 using Keen.Game2.Simulation.WorldObjects.CubeBlocks;
+using Keen.Game2.Simulation.WorldObjects.CubeBlocks.MechanicalBlocks;
+using Keen.Game2.Simulation.WorldObjects.CubeBlocks.Movement;
 using Keen.Game2.Simulation.WorldObjects.CubeGrids;
 using Keen.Game2.Simulation.WorldObjects.CubeGrids.Physicss;
+using Keen.Game2.Simulation.WorldObjects.CubeGrids.ResourceDistribution.Conveyors;
 using Keen.Game2.Simulation.WorldObjects.Items;
 using Keen.VRage.Core;
 using Keen.VRage.Core.Game.Components;
@@ -20,6 +24,7 @@ using Keen.VRage.Core.Game.GameSystems.Queries;
 using Keen.VRage.Core.Game.Systems;
 using Keen.VRage.Core.Utils;
 using Keen.VRage.DCS.Components;
+using Keen.VRage.DCS.ObjectBuilders;
 using Keen.VRage.Library.Definitions;
 using Keen.VRage.Library.Mathematics;
 using Keen.VRage.Library.Memory;
@@ -39,6 +44,13 @@ namespace IndustrialFrontier.SE2.LedgerDriver;
 //   market): places the W4 pair the way W4Survey does (the quarry port, a lone Cargo150 on its own static grid on the ground;
 //   the foundry port 2.3 km away along the frame, on the planet's sampled surface), moves the character beside the quarry
 //   port, records the placement (visibleSeed) and saves. The Exchange is NOT set up: the visible run does that by panel.
+// FlightSeed (the B1 owner playtest seed, probes/visible-check/OWNER-PLAYTEST.md; the same survey): VisibleSeed's placement
+//   plus a dock pad beside each port (a static grid with one lone connector, NOT on the port's conveyor network, so the
+//   port stays bindable and Isolated) and one small player-owned ship parked about 40 m from the quarry port: cargo
+//   container and connector on one conveyor network (W3's proven pair), a cockpit, two batteries, a gyroscope and
+//   atmospheric thrusters on all six axes, laid out from the blocks' own definitions (bounds, thrust direction), dampeners
+//   off so it rests on the ground. It records the ship (flightSeed) beside visibleSeed. The released Player package loads
+//   that save by hand (Invoke-VisibleCheck.ps1 -Action OwnerPlay); nothing in this probe ever flies it.
 // Visible (a COPY of the seed save under a new run name, in a VISIBLE window, never saved): once a second it publishes, for
 //   the external driver, the ledger (mode, revision, tick, credits, the stations' stock, bid and ask, the bindings and the
 //   newest receipts), both ports (key, iron ore, the provider's writers verdict, distance from the character, presence) and
@@ -64,6 +76,38 @@ internal sealed class LedgerVisibleProbe(LedgerDriverConfig cfg, LedgerSessionSt
     internal const string Quarry = "quarry";
     internal const string Foundry = "foundry";
     internal const string HaulLabel = "devHaulStandIn";
+    // FlightSeed only: the dock pads and the ship (block debug names).
+    internal const string QuarryDock = Prefix + "QD";
+    internal const string QuarryDockConnector = Prefix + "QDK";
+    internal const string FoundryDock = Prefix + "FD";
+    internal const string FoundryDockConnector = Prefix + "FDK";
+    internal const string ShipGrid = Prefix + "S";
+    internal const string ShipCargo = Prefix + "SC";
+    internal const string ShipConnector = Prefix + "SK";
+    internal const string ShipCockpit = Prefix + "SP";
+    internal const string ShipBattery = Prefix + "SB";
+    internal const string ShipGyro = Prefix + "SG";
+    internal const string ShipThruster = Prefix + "ST";
+    private static readonly Guid Connector150ServerPrefab = new("c5d67afb-8335-4699-a14f-f40d1a2fe557");
+    private static readonly Guid Cockpit150ServerPrefab = new("e3b5f8ef-2446-4504-83ad-8c4091ffdf2f");
+    private static readonly Guid Battery150ServerPrefab = new("7046873e-c9fe-408c-96c8-53a7f0e62bcd");
+    private static readonly Guid Gyroscope50ServerPrefab = new("088eacd4-b212-45f0-819e-16679bba8633");
+    private static readonly Guid AtmosphericThruster100ServerPrefab = new("b71b659d-b27f-46ef-b1d0-33ef52f32981");
+    private static readonly Guid AtmosphericThruster250ServerPrefab = new("90c41d51-8ec6-4409-8c15-7faab87d804c");
+    // The ship: about 40 m from the quarry port across the frame (the character stands 3 m on the other side), dropped from
+    // 0.5 m above the highest ground sampled under its footprint; the dock pads 20 m from their port on the same side, their
+    // connector at the height of the ship's connector at rest and facing the ship's side.
+    internal const double ShipFromQuarry = 40;
+    internal const double MinShipMeters = 30;
+    internal const double MaxShipMeters = 60;
+    private const double ShipDropMargin = 0.5;
+    private const double DockFromPort = 20;
+    private const double CellMeters = 0.25;
+    // A connector at cell z = -5 of a Cargo150 at cell 0 is on its conveyor network (W3's dock and ship grids).
+    private const int ConnectorZ = -5;
+    internal const int FlightRecordAfterTicks = 12;
+    internal const double ShipSettledMeters = 0.25;
+    private const int ShipMaxReach = 16;
     private static readonly Guid IronOre = LedgerSpikeProbe.IronOre;
     private static readonly Guid Cargo150ServerPrefab = LedgerSpikeProbe.Cargo150ServerPrefab;
     private static readonly TimeSpan Interval = TimeSpan.FromSeconds(1);
@@ -117,13 +161,16 @@ internal sealed class LedgerVisibleProbe(LedgerDriverConfig cfg, LedgerSessionSt
     private int stage;
     private int stageTick;
     private bool scanTruncated;
+    private int shipBlocksPlanned;
+    private Vector3D? shipEarly;
     private long published;
     private long publishStartedMs = -1;
     private int publishing;
     private long lastRequestSeq;
     private Dictionary<string, object?>? lastRequest;
 
-    private bool Survey => cfg.Spike == LedgerDriverConfig.SpikeVisibleSeed;
+    private bool Survey => cfg.Spike is LedgerDriverConfig.SpikeVisibleSeed or LedgerDriverConfig.SpikeFlightSeed;
+    private bool Flight => cfg.Spike == LedgerDriverConfig.SpikeFlightSeed;
     private bool Visible => cfg.Spike == LedgerDriverConfig.SpikeVisible;
 
     public void Start()
@@ -558,9 +605,267 @@ internal sealed class LedgerVisibleProbe(LedgerDriverConfig cfg, LedgerSessionSt
         cfg.WriteEvent("visibleSeed", ok ? null : "SeedIncomplete", detail);
     }
 
+    /// <summary>FlightSeed's record: the ship found with every planned block, a cockpit, a battery, a gyroscope and thrust on
+    /// all six axes; its cargo container and connector found and on one conveyor network, the cargo empty and the connector
+    /// unconnected; owned by the local identity; parked 30-60 m from the quarry port and settled; both dock pads found with
+    /// their connector unconnected; no scan truncation.</summary>
+    private void FlightRecord()
+    {
+        var ports = Ports();
+        PortHit? quarry = ports.TryGetValue(QuarryPort, out var q) ? q : null;
+        var ship = FindGrid(ShipGrid);
+        var counts = new SortedDictionary<string, int>(StringComparer.Ordinal);
+        var thrust = new SortedSet<string>(StringComparer.Ordinal);
+        int blocks = 0, powerable = 0, supplied = 0;
+        ConnectorComponent? shipConnector = null;
+        InventoryComponent? cargo = null, connectorInventory = null;
+        void Bump(string kind) => counts[kind] = (counts.TryGetValue(kind, out var n) ? n : 0) + 1;
+        int Count(string kind) => counts.TryGetValue(kind, out var n) ? n : 0;
+        ship?.TryGet<CubeGridComponent>()?.VisitAllBlocksWithComponent<CubeBlockComponent>(block =>
+        {
+            blocks++;
+            var entity = block.Entity;
+            if (entity.TryGet<ThrusterComponent>() is { } thruster)
+            {
+                Bump("thruster");
+                thrust.Add(block.BlockOrientation.TransformDirection(thruster.Definition.ThrustDirection).ToString());
+            }
+            if (entity.TryGet<GyroscopeComponent>() is not null) Bump("gyroscope");
+            if (entity.TryGet<CockpitComponent>() is not null) Bump("cockpit");
+            if (entity.TryGet<ConnectorComponent>() is { } connector)
+            {
+                Bump("connector");
+                if (entity.DebugName == ShipConnector) { shipConnector = connector; connectorInventory = FirstInventory(entity); }
+            }
+            if (entity.DebugName == ShipCargo) cargo = FirstInventory(entity);
+            if (entity.DebugName?.StartsWith(ShipBattery, StringComparison.Ordinal) == true) Bump("battery");
+            if (entity.TryGet<PowerableBlockComponent>() is { } power)
+            {
+                powerable++;
+                if (power.Supplied) supplied++;
+            }
+        }, includeSubgrids: false);
+        var detail = new Dictionary<string, object?>();
+        var cargoStacks = -1;
+        if (cargo is not null)
+        {
+            cargoStacks = 0;
+            foreach (var _ in cargo.Items) cargoStacks++;
+        }
+        bool? reaches = null;
+        if (cargo is { } start && connectorInventory is { } target)
+        {
+            try
+            {
+                if (start.ConveyorSystem is { } system && system.IsInventoryRegistered(start))
+                {
+                    reaches = false;
+                    var seen = 0;
+                    foreach (var direction in new[] { true, false })
+                        foreach (var other in ConveyorSystemComponent.IterateReachableInventories(start, null, direction))
+                        {
+                            if (ReferenceEquals(other, target)) reaches = true;
+                            if (++seen >= ShipMaxReach) break;
+                        }
+                }
+            }
+            catch (Exception ex) { detail["reachError"] = ex.GetType().Name; }
+        }
+        var local = (server.TryGet<IdentitiesSessionComponent>() ?? server.SessionComponents.TryGet<IdentitiesSessionComponent>())?.LocalIdentity;
+        var shipOwner = ship?.TryGetOwner();
+        var owned = shipOwner is { } o && local is { } l && o.Equals(l);
+        var at = Position(ship);
+        var distance = BlockPosition(quarry) is { } qp && at is { } a ? Math.Round(Distance(qp, a), 1) : (double?)null;
+        var drift = shipEarly is { } early && at is { } now ? Math.Round(Distance(early, now), 3) : (double?)null;
+        var quarryPad = PadFacts(QuarryDock, QuarryDockConnector);
+        var foundryPad = PadFacts(FoundryDock, FoundryDockConnector);
+        detail["shipFound"] = ship is not null;
+        detail["shipBlocks"] = blocks;
+        detail["shipBlocksPlanned"] = shipBlocksPlanned;
+        detail["shipCounts"] = counts;
+        detail["thrustDirections"] = thrust.ToArray();
+        detail["powerable"] = powerable;
+        detail["powerSupplied"] = supplied;
+        detail["cargoFound"] = cargo is not null;
+        detail["cargoStacks"] = cargoStacks;
+        detail["connectorFound"] = shipConnector is not null;
+        detail["connectorInventory"] = connectorInventory is not null;
+        detail["connectorConnected"] = shipConnector?.IsConnected;
+        detail["cargoReachesConnector"] = reaches;
+        detail["shipOwnedByLocal"] = owned;
+        detail["shipOwnerRead"] = shipOwner is not null;
+        detail["shipToQuarryMeters"] = distance;
+        detail["shipDriftMeters"] = drift;
+        detail["quarryPadFound"] = quarryPad.Found;
+        detail["quarryPadConnected"] = quarryPad.Connected;
+        detail["foundryPadFound"] = foundryPad.Found;
+        detail["foundryPadConnected"] = foundryPad.Connected;
+        detail["scanTruncated"] = scanTruncated;
+        var ok = ship is not null && shipBlocksPlanned > 0 && blocks == shipBlocksPlanned && thrust.Count == 6 && Count("cockpit") >= 1 &&
+            Count("battery") >= 1 && Count("gyroscope") >= 1 && cargoStacks == 0 && reaches == true && shipConnector is { IsConnected: false } &&
+            owned && distance is >= MinShipMeters and <= MaxShipMeters && drift is < ShipSettledMeters &&
+            quarryPad is { Found: true, Connected: false } && foundryPad is { Found: true, Connected: false } && !scanTruncated;
+        cfg.WriteEvent("flightSeed", ok ? null : "FlightSeedIncomplete", detail);
+    }
+
+    private static InventoryComponent? FirstInventory(Entity entity)
+    {
+        foreach (var component in entity.Components)
+            if (component is InventoryComponent inventory) return inventory;
+        return null;
+    }
+
+    private Entity? FindGrid(string name)
+    {
+        var seen = 0;
+        foreach (Entity grid in server.GetEntitiesOfType<CubeGridComponent>())
+        {
+            if (++seen > MaxGrids) { scanTruncated = true; break; }
+            if (grid.DebugName == name) return grid;
+        }
+        return null;
+    }
+
+    private (bool Found, bool? Connected) PadFacts(string grid, string block)
+    {
+        ConnectorComponent? found = null;
+        FindGrid(grid)?.TryGet<CubeGridComponent>()?.VisitAllBlocksWithComponent<CubeBlockComponent>(b =>
+        {
+            if (b.Entity.DebugName == block) found ??= b.Entity.TryGet<ConnectorComponent>();
+        }, includeSubgrids: false);
+        return (found is not null, found?.IsConnected);
+    }
+
+    // ---- FlightSeed ship plan (reads only) ---------------------------------------------------------------------------
+    private readonly record struct ShipPart(string Name, PrefabDefinition Prefab, IntegerOrientation Orientation, Vector3I Cell, BoundingBoxI Box);
+
+    /// <summary>FlightSeed: the ship's blocks laid out from their own definitions (bounds in 0.25 m cells, thrust direction).
+    /// Each part sits flush against an earlier one and never overlaps one; the connector sits at W3's proven cell in front of
+    /// the cargo container (one conveyor network). Ship forward is -Z, up +Y. Null, with the reason in detail, when a prefab
+    /// or definition is missing.</summary>
+    private static List<ShipPart>? ShipPlan(Dictionary<string, object?> detail)
+    {
+        var cargo = Prefab(Cargo150ServerPrefab);
+        var connector = Prefab(Connector150ServerPrefab);
+        var cockpit = Prefab(Cockpit150ServerPrefab);
+        var battery = Prefab(Battery150ServerPrefab);
+        var gyro = Prefab(Gyroscope50ServerPrefab);
+        var small = Prefab(AtmosphericThruster100ServerPrefab);
+        var large = Prefab(AtmosphericThruster250ServerPrefab);
+        if (cargo is null || connector is null || cockpit is null || battery is null || gyro is null || small is null || large is null)
+        {
+            detail["shipPrefabs"] = "missing";
+            return null;
+        }
+        var placed = new List<ShipPart>();
+        var failures = new List<string>();
+        void Add(string name, PrefabDefinition prefab, IntegerOrientation? orientation, string? anchor, Base6Directions.Direction side, Vector3I? at = null)
+        {
+            if (orientation is not { } turn || RotatedBounds(prefab, turn) is not { } bounds) { failures.Add(name + ":definition"); return; }
+            var anchorPart = placed.FindIndex(p => p.Name == anchor);
+            var cell = at ?? (anchor is null ? Vector3I.Zero : anchorPart >= 0 ? Flush(placed, placed[anchorPart].Box, side, bounds) : null);
+            if (cell is not { } c) { failures.Add(name + ":place"); return; }
+            var box = Shift(bounds, c);
+            if (placed.Any(p => Overlaps(p.Box, box))) { failures.Add(name + ":overlap"); return; }
+            placed.Add(new ShipPart(name, prefab, turn, c, box));
+        }
+        var identity = IntegerOrientation.Identity;
+        Add(ShipCargo, cargo, identity, null, Base6Directions.Direction.Forward);
+        Add(ShipConnector, connector, identity, null, Base6Directions.Direction.Forward, new Vector3I(0, 0, ConnectorZ));
+        Add(ShipCockpit, cockpit, identity, ShipCargo, Base6Directions.Direction.Up);
+        Add(ShipBattery + "1", battery, identity, ShipCargo, Base6Directions.Direction.Backward);
+        Add(ShipBattery + "2", battery, identity, ShipCockpit, Base6Directions.Direction.Backward);
+        Add(ShipGyro, gyro, identity, ShipCargo, Base6Directions.Direction.Right);
+        // Each thruster's force direction (its exhaust points the other way, away from the ship).
+        Add(ShipThruster + "U", large, Thrusting(large, Base6Directions.Direction.Up), ShipCargo, Base6Directions.Direction.Down);
+        Add(ShipThruster + "D", small, Thrusting(small, Base6Directions.Direction.Down), ShipBattery + "2", Base6Directions.Direction.Up);
+        Add(ShipThruster + "F", small, Thrusting(small, Base6Directions.Direction.Forward), ShipBattery + "1", Base6Directions.Direction.Backward);
+        Add(ShipThruster + "B", small, Thrusting(small, Base6Directions.Direction.Backward), ShipCargo, Base6Directions.Direction.Left);
+        Add(ShipThruster + "L", small, Thrusting(small, Base6Directions.Direction.Left), ShipCockpit, Base6Directions.Direction.Right);
+        Add(ShipThruster + "R", small, Thrusting(small, Base6Directions.Direction.Right), ShipCockpit, Base6Directions.Direction.Left);
+        detail["shipPlanParts"] = placed.Count;
+        detail["shipPlanFailures"] = failures.ToArray();
+        detail["shipPlanCells"] = placed.Select(p => $"{p.Name}@{p.Cell.X},{p.Cell.Y},{p.Cell.Z}").ToArray();
+        return failures.Count == 0 ? placed : null;
+    }
+
+    /// <summary>The block's cell bounds (max-inclusive) turned by an orientation about cell 0, as the grid places it.</summary>
+    private static BoundingBoxI? RotatedBounds(PrefabDefinition prefab, IntegerOrientation orientation)
+    {
+        var definition = prefab.Get().Definition.TryGetDefinition<CubeBlockComponent, CubeBlockDefinition>();
+        if (definition is null) return null;
+        var a = definition.BoundingBox.Min * orientation;
+        var b = definition.BoundingBox.Max * orientation;
+        return new BoundingBoxI(Vector3I.Min(a, b), Vector3I.Max(a, b));
+    }
+
+    /// <summary>An orientation that makes the thruster push the ship toward <paramref name="force"/>, from its definition's
+    /// thrust direction; null when the prefab has no thruster definition.</summary>
+    private static IntegerOrientation? Thrusting(PrefabDefinition prefab, Base6Directions.Direction force)
+    {
+        var thruster = prefab.Get().Definition.TryGetDefinition<ThrusterComponent, ThrusterDefinition>();
+        if (thruster is null) return null;
+        for (var f = 0; f < 6; f++)
+            for (var u = 0; u < 6; u++)
+            {
+                var (forward, up) = ((Base6Directions.Direction)f, (Base6Directions.Direction)u);
+                var (fv, uv) = (forward.GetIntVector(), up.GetIntVector());
+                if (fv.X * uv.X + fv.Y * uv.Y + fv.Z * uv.Z != 0) continue;
+                var turn = new IntegerOrientation(forward, up);
+                if (turn.TransformDirection(thruster.ThrustDirection) == force) return turn;
+            }
+        return null;
+    }
+
+    /// <summary>The cell that puts a part's bounds flush against the anchor's on one side, centred on the other two axes, moved
+    /// outward until it overlaps nothing placed.</summary>
+    private static Vector3I? Flush(List<ShipPart> placed, BoundingBoxI anchor, Base6Directions.Direction side, BoundingBoxI bounds)
+    {
+        var axis = side.GetIntVector();
+        static int Along(int dir, int amin, int amax, int lmin, int lmax) =>
+            dir > 0 ? amax + 1 - lmin : dir < 0 ? amin - 1 - lmax : (int)Math.Floor((amin + amax - lmin - lmax) / 2.0);
+        var cell = new Vector3I(Along(axis.X, anchor.Min.X, anchor.Max.X, bounds.Min.X, bounds.Max.X),
+            Along(axis.Y, anchor.Min.Y, anchor.Max.Y, bounds.Min.Y, bounds.Max.Y),
+            Along(axis.Z, anchor.Min.Z, anchor.Max.Z, bounds.Min.Z, bounds.Max.Z));
+        for (var step = 0; step < 32; step++)
+        {
+            var box = Shift(bounds, cell);
+            if (!placed.Any(p => Overlaps(p.Box, box))) return cell;
+            cell += axis;
+        }
+        return null;
+    }
+
+    private static BoundingBoxI Shift(BoundingBoxI box, Vector3I cell) => new(box.Min + cell, box.Max + cell);
+
+    private static bool Overlaps(BoundingBoxI a, BoundingBoxI b) =>
+        a.Min.X <= b.Max.X && b.Min.X <= a.Max.X && a.Min.Y <= b.Max.Y && b.Min.Y <= a.Max.Y && a.Min.Z <= b.Max.Z && b.Min.Z <= a.Max.Z;
+
+    /// <summary>The highest ground sampled under the ship's footprint corners, in metres along up from the centre sample (never
+    /// below it).</summary>
+    private double Ground(Vector3D centre, (double X, double Y, double Z) forward, List<ShipPart> plan, Dictionary<string, object?> detail)
+    {
+        int minX = plan.Min(p => p.Box.Min.X), maxX = plan.Max(p => p.Box.Max.X);
+        int minZ = plan.Min(p => p.Box.Min.Z), maxZ = plan.Max(p => p.Box.Max.Z);
+        var rotation = Quaternion.CreateFromForwardUp(F(forward), F(frameUp));
+        var heights = new List<double>();
+        foreach (var (cx, cz) in new[] { (minX, minZ), (minX, maxZ), (maxX, minZ), (maxX, maxZ) })
+        {
+            var offset = rotation * new Vector3((float)(cx * CellMeters), 0, (float)(cz * CellMeters));
+            var probe = new Vector3D(centre.X + offset.X, centre.Y + offset.Y, centre.Z + offset.Z);
+            if (SampledSurface(probe, new Dictionary<string, object?>()) is { } hit)
+                heights.Add((hit.X - centre.X) * frameUp.X + (hit.Y - centre.Y) * frameUp.Y + (hit.Z - centre.Z) * frameUp.Z);
+        }
+        var top = heights.Count == 0 ? 0 : Math.Max(0, heights.Max());
+        detail["shipGroundRiseMeters"] = Math.Round(top, 2);
+        detail["shipGroundSamples"] = heights.Count;
+        return top;
+    }
+
     // ==== SURVEY WRITES ==============================================================================================
     // Every world write of the seed is in this region, each method starts with the Survey guard, and the region is entered
-    // only through SurveyTimeline (called only in VisibleSeed). The contract test LedgerVisibleGuardTests pins this.
+    // only through SurveyTimeline (called only in VisibleSeed and FlightSeed; SpawnFlight also checks Flight). The contract
+    // test LedgerVisibleGuardTests pins this.
 
     private void SurveyTimeline()
     {
@@ -577,8 +882,10 @@ internal sealed class LedgerVisibleProbe(LedgerDriverConfig cfg, LedgerSessionSt
                 Next(2);
                 break;
             case 2:
-                if (InStage < SeedRecordAfterTicks) break;
+                if (Flight && InStage == FlightRecordAfterTicks / 2) shipEarly = Position(FindGrid(ShipGrid));
+                if (InStage < (Flight ? FlightRecordAfterTicks : SeedRecordAfterTicks)) break;
                 Step("record", SeedRecord);
+                if (Flight) Step("flight", FlightRecord);
                 Complete();
                 break;
         }
@@ -616,8 +923,53 @@ internal sealed class LedgerVisibleProbe(LedgerDriverConfig cfg, LedgerSessionSt
                 FoundryGrid, BodyArgs.Motion.Static, BlocksFor(FoundryGrid, cargo)!);
             detail["foundryInScene"] = server.IsEntityInScene(foundry);
             detail["foundryToQuarryMeters"] = Math.Round(Distance(site, surface), 1);
+            if (Flight) SpawnFlight(prefabs.GridPrefab, surface, site, forward, detail);
         }
         finally { cfg.WriteEvent("visibleSpawn", null, detail); }
+    }
+
+    /// <summary>FlightSeed: the ship (laid out by ShipPlan) parked about 40 m from the quarry port, dynamic, owned by the local
+    /// identity, dampeners off; and a dock pad (one lone connector on its own static grid, facing the ship's side) 20 m from
+    /// each port.</summary>
+    private void SpawnFlight(PrefabDefinition gridPrefab, Vector3D quarry, Vector3D foundry, (double X, double Y, double Z) forward,
+        Dictionary<string, object?> detail)
+    {
+        if (!Survey || !Flight) return;
+        var plan = ShipPlan(detail);
+        var connector = Prefab(Connector150ServerPrefab);
+        if (plan is null || connector is null)
+        {
+            detail["shipPlan"] = false;
+            return;
+        }
+        var x = GridAxis(forward, frameUp, new Vector3(1, 0, 0));
+        // The lowest cell's bottom face, in metres along up from the grid origin (negative).
+        var bottom = plan.Min(p => p.Box.Min.Y) * CellMeters - CellMeters / 2;
+        if (SampledSurface(Offset(quarry, x, ShipFromQuarry, frameUp, 0), new Dictionary<string, object?>()) is not { } shipSite)
+        {
+            detail["shipSurface"] = false;
+            return;
+        }
+        var origin = Offset(shipSite, frameUp, Ground(shipSite, forward, plan, detail) - bottom + ShipDropMargin, frameUp, 0);
+        var blocks = plan.Select(p => new LedgerSpikeNative.SpawnBlock(p.Cell, p.Prefab, p.Name, Orientation: p.Orientation)).ToList();
+        var owner = (server.TryGet<IdentitiesSessionComponent>() ?? server.SessionComponents.TryGet<IdentitiesSessionComponent>())?.LocalIdentity;
+        var ship = LedgerSpikeNative.SpawnBlocks(server, gridPrefab, origin, F(forward), F(frameUp), ShipGrid, BodyArgs.Motion.Dynamic, blocks,
+            owner, dampeners: false);
+        shipBlocksPlanned = plan.Count;
+        detail["shipInScene"] = server.IsEntityInScene(ship);
+        detail["shipOwnerKnown"] = owner is not null;
+        detail["shipBottomMeters"] = Math.Round(bottom, 3);
+        foreach (var (port, grid, block) in new[] { (quarry, QuarryDock, QuarryDockConnector), (foundry, FoundryDock, FoundryDockConnector) })
+        {
+            if (SampledSurface(Offset(port, x, DockFromPort, frameUp, 0), new Dictionary<string, object?>()) is not { } padSite)
+            {
+                detail[grid + ":surface"] = false;
+                continue;
+            }
+            var pad = LedgerSpikeNative.SpawnBlocks(server, gridPrefab, Offset(padSite, frameUp, -bottom, frameUp, 0), F(x), F(frameUp), grid,
+                BodyArgs.Motion.Static, [new(Vector3I.Zero, connector, block)]);
+            detail[grid + ":inScene"] = server.IsEntityInScene(pad);
+        }
     }
 
     /// <summary>The blocks of one fixture grid: a lone port at cell 0.</summary>

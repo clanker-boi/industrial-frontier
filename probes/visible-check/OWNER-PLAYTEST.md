@@ -1,0 +1,63 @@
+# B1 owner playtest (R01-WRAPUP B1)
+
+You fly, by hand, in a normal window, on the released v0.2.1 player package. Nothing sends input for you. About 30-45
+minutes. The result is a short note: pass, or what broke and where.
+
+## Start it
+
+1. The seed (an agent runs this hidden; it prints `Ledger case FlightSeed: seed save <folder>`):
+   `pwsh scripts/Test-SE2Lifecycle.ps1 -Mode Ledger -LedgerCase FlightSeed -MarkerBuildInfo <ledger-build-info.json> -MarkerSource <revision> -Run`
+2. The game (PowerShell 7, with no other Space Engineers 2 running):
+   `pwsh probes/visible-check/Invoke-VisibleCheck.ps1 -Action OwnerPlay -SeedSave <the printed seed folder>`
+
+OwnerPlay downloads `IndustrialFrontier-0.2.1-se2-4.0.0.3169.zip` from the v0.2.1 GitHub release (or takes
+`-PlayerPackage <zip>`). It refuses the zip unless its SHA-256 is the published `213a99dd...1b79`, and unless every file
+matches `SHA256SUMS.txt` and `build-info.json`. Then it starts the game windowed with that package's plugin only, on a copy
+of the seed in its own `-appData`. Your `%APPDATA%\SpaceEngineers2` is not used; the result says whether it changed.
+
+The seed has two empty cargo containers as ports, 2.3 km apart. The Quarry port is beside you. The Foundry port is
+straight ahead, the way the ship's nose points. The Exchange is not set up. Your ship is parked about 40 m from the Quarry
+port. It has a cockpit, batteries, a gyroscope, atmospheric thrusters on all six axes, and a connector at the nose on the
+same conveyor network as its empty cargo container. Dampeners are off, so press the dampener key once you sit in it. Each
+port has a dock pad 20 m away: one connector facing the ship's side, and NOT on the port's conveyor network.
+
+## Checklist
+
+1. Open the panel with **Ctrl+Shift+I**. In Settings, turn on Frontier Exchange trading.
+2. Exchange tab: **Set up Exchange**, then Apply.
+3. Bind the Quarry port: bind station Quarry, pick the container beside you, Bind port, Apply.
+4. Buy at the Quarry: Quarry, Buy, a quantity (for example 30), Preview, Confirm. The ore lands in the Quarry port.
+5. Move the ore into the ship's cargo container by hand (open the port container and the ship's container, then drag).
+6. Fly the ship. Dock at the Quarry pad by connector (it locks), then unlock the connector and fly off.
+7. Fly to the Foundry, 2.3 km ahead. Dock at the Foundry pad by connector, then **unlock the connector**.
+8. Unload by hand into the Foundry port.
+9. Bind the Foundry port (Refresh list, bind station Foundry, pick its container, Bind port, Apply). Both bindings show,
+   2 km or more apart.
+10. Sell at the Foundry: Foundry, Sell, the same quantity, Preview, Confirm. Note the credits and the Foundry bid.
+11. Wait a few minutes (two or three economy ticks). The Foundry bid should drop after your sale, then climb back.
+12. Optional: use the panel's own buttons as you normally would (scroll, tabs, Close).
+
+Optional checks:
+
+- **Seated presence**: sit in the cockpit within about 10 m of a port and open the panel. Note whether the bind list and
+  trades still treat you as near that port.
+- **S5 GPS marker**: v0.2.1 ships no marker, so there is nothing to see. Note only if a marker appears anyway.
+
+## Gotchas
+
+- A port reads **Shared**, and binds and trades refuse, whenever anything conveyor-linked is attached to it: a connector,
+  a conveyor or a sorter built onto the port, or a ship connector locked onto something on the port's network. The dock
+  pads are deliberately separate. If a port says Shared, unlock or remove what touches it and give it a few seconds.
+- The panel is **Ctrl+Shift+I** (the hotkey box in Settings can change it).
+- Just after the world loads, the conveyor status can read unknown for a short settle window. Wait a few seconds.
+- If commands read paused on this game build, Settings has "Allow on untested build" (v0.2.1 is tested on 4.0.0.3169).
+
+## Stop
+
+- Quit the game normally (menu, Exit). OwnerPlay notices, writes its result and exits.
+- Or create the `STOP` file in the work folder (default `%LOCALAPPDATA%\IndustrialFrontier\visible-check\STOP`), or the
+  pause file `~\IF-PAUSE`. Either closes the game within seconds (WM_CLOSE, then a kill after 60 s). So does a `cod`
+  process starting, or the session cap (`-MaxMinutes`, default 75).
+- A hidden watchdog closes the game too if the OwnerPlay window itself is closed.
+- Afterwards, `owner-play-result.json` in the run folder holds the summary from the player plugin's own log: the ledger
+  load, the Exchange host and the last bound-port read. Send that and your note.

@@ -1,4 +1,5 @@
 using Keen.Game2.Simulation.GameSystems.Economy;
+using Keen.Game2.Simulation.GameSystems.Ownership;
 using Keen.Game2.Simulation.Utils;
 using Keen.Game2.Simulation.WorldObjects.CubeBlocks;
 using Keen.Game2.Simulation.WorldObjects.CubeBlocks.MechanicalBlocks;
@@ -19,7 +20,8 @@ namespace IndustrialFrontier.SE2.LedgerDriver;
 // OnlyTheTestDriverAdapterNamesNativeInventoryMutation pins its exact inventory call set. Every caller runs on the
 // server scene thread of a disposable SurvivalNOFTUE run (LedgerDriverConfig.IsValidSpike: Survey only; R01 W2's
 // SpawnBlocks adds multi-block fixture grids with set build and health ratios, also Survey only; R01 W3 adds the
-// on/off toggle and the connector lock, W3Survey only). No Harmony,
+// on/off toggle and the connector lock, W3Survey only; the B1 FlightSeed adds block orientation, the grid owner and the
+// dampener state to SpawnBlocks, FlightSeed only). No Harmony,
 // no patching, no reflection.
 internal static class LedgerSpikeNative
 {
@@ -84,30 +86,35 @@ internal static class LedgerSpikeNative
             blocks.Select(b => new SpawnBlock(b.Cell, cargoBlock, b.BlockName)).ToArray());
 
     /// <summary>R01 W2: one block of a <see cref="SpawnBlocks"/> grid. BuildProgress and HealthIntegrity (both 0..1, the
-    /// block object builder's own fields) are left at the prefab's values when null.</summary>
+    /// block object builder's own fields) are left at the prefab's values when null. Orientation (the B1 FlightSeed ship's
+    /// thrusters) is Identity when null.</summary>
     public readonly record struct SpawnBlock(Vector3I Cell, PrefabDefinition Prefab, string BlockName, float? BuildProgress = null,
-        float? HealthIntegrity = null);
+        float? HealthIntegrity = null, IntegerOrientation? Orientation = null);
 
     /// <summary>R01 W2: one rotated grid of several blocks (any prefab, for example a cargo container or a conveyor sorter)
     /// built in ONE GridBuilder pass, static or dynamic, with an optional build progress or health per block so the probe
-    /// can place an unbuilt or damaged block. The caller spaces the cells by at least each block's extent. Dev probes
-    /// only, in a disposable fixture world.</summary>
+    /// can place an unbuilt or damaged block. The caller spaces the cells by at least each block's extent. The B1
+    /// FlightSeed ship also passes an owner (the local identity, GridBuilder.SetOwner) and its dampener state
+    /// (GridBuilder.SetDampeners); both are left at the grid prefab's values when null. Dev probes only, in a disposable
+    /// fixture world.</summary>
     public static Entity SpawnBlocks(Session server, PrefabDefinition gridPrefab, Vector3D position, Vector3 forward, Vector3 up,
-        string debugName, BodyArgs.Motion motion, IReadOnlyList<SpawnBlock> blocks)
+        string debugName, BodyArgs.Motion motion, IReadOnlyList<SpawnBlock> blocks, IdentityId? owner = null, bool? dampeners = null)
     {
         var builder = new GridBuilder(server, gridPrefab.Get());
         builder.SetDebugName(debugName);
         builder.SetPosition(position);
         builder.SetRotation(forward, up);
         builder.SetMotionType(motion);
-        foreach (var (cell, prefab, blockName, buildProgress, healthIntegrity) in blocks)
+        if (owner is { } identity) builder.SetOwner(identity);
+        if (dampeners is { } dampening) builder.SetDampeners(dampening);
+        foreach (var (cell, prefab, blockName, buildProgress, healthIntegrity, orientation) in blocks)
         {
             var block = prefab.Get();
             block.DebugName = blockName;
             ref var state = ref block.OB<CubeBlockComponent, CubeBlockObjectBuilder>();
             if (buildProgress is { } progress) state.BuildProgress = progress;
             if (healthIntegrity is { } health) state.HealthIntegrity = health;
-            builder.AddBlock(cell, IntegerOrientation.Identity, block);
+            builder.AddBlock(cell, orientation ?? IntegerOrientation.Identity, block);
         }
         return builder.BuildOne();
     }

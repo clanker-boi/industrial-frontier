@@ -72,11 +72,12 @@ function Get-EnclosingFunctionName($Node) {
     $null
 }
 
-# Only R01Preflight, R01 and the read/close helpers remain: none of the v0.2.0 coordinate, key, text, still or GIF actions.
+# Only R01Preflight, R01, the B1 OwnerPlay and the read/close helpers remain: none of the v0.2.0 coordinate, key, text,
+# still or GIF actions.
 $actionParam = @($ast.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -ceq 'Action' })[0]
 $set = @($actionParam.Attributes | Where-Object { $_.TypeName.Name -ceq 'ValidateSet' })[0]
 $actions = @($set.PositionalArguments | ForEach-Object { $_.Value })
-Assert-True ((@($actions | Sort-Object) -join ',') -ceq 'Close,Kill,R01,R01Preflight,State,Watchdog') ('driver actions: ' + ($actions -join ','))
+Assert-True ((@($actions | Sort-Object) -join ',') -ceq 'Close,Kill,OwnerPlay,R01,R01Preflight,State,Watchdog') ('driver actions: ' + ($actions -join ','))
 Assert-True (-not (Test-Path -LiteralPath (Join-Path $folder 'VisibleCheckProbe'))) 'the v0.2.0 capture probe must be gone'
 foreach ($gone in @('IF_VCHECK_DIR = ', 'fh-enable.request', 'still-', 'gif-','FrameHistory', '.png', '.gif', 'vcheckDir', 'Request-Probe')) {
     Assert-True (-not $driver.Contains($gone)) "the driver must not keep v0.2.0 capture plumbing ($gone)"
@@ -325,6 +326,60 @@ Assert-True ((Get-VCScrollDirection $below $scroll) -eq -1) 'scroll down to a co
 Assert-True ((Get-VCScrollDirection $above $scroll) -eq 1) 'scroll up to a control above'
 Assert-True ((Get-VCScrollDirection (ConvertTo-State @{ inViewport = $true; box = @(1, 1, 1, 1) }) $scroll) -eq 0) 'in view'
 Write-Host 'PASS: visible check verdicts judge only published game state.'
+
+# ---- B1 OwnerPlay: the released v0.2.1 package, no input, no focus, the same refusals and watchdog ----
+Assert-True ($script:VCOwnerPlayZipSha256 -ceq '213a99dd39c13b930b744728d68fbbeecaecebe5b4e19c2fa1e4ee214ec61b79') 'OwnerPlay pins the published v0.2.1 zip SHA-256'
+Assert-True ($script:VCOwnerPlayZipUrl -ceq 'https://github.com/clanker-boi/industrial-frontier/releases/download/v0.2.1/IndustrialFrontier-0.2.1-se2-4.0.0.3169.zip') 'OwnerPlay downloads only the v0.2.1 release asset'
+Assert-True ($driver.Contains("'OwnerPlay' { Invoke-OwnerPlay }")) 'OwnerPlay is wired'
+$ownerFunctions = @('Invoke-OwnerPlay', 'Get-OwnerPlayZip', 'Get-OwnerPlayDecision')
+$owner = ($ownerFunctions | ForEach-Object { (Get-DriverFunction $_).Extent.Text }) -join "`n"
+foreach ($forbidden in @('Send-GuardedInput', 'Send-MoveTo', 'Send-LeftClick', 'Send-WheelNotches', 'Send-Chord', 'Send-Digits', 'Send-R01', 'Invoke-R01',
+        'SetForegroundWindow', 'SetWindowPos', 'SetCursorPos', 'SendInput', '[VcNative]::Send', 'keybd_event', 'AttachThreadInput', 'InputGuard',
+        'LedgerDriver', 'Copy-SE2LedgerSmokeBuild', 'IF_R00_LEDGER_CONFIG', '-allowMultiple', 'New-SE2LedgerProbe')) {
+    Assert-True (-not $owner.Contains($forbidden)) "OwnerPlay must not use $forbidden"
+}
+foreach ($needle in @('Get-SafetyProblems', 'Start-Watchdog $run', 'Connect-Game $run -NoMove', 'Stop-OwnedOnExit', 'Get-NewestOwnerWrite',
+        '$zipSha -cne $VCOwnerPlayZipSha256', 'Get-VCOwnerPackageProblems', 'Get-IFLaunchDecision', '$decision.CanLaunch', 'Get-VCOwnerPlayStop',
+        "('-plugins:' + (Join-Path `$deploy 'IndustrialFrontier.SE2.Plugin.dll'))", "-like 'IF_R00_*'", "Join-Path `$WorkDir ('artifacts\owner-play\'",
+        'Get-SE2PlayerLogFacts', 'ownerAppDataUntouched')) {
+    Assert-True ($owner.Contains($needle)) "OwnerPlay is missing: $needle"
+}
+# The SHA-256 check comes before anything is extracted from the zip, and the launch decision before the launch.
+Assert-True ($owner.IndexOf('$zipSha -cne $VCOwnerPlayZipSha256') -lt $owner.IndexOf('Expand-Archive')) 'OwnerPlay verifies the zip before extracting it'
+Assert-True ($owner.IndexOf('$decision.CanLaunch') -lt $owner.IndexOf('[Diagnostics.Process]::Start($start)')) 'OwnerPlay checks the launch decision before the launch'
+Assert-True ($owner.IndexOf('Stop-OwnedOnExit') -gt $owner.IndexOf('} finally {')) 'OwnerPlay closes the game on every way out'
+# Connect-Game moves the window only when not told otherwise; OwnerPlay never moves it.
+$connect = (Get-DriverFunction 'Connect-Game').Extent.Text
+Assert-True ($connect.Contains('if (-not $NoMove) { $null = [VcNative]::SetWindowPos(')) 'Connect-Game -NoMove leaves the window alone'
+# The package check, on synthetic packages.
+$sha = { param([string]$c) ([string]$c * 64).Substring(0, 64) }
+$files = @{ 'IndustrialFrontier.Core.dll' = (& $sha 'a'); 'IndustrialFrontier.SE2.Plugin.dll' = (& $sha 'b'); 'README.txt' = (& $sha 'c'); 'build-info.json' = (& $sha 'd'); 'SHA256SUMS.txt' = (& $sha 'e') }
+$sums = (@('IndustrialFrontier.Core.dll', 'IndustrialFrontier.SE2.Plugin.dll', 'README.txt', 'build-info.json') | ForEach-Object { $files[$_] + '  ' + $_ }) -join "`n"
+$info = [pscustomobject]@{ flavor = 'player'; modVersion = '0.2.1'; files = @([pscustomobject]@{ name = 'IndustrialFrontier.Core.dll'; sha256 = (& $sha 'a') },
+        [pscustomobject]@{ name = 'IndustrialFrontier.SE2.Plugin.dll'; sha256 = (& $sha 'b') }) }
+$pin = $script:VCOwnerPlayZipSha256
+Assert-True (@(Get-VCOwnerPackageProblems -ZipSha256 $pin -FileSha256 $files -Sums $sums -BuildInfo $info).Count -eq 0) 'a clean v0.2.1 package passes'
+Assert-True (@(Get-VCOwnerPackageProblems -ZipSha256 (& $sha 'f') -FileSha256 $files -Sums $sums -BuildInfo $info).Count -eq 1) 'another zip is refused'
+$tampered = $files.Clone(); $tampered['IndustrialFrontier.SE2.Plugin.dll'] = (& $sha '9')
+Assert-True (@(Get-VCOwnerPackageProblems -ZipSha256 $pin -FileSha256 $tampered -Sums $sums -BuildInfo $info).Count -eq 2) 'a changed DLL is refused (SHA256SUMS and build-info)'
+$extra = $files.Clone(); $extra['IndustrialFrontier.SE2.LedgerDriver.dll'] = (& $sha '8')
+Assert-True (@(Get-VCOwnerPackageProblems -ZipSha256 $pin -FileSha256 $extra -Sums $sums -BuildInfo $info) -ccontains 'IndustrialFrontier.SE2.LedgerDriver.dll is not in SHA256SUMS.txt') 'an extra file is refused'
+$dev = [pscustomobject]@{ flavor = 'dev'; modVersion = '0.2.0'; files = $info.files }
+Assert-True (@(Get-VCOwnerPackageProblems -ZipSha256 $pin -FileSha256 $files -Sums $sums -BuildInfo $dev).Count -eq 2) 'a Dev or older build-info is refused'
+Assert-True (@(Get-VCOwnerPackageProblems -ZipSha256 $pin -FileSha256 $files -Sums $sums -BuildInfo $null) -ccontains 'build-info.json unreadable') 'a missing build-info is refused'
+# When the owner playtest ends.
+$deadline = [DateTime]::UtcNow.AddMinutes(5).Ticks
+$stop = { param([int]$e = 0, [bool]$s = $false, [bool]$p = $false, [bool]$c = $false, [long]$now = [DateTime]::UtcNow.Ticks)
+    Get-VCOwnerPlayStop -EmptyLooks $e -StopExists $s -PauseExists $p -CodRunning $c -NowTicks $now -DeadlineTicks $deadline }
+Assert-True ($null -eq (& $stop)) 'a running game with no signal keeps going'
+Assert-True ($null -eq (& $stop 2)) 'two empty looks are not a quit yet'
+Assert-True ((& $stop 3) -ceq 'owner quit') 'three empty looks: the owner quit'
+Assert-True ((& $stop 0 $true) -ceq 'STOP file') 'STOP ends it'
+Assert-True ((& $stop 0 $false $true) -ceq 'pause file') 'the pause file ends it'
+Assert-True ((& $stop 0 $false $false $true) -ceq 'cod process') 'cod ends it'
+Assert-True ((& $stop 0 $false $false $false ($deadline + 1)) -ceq 'deadline') 'the deadline ends it'
+Assert-True ($script:VCOwnerPlayDefaultMinutes -eq 75 -and $driver.Contains('$minutes = if ($MaxMinutesGiven) { $MaxMinutes } else { $VCOwnerPlayDefaultMinutes }')) 'OwnerPlay caps the session at 75 minutes by default'
+Write-Host 'PASS: OwnerPlay launches only the verified v0.2.1 package, sends no input and closes on every signal.'
 
 # ---- the Player package policy refuses the visible check's types, flag, files and schema (negative case) ----
 . (Join-Path $repo 'scripts/SE2.PlayerPackage.ps1')

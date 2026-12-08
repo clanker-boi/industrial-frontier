@@ -55,7 +55,12 @@ param(
     # fresh SurvivalNOFTUE world with an Active ledger from the real fixture market and no Exchange, W4's two empty ports 2.3 km
     # apart, the character beside the quarry port; saved and copied to saves/visible-seed. Hidden like every case here; never
     # in the default set. The visible run itself is probes/visible-check/Invoke-VisibleCheck.ps1 -Action R01, not a case here.
-    [ValidateSet('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad', 'Rollback', 'DebugPanel', 'UiProbe', 'LedgerPanel', 'Performance', 'Mutation', 'PhysicalRoundtrip', 'Untouched', 'NeverInitialized', 'Withheld', 'LateDeclare', 'PlayerFresh', 'EnableFlow', 'V1Load', 'CompatPause', 'V2InV1', 'PlayerLateDeclare', 'PanelVisual', 'PanelInput', 'Spikes', 'AnchoredPort', 'EconomyTick', 'W1b', 'W2', 'W3', 'W4', 'PlayerExchange', 'VisibleSeed')][string[]]$LedgerCase = @('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'),
+    # FlightSeed (R01-WRAPUP B1, probes/visible-check/OWNER-PLAYTEST.md) is the VisibleSeed plus one small player-owned ship
+    # parked about 40 m from the quarry port (cargo container and connector on one conveyor network, cockpit, batteries,
+    # gyroscope, thrusters on all six axes, cargo empty, connector unconnected) and a lone-connector dock pad beside each
+    # port; copied to saves/flight-seed. Hidden, never in the default set; the owner flies it by hand
+    # (Invoke-VisibleCheck.ps1 -Action OwnerPlay, which launches the released Player package and sends no input).
+    [ValidateSet('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad', 'Rollback', 'DebugPanel', 'UiProbe', 'LedgerPanel', 'Performance', 'Mutation', 'PhysicalRoundtrip', 'Untouched', 'NeverInitialized', 'Withheld', 'LateDeclare', 'PlayerFresh', 'EnableFlow', 'V1Load', 'CompatPause', 'V2InV1', 'PlayerLateDeclare', 'PanelVisual', 'PanelInput', 'Spikes', 'AnchoredPort', 'EconomyTick', 'W1b', 'W2', 'W3', 'W4', 'PlayerExchange', 'VisibleSeed', 'FlightSeed')][string[]]$LedgerCase = @('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'),
     [switch]$LedgerDebug,
     [string]$PlayerBuildDir,
     # R00.5 phase 6 V1Load/V2InV1: import a ledger save written by another build; V2InV1 also loads the older (v1) build named here.
@@ -1513,8 +1518,9 @@ if ($Mode -eq 'Ledger') {
                 }
             }
         }
-        if ($LedgerCase -contains 'VisibleSeed') {
-            Invoke-SE2LedgerCase 'VisibleSeed' {
+        foreach ($seedCase in @('VisibleSeed', 'FlightSeed')) {
+            if ($LedgerCase -notcontains $seedCase) { continue }
+            Invoke-SE2LedgerCase $seedCase {
                 param($case)
                 # R01 visible real-input check seed (probes/visible-check/README.md). Dev pair, VisibleSeed spike in a fresh
                 # disposable SurvivalNOFTUE world: the driver initializes the ledger from the real fixture market (Active, no
@@ -1522,10 +1528,15 @@ if ($Mode -eq 'Ledger') {
                 # character beside the quarry port, then the driver saves this run's own save. No settings file (trading off).
                 # The launch fails on the usual gate, a missing spikeDone or save, or a visibleSeed record that is not clean:
                 # both ports keyed, 2 km or more apart, the character within 10 m of the quarry port, Active, no Exchange.
+                # FlightSeed (B1 owner playtest) is the same launch with the FlightSeed spike: it also needs a clean
+                # flightSeed record (the ship with every planned block, thrust on six axes, cockpit, battery and gyroscope;
+                # its cargo empty and on one conveyor network with its unconnected connector; owned by the local identity,
+                # 30-60 m from the quarry port and settled; both dock pads; no scan truncation).
+                $flight = $seedCase -ceq 'FlightSeed'
                 Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
                 $case.runId = $runId
                 $save = 'IF-R00-' + $runId
-                $read = Invoke-SE2LedgerLaunch 'seed' (New-SE2LedgerProbe -RunId $runId -Initialize -SaveName $save -Spike VisibleSeed) `
+                $read = Invoke-SE2LedgerLaunch 'seed' (New-SE2LedgerProbe -RunId $runId -Initialize -SaveName $save -Spike $seedCase) `
                     '-startContent:SurvivalNOFTUE' '"phase":"(save(Completed|Failed)|spikeFailed|ledgerFailed)"' @{ MinWorldSeconds = 30; CloseCapSeconds = 300; LaunchTimeoutSeconds = 500 }
                 $gate = @(Get-SE2LedgerLaunchFailures -Check $read.Check -Events $read.Events -RunId $runId | Where-Object { $_ -cne 'loggedWarningsOrErrors' })
                 $phases = @($read.Events | ForEach-Object { [string](Get-SE2EventValue $_ 'phase') })
@@ -1546,11 +1557,40 @@ if ($Mode -eq 'Ledger') {
                     if ($r.scanTruncated -ne $false) { $gate += 'fixtureScanTruncated' }
                     if ($r.errorType) { $gate += 'seed' + $r.errorType }
                 }
+                if ($flight) {
+                    $ship = @($read.Events | Where-Object { [string](Get-SE2EventValue $_ 'phase') -ceq 'flightSeed' } | Select-Object -Last 1)
+                    if (-not $ship.Count) { $gate += 'noFlightSeedRecord' }
+                    else {
+                        $f = $ship[0]
+                        $read.Check['flightSeed'] = [ordered]@{ shipFound = $f.shipFound; shipBlocks = $f.shipBlocks; shipBlocksPlanned = $f.shipBlocksPlanned
+                            shipCounts = $f.shipCounts; thrustDirections = $f.thrustDirections; powerable = $f.powerable; powerSupplied = $f.powerSupplied
+                            cargoFound = $f.cargoFound; cargoStacks = $f.cargoStacks; connectorFound = $f.connectorFound; connectorConnected = $f.connectorConnected
+                            cargoReachesConnector = $f.cargoReachesConnector; shipOwnedByLocal = $f.shipOwnedByLocal; shipToQuarryMeters = $f.shipToQuarryMeters
+                            shipDriftMeters = $f.shipDriftMeters; quarryPadFound = $f.quarryPadFound; quarryPadConnected = $f.quarryPadConnected
+                            foundryPadFound = $f.foundryPadFound; foundryPadConnected = $f.foundryPadConnected; scanTruncated = $f.scanTruncated; errorType = $f.errorType }
+                        if ($f.shipFound -ne $true) { $gate += 'shipMissing' }
+                        if ($null -eq $f.shipBlocks -or [int]$f.shipBlocks -lt 1 -or [int]$f.shipBlocks -ne [int]$f.shipBlocksPlanned) { $gate += 'shipBlocksMissing' }
+                        if (@($f.thrustDirections).Count -ne 6) { $gate += 'shipThrustAxesMissing' }
+                        if ($f.cargoFound -ne $true -or $f.connectorFound -ne $true) { $gate += 'shipCargoOrConnectorMissing' }
+                        if ($null -eq $f.cargoStacks -or [int]$f.cargoStacks -ne 0) { $gate += 'shipCargoNotEmpty' }
+                        if ($f.cargoReachesConnector -ne $true) { $gate += 'shipCargoNotOnConnectorNetwork' }
+                        if ($f.connectorConnected -ne $false) { $gate += 'shipConnectorConnected' }
+                        if ($f.shipOwnedByLocal -ne $true) { $gate += 'shipNotPlayerOwned' }
+                        if ($null -eq $f.shipToQuarryMeters -or [double]$f.shipToQuarryMeters -lt 30 -or [double]$f.shipToQuarryMeters -gt 60) { $gate += 'shipDistance' }
+                        if ($f.quarryPadFound -ne $true -or $f.foundryPadFound -ne $true -or $f.quarryPadConnected -ne $false -or $f.foundryPadConnected -ne $false) { $gate += 'dockPads' }
+                        if ($f.scanTruncated -ne $false) { $gate += 'flightScanTruncated' }
+                        if ($f.errorType) { $gate += 'flight' + $f.errorType }
+                    }
+                }
                 $read.Check['failures'] = @($gate)
                 $case.launches += $read.Check
                 if ($gate.Count) { $case.failure = 'seed: ' + ($gate -join ', '); return }
-                $case['seedSave'] = Copy-SE2LedgerSave -Source (Get-SE2LedgerSaveDir $save) -Destination (Join-Path $root 'saves/visible-seed')
+                $seedDir = [IO.Path]::GetFullPath((Join-Path $root $(if ($flight) { 'saves/flight-seed' } else { 'saves/visible-seed' })))
+                $case['seedSave'] = Copy-SE2LedgerSave -Source (Get-SE2LedgerSaveDir $save) -Destination $seedDir
                 $case['seedSaveName'] = $save
+                # The exact folder the visible check or the owner playtest loads (their -SeedSave).
+                $case['seedSaveDir'] = $seedDir
+                Write-Host "Ledger case ${seedCase}: seed save $seedDir"
             }
         }
         if ($LedgerCase -contains 'EconomyTick') {

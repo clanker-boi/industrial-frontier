@@ -6,6 +6,23 @@ reflection. It runs only with the owner's explicit permission for a visible run,
 The earlier v0.2.0 one-action-per-call tooling (coordinate clicks, keys, text, and the render-target still and GIF capture
 plugin) was removed: nothing here takes or reads a picture.
 
+## B1 owner playtest
+
+[OWNER-PLAYTEST.md](OWNER-PLAYTEST.md): the owner flies by hand on the RELEASED v0.2.1 player package. The hidden
+`FlightSeed` case (`Test-SE2Lifecycle.ps1 -LedgerCase FlightSeed`) builds the seed: the VisibleSeed placement, plus one
+small player-owned ship parked about 40 m from the Quarry port and a lone-connector dock pad beside each port. Its
+`flightSeed` record gates:
+
+- the ship's blocks and thrust on all six axes;
+- the empty cargo on the connector's conveyor network;
+- the unconnected connector;
+- the owner and the distance.
+
+`Invoke-VisibleCheck.ps1 -Action OwnerPlay -SeedSave <folder>` verifies the package against its published SHA-256. It
+launches it visibly in an isolated `-appData`, with the same refusals and watchdog as R01. It sends no input and never
+moves or focuses the window. It writes a summary from the player plugin's own log. Its run folders are
+`artifacts\owner-play\<run>\` under `-WorkDir`.
+
 ## R01 real-input check
 
 What it proves, with the shipped panel and real input only: trading is turned on in Settings, the Frontier Exchange is set
@@ -36,14 +53,15 @@ From a clean checkout of the revision to check (PowerShell 7):
 ```powershell
 # 1. The Dev build (compile-only, hash-pinned manifest).
 pwsh scripts/Build-SE2Ledger.ps1 -Game2Dir <Game2 folder>
-# 2. The seed (hidden, about 5 minutes): prints the case folder; the seed is <case folder>\saves\visible-seed.
+# 2. The seed (hidden, about 5 minutes). It prints "Ledger case VisibleSeed: seed save <folder>": the VisibleSeed case's
+#    OWN run folder, artifacts\se2-playtests\<case run id>\saves\visible-seed (not the suite's run folder).
 pwsh scripts/Test-SE2Lifecycle.ps1 -Game2Dir <Game2 folder> -Mode Ledger -LedgerCase VisibleSeed `
     -MarkerBuildInfo <artifacts\se2-ledger-builds\<id>\ledger-build-info.json> -MarkerSource <revision> -Run
 # 3. Checks only, then the visible check (about 10-15 minutes).
 pwsh probes/visible-check/Invoke-VisibleCheck.ps1 -Action R01Preflight -Game2Dir <Game2 folder> `
-    -LedgerBuildManifest <ledger-build-info.json> -LedgerSource <revision> -SeedSave <case folder>\saves\visible-seed
+    -LedgerBuildManifest <ledger-build-info.json> -LedgerSource <revision> -SeedSave <the printed seed folder>
 pwsh probes/visible-check/Invoke-VisibleCheck.ps1 -Action R01 -Game2Dir <Game2 folder> `
-    -LedgerBuildManifest <ledger-build-info.json> -LedgerSource <revision> -SeedSave <case folder>\saves\visible-seed
+    -LedgerBuildManifest <ledger-build-info.json> -LedgerSource <revision> -SeedSave <the printed seed folder>
 ```
 
 `-Game2Dir` may be left out when `SE2_GAME2_DIR` is set or Steam's library list finds the game. Exit code 0: every step

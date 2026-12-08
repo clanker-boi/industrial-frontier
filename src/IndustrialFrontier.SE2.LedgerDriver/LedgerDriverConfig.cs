@@ -64,6 +64,9 @@ internal sealed class LedgerDriverConfig
     // -hiddenWindow and the flag unset), never saves, issues no ledger command and builds no host: it only publishes the
     // ledger, ports and panel layout for the external driver (visible-state.json) and runs the Dev teleport and haul
     // stand-ins that driver requests (visible-request.json). Every trade, bind and set-up is the player's click on the panel.
+    // FlightSeed (the B1 owner playtest seed, probes/visible-check/OWNER-PLAYTEST.md, never in a default set) is a survey
+    // like VisibleSeed (same probe, same ports) that also gives each port a dock connector and parks one small player-owned
+    // ship near the quarry port; it saves. Its save is only ever loaded by the released Player package, by hand.
     // Economy (R01 N2a, the EconomyTick case): optional, Fresh or Reload. Runs alone (Steps 0, no Fill, Initialize, panel,
     // UI, performance, fixture, declare or spike), single-player, and issues no ledger command: it only samples the
     // product economy tick (FrameTime, Tick, revision, the driver's last result) on the server scene. Fresh needs the
@@ -111,6 +114,9 @@ internal sealed class LedgerDriverConfig
     public const string SpikeW4Copy = "W4Copy";
     public const string SpikeVisibleSeed = "VisibleSeed";
     public const string SpikeVisible = "Visible";
+    /// <summary>The B1 owner playtest seed (probes/visible-check/OWNER-PLAYTEST.md): VisibleSeed's two ports, each with a
+    /// dock connector, plus one small player-owned ship parked near the quarry port. A survey like VisibleSeed.</summary>
+    public const string SpikeFlightSeed = "FlightSeed";
     /// <summary>The run-folder file the Visible probe publishes (atomically replaced) for the external visible driver.</summary>
     public const string VisibleStateName = "visible-state.json";
     /// <summary>The run-folder file the external visible driver writes to request one Dev stand-in (teleport or haul).</summary>
@@ -118,13 +124,13 @@ internal sealed class LedgerDriverConfig
     public const int MaxVisibleRequestBytes = 4096;
     public const int MaxVisibleStateChars = 1 << 20;
     internal static bool IsSurveySpike(string? spike) =>
-        spike is SpikeSurvey or SpikeAnchorSurvey or SpikeW1bSurvey or SpikeW2Survey or SpikeW3Survey or SpikeW4Survey or SpikeVisibleSeed;
+        spike is SpikeSurvey or SpikeAnchorSurvey or SpikeW1bSurvey or SpikeW2Survey or SpikeW3Survey or SpikeW4Survey or SpikeVisibleSeed or SpikeFlightSeed;
     internal static bool IsW2Spike(string? spike) => spike is SpikeW2Survey or SpikeW2Verify;
     internal static bool IsW3Spike(string? spike) => spike is SpikeW3Survey or SpikeW3Perf or SpikeW3Kill or SpikeW3Reload;
     internal static bool IsW4Spike(string? spike) => spike is SpikeW4Survey or SpikeW4Copy;
-    internal static bool IsVisibleSpike(string? spike) => spike is SpikeVisibleSeed or SpikeVisible;
+    internal static bool IsVisibleSpike(string? spike) => spike is SpikeVisibleSeed or SpikeVisible or SpikeFlightSeed;
     /// <summary>The spikes whose fresh world the driver initializes (an Active ledger for the Exchange): only these, always.</summary>
-    internal static bool IsInitializingSpike(string? spike) => spike is SpikeW2Survey or SpikeW3Survey or SpikeW4Survey or SpikeVisibleSeed;
+    internal static bool IsInitializingSpike(string? spike) => spike is SpikeW2Survey or SpikeW3Survey or SpikeW4Survey or SpikeVisibleSeed or SpikeFlightSeed;
     /// <summary>A spike saves exactly when it is a survey: a Verify (W2Verify trades) must never overwrite the survey's save.</summary>
     internal static bool IsValidSpikeSave(string? spike, string? saveName) => spike is null || IsSurveySpike(spike) == saveName is not null;
     internal static bool IsAnchorSpike(string? spike) => spike is SpikeAnchorSurvey or SpikeAnchorVerify;
@@ -396,9 +402,9 @@ internal sealed class LedgerDriverConfig
         if (spike is null) return true;
         if (spike is not (SpikeSurvey or SpikeVerify or SpikeAnchorSurvey or SpikeAnchorVerify or SpikeW1bSurvey or SpikeW1bVerify or
                 SpikeW2Survey or SpikeW2Verify or SpikeW3Survey or SpikeW3Perf or SpikeW3Kill or SpikeW3Reload or SpikeW4Survey or SpikeW4Copy or
-                SpikeVisibleSeed or SpikeVisible))
+                SpikeVisibleSeed or SpikeVisible or SpikeFlightSeed))
             return false;
-        // Only W2Survey, W3Survey, W4Survey and VisibleSeed initialize the fresh world's ledger, and they always do.
+        // Only W2Survey, W3Survey, W4Survey, VisibleSeed and FlightSeed initialize the fresh world's ledger, and they always do.
         if (initialize != IsInitializingSpike(spike)) return false;
         if (steps != 0 || fill || plant is not null || panel is not null || ui is not null || perf || fixture ||
             declare is not null) return false;
