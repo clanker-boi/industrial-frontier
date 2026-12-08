@@ -45,10 +45,13 @@ param(
     # (never saving it); never in the default set.
     # W3 (R01 W3 acceptance window) runs the W3 probe launches (survey, perf, kill, reload) and the never-enabled and
     # v2-load checks with IFExchangeTrading on; V2Load uses the -ImportLedger* arguments and is not-run without them.
+    # W4 (R01 W4 two-station loop, docs/releases/R01-WRAPUP.md item A1) runs the W4 survey (two host-bound ports 2.3 km apart
+    # in a fresh disposable SurvivalNOFTUE world, buy, Dev haul stand-in, sell, refusals, full receipt ring; saved) and then
+    # a COPY of that save under a new run name (never saved), with IFExchangeTrading on; never in the default set.
     # PlayerExchange (v0.2.0 release check) seeds a W2 survey save with the Dev pair (Exchange set up, port bound, trades
     # done), then loads copies with the PLAYER plugin alone: once with IFExchangeTrading on (the retail reader must read
     # the bound port) and once with it off (no port read at all). Never saves a Player launch. Needs -PlayerBuildDir.
-    [ValidateSet('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad', 'Rollback', 'DebugPanel', 'UiProbe', 'LedgerPanel', 'Performance', 'Mutation', 'PhysicalRoundtrip', 'Untouched', 'NeverInitialized', 'Withheld', 'LateDeclare', 'PlayerFresh', 'EnableFlow', 'V1Load', 'CompatPause', 'V2InV1', 'PlayerLateDeclare', 'PanelVisual', 'PanelInput', 'Spikes', 'AnchoredPort', 'EconomyTick', 'W1b', 'W2', 'W3', 'PlayerExchange')][string[]]$LedgerCase = @('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'),
+    [ValidateSet('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad', 'Rollback', 'DebugPanel', 'UiProbe', 'LedgerPanel', 'Performance', 'Mutation', 'PhysicalRoundtrip', 'Untouched', 'NeverInitialized', 'Withheld', 'LateDeclare', 'PlayerFresh', 'EnableFlow', 'V1Load', 'CompatPause', 'V2InV1', 'PlayerLateDeclare', 'PanelVisual', 'PanelInput', 'Spikes', 'AnchoredPort', 'EconomyTick', 'W1b', 'W2', 'W3', 'W4', 'PlayerExchange')][string[]]$LedgerCase = @('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'),
     [switch]$LedgerDebug,
     [string]$PlayerBuildDir,
     # R00.5 phase 6 V1Load/V2InV1: import a ledger save written by another build; V2InV1 also loads the older (v1) build named here.
@@ -1355,6 +1358,80 @@ if ($Mode -eq 'Ledger') {
                 $failed = @($w3.Keys | Where-Object { $w3[$_].status -ne 'passed' })
                 if ($launchFailures.Count -or $failed.Count) {
                     $case.failure = (@($launchFailures) + @($failed | ForEach-Object { $_ + ':' + $w3[$_].status })) -join '; '
+                }
+            }
+        }
+        if ($LedgerCase -contains 'W4') {
+            Invoke-SE2LedgerCase 'W4' {
+                param($case)
+                # R01 W4 two-station loop (docs/releases/R01-WRAPUP.md item A1; docs/integration/R01-SPIKES.md "W4 results").
+                # Both launches have IFExchangeTrading on in the run's own settings.json. Survey: a fresh SurvivalNOFTUE world,
+                # the quarry port on the ground and the foundry port 2.3 km away beside a static pad, both bound by the real
+                # host bind, buy at the quarry, the Dev haul stand-in, sell at the foundry, the refusals, the round trip, the
+                # full receipt ring, saved under this run's name. Copy: a COPY of that save under a new run name, loaded,
+                # read and traded once, never saved. Each W4 case's verdict comes from Get-SE2W4CaseResults.
+                function Set-SE2W4Settings {
+                    $dir = Join-Path $appData 'IndustrialFrontier'
+                    New-Item -ItemType Directory -Path $dir -Force | Out-Null
+                    '{"IFExchangeTrading":true}' | Set-Content -LiteralPath (Join-Path $dir 'settings.json') -Encoding ascii
+                }
+                function Invoke-SE2W4Launch([string]$Label, $Probe, [string]$Start, [hashtable]$Options) {
+                    Set-SE2W4Settings
+                    # The survey saves after spikeDone: it closes on the save's outcome, the copy on spikeDone.
+                    $close = $(if ($Probe.Contains('SaveName')) { '"phase":"(save(Completed|Failed)|spikeFailed|ledgerFailed)"' }
+                        else { '"phase":"(spikeDone|spikeFailed|ledgerFailed)"' })
+                    $read = Invoke-SE2LedgerLaunch $Label $Probe $Start $close $Options
+                    $phases = @($read.Events | ForEach-Object { [string](Get-SE2EventValue $_ 'phase') })
+                    $gate = @(Get-SE2LedgerLaunchFailures -Check $read.Check -Events $read.Events -RunId $runId | Where-Object { $_ -cne 'loggedWarningsOrErrors' })
+                    if ($phases -cnotcontains 'spikeDone') { $gate += 'noSpikeDone' }
+                    if ($Probe.Contains('SaveName') -and -not $read.Check.saveContainerOnDisk) { $gate += 'noSave' }
+                    if (-not $Probe.Contains('SaveName') -and @($phases | Where-Object { $_ -cin 'saveRequested', 'saveCompleted' }).Count) { $gate += 'savedWithoutSaveName' }
+                    $summary = @($read.Events | Where-Object { [string](Get-SE2EventValue $_ 'phase') -ceq 'w4Summary' } | Select-Object -Last 1)
+                    $verdicts = $null
+                    if ($summary.Count) {
+                        $verdicts = [ordered]@{}
+                        foreach ($property in $summary[0].PSObject.Properties) {
+                            # The short verdict fields only; the detail stays in the run's ledger-observations-<label>.jsonl.
+                            if ($null -eq $property.Value -or $property.Value -is [string] -or $property.Value -is [ValueType]) {
+                                if ($property.Name -cnotin 'phase', 'runId', 'utc') { $verdicts[$property.Name] = $property.Value }
+                            }
+                        }
+                    } else { $gate += 'noW4Summary' }
+                    $read.Check['failures'] = @($gate)
+                    $read.Check['spikePhases'] = @($phases | Where-Object { $_ -clike 'spike*' -or $_ -clike 'w4Timeline' })
+                    $read.Check['spikeStepErrors'] = @($phases | Where-Object { $_ -ceq 'spikeStepError' }).Count
+                    $read.Check['w4Timeline'] = @($read.Events | Where-Object { [string](Get-SE2EventValue $_ 'phase') -ceq 'w4Timeline' } |
+                        ForEach-Object { [string](Get-SE2EventValue $_ 'error') })
+                    $read.Check['w4'] = $verdicts
+                    $case.launches += $read.Check
+                    return [pscustomobject]@{ gate = @($gate); verdicts = $verdicts; check = $read.Check }
+                }
+                $launchFailures = [System.Collections.Generic.List[string]]::new()
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case.runId = $runId
+                $save = 'IF-R00-' + $runId
+                $survey = Invoke-SE2W4Launch 'survey' (New-SE2LedgerProbe -RunId $runId -Initialize -SaveName $save -Spike W4Survey) '-startContent:SurvivalNOFTUE' `
+                    @{ MinWorldSeconds = 60; CloseCapSeconds = 540; LaunchTimeoutSeconds = 600 }
+                if ($survey.gate.Count) { $launchFailures.Add('survey: ' + ($survey.gate -join ', ')) }
+                $copy = $null
+                if ($survey.check.saveContainerOnDisk) {
+                    $case['surveySave'] = Copy-SE2LedgerSave -Source (Get-SE2LedgerSaveDir $save) -Destination (Join-Path $root 'saves/survey')
+                    $surveyRoot = $root
+                    Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                    $case['copyRunId'] = $runId
+                    $copied = 'IF-R00-' + $runId
+                    $case['copy'] = @(Copy-SE2LedgerSave -Source (Join-Path $surveyRoot 'saves/survey') -Destination (Get-SE2LedgerSaveDir $copied))
+                    $copy = Invoke-SE2W4Launch 'copy' (New-SE2LedgerProbe -RunId $runId -Spike W4Copy) ('-start:' + $copied) `
+                        @{ MinWorldSeconds = 60; CloseCapSeconds = 300; LaunchTimeoutSeconds = 500 }
+                    if ($copy.gate.Count) { $launchFailures.Add('copy: ' + ($copy.gate -join ', ')) }
+                }
+                $w4 = Get-SE2W4CaseResults -Survey $survey.verdicts -Copy $(if ($copy) { $copy.verdicts })
+                $case['w4Cases'] = $w4
+                $case['launchFailures'] = @($launchFailures)
+                foreach ($name in @($w4.Keys)) { Write-Host ("W4 {0}: {1}{2}" -f $name, $w4[$name].status, $(if (@($w4[$name].failures).Count) { ' - ' + (@($w4[$name].failures) -join ', ') })) }
+                $failed = @($w4.Keys | Where-Object { $w4[$_].status -ne 'passed' })
+                if ($launchFailures.Count -or $failed.Count) {
+                    $case.failure = (@($launchFailures) + @($failed | ForEach-Object { $_ + ':' + $w4[$_].status })) -join '; '
                 }
             }
         }

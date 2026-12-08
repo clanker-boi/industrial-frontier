@@ -54,6 +54,9 @@ internal sealed class LedgerDriverConfig
     // SurvivalNOFTUE world, REQUIRES Initialize like W2Survey, saves); W3Perf, W3Kill and W3Reload run on this run's own
     // save, trade or measure through the product ExchangeHost and never save (W3Kill is stopped by the runner after its
     // applied trade, so nothing it did may reach the save).
+    // W4Survey and W4Copy (R01 W4, the W4 case: the two-station loop) follow the same split: W4Survey is the survey (fresh
+    // SurvivalNOFTUE world, REQUIRES Initialize, saves); W4Copy runs on this run's own save (a COPY of the survey's), trades
+    // through the product ExchangeHost and never saves.
     // Economy (R01 N2a, the EconomyTick case): optional, Fresh or Reload. Runs alone (Steps 0, no Fill, Initialize, panel,
     // UI, performance, fixture, declare or spike), single-player, and issues no ledger command: it only samples the
     // product economy tick (FrameTime, Tick, revision, the driver's last result) on the server scene. Fresh needs the
@@ -97,12 +100,15 @@ internal sealed class LedgerDriverConfig
     public const string SpikeW3Perf = "W3Perf";
     public const string SpikeW3Kill = "W3Kill";
     public const string SpikeW3Reload = "W3Reload";
+    public const string SpikeW4Survey = "W4Survey";
+    public const string SpikeW4Copy = "W4Copy";
     internal static bool IsSurveySpike(string? spike) =>
-        spike is SpikeSurvey or SpikeAnchorSurvey or SpikeW1bSurvey or SpikeW2Survey or SpikeW3Survey;
+        spike is SpikeSurvey or SpikeAnchorSurvey or SpikeW1bSurvey or SpikeW2Survey or SpikeW3Survey or SpikeW4Survey;
     internal static bool IsW2Spike(string? spike) => spike is SpikeW2Survey or SpikeW2Verify;
     internal static bool IsW3Spike(string? spike) => spike is SpikeW3Survey or SpikeW3Perf or SpikeW3Kill or SpikeW3Reload;
+    internal static bool IsW4Spike(string? spike) => spike is SpikeW4Survey or SpikeW4Copy;
     /// <summary>The spikes whose fresh world the driver initializes (an Active ledger for the Exchange): only these, always.</summary>
-    internal static bool IsInitializingSpike(string? spike) => spike is SpikeW2Survey or SpikeW3Survey;
+    internal static bool IsInitializingSpike(string? spike) => spike is SpikeW2Survey or SpikeW3Survey or SpikeW4Survey;
     /// <summary>A spike saves exactly when it is a survey: a Verify (W2Verify trades) must never overwrite the survey's save.</summary>
     internal static bool IsValidSpikeSave(string? spike, string? saveName) => spike is null || IsSurveySpike(spike) == saveName is not null;
     internal static bool IsAnchorSpike(string? spike) => spike is SpikeAnchorSurvey or SpikeAnchorVerify;
@@ -355,9 +361,9 @@ internal sealed class LedgerDriverConfig
     {
         if (spike is null) return true;
         if (spike is not (SpikeSurvey or SpikeVerify or SpikeAnchorSurvey or SpikeAnchorVerify or SpikeW1bSurvey or SpikeW1bVerify or
-                SpikeW2Survey or SpikeW2Verify or SpikeW3Survey or SpikeW3Perf or SpikeW3Kill or SpikeW3Reload))
+                SpikeW2Survey or SpikeW2Verify or SpikeW3Survey or SpikeW3Perf or SpikeW3Kill or SpikeW3Reload or SpikeW4Survey or SpikeW4Copy))
             return false;
-        // Only W2Survey and W3Survey initialize the fresh world's ledger, and they always do.
+        // Only W2Survey, W3Survey and W4Survey initialize the fresh world's ledger, and they always do.
         if (initialize != IsInitializingSpike(spike)) return false;
         if (steps != 0 || fill || plant is not null || panel is not null || ui is not null || perf || fixture ||
             declare is not null) return false;

@@ -223,7 +223,10 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
         {
             var worldId = Guid.NewGuid();
             var context = new LedgerCommandContext(LedgerCaller.AuthenticatedServer, state.SessionGeneration, state.Capture().Revision);
-            var result = state.InitializeForWorld(context, worldId, LedgerDriverScript.Seed(worldId, cfg.Fill));
+            // W4 asserts consumption (the foundry bid recovering, amendment 7's stock at defaults): it starts from the real
+            // fixture market. Every other spike keeps the scripted seed with consumption zeroed.
+            var seed = LedgerDriverConfig.IsW4Spike(cfg.Spike) ? FrontierState.Fixture(worldId) : LedgerDriverScript.Seed(worldId, cfg.Fill);
+            var result = state.InitializeForWorld(context, worldId, seed);
             cfg.WriteEvent("initialized", result.Accepted ? null : result.Refusal.ToString(), new Dictionary<string, object?>
             {
                 ["accepted"] = result.Accepted,
@@ -248,8 +251,11 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
             // R01 W1: the guard makes the spike probe run alone; any save happens after spikeDone. R01 W2 drives the product
             // ExchangeHost, so its probe also gets the ledger state (initialized above in W2Survey).
             // R01 W3 drives the same host on its own fixtures (LedgerW3Probe); only W3Survey saves.
+            // R01 W4 (the two-station loop, LedgerW4Probe) likewise; only W4Survey saves.
             ILedgerUiProbe? probe;
-            if (LedgerDriverConfig.IsW3Spike(cfg.Spike))
+            if (LedgerDriverConfig.IsW4Spike(cfg.Spike))
+                lock (gate) probe = spikeProbe ??= LedgerW4Probes.Create(cfg, state, server, () => StartSave(server));
+            else if (LedgerDriverConfig.IsW3Spike(cfg.Spike))
                 lock (gate) probe = spikeProbe ??= LedgerW3Probes.Create(cfg, state, server, () => StartSave(server));
             else
                 lock (gate) probe = spikeProbe ??= LedgerDriverConfig.IsW2Spike(cfg.Spike)
@@ -630,6 +636,22 @@ internal static class LedgerW3Probes
 #else
     public static ILedgerUiProbe? Create(LedgerDriverConfig cfg, LedgerSessionState state, Session? server, Action done) =>
         server is null ? null : new LedgerW3Probe(cfg, state, server, done);
+#endif
+}
+
+/// <summary>
+/// R01 W4: the two-station-loop probe is never linked into the contract tests; they compile a replaceable factory.
+/// </summary>
+internal static class LedgerW4Probes
+{
+#if IF_CONTRACT_TESTS
+    public static Func<LedgerDriverConfig, LedgerSessionState, Action, ILedgerUiProbe?> Factory { get; set; } = (_, _, _) => null;
+
+    public static ILedgerUiProbe? Create(LedgerDriverConfig cfg, LedgerSessionState state, Session? server, Action done) =>
+        Factory(cfg, state, done);
+#else
+    public static ILedgerUiProbe? Create(LedgerDriverConfig cfg, LedgerSessionState state, Session? server, Action done) =>
+        server is null ? null : new LedgerW4Probe(cfg, state, server, done);
 #endif
 }
 
