@@ -759,15 +759,35 @@ internal sealed class LedgerVisibleProbe(LedgerDriverConfig cfg, LedgerSessionSt
         }
         var placed = new List<ShipPart>();
         var failures = new List<string>();
+        var relocated = new List<string>();
         void Add(string name, PrefabDefinition prefab, IntegerOrientation? orientation, string? anchor, Base6Directions.Direction side, Vector3I? at = null)
         {
             if (orientation is not { } turn || RotatedBounds(prefab, turn) is not { } bounds) { failures.Add(name + ":definition"); return; }
             var anchorPart = placed.FindIndex(p => p.Name == anchor);
             var cell = at ?? (anchor is null ? Vector3I.Zero : anchorPart >= 0 ? Flush(placed, placed[anchorPart].Box, side, bounds) : null);
             if (cell is not { } c) { failures.Add(name + ":place"); return; }
-            var box = Shift(bounds, c);
-            if (placed.Any(p => Overlaps(p.Box, box))) { failures.Add(name + ":overlap"); return; }
-            placed.Add(new ShipPart(name, prefab, turn, c, box));
+            var part = new ShipPart(name, prefab, turn, c, Shift(bounds, c));
+            if (placed.Any(p => Overlaps(p.Box, part.Box))) { failures.Add(name + ":overlap"); return; }
+            if (placed.Count > 0 && !Joined(part, placed))
+            {
+                // The preferred face has no mount point on one side (the grid would split the block off): try every face of
+                // every placed part, in order, and keep the first that both overlaps nothing and mounts.
+                ShipPart? moved = null;
+                foreach (var other in placed)
+                {
+                    foreach (var face in Base6Directions.EnumDirections)
+                    {
+                        if (Flush(placed, other.Box, face, bounds) is not { } free) continue;
+                        var trial = new ShipPart(name, prefab, turn, free, Shift(bounds, free));
+                        if (Joined(trial, placed)) { moved = trial; break; }
+                    }
+                    if (moved is not null) break;
+                }
+                if (moved is not { } found) { failures.Add(name + ":mount"); return; }
+                part = found;
+                relocated.Add(name);
+            }
+            placed.Add(part);
         }
         var identity = IntegerOrientation.Identity;
         Add(ShipCargo, cargo, identity, null, Base6Directions.Direction.Forward);
@@ -785,6 +805,7 @@ internal sealed class LedgerVisibleProbe(LedgerDriverConfig cfg, LedgerSessionSt
         Add(ShipThruster + "R", small, Thrusting(small, Base6Directions.Direction.Right), ShipCockpit, Base6Directions.Direction.Left);
         detail["shipPlanParts"] = placed.Count;
         detail["shipPlanFailures"] = failures.ToArray();
+        detail["shipPlanRelocated"] = relocated.ToArray();
         detail["shipPlanCells"] = placed.Select(p => $"{p.Name}@{p.Cell.X},{p.Cell.Y},{p.Cell.Z}").ToArray();
         return failures.Count == 0 ? placed : null;
     }
@@ -834,6 +855,30 @@ internal sealed class LedgerVisibleProbe(LedgerDriverConfig cfg, LedgerSessionSt
             cell += axis;
         }
         return null;
+    }
+
+    /// <summary>True when the part shares a face with some placed part and both have a mount point on it, the test the grid's
+    /// own connectivity makes (CubeBlockComponent.CanConnectBlock, both ways); a block that fails it is split off.</summary>
+    private static bool Joined(ShipPart part, List<ShipPart> placed) =>
+        placed.Any(other => Base6Directions.EnumDirections.Any(face =>
+            Mounts(part, other.Box, face) && Mounts(other, part.Box, Base6Directions.GetOppositeDirection(face))));
+
+    /// <summary>Mirrors CubeBlockComponent.CanConnectBlock on a planned part: a mount group on the part's face toward
+    /// <paramref name="direction"/>, turned by its orientation, moved by its cell and one step out, touches the other box.</summary>
+    private static bool Mounts(ShipPart part, BoundingBoxI other, Base6Directions.Direction direction)
+    {
+        var definition = part.Prefab.Get().Definition.TryGetDefinition<CubeBlockComponent, CubeBlockDefinition>();
+        if (definition is null || !definition.MountPointsGroupsPerDirection.TryGetValue(part.Orientation.TransformDirectionInverse(direction), out var groups))
+            return false;
+        var turn = new MatrixI(part.Orientation);
+        var offset = part.Cell + direction.GetIntVector();
+        foreach (var group in groups)
+        {
+            var a = Vector3I.Transform(group.GroupBoundingBox.Min, in turn);
+            var b = Vector3I.Transform(group.GroupBoundingBox.Max, in turn);
+            if (Overlaps(new BoundingBoxI(Vector3I.Min(a, b) + offset, Vector3I.Max(a, b) + offset), other)) return true;
+        }
+        return false;
     }
 
     private static BoundingBoxI Shift(BoundingBoxI box, Vector3I cell) => new(box.Min + cell, box.Max + cell);
