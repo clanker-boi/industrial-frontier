@@ -18,7 +18,9 @@ of the seed in its own `-appData`. Your `%APPDATA%\SpaceEngineers2` is not used;
 The seed has two empty cargo containers as ports, 2.3 km apart. The Quarry port is beside you. The Foundry port is
 straight ahead, the way the ship's nose points. The Exchange is not set up. Your ship is parked about 40 m from the Quarry
 port. It has a cockpit, batteries, a gyroscope, atmospheric thrusters on all six axes, and a connector at the nose on the
-same conveyor network as its empty cargo container. Dampeners are off, so press the dampener key once you sit in it. Each
+same conveyor network as its empty cargo container. It is a rough test build: parts sit wherever both blocks have mount
+points, so the batteries trail off to one side and the thrusters are off centre. Expect it to drift and turn; the gyro
+holds it. Dampeners are off, so press the dampener key once you sit in it. Each
 port has a dock pad 20 m away: one connector facing the ship's side, and NOT on the port's conveyor network.
 
 ## Checklist
