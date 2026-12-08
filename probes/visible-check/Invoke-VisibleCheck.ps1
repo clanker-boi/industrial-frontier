@@ -1,64 +1,65 @@
 #Requires -Version 7.2
 <#
 .SYNOPSIS
-  Test-only driver for the VISIBLE hands-on checks (probes/visible-check/README.md): the R01 real-input check (-Action R01)
-  and the earlier v0.2.0 check (one action per call).
+  Test-only driver for the VISIBLE R01 real-input check (probes/visible-check/README.md).
 
 .DESCRIPTION
   Only with the owner's explicit permission for a visible run. Launches the retail game VISIBLY in an isolated -appData
   under -WorkDir (never the owner's %APPDATA%\SpaceEngineers2), on a disposable copy of a seed save, and sends real
-  keyboard and mouse input to that one window. Never reads the desktop or another window: every verdict comes from the
-  game's own state (the visible probe's visible-state.json: ledger, receipts, port contents, panel control state).
+  keyboard and mouse input to that one window. Reads no pixels at all: no screenshots, no frame or GIF capture, no
+  desktop or window reads. Every verdict comes from the game's own state (the visible probe's visible-state.json:
+  ledger, receipts, port contents, panel control state).
 
-  R01 actions:
+  Actions:
     R01Preflight  Checks only (no launch): no SpaceEngineers2 process, no pause file, no cod process, free RAM, no STOP
                   file, the Dev build manifest (Build-SE2Ledger.ps1) against this game, and the seed save.
     R01           The whole R01 check in one call: fresh run folder, the Dev pair (Plugin + LedgerDriver, Visible spike)
                   launched visibly on a copy of the VisibleSeed save, then the steps below with real input and a verdict
                   each, then the game closed. Exit 0 all steps passed, 1 a step failed, 2 refused or aborted.
+    State         Read-only (-RunDir): the run's owned processes, the foreground window, PAUSED, STOP, the pause file.
+    Close         (-RunDir) WM_CLOSE to the run's owned processes, then kill them after -TimeoutSeconds.
+    Kill          (-RunDir) kill the run's owned processes now.
+  Watchdog is internal: R01 starts it hidden right after the launch.
+  The earlier v0.2.0 one-action-per-call tooling (coordinate clicks, keys, text, render-target stills and GIFs) is gone.
 
-  v0.2.0 actions (unchanged flow, paths now under -WorkDir\v020 or the -PackageDir/-ProbeDll/-SeedDir parameters):
-    Preflight, Launch, Relaunch, State, Focus, Resume, Click, Wheel, Keys, Text, Still, Gif, Evidence, Close, Kill, Adopt.
-  Watchdog is internal (started hidden by Launch and R01).
-
-  Safety, every action that launches or sends input:
+  Safety:
     - refuses when a SpaceEngineers2 process this run did not start is running, the pause file (-PauseFile, default
       ~\IF-PAUSE) exists, a cod process is running, free RAM is under -MinFreeRamGB (6), or <WorkDir>\STOP exists;
-    - stops cleanly (WM_CLOSE, then kill after 60 s) when STOP or the pause file appears, a cod process starts, the
-      deadline passes or the game exits; a hidden watchdog does the same if this driver dies;
-    - pauses on human keyboard or mouse input (GetLastInputInfo, cursor movement while the panel is open) or a lost
-      foreground: writes <run>\PAUSED and waits; delete PAUSED to resume (the step is redone from fresh state);
-    - clicks only allowlisted panel controls (VisibleCheck.Verdicts.ps1) at boxes the panel itself reports;
-    - takes no screenshots.
+    - owns only what it started: the launcher (pid and start time, written to run.json right at launch) and the
+      launcher's SpaceEngineers2 children (the engine, matched by pid and start time once its window appears). Every
+      exit after the launch (a failed step, an abort, a refusal, Ctrl+C) closes them (WM_CLOSE, then kill);
+    - a hidden watchdog, started right at launch, closes them too when STOP or the pause file appears, a cod process
+      starts, the deadline passes, or this driver dies;
+    - every SendInput call and cursor move goes through one guard (Send-GuardedInput): STOP, pause file, cod,
+      deadline, the owned window (and its process) in the foreground and not minimized, no input since the driver's own
+      last one (GetLastInputInfo tick, and the cursor while the panel is open), and for a click or wheel the root
+      window under the cursor is the owned window. A failed guard sends nothing more (held keys or buttons get their up
+      event only while the game is still the foreground), then the run pauses: <run>\PAUSED, delete it to resume;
+    - after a committing click (Confirm, Apply, the trading and untested checkboxes) a pause never redoes the step: it
+      waits on the result instead (a receipt that landed during the pause fails the trade step);
+    - clicks only allowlisted panel controls (VisibleCheck.Verdicts.ps1), the four tab headers and items of allowlisted
+      lists, at boxes the panel itself reports.
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('R01Preflight', 'R01', 'Preflight', 'Launch', 'Relaunch', 'State', 'Focus', 'Resume', 'Click',
-        'Wheel', 'Keys', 'Text', 'Still', 'Gif', 'Evidence', 'Close', 'Kill', 'Watchdog', 'Adopt')][string]$Action,
-    # Every run folder, the STOP file and the v0.2.0 inputs live here. Outside the repo; no spaces or quotes.
+    [Parameter(Mandatory)][ValidateSet('R01Preflight', 'R01', 'State', 'Close', 'Kill', 'Watchdog')][string]$Action,
+    # Every run folder and the STOP file live here. Outside the repo; no spaces or quotes.
     [string]$WorkDir = (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'IndustrialFrontier\visible-check'),
     [string]$Game2Dir = $env:SE2_GAME2_DIR,
     [string]$SteamDir,
     [string]$PauseFile = (Join-Path $HOME 'IF-PAUSE'),
     [ValidateRange(1, 64)][double]$MinFreeRamGB = 6,
-    # R01: the Build-SE2Ledger.ps1 manifest (ledger-build-info.json) of a clean checkout, its 40-hex source revision and
-    # the VisibleSeed save folder (Test-SE2Lifecycle.ps1 -LedgerCase VisibleSeed: <run>\saves\visible-seed).
+    # The Build-SE2Ledger.ps1 manifest (ledger-build-info.json) of a clean checkout, its 40-hex source revision and the
+    # VisibleSeed save folder (Test-SE2Lifecycle.ps1 -LedgerCase VisibleSeed: <run>\saves\visible-seed).
     [string]$LedgerBuildManifest,
     [ValidatePattern('^([0-9a-f]{40})?$')][string]$LedgerSource = '',
     [string]$SeedSave,
-    # v0.2.0 inputs (default under <WorkDir>\v020).
-    [string]$PackageDir,
-    [string]$ProbeDll,
-    [string]$SeedDir,
     [string]$RunDir,
-    [int]$X = -1,
-    [int]$Y = -1,
-    [ValidateRange(-10, 10)][int]$Notches = 0,
-    [ValidateSet('Ctrl+Shift+I', 'Esc', 'Enter', 'Tab', 'Backspace', 'Delete', 'Ctrl+A')][string]$Combo,
-    [ValidatePattern('^[0-9]{1,6}$')][string]$Value,
-    [ValidatePattern('^[a-z0-9-]{1,40}$')][string]$Name,
     [ValidateRange(10, 90)][int]$MaxMinutes = 50,
-    [ValidateRange(10, 300)][int]$TimeoutSeconds = 90
+    [ValidateRange(10, 300)][int]$TimeoutSeconds = 90,
+    # Watchdog only: the driver process it watches (pid and start time).
+    [int]$DriverPid = 0,
+    [long]$DriverTicks = 0
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3
@@ -74,16 +75,11 @@ $Scripts = Join-Path $RepoRoot 'scripts'
 $WorkDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($WorkDir).TrimEnd('\', '/')
 if ($WorkDir -match '[\s";]') { Write-Output "REFUSED: -WorkDir must not contain spaces, quotes or semicolons: $WorkDir"; exit 2 }
 if ($WorkDir.StartsWith($RepoRoot, [StringComparison]::OrdinalIgnoreCase)) { Write-Output 'REFUSED: -WorkDir is inside the repo'; exit 2 }
-foreach ($name in 'LedgerBuildManifest', 'SeedSave', 'PackageDir', 'ProbeDll', 'SeedDir', 'RunDir') {
+foreach ($name in 'LedgerBuildManifest', 'SeedSave', 'RunDir') {
     $v = Get-Variable -Name $name -ValueOnly
     if ($v) { Set-Variable -Name $name -Value $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($v) }
 }
 $StopFile = Join-Path $WorkDir 'STOP'
-$V020 = Join-Path $WorkDir 'v020'
-if (-not $PackageDir) { $PackageDir = Join-Path $V020 'package' }
-if (-not $ProbeDll) { $ProbeDll = Join-Path $V020 'probe-build\VisibleCheckProbe.dll' }
-if (-not $SeedDir) { $SeedDir = Join-Path $V020 'seed' }
-$PlayerDll = Join-Path $PackageDir 'IndustrialFrontier.SE2.Plugin.dll'
 $OwnerData = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'SpaceEngineers2'
 
 Add-Type -Language CSharp -TypeDefinition @'
@@ -108,37 +104,46 @@ public static class VcNative {
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LASTINPUTINFO i);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
+    [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint flags);
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
     [DllImport("user32.dll", SetLastError = true)] public static extern uint SendInput(uint n, INPUT[] inputs, int size);
     public static uint LastInput() { var i = new LASTINPUTINFO(); i.cbSize = 8; GetLastInputInfo(ref i); return i.dwTime; }
     public static uint Send(INPUT[] inputs) { return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT))); }
+    public static IntPtr RootAt(int x, int y) { var p = new POINT(); p.X = x; p.Y = y; return GetAncestor(WindowFromPoint(p), 2); }   // GA_ROOT
     public static INPUT Key(ushort scan, bool ext, bool up) {
         var i = new INPUT(); i.type = 1; i.u.ki.wScan = scan; i.u.ki.dwFlags = 8u | (ext ? 1u : 0u) | (up ? 2u : 0u); return i; }
     public static INPUT Uni(char c, bool up) {
         var i = new INPUT(); i.type = 1; i.u.ki.wScan = c; i.u.ki.dwFlags = 4u | (up ? 2u : 0u); return i; }
     public static INPUT Mouse(int dx, int dy, int data, uint flags) {
         var i = new INPUT(); i.type = 0; i.u.mi.dx = dx; i.u.mi.dy = dy; i.u.mi.mouseData = data; i.u.mi.dwFlags = flags; return i; }
+    // Held-input bookkeeping: a key or the left button that went down and has not come up yet.
+    public static string HoldId(INPUT i) {
+        if (i.type == 1) return "key " + i.u.ki.wScan + "/" + (i.u.ki.dwFlags & 5u);
+        return (i.u.mi.dwFlags & 6u) != 0 ? "left button" : null; }
+    public static bool IsRelease(INPUT i) { return i.type == 1 ? (i.u.ki.dwFlags & 2u) != 0 : (i.u.mi.dwFlags & 4u) != 0; }
+    public static bool IsClickOrWheel(INPUT i) { return i.type == 0 && (i.u.mi.dwFlags & 0x0802u) != 0; }
+    public static INPUT Release(INPUT i) {
+        if (i.type == 1) { i.u.ki.dwFlags |= 2u; return i; }
+        return Mouse(0, 0, 0, 4u); }
 }
 '@
 $null = [VcNative]::SetProcessDpiAwarenessContext([IntPtr]-4)   # per-monitor v2: rects and SendInput in physical pixels
 
 # Scancodes (set 1) and the extended flag. Only these keys are ever sent.
-$KeyMap = @{ 'Ctrl+Shift+I' = @(@(0x1D, $false), @(0x2A, $false), @(0x17, $false)); 'Esc' = @(, @(0x01, $false)); 'Enter' = @(, @(0x1C, $false))
-    'Tab' = @(, @(0x0F, $false)); 'Backspace' = @(, @(0x0E, $false)); 'Delete' = @(, @(0x53, $true)); 'Ctrl+A' = @(@(0x1D, $false), @(0x1E, $false))
-    'Up' = @(, @(0x48, $true)); 'Down' = @(, @(0x50, $true)) }
+$KeyMap = @{ 'Ctrl+Shift+I' = @(@(0x1D, $false), @(0x2A, $false), @(0x17, $false)); 'Enter' = @(, @(0x1C, $false))
+    'Ctrl+A' = @(@(0x1D, $false), @(0x1E, $false)); 'Up' = @(, @(0x48, $true)); 'Down' = @(, @(0x50, $true)) }
 
 function Write-Step([string]$Text) {
     $line = '{0:yyyy-MM-dd HH:mm:ss} {1} {2}' -f (Get-Date), $Action, $Text
     if ($RunDir -and (Test-Path -LiteralPath $RunDir)) { Add-Content -LiteralPath (Join-Path $RunDir 'actions.log') -Value $line }
     Write-Host $line   # the host, never the pipeline: helper return values stay clean
 }
-function Fail([string]$Text) { Write-Step ('REFUSED: ' + $Text); exit 2 }
 
 function Get-ForeignSE2 { @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like 'SpaceEngineers2*' }) }
 function Test-CodRunning { [bool](Get-Process -Name 'cod' -ErrorAction SilentlyContinue) }
 function Get-FreeRamGB { [double](Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1MB }
-function Get-Sha([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash }
 function Get-NewestOwnerWrite {
     if (-not (Test-Path -LiteralPath $OwnerData)) { return 'absent' }
     $n = Get-ChildItem -LiteralPath $OwnerData -Recurse -Force -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
@@ -149,55 +154,182 @@ function Get-SafetyProblems {
         -CodRunning (Test-CodRunning) -FreeRamGB (Get-FreeRamGB) -MinFreeRamGB $MinFreeRamGB -StopExists (Test-Path -LiteralPath $StopFile) -StopFile $StopFile
 }
 
-# ---- session (shared by v0.2.0 and R01) ----
+# ---- the run folder and the processes it owns ----
 function Get-RunFile { Join-Path $RunDir 'run.json' }
-function Read-Run {
-    if (-not $RunDir -or -not (Test-Path -LiteralPath (Get-RunFile))) { Fail 'no run folder (-RunDir)' }
-    Get-Content -LiteralPath (Get-RunFile) -Raw | ConvertFrom-Json -AsHashtable
+function Read-RunOrNull {
+    if (-not $RunDir -or -not (Test-Path -LiteralPath (Get-RunFile))) { return $null }
+    try { Get-Content -LiteralPath (Get-RunFile) -Raw | ConvertFrom-Json -AsHashtable } catch { $null }
 }
-function Save-Run($run) { $run | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Get-RunFile) -Encoding utf8 }
-function Get-OwnedProcess($run) {
-    if (-not $run.pid) { return $null }
-    $p = Get-Process -Id $run.pid -ErrorAction SilentlyContinue
-    if (-not $p -or $p.StartTime.ToUniversalTime().Ticks -ne [long]$run.startTicks) { return $null }
+function Read-Run {
+    $run = Read-RunOrNull
+    if (-not $run) { Fail 'no readable run.json (-RunDir)' }
+    $run
+}
+function Save-Run($run) {
+    # Atomic: the watchdog reads run.json while the driver writes it.
+    $tmp = (Get-RunFile) + '.tmp'
+    $run | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $tmp -Encoding utf8
+    Move-Item -LiteralPath $tmp -Destination (Get-RunFile) -Force
+}
+function Get-ProcessIfSame([int]$Id, [long]$Ticks) {
+    if ($Id -le 0 -or $Ticks -le 0) { return $null }
+    $p = Get-Process -Id $Id -ErrorAction SilentlyContinue
+    if (-not $p) { return $null }
+    try { if ($p.StartTime.ToUniversalTime().Ticks -ne $Ticks) { return $null } } catch { return $null }
     $p
 }
+# The engine (the launcher's child that owns the game window), by pid and start time.
+function Get-OwnedProcess($run) { Get-ProcessIfSame ([int]$run.pid) ([long]$run.startTicks) }
+# Everything this run started: the launcher and the engine by pid and start time, plus the launcher's SpaceEngineers2
+# children started within 5 minutes of it (before the engine is known; never once the launcher pid could be reused).
+function Get-OwnedTree($run) {
+    $tree = [Collections.Generic.List[object]]::new()
+    $seen = @{}
+    $launcher = Get-ProcessIfSame ([int]$run.launcherPid) ([long]$run.launcherTicks)
+    foreach ($p in @($launcher, (Get-OwnedProcess $run))) {
+        if ($p -and -not $seen.ContainsKey($p.Id)) { $seen[$p.Id] = $true; $tree.Add($p) }
+    }
+    if ([long]$run.launcherTicks -gt 0 -and ($launcher -or -not [int]$run.pid)) {
+        $until = [long]$run.launcherTicks + [TimeSpan]::FromMinutes(5).Ticks
+        foreach ($k in @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$([int]$run.launcherPid)" -ErrorAction SilentlyContinue)) {
+            if ($k.Name -notlike 'SpaceEngineers2*' -or $seen.ContainsKey([int]$k.ProcessId) -or -not $k.CreationDate) { continue }
+            $born = $k.CreationDate.ToUniversalTime().Ticks
+            if ($born -lt [long]$run.launcherTicks -or $born -gt $until) { continue }
+            $p = Get-Process -Id $k.ProcessId -ErrorAction SilentlyContinue
+            if ($p) { $seen[$p.Id] = $true; $tree.Add($p) }
+        }
+    }
+    $tree.ToArray()
+}
+# WM_CLOSE to every owned window, wait, then kill whatever of the tree is left. True when it exited without a kill.
+function Stop-OwnedTree($run, [int]$WaitSeconds, [string]$Why) {
+    $tree = @(Get-OwnedTree $run)
+    if (-not $tree.Count) { Write-Step "no owned process running ($Why)"; return $true }
+    foreach ($p in $tree) {
+        try { $p.Refresh(); if ($p.MainWindowHandle -ne [IntPtr]::Zero) { $null = [VcNative]::PostMessage($p.MainWindowHandle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) } } catch { }
+    }
+    Write-Step ('{0}: WM_CLOSE to owned pid {1}; waiting up to {2} s' -f $Why, (@($tree | ForEach-Object Id) -join ','), $WaitSeconds)
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    while ($sw.Elapsed.TotalSeconds -lt $WaitSeconds) {
+        if (-not @(Get-OwnedTree $run).Count) { Write-Step 'owned processes exited'; return $true }
+        Start-Sleep -Milliseconds 500
+    }
+    foreach ($p in @(Get-OwnedTree $run)) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue; Write-Step "killed owned pid $($p.Id)" }
+    $false
+}
+
+# Set once the launcher has started: from then on every exit path stops the owned tree.
+$script:OwnsGame = $false
+function Stop-OwnedOnExit([string]$Why) {
+    if (-not $script:OwnsGame) { return }
+    $script:OwnsGame = $false
+    $script:InputGuard = $null
+    try { Send-GuardedInput -ReleaseHeld } catch { }
+    $run = Read-RunOrNull
+    if ($run) { $null = Stop-OwnedTree $run 30 $Why } else { Write-Step "could not read run.json to stop the owned processes ($Why)" }
+}
+function Fail([string]$Text) {
+    Write-Step ('REFUSED: ' + $Text)
+    Stop-OwnedOnExit 'refused after the launch'
+    exit 2
+}
+
 function Get-Client([IntPtr]$h) {
     $r = [VcNative+RECT]::new(); $null = [VcNative]::GetClientRect($h, [ref]$r)
     $o = [VcNative+POINT]::new(); $null = [VcNative]::ClientToScreen($h, [ref]$o)
     [pscustomobject]@{ X = $o.X; Y = $o.Y; W = $r.R - $r.L; H = $r.B - $r.T }
 }
 function Get-Cursor { $c = [VcNative+POINT]::new(); $null = [VcNative]::GetCursorPos([ref]$c); $c }
-function Set-Armed($run) {
-    $c = Get-Cursor
-    $run.cursor = @($c.X, $c.Y); $run.lastInput = [VcNative]::LastInput()
-    Save-Run $run
+
+# ---- input: the ONLY place that calls SendInput or moves the cursor ----
+$script:InputGuard = $null                                  # runs before every input; throws to refuse it
+$script:Held = [Collections.Specialized.OrderedDictionary]::new()   # hold id -> its up event
+$script:Sent = @{ tick = [long]0; cursor = $null }          # GetLastInputInfo tick and cursor right after the driver's own last input
+
+function Test-OwnedForeground {
+    if (-not $script:R) { return $false }
+    $p = Get-OwnedProcess $script:R.run
+    if (-not $p) { return $false }
+    $p.Refresh()
+    $p.MainWindowHandle -ne [IntPtr]::Zero -and [VcNative]::GetForegroundWindow() -eq $p.MainWindowHandle
 }
+
+function Send-GuardedInput {
+    param([VcNative+INPUT[]]$Inputs = @(), [object]$CursorTo = $null, [switch]$ReleaseHeld)
+    if ($ReleaseHeld) {
+        # Up events for anything still held, only while the game is the foreground; otherwise the input is dropped.
+        if ($script:Held.Count) {
+            $names = @($script:Held.Keys) -join ', '
+            $ups = [VcNative+INPUT[]]@(@($script:Held.Values)[($script:Held.Count - 1)..0])
+            $script:Held.Clear()
+            if (Test-OwnedForeground) { $null = [VcNative]::Send($ups); Write-Step "released held input: $names" }
+            else { Write-Step "dropped the release of held input ($names): the game is not the foreground" }
+        }
+        return
+    }
+    if (-not $script:InputGuard) { throw 'no input guard armed' }
+    try { & $script:InputGuard $Inputs $CursorTo }
+    catch { Send-GuardedInput -ReleaseHeld; throw }
+    $before = [VcNative]::LastInput()
+    if ($null -ne $CursorTo) { $null = [VcNative]::SetCursorPos([int]$CursorTo.X, [int]$CursorTo.Y) }
+    if ($Inputs.Count) {
+        $n = [VcNative]::Send($Inputs)
+        foreach ($i in $Inputs) {
+            $id = [VcNative]::HoldId($i)
+            if ($id) { if ([VcNative]::IsRelease($i)) { $script:Held.Remove($id) } else { $script:Held[$id] = [VcNative]::Release($i) } }
+        }
+        if ($n -ne $Inputs.Count) { Send-GuardedInput -ReleaseHeld; throw ("SendInput sent {0} of {1} events" -f $n, $Inputs.Count) }
+    }
+    # The input thread stamps injected input a moment after SendInput returns: let the stamp settle, then record it.
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $limit = if ($Inputs.Count) { 100 } else { 30 }
+    while ([VcNative]::LastInput() -eq $before -and $sw.ElapsedMilliseconds -lt $limit) { Start-Sleep -Milliseconds 2 }
+    Start-Sleep -Milliseconds 5
+    $script:Sent.tick = [long][VcNative]::LastInput()
+    $c = Get-Cursor
+    $script:Sent.cursor = @($c.X, $c.Y)
+}
+
 function Send-MoveTo($pt) {
     # SetCursorPos, then small relative moves so the game sees pointer movement over the target.
-    $null = [VcNative]::SetCursorPos($pt.X - 3, $pt.Y - 3)
+    Send-GuardedInput -CursorTo ([pscustomobject]@{ X = $pt.X - 3; Y = $pt.Y - 3 })
     Start-Sleep -Milliseconds 60
-    for ($i = 0; $i -lt 3; $i++) { $null = [VcNative]::Send(@([VcNative]::Mouse(1, 1, 0, 0x0001))); Start-Sleep -Milliseconds 30 }
-    $null = [VcNative]::SetCursorPos($pt.X, $pt.Y)
+    for ($i = 0; $i -lt 3; $i++) { Send-GuardedInput -Inputs @([VcNative]::Mouse(1, 1, 0, 0x0001)); Start-Sleep -Milliseconds 30 }
+    Send-GuardedInput -CursorTo $pt
     Start-Sleep -Milliseconds 150
 }
-function Send-LeftClick {
-    $null = [VcNative]::Send(@([VcNative]::Mouse(0, 0, 0, 0x0002))); Start-Sleep -Milliseconds 70
-    $null = [VcNative]::Send(@([VcNative]::Mouse(0, 0, 0, 0x0004)))
+# $OnDown runs right after the button went down (the click may now land: the up event follows, or is released on a pause).
+function Send-LeftClick([scriptblock]$OnDown = $null) {
+    Send-GuardedInput -Inputs @([VcNative]::Mouse(0, 0, 0, 0x0002))
+    if ($OnDown) { & $OnDown }
+    Start-Sleep -Milliseconds 70
+    Send-GuardedInput -Inputs @([VcNative]::Mouse(0, 0, 0, 0x0004))
 }
 function Send-WheelNotches([int]$Count) {
     $step = [Math]::Sign($Count) * 120
-    for ($i = 0; $i -lt [Math]::Abs($Count); $i++) { $null = [VcNative]::Send(@([VcNative]::Mouse(0, 0, $step, 0x0800))); Start-Sleep -Milliseconds 90 }
+    for ($i = 0; $i -lt [Math]::Abs($Count); $i++) { Send-GuardedInput -Inputs @([VcNative]::Mouse(0, 0, $step, 0x0800)); Start-Sleep -Milliseconds 90 }
 }
 function Send-Chord([string]$Chord) {
     $keys = $KeyMap[$Chord]
-    foreach ($k in $keys) { $null = [VcNative]::Send(@([VcNative]::Key([uint16]$k[0], $k[1], $false))); Start-Sleep -Milliseconds 40 }
+    if (-not $keys) { throw "key not in the map: $Chord" }
+    foreach ($k in $keys) { Send-GuardedInput -Inputs @([VcNative]::Key([uint16]$k[0], $k[1], $false)); Start-Sleep -Milliseconds 40 }
     Start-Sleep -Milliseconds 60
-    for ($i = $keys.Count - 1; $i -ge 0; $i--) { $null = [VcNative]::Send(@([VcNative]::Key([uint16]$keys[$i][0], $keys[$i][1], $true))); Start-Sleep -Milliseconds 40 }
+    for ($i = $keys.Count - 1; $i -ge 0; $i--) { Send-GuardedInput -Inputs @([VcNative]::Key([uint16]$keys[$i][0], $keys[$i][1], $true)); Start-Sleep -Milliseconds 40 }
 }
 function Send-Digits([string]$Digits) {
     if ($Digits -notmatch '^[0-9]{1,6}$') { throw 'digits only' }
-    foreach ($ch in $Digits.ToCharArray()) { $null = [VcNative]::Send(@([VcNative]::Uni($ch, $false), [VcNative]::Uni($ch, $true))); Start-Sleep -Milliseconds 60 }
+    foreach ($ch in $Digits.ToCharArray()) {
+        Send-GuardedInput -Inputs @([VcNative]::Uni($ch, $false))
+        Send-GuardedInput -Inputs @([VcNative]::Uni($ch, $true))
+        Start-Sleep -Milliseconds 60
+    }
+}
+
+# Before any input: the input baseline is the moment the engine window appeared (and, later, each owner resume).
+function Reset-InputBaseline {
+    $script:Sent.tick = [long][VcNative]::LastInput()
+    $c = Get-Cursor
+    $script:Sent.cursor = @($c.X, $c.Y)
 }
 
 # SpaceEngineers2.exe is a launcher: the engine (window, logs, plugins) is its child process. Owns that child.
@@ -207,14 +339,17 @@ function Connect-Game($run) {
     while ($sw.Elapsed.TotalSeconds -lt 300 -and -not $engine) {
         foreach ($k in @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$([int]$run.launcherPid)" | Where-Object Name -like 'SpaceEngineers2*')) {
             $e = Get-Process -Id $k.ProcessId -ErrorAction SilentlyContinue
-            if ($e -and $e.MainWindowHandle -ne [IntPtr]::Zero -and [VcNative]::IsWindowVisible($e.MainWindowHandle)) { $engine = $e }
+            if ($e -and $e.StartTime.ToUniversalTime().Ticks -ge [long]$run.launcherTicks -and $e.MainWindowHandle -ne [IntPtr]::Zero -and
+                [VcNative]::IsWindowVisible($e.MainWindowHandle)) { $engine = $e }
         }
         if (-not $engine) {
-            if (Test-Path -LiteralPath $StopFile) { break }
+            if (Test-Path -LiteralPath $StopFile) { Stop-R01 'STOP file while the game was loading' }
+            if (Test-Path -LiteralPath $PauseFile) { Stop-R01 'pause file while the game was loading' }
+            if (Test-CodRunning) { Stop-R01 'a cod process started while the game was loading' }
             Start-Sleep -Milliseconds 500
         }
     }
-    if (-not $engine) { Fail 'no engine window after 300 s (or STOP)' }
+    if (-not $engine) { Stop-R01 'no engine window after 300 s' }
     $p = $engine
     $run.pid = $p.Id; $run.startTicks = $p.StartTime.ToUniversalTime().Ticks
     Save-Run $run
@@ -222,21 +357,19 @@ function Connect-Game($run) {
     $null = [VcNative]::SetWindowPos($p.MainWindowHandle, [IntPtr]::Zero, 0, 0, 0, 0, 0x0001 -bor 0x0004)   # NOSIZE | NOZORDER
     $cl = Get-Client $p.MainWindowHandle
     Write-Step ("window 0x{0:X} client {1}x{2} at ({3},{4})" -f $p.MainWindowHandle.ToInt64(), $cl.W, $cl.H, $cl.X, $cl.Y)
-    if ($run.ContainsKey('vcheckDir') -and $run.vcheckDir) { Set-Content -LiteralPath (Join-Path $run.vcheckDir 'fh-enable.request') -Value '' -NoNewline }
-    $wdArgs = ('-NoProfile -File "{0}" -Action Watchdog -RunDir "{1}" -WorkDir "{2}" -PauseFile "{3}"' -f $PSCommandPath, $RunDir, $WorkDir, $PauseFile)
-    $wd = Start-Process -FilePath (Get-Process -Id $PID).Path -WindowStyle Hidden -PassThru -ArgumentList $wdArgs
-    Write-Step "watchdog pid $($wd.Id); deadline $($run.deadlineUtc); STOP file $StopFile; pause file $PauseFile"
-    Set-Armed $run
+    Reset-InputBaseline
 }
 
-function Close-Owned($run, [int]$wait) {
-    $p = Get-OwnedProcess $run
-    if (-not $p) { Write-Step 'owned process not running'; return $true }
-    $p.Refresh()
-    if ($p.MainWindowHandle -ne [IntPtr]::Zero) { $null = [VcNative]::PostMessage($p.MainWindowHandle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) }
-    Write-Step "WM_CLOSE sent to pid $($p.Id); waiting up to $wait s"
-    if ($p.WaitForExit($wait * 1000)) { Write-Step "pid $($p.Id) exited (code $($p.ExitCode))"; return $true }
-    $false
+# The hidden watchdog, started right after the launch: it closes the owned tree on STOP, the pause file, cod, the
+# deadline (plus 3 minutes) or when this driver dies.
+function Start-Watchdog($run) {
+    $me = Get-Process -Id $PID
+    $wdArgs = ('-NoProfile -File "{0}" -Action Watchdog -RunDir "{1}" -WorkDir "{2}" -PauseFile "{3}" -DriverPid {4} -DriverTicks {5}' -f
+        $PSCommandPath, $RunDir, $WorkDir, $PauseFile, $PID, $me.StartTime.ToUniversalTime().Ticks)
+    $wd = Start-Process -FilePath $me.Path -WindowStyle Hidden -PassThru -ArgumentList $wdArgs
+    $run.watchdogPid = $wd.Id
+    Save-Run $run
+    Write-Step "watchdog pid $($wd.Id); deadline $($run.deadlineUtc); STOP file $StopFile; pause file $PauseFile"
 }
 
 # =====================================================================================================================
@@ -271,8 +404,10 @@ $script:R = $null
 
 function Write-R01([string]$Text) { Write-Step $Text }
 function Stop-R01([string]$Why) { throw ('VC-ABORT: ' + $Why) }
+# Human input, a lost foreground or another window on top: stop sending and pause (the step runner writes PAUSED).
+function Suspend-R01([string]$Why) { throw ('VC-PAUSE: ' + $Why) }
 
-# Stop conditions checked between every action and while waiting.
+# Stop conditions checked before every input and while waiting.
 function Assert-R01Running {
     if (Test-Path -LiteralPath $StopFile) { Stop-R01 'STOP file' }
     if (Test-Path -LiteralPath $PauseFile) { Stop-R01 ('pause file ' + $PauseFile) }
@@ -281,8 +416,6 @@ function Assert-R01Running {
     if (-not (Get-OwnedProcess $script:R.run)) { Stop-R01 'the game exited' }
 }
 
-function Set-R01Armed { Set-Armed $script:R.run }
-
 function Get-R01Window {
     $p = Get-OwnedProcess $script:R.run
     if (-not $p) { Stop-R01 'the game exited' }
@@ -290,7 +423,57 @@ function Get-R01Window {
     $p.MainWindowHandle
 }
 
-# Human input or lost foreground: write PAUSED, wait for the owner to delete it, then re-arm and redo the step.
+# Any input since the driver's own last one is someone else's. The cursor counts only while the panel is open (the game
+# recentres a captured cursor otherwise); the tick counts always.
+function Assert-R01NoHumanInput {
+    $c = Get-Cursor
+    $cursor = if ($script:R.panelOpen) { [int[]]@($c.X, $c.Y) } else { $null }
+    if (Test-VCHumanInput -ArmedLastInput ([long]$script:Sent.tick) -LastInput ([long][VcNative]::LastInput()) -ArmedCursor $script:Sent.cursor `
+            -Cursor $cursor -ToleranceMs $script:VCDriverInputToleranceMs) {
+        Suspend-R01 'human keyboard or mouse input'
+    }
+}
+
+# The per-input guard (Send-GuardedInput runs it right before every SendInput and cursor move).
+function Assert-R01InputGuard($Inputs, $CursorTo) {
+    Assert-R01Running
+    $h = Get-R01Window
+    $fg = [VcNative]::GetForegroundWindow()
+    $fgPid = 0u; $null = [VcNative]::GetWindowThreadProcessId($fg, [ref]$fgPid)
+    if ($h -eq [IntPtr]::Zero -or $fg -ne $h -or [int]$fgPid -ne [int]$script:R.run.pid) { Suspend-R01 'the game window lost the foreground' }
+    if ([VcNative]::IsIconic($h)) { Suspend-R01 'the game window is minimized' }
+    Assert-R01NoHumanInput
+    if (@($Inputs | Where-Object { [VcNative]::IsClickOrWheel($_) }).Count) {
+        $c = Get-Cursor
+        $root = [VcNative]::RootAt($c.X, $c.Y)
+        if (-not (Test-VCOwnedRoot $root.ToInt64() $h.ToInt64())) { Suspend-R01 ('another window is under the click point ({0},{1})' -f $c.X, $c.Y) }
+    }
+}
+
+# Between actions and while waiting: the stop conditions, no human input, the game in the foreground (a lost foreground
+# with no input seen is regained up to three times; the input baseline is NOT reset by that).
+function Assert-R01Guard {
+    Assert-R01Running
+    $h = Get-R01Window
+    Assert-R01NoHumanInput
+    if ([VcNative]::GetForegroundWindow() -ne $h) {
+        if ($script:R.refocused -lt 3) {
+            $script:R.refocused++
+            $null = [VcNative]::SetForegroundWindow($h); Start-Sleep -Milliseconds 500
+            Assert-R01NoHumanInput
+            if ([VcNative]::GetForegroundWindow() -eq $h) { Write-R01 'foreground regained (no human input seen)'; return $h }
+        }
+        Suspend-R01 'the game window lost the foreground'
+    }
+    if ([VcNative]::IsIconic($h)) { Suspend-R01 'the game window is minimized' }
+    $h
+}
+
+# After an action: confirm the only input since was the driver's own (else pause). Never re-arms on its own.
+function Confirm-R01Armed { Assert-R01NoHumanInput }
+
+# Writes PAUSED and waits for the owner to delete it; then refocuses and takes a new input baseline (the owner's own
+# resume is the only point where the baseline moves without driver input).
 function Enter-R01Pause([string]$Why) {
     $paused = Join-Path $RunDir 'PAUSED'
     Set-Content -LiteralPath $paused -Value ("{0:o} {1}. Delete this file to resume; create {2} to stop." -f [DateTime]::UtcNow, $Why, $StopFile)
@@ -299,32 +482,26 @@ function Enter-R01Pause([string]$Why) {
     $h = Get-R01Window
     $null = [VcNative]::SetForegroundWindow($h)
     Start-Sleep -Milliseconds 800
-    Set-R01Armed
-    Write-R01 'resumed; redoing the step from fresh state'
-    throw 'VC-REDO'
+    Reset-InputBaseline
+    Write-R01 'resumed by the owner'
+}
+function Get-R01PauseReason($ErrorRecord) {
+    $m = $ErrorRecord.Exception.Message
+    if ($m.StartsWith('VC-PAUSE: ')) { return $m.Substring(10) }
+    $null
 }
 
-function Assert-R01Guard {
-    Assert-R01Running
-    $run = $script:R.run
-    $h = Get-R01Window
-    $panelOpen = $script:R.panelOpen
-    $c = Get-Cursor
-    $cursor = if ($panelOpen) { @($c.X, $c.Y) } else { @($run.cursor[0], $run.cursor[1]) }   # the game recentres a captured cursor
-    if (Test-VCHumanInput -ArmedLastInput ([long]$run.lastInput) -LastInput ([long][VcNative]::LastInput()) -ArmedCursor @($run.cursor) -Cursor $cursor) {
-        Enter-R01Pause 'human keyboard or mouse input'
-    }
-    if ([VcNative]::GetForegroundWindow() -ne $h) {
-        if ($script:R.refocused -lt 3) {
-            $script:R.refocused++
-            $null = [VcNative]::SetForegroundWindow($h); Start-Sleep -Milliseconds 500
-            Set-R01Armed
-            if ([VcNative]::GetForegroundWindow() -eq $h) { Write-R01 'foreground regained (no human input seen)'; return $h }
+# Runs a body that only reads or waits; a pause simply runs it again.
+function Invoke-R01Paused([scriptblock]$Body) {
+    for ($i = 0; $i -le 3; $i++) {
+        try { return (& $Body) }
+        catch {
+            $why = Get-R01PauseReason $_
+            if ($null -eq $why) { throw }
+            Enter-R01Pause $why
         }
-        Enter-R01Pause 'the game window lost the foreground'
     }
-    if ([VcNative]::IsIconic($h)) { Enter-R01Pause 'the game window is minimized' }
-    $h
+    Stop-R01 'paused too often'
 }
 
 function Read-R01State {
@@ -347,7 +524,13 @@ function Wait-R01State([scriptblock]$Until, [int]$Seconds, [string]$What) {
         $s = Read-R01State
         if ($s -and (Test-VCStateUsable $s) -and [long]$s.seq -gt $script:R.seq) {
             $script:R.seq = [long]$s.seq
-            $script:R.panelOpen = ([string](Get-VCProp $s.ui 'panel') -ceq 'Open')
+            $open = ([string](Get-VCProp $s.ui 'panel') -ceq 'Open')
+            if ($open -ne $script:R.panelOpen) {
+                # The game captures or releases the cursor with the panel: the cursor baseline follows (the tick does not).
+                $c = Get-Cursor
+                $script:Sent.cursor = @($c.X, $c.Y)
+                $script:R.panelOpen = $open
+            }
             $last = $s
             if (& $Until $s) { return $s }
         }
@@ -394,12 +577,14 @@ function Show-R01Control([string]$ControlName) {
         Send-MoveTo $pt
         Send-WheelNotches ($dir * 2)
         Start-Sleep -Milliseconds 250
-        Set-R01Armed
+        Confirm-R01Armed
     }
     Get-R01Fresh "$ControlName position"
 }
 
-function Invoke-R01Click([string]$ControlName) {
+# Clicks an allowlisted control at the box the panel reports. $Commit (a committing click: Confirm, Apply, a checkbox)
+# is recorded the moment the button goes down, so a later pause waits on its result instead of clicking again.
+function Invoke-R01Click([string]$ControlName, [hashtable]$Commit = $null) {
     if (-not (Test-VCClickName $ControlName)) { throw "not an allowlisted control: $ControlName" }
     $s = Show-R01Control $ControlName
     $c = Get-VCControl $s $ControlName
@@ -407,10 +592,12 @@ function Invoke-R01Click([string]$ControlName) {
     $pt = Get-R01ClientPoint @(Get-VCProp $c 'box') $s
     if (-not $pt) { Write-R01 "no client point for $ControlName"; return $false }
     $null = Assert-R01Guard
-    Send-MoveTo $pt; Send-LeftClick
+    Send-MoveTo $pt
+    Send-LeftClick { if ($Commit) { $Commit.What = $ControlName; $script:R.commit = $Commit } }
     Start-Sleep -Milliseconds 200
-    Set-R01Armed
-    Write-R01 "click $ControlName at ($($pt.X),$($pt.Y))"
+    if ($ControlName -ceq 'IfLedgerClose') { $script:R.panelOpen = $false }   # the game takes the cursor back
+    Confirm-R01Armed
+    Write-R01 "click $ControlName at ($($pt.X),$($pt.Y))$(if ($Commit) { ' (commits)' })"
     $true
 }
 
@@ -425,7 +612,7 @@ function Invoke-R01Tab([string]$Header) {
     $null = Assert-R01Guard
     Send-MoveTo $pt; Send-LeftClick
     Start-Sleep -Milliseconds 200
-    Set-R01Armed
+    Confirm-R01Armed
     Write-R01 "tab $Header"
     [bool](Wait-R01State { param($x) [string](Get-VCProp $x.ui 'openTab') -ceq $Header } 10 "tab $Header open")
 }
@@ -434,7 +621,7 @@ function Send-R01Chord([string]$Chord) {
     $null = Assert-R01Guard
     Send-Chord $Chord
     Start-Sleep -Milliseconds 150
-    Set-R01Armed
+    Confirm-R01Armed
     Write-R01 "keys $Chord"
 }
 
@@ -457,7 +644,7 @@ function Select-R01Combo([string]$ControlName, [int]$Index) {
             $null = Assert-R01Guard
             Send-MoveTo $pt; Send-LeftClick
             Start-Sleep -Milliseconds 200
-            Set-R01Armed
+            Confirm-R01Armed
             Write-R01 "click $ControlName item $Index at ($($pt.X),$($pt.Y))"
         } else {
             $from = [int](Get-VCProp $oc 'selectedIndex')
@@ -480,7 +667,7 @@ function Set-R01Quantity([long]$Units) {
         $null = Assert-R01Guard
         Send-Digits $digits
         Start-Sleep -Milliseconds 150
-        Set-R01Armed
+        Confirm-R01Armed
         Write-R01 "typed $digits"
         if (Wait-R01State { param($x) [string](Get-VCProp (Get-VCControl $x 'IfPanelExchangeQuantity') 'text') -ceq $digits } 6 'quantity text') { return $true }
     }
@@ -515,24 +702,85 @@ function Add-R01Verdict([string]$Step, [string]$How, $Verdict) {
     $script:R.verdicts | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $RunDir 'verdicts.json') -Encoding utf8
 }
 
-# One step: the body returns a verdict; a pause redoes it (at most 3 times) from fresh state.
+# The sell step's verdict: the trade plus the bid drop; remembers the post-sale state for bid-recovers.
+function Get-R01SellVerdict($Before, $After, $TradeVerdict) {
+    if (-not $TradeVerdict.Pass) { return $TradeVerdict }
+    $script:R.afterSell = $After
+    $drop = Test-VCBidDroppedVerdict $Before $After $script:VCFoundry
+    New-VCVerdict $drop.Pass ($TradeVerdict.Detail + '; ' + $drop.Detail)
+}
+
+# After a pause that came once a committing click had gone down: wait on that click's result, never click again.
+function Resume-R01Commit($Commit) {
+    $note = " (resumed after a pause; $($Commit.What) not clicked again)"
+    switch ($Commit.Kind) {
+        'receipt' {
+            $now = Get-R01Fresh 'receipts after the pause'
+            $count = [int](Get-VCProp $now.server 'receiptCount')
+            if ($count -gt [int]$Commit.Count) {
+                return New-VCVerdict $false ("Confirm went down before the pause and a receipt landed during it (receipts {0} -> {1}); not repeated and not judged as a clean real-input trade" -f $Commit.Count, $count)
+            }
+            $after = Wait-R01State { param($x) [int](Get-VCProp $x.server 'receiptCount') -gt [int]$Commit.Count } 45 'a new receipt (resumed)'
+            if (-not $after) { return New-VCVerdict $false ('Confirm went down before the pause; no receipt within 45 s of resuming' + $note) }
+            $after = Get-R01Fresh 'after the receipt'
+            $v = Test-VCTradeVerdict $Commit.Before $after $Commit.Station $Commit.Side $Commit.Units
+            if ($Commit.Side -ceq 'Sell') { $v = Get-R01SellVerdict $Commit.Before $after $v }
+            return New-VCVerdict $v.Pass ($v.Detail + $note)
+        }
+        'setup' {
+            $o = Wait-R01State { param($x) (Test-VCSetUpVerdict $x).Pass } 30 'Exchange set up (resumed)'
+            $v = Test-VCSetUpVerdict $(if ($o) { $o } else { Get-R01Fresh })
+            return New-VCVerdict $v.Pass ($v.Detail + $note)
+        }
+        'bind' {
+            $o = Wait-R01State { param($x) (Test-VCBindVerdict $x $Commit.Station).Pass } 30 "$($Commit.Station) bound (resumed)"
+            $s = if ($o) { $o } else { Get-R01Fresh }
+            $v = if ($Commit.Both) { Test-VCBothBoundVerdict $s } else { Test-VCBindVerdict $s $Commit.Station }
+            return New-VCVerdict $v.Pass ($v.Detail + $note)
+        }
+        'trading' {
+            $o = Wait-R01State { param($x) (Test-VCTradingVerdict $x $Commit.Expected (Get-R01SettingsTrading)).Pass } 15 'trading setting (resumed)'
+            $v = Test-VCTradingVerdict $(if ($o) { $o } else { Get-R01Fresh }) $Commit.Expected (Get-R01SettingsTrading)
+            return New-VCVerdict $v.Pass ($v.Detail + $note)
+        }
+        'untested' {
+            $o = Wait-R01State { param($x) (Get-VCProp (Get-VCControl $x 'IfPanelAllowUntested') 'checked') -eq $Commit.Expected -and
+                (-not $Commit.Expected -or (Get-VCProp $x.server 'commandsPaused') -eq $false) } 15 'untested setting (resumed)'
+            return New-VCVerdict ([bool]$o) ('allow-untested checkbox ' + $(if ($o) { 'as expected' } else { 'not as expected' }) + $note)
+        }
+    }
+    New-VCVerdict $false ("unknown commit kind '$($Commit.Kind)'" + $note)
+}
+
+# One step: the body returns a verdict. A pause before any committing click redoes it (at most 3 times) from fresh
+# state; a pause after one never redoes it: the step resumes by waiting on that click's result.
 function Invoke-R01Step([string]$Step, [string]$How, [scriptblock]$Body) {
     Write-R01 "---- $Step"
     for ($redo = 0; $redo -le 3; $redo++) {
+        $script:R.commit = $null
         try {
             $v = & $Body
             Add-R01Verdict $Step $How $v
             return [bool]$v.Pass
         } catch {
-            if ($_.Exception.Message -ceq 'VC-REDO') { continue }
-            throw
+            $why = Get-R01PauseReason $_
+            if ($null -eq $why) { throw }
+            $commit = $script:R.commit
+            Enter-R01Pause $why
+            if ($commit) {
+                Write-R01 "'$($commit.What)' had gone down before the pause: waiting on its result, never clicking it again"
+                $v = Invoke-R01Paused { Resume-R01Commit $commit }
+                Add-R01Verdict $Step $How $v
+                return [bool]$v.Pass
+            }
+            Write-R01 'nothing committed yet: redoing the step from fresh state'
         }
     }
     Add-R01Verdict $Step $How (New-VCVerdict $false 'paused too often')
     $false
 }
 
-function Invoke-R01Bind([string]$Station, [string]$StationPrefix) {
+function Invoke-R01Bind([string]$Station, [string]$StationPrefix, [bool]$Both) {
     if (-not (Invoke-R01Tab 'Exchange')) { return New-VCVerdict $false 'Exchange tab' }
     $s = Wait-R01State { param($x) Test-VCClickable (Get-VCControl $x 'IfPanelExchangeBindStation') } 20 'bind station list'
     if (-not $s) { return New-VCVerdict $false 'bind station list not shown' }
@@ -541,7 +789,7 @@ function Invoke-R01Bind([string]$Station, [string]$StationPrefix) {
     if (-not (Select-R01Combo 'IfPanelExchangeBindStation' $index)) { return New-VCVerdict $false 'could not select the bind station' }
     # The candidate row whose distance is the probe's measured character-to-port distance, once eligible (the host's
     # conveyor settle window can take a minute). Refresh list when the row is missing.
-    $candidate = -1; $sw = [Diagnostics.Stopwatch]::StartNew(); $lastRefresh = 0
+    $candidate = -1; $sw = [Diagnostics.Stopwatch]::StartNew(); $lastRefresh = 0; $items = @()
     while ($sw.Elapsed.TotalSeconds -lt 150) {
         $s = Get-R01Fresh 'bind candidates'
         $meters = Get-VCProp (Get-VCPort $s $Station) 'fromCharacterMeters'
@@ -557,9 +805,10 @@ function Invoke-R01Bind([string]$Station, [string]$StationPrefix) {
     if ($candidate -lt 0) { return New-VCVerdict $false ("no eligible candidate row for the {0} port (code {1}; rows: {2})" -f $Station, $candidate, ($items -join ' | ')) }
     if (-not (Select-R01Combo 'IfPanelExchangeBindCandidate' $candidate)) { return New-VCVerdict $false 'could not select the candidate' }
     if (-not (Wait-R01State { param($x) Test-VCClickable (Get-VCControl $x 'IfPanelExchangeBind') } 10 'Bind port enabled')) { return New-VCVerdict $false 'Bind port not enabled' }
+    # Bind port only offers the binding (OfferBind); Apply commits it (ApplyBind).
     if (-not (Invoke-R01Click 'IfPanelExchangeBind')) { return New-VCVerdict $false 'Bind port click' }
     if (-not (Wait-R01State { param($x) Test-VCClickable (Get-VCControl $x 'IfPanelExchangeApplyBind') } 10 'Apply shown')) { return New-VCVerdict $false 'Apply not shown' }
-    if (-not (Invoke-R01Click 'IfPanelExchangeApplyBind')) { return New-VCVerdict $false 'Apply click' }
+    if (-not (Invoke-R01Click 'IfPanelExchangeApplyBind' @{ Kind = 'bind'; Station = $Station; Both = $Both })) { return New-VCVerdict $false 'Apply click' }
     $after = Wait-R01State { param($x) (Test-VCBindVerdict $x $Station).Pass } 30 "$Station bound"
     if (-not $after) { return Test-VCBindVerdict (Get-R01Fresh) $Station }
     Test-VCBindVerdict $after $Station
@@ -584,7 +833,8 @@ function Invoke-R01Trade([string]$Station, [string]$StationPrefix, [string]$Side
     $before = Get-R01Fresh 'before Confirm'
     Save-R01Evidence ("before-$Side-$Station".ToLowerInvariant())
     $count = [int](Get-VCProp $before.server 'receiptCount')
-    if (-not (Invoke-R01Click 'IfPanelExchangeConfirm')) { return & $fail 'Confirm click' }
+    $commit = @{ Kind = 'receipt'; Count = $count; Before = $before; Station = $Station; Side = $Side; Units = $Units }
+    if (-not (Invoke-R01Click 'IfPanelExchangeConfirm' $commit)) { return & $fail 'Confirm click' }
     $after = Wait-R01State { param($x) [int](Get-VCProp $x.server 'receiptCount') -gt $count } 45 'a new receipt'
     if (-not $after) { return [pscustomobject]@{ Before = $before; After = $null; Verdict = (New-VCVerdict $false 'no receipt within 45 s') } }
     # One more fresh state, so the port read after the trade has settled.
@@ -599,7 +849,9 @@ function Invoke-R01Check {
     $loaded = Invoke-R01Step 'load' 'visible-state: Active ledger, no Exchange, trading off, both seeded ports keyed >= 2 km apart, character <= 10 m from the quarry port' {
         $s = Wait-R01State { param($x) (Get-VCProp $x.server 'characterFound') -eq $true -and $null -ne (Get-VCProp $x.server 'ledgerMode') } 420 'world loaded'
         if (-not $s) { Stop-R01 'the world did not load (no visible state with a character in 420 s)' }
-        $null = [VcNative]::SetForegroundWindow((Get-R01Window)); Start-Sleep -Seconds 2; Set-R01Armed
+        Assert-R01NoHumanInput
+        $null = [VcNative]::SetForegroundWindow((Get-R01Window)); Start-Sleep -Seconds 2
+        $null = Assert-R01Guard
         Test-VCLoadVerdict (Get-R01Fresh)
     }
     # Not the seed (wrong ports, Exchange already set up...): nothing below would mean anything.
@@ -613,13 +865,13 @@ function Invoke-R01Check {
     }) -and $all
     if (-not $script:R.panelOpen) { return $false }
 
-    $s = Get-R01Fresh
-    if ((Get-VCProp $s.server 'commandsPaused') -eq $true) {
+    $paused = Invoke-R01Paused { (Get-VCProp (Get-R01Fresh).server 'commandsPaused') -eq $true }
+    if ($paused) {
         $script:R.allowedUntested = $true
         $all = (Invoke-R01Step 'allow-untested' 'Settings > Allow on untested build; server commandsPaused = false' {
             if (-not (Invoke-R01Tab 'Settings')) { return New-VCVerdict $false 'Settings tab' }
             $c = Get-VCControl (Get-R01Fresh) 'IfPanelAllowUntested'
-            if ((Get-VCProp $c 'checked') -ne $true) { $null = Invoke-R01Click 'IfPanelAllowUntested' }
+            if ((Get-VCProp $c 'checked') -ne $true) { $null = Invoke-R01Click 'IfPanelAllowUntested' @{ Kind = 'untested'; Expected = $true } }
             $o = Wait-R01State { param($x) (Get-VCProp $x.server 'commandsPaused') -eq $false } 15 'commands resumed'
             New-VCVerdict ([bool]$o) ('commandsPaused ' + (Get-VCProp $(if ($o) { $o } else { Get-R01Fresh }).server 'commandsPaused'))
         }) -and $all
@@ -628,7 +880,7 @@ function Invoke-R01Check {
     $all = (Invoke-R01Step 'trading-on' 'Settings > Frontier Exchange trading checkbox; checkbox, session setting and settings.json all true' {
         if (-not (Invoke-R01Tab 'Settings')) { return New-VCVerdict $false 'Settings tab' }
         $c = Get-VCControl (Get-R01Fresh) 'IfPanelExchangeTrading'
-        if ((Get-VCProp $c 'checked') -ne $true) { $null = Invoke-R01Click 'IfPanelExchangeTrading' }
+        if ((Get-VCProp $c 'checked') -ne $true) { $null = Invoke-R01Click 'IfPanelExchangeTrading' @{ Kind = 'trading'; Expected = $true } }
         $o = Wait-R01State { param($x) (Test-VCTradingVerdict $x $true (Get-R01SettingsTrading)).Pass } 15 'trading on'
         Test-VCTradingVerdict $(if ($o) { $o } else { Get-R01Fresh }) $true (Get-R01SettingsTrading)
     }) -and $all
@@ -637,9 +889,10 @@ function Invoke-R01Check {
         if (-not (Invoke-R01Tab 'Exchange')) { return New-VCVerdict $false 'Exchange tab' }
         if ((Get-VCProp (Get-R01Fresh).server 'exchange') -ne $true) {
             if (-not (Wait-R01State { param($x) Test-VCClickable (Get-VCControl $x 'IfPanelExchangeSetUp') } 20 'Set up shown')) { return New-VCVerdict $false 'Set up Exchange not shown' }
+            # Set up only offers (OfferSetUp); Apply commits.
             if (-not (Invoke-R01Click 'IfPanelExchangeSetUp')) { return New-VCVerdict $false 'Set up click' }
             if (-not (Wait-R01State { param($x) Test-VCClickable (Get-VCControl $x 'IfPanelExchangeApplyBind') } 10 'Apply shown')) { return New-VCVerdict $false 'Apply not shown' }
-            if (-not (Invoke-R01Click 'IfPanelExchangeApplyBind')) { return New-VCVerdict $false 'Apply click' }
+            if (-not (Invoke-R01Click 'IfPanelExchangeApplyBind' @{ Kind = 'setup' })) { return New-VCVerdict $false 'Apply click' }
         }
         $o = Wait-R01State { param($x) (Test-VCSetUpVerdict $x).Pass } 30 'Exchange set up'
         Test-VCSetUpVerdict $(if ($o) { $o } else { Get-R01Fresh })
@@ -647,7 +900,7 @@ function Invoke-R01Check {
 
     $all = (Invoke-R01Step 'bind-quarry' 'Exchange > bind station Quarry, the candidate row at the probe-measured distance, Bind port > Apply; server binding = the seeded quarry port key' {
         if ((Test-VCBindVerdict (Get-R01Fresh) $script:VCQuarry).Pass) { return Test-VCBindVerdict (Get-R01Fresh) $script:VCQuarry }
-        Invoke-R01Bind $script:VCQuarry 'Quarry'
+        Invoke-R01Bind $script:VCQuarry 'Quarry' $false
     }) -and $all
 
     $all = (Invoke-R01Step 'buy-quarry' "Exchange order Quarry / Buy / $units, Preview, Confirm; new Applied Buy receipt, credits -total, quarry port ore +$units, quarry stock -$units" {
@@ -671,18 +924,15 @@ function Invoke-R01Check {
         if (-not (Test-VCBindVerdict (Get-R01Fresh) $script:VCFoundry).Pass) {
             $null = Invoke-R01Tab 'Exchange'
             $null = Invoke-R01Click 'IfPanelExchangeRefreshBind'
-            $v = Invoke-R01Bind $script:VCFoundry 'Foundry'
+            $v = Invoke-R01Bind $script:VCFoundry 'Foundry' $true
             if (-not $v.Pass) { return $v }
         }
         Test-VCBothBoundVerdict (Get-R01Fresh)
     }) -and $all
 
-    $all =(Invoke-R01Step 'sell-foundry' "Exchange order Foundry / Sell / $units, Preview, Confirm; new Applied Sell receipt, credits +total, foundry port ore -$units, foundry stock +$units, foundry bid lower" {
+    $all = (Invoke-R01Step 'sell-foundry' "Exchange order Foundry / Sell / $units, Preview, Confirm; new Applied Sell receipt, credits +total, foundry port ore -$units, foundry stock +$units, foundry bid lower" {
         $t = Invoke-R01Trade $script:VCFoundry 'Foundry' 'Sell' $units
-        if (-not $t.Verdict.Pass) { return $t.Verdict }
-        $script:R.afterSell = $t.After
-        $drop = Test-VCBidDroppedVerdict $t.Before $t.After $script:VCFoundry
-        New-VCVerdict $drop.Pass ($t.Verdict.Detail + '; ' + $drop.Detail)
+        Get-R01SellVerdict $t.Before $t.After $t.Verdict
     }) -and $all
 
     $all = (Invoke-R01Step 'bid-recovers' 'wait for the next economy tick; tick advanced and the foundry bid rose above its post-sale value' {
@@ -704,13 +954,13 @@ function Invoke-R01Check {
         $s = Get-R01Fresh
         $pt = Get-R01ClientPoint @(Get-VCProp (Get-VCProp $s.ui 'scroll') 'box') $s
         if (-not $pt) { return New-VCVerdict $false 'no scroll viewer point' }
-        $null = Assert-R01Guard; Send-MoveTo $pt; Send-WheelNotches 10; Start-Sleep -Milliseconds 400; Set-R01Armed
+        $null = Assert-R01Guard; Send-MoveTo $pt; Send-WheelNotches 10; Start-Sleep -Milliseconds 400; Confirm-R01Armed
         $top = Get-R01Fresh 'scrolled to top'
-        $null = Assert-R01Guard; Send-WheelNotches -3; Start-Sleep -Milliseconds 400; Set-R01Armed
+        $null = Assert-R01Guard; Send-WheelNotches -3; Start-Sleep -Milliseconds 400; Confirm-R01Armed
         $down = Wait-R01State { param($x) (Test-VCWheelVerdict $top $x -1).Pass } 6 'offset increased'
         $vd = Test-VCWheelVerdict $top $(if ($down) { $down } else { Get-R01Fresh }) -1
         $mid = Get-R01Fresh
-        $null = Assert-R01Guard; Send-WheelNotches 3; Start-Sleep -Milliseconds 400; Set-R01Armed
+        $null = Assert-R01Guard; Send-WheelNotches 3; Start-Sleep -Milliseconds 400; Confirm-R01Armed
         $up = Wait-R01State { param($x) (Test-VCWheelVerdict $mid $x 1).Pass } 6 'offset decreased'
         $vu = Test-VCWheelVerdict $mid $(if ($up) { $up } else { Get-R01Fresh }) 1
         New-VCVerdict ($vd.Pass -and $vu.Pass) ("$tab tab: down " + $vd.Detail + '; up ' + $vu.Detail)
@@ -719,16 +969,22 @@ function Invoke-R01Check {
     $all = (Invoke-R01Step 'trading-off' 'Settings > Frontier Exchange trading checkbox off; checkbox, session setting and settings.json all false' {
         if (-not (Invoke-R01Tab 'Settings')) { return New-VCVerdict $false 'Settings tab' }
         $c = Get-VCControl (Get-R01Fresh) 'IfPanelExchangeTrading'
-        if ((Get-VCProp $c 'checked') -ne $false) { $null = Invoke-R01Click 'IfPanelExchangeTrading' }
+        if ((Get-VCProp $c 'checked') -ne $false) { $null = Invoke-R01Click 'IfPanelExchangeTrading' @{ Kind = 'trading'; Expected = $false } }
         $o = Wait-R01State { param($x) (Test-VCTradingVerdict $x $false (Get-R01SettingsTrading)).Pass } 15 'trading off'
         Test-VCTradingVerdict $(if ($o) { $o } else { Get-R01Fresh }) $false (Get-R01SettingsTrading)
     }) -and $all
+
     if ($script:R.allowedUntested) {
-        $c = Get-VCControl (Get-R01Fresh) 'IfPanelAllowUntested'
-        if ((Get-VCProp $c 'checked') -eq $true) { $null = Invoke-R01Click 'IfPanelAllowUntested' }
+        $all = (Invoke-R01Step 'untested-off' 'Settings > Allow on untested build unchecked again; the checkbox reads unchecked' {
+            if (-not (Invoke-R01Tab 'Settings')) { return New-VCVerdict $false 'Settings tab' }
+            $c = Get-VCControl (Get-R01Fresh) 'IfPanelAllowUntested'
+            if ((Get-VCProp $c 'checked') -eq $true) { $null = Invoke-R01Click 'IfPanelAllowUntested' @{ Kind = 'untested'; Expected = $false } }
+            $o = Wait-R01State { param($x) (Get-VCProp (Get-VCControl $x 'IfPanelAllowUntested') 'checked') -eq $false } 15 'untested off'
+            New-VCVerdict ([bool]$o) ('allow-untested checkbox ' + $(if ($o) { 'unchecked' } else { 'still checked' }))
+        }) -and $all
     }
 
-    $all = (Invoke-R01Step 'close-panel' 'the panel Close button; ui.panel no longer Open' {
+    $all = (Invoke-R01Step 'close-panel' 'the panel Close button; ui.panel = Closed and the screen disposed' {
         if ($script:R.panelOpen) { $null = Invoke-R01Click 'IfLedgerClose' }
         $o = Wait-R01State { param($x) (Test-VCPanelVerdict $x $false).Pass } 10 'panel closed'
         Test-VCPanelVerdict $(if ($o) { $o } else { Get-R01Fresh }) $false
@@ -757,8 +1013,8 @@ function Invoke-R01 {
     New-SE2LedgerProbe -RunId $runId -Spike Visible | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $probePath -Encoding ascii
     $deadline = [DateTime]::UtcNow.AddMinutes($MaxMinutes)
     $run = @{ mode = 'R01'; runId = $runId; appData = $appData; save = $save; deadlineTicks = $deadline.Ticks; deadlineUtc = $deadline.ToString('u')
-        ownerNewestBefore = $pf.OwnerNewestWrite; ledgerSource = $LedgerSource; game = $pf.Identity; launches = @(); pid = 0; startTicks = 0
-        cursor = @(0, 0); lastInput = 0 }
+        ownerNewestBefore = $pf.OwnerNewestWrite; ledgerSource = $LedgerSource; game = $pf.Identity; launches = @()
+        launcherPid = 0; launcherTicks = 0; pid = 0; startTicks = 0; watchdogPid = 0 }
     Save-Run $run
     Write-Step "run folder $RunDir (deadline $($run.deadlineUtc))"
 
@@ -780,36 +1036,46 @@ function Invoke-R01 {
     $start.EnvironmentVariables['IF_R00_LOG_DIR'] = Join-Path $RunDir 'plugin-logs'
     $start.EnvironmentVariables['IF_R00_LEDGER_CONFIG'] = $probePath
     $start.EnvironmentVariables['IF_R00_LEDGER_VISIBLE'] = '1'
-    $launcher = [Diagnostics.Process]::Start($start)
-    $run.launcherPid = $launcher.Id
-    $run.launches += , @{ launcherPid = $launcher.Id; args = $arguments }
-    Save-Run $run
-    Write-Step ("started launcher pid {0}: {1}" -f $launcher.Id, ($arguments -join ' '))
-    Connect-Game $run
-    $run = Read-Run
 
     $script:R = @{ run = $run; seq = 0; panelOpen = $false; refocused = 0; requestSeq = 0; evidenceIndex = 0; lastText = $null; lastTimeout = $null
-        verdicts = [Collections.Generic.List[object]]::new(); afterSell = $null; allowedUntested = $false }
-    $outcome = 1; $aborted = $null
+        verdicts = [Collections.Generic.List[object]]::new(); afterSell = $null; allowedUntested = $false; commit = $null }
+    $outcome = 2; $aborted = $null
     $clock = [Diagnostics.Stopwatch]::StartNew()
     try {
-        $ok = Invoke-R01Check
-        $outcome = if ($ok) { 0 } else { 1 }
-    } catch {
-        $msg = $_.Exception.Message
-        $aborted = if ($msg.StartsWith('VC-ABORT: ')) { $msg.Substring(10) } else { 'driver error: ' + $msg + ' @ ' + $_.InvocationInfo.PositionMessage }
-        Write-R01 "ABORTED: $aborted"
-        $outcome = 2
-    }
-    # Close the game (also after an abort), then the last verdict.
-    $closed = Close-Owned (Read-Run) 120
-    if (-not $closed) {
-        $p = Get-OwnedProcess (Read-Run)
-        if ($p) { Stop-Process -Id $p.Id -Force; Write-R01 "killed owned pid $($p.Id) after 120 s" }
-    }
-    if (-not $aborted) {
-        Add-R01Verdict 'game-exit' 'WM_CLOSE to the owned window; the engine exits within 120 s' (New-VCVerdict $closed $(if ($closed) { 'exited' } else { 'killed after 120 s' }))
-        if (-not $closed) { $outcome = 1 }
+        # From the launch on, every way out (return, throw, exit, Ctrl+C) passes the finally below.
+        $launcher = [Diagnostics.Process]::Start($start)
+        $script:OwnsGame = $true
+        $run.launcherPid = $launcher.Id
+        $run.launcherTicks = $launcher.StartTime.ToUniversalTime().Ticks
+        $run.launches += , @{ launcherPid = $launcher.Id; launcherTicks = $run.launcherTicks; args = $arguments }
+        Save-Run $run
+        Write-Step ("started launcher pid {0}: {1}" -f $launcher.Id, ($arguments -join ' '))
+        try {
+            Start-Watchdog $run
+            Connect-Game $run
+            $script:R.run = $run
+            $script:InputGuard = { param($i, $c) Assert-R01InputGuard $i $c }
+            $ok = Invoke-R01Check
+            $outcome = if ($ok) { 0 } else { 1 }
+        } catch {
+            $msg = $_.Exception.Message
+            $aborted = if ($msg.StartsWith('VC-ABORT: ')) { $msg.Substring(10) }
+                elseif ($msg.StartsWith('VC-PAUSE: ')) { 'paused outside a step: ' + $msg.Substring(10) }
+                else { 'driver error: ' + $msg + ' @ ' + $_.InvocationInfo.PositionMessage }
+            Write-R01 "ABORTED: $aborted"
+            $outcome = 2
+        }
+        # Close the game (also after an abort), then the last verdict.
+        $script:InputGuard = $null
+        Send-GuardedInput -ReleaseHeld
+        $closed = Stop-OwnedTree (Read-Run) 120 'end of the check'
+        $script:OwnsGame = $false
+        if (-not $aborted) {
+            Add-R01Verdict 'game-exit' 'WM_CLOSE to the owned window; the launcher and engine exit within 120 s' (New-VCVerdict $closed $(if ($closed) { 'exited' } else { 'killed after 120 s' }))
+            if (-not $closed) { $outcome = 1 }
+        }
+    } finally {
+        Stop-OwnedOnExit 'the driver is exiting'
     }
     $obs = Join-Path $RunDir 'ledger-observations.jsonl'
     $now = Get-NewestOwnerWrite
@@ -824,90 +1090,6 @@ function Invoke-R01 {
     exit $outcome
 }
 
-# =====================================================================================================================
-# v0.2.0 check (one action per call)
-# =====================================================================================================================
-
-function Get-SeedSave {
-    $dirs = @(Get-ChildItem -LiteralPath $SeedDir -Directory -ErrorAction SilentlyContinue | Where-Object Name -like 'IF-R00-*')
-    if ($dirs.Count -ne 1) { return $null }
-    $dirs[0]
-}
-
-function Test-Preflight {
-    $problems = [System.Collections.Generic.List[string]]::new()
-    foreach ($p in @(Get-SafetyProblems)) { $problems.Add($p) }
-    $build = ''
-    try { $build = [string](Resolve-SE2Installation -Game2Dir $Game2Dir -SteamDir $SteamDir).SteamBuildId } catch { $problems.Add('game: ' + $_.Exception.Message) }
-    $infoPath = Join-Path $PackageDir 'build-info.json'
-    $infoText = if (Test-Path -LiteralPath $infoPath) { Get-Content -LiteralPath $infoPath -Raw } else { '' }
-    if (-not $infoText) { $problems.Add("package build-info.json missing in $PackageDir") }
-    elseif ($build -and $infoText -notmatch ('\b' + [regex]::Escape($build) + '\b')) { $problems.Add("retail build '$build' is not the build in the package's build-info.json (Keen update?)") }
-    $sums = @{}
-    foreach ($l in @(Get-Content -LiteralPath (Join-Path $PackageDir 'SHA256SUMS.txt') -ErrorAction SilentlyContinue)) {
-        if ($l -match '^([0-9a-fA-F]{64})\s+\*?(.+)$') { $sums[$Matches[2].Trim()] = $Matches[1].ToUpperInvariant() }
-    }
-    if ($sums.Count -eq 0) { $problems.Add('package SHA256SUMS.txt missing or empty') }
-    foreach ($f in $sums.Keys) {
-        $p = Join-Path $PackageDir $f
-        if (-not (Test-Path -LiteralPath $p)) { $problems.Add("package file missing: $f"); continue }
-        if ((Get-Sha $p) -ne $sums[$f]) { $problems.Add("package hash mismatch: $f") }
-    }
-    $playerHash = if (Test-Path -LiteralPath $PlayerDll) { Get-Sha $PlayerDll } else { '' }
-    if (-not $playerHash -or $infoText.IndexOf($playerHash, [StringComparison]::OrdinalIgnoreCase) -lt 0) { $problems.Add('Player DLL hash does not match build-info.json') }
-    if (-not (Test-Path -LiteralPath $ProbeDll)) { $problems.Add('VisibleCheckProbe.dll not built') }
-    $seed = Get-SeedSave
-    if (-not $seed) { $problems.Add("seed save missing: exactly one IF-R00-* folder expected in $SeedDir") }
-    [pscustomobject]@{
-        Problems = @($problems); Build = $build; PlayerSha256 = $playerHash; ProbeSha256 = $(if (Test-Path $ProbeDll) { Get-Sha $ProbeDll })
-        Seed = $(if ($seed) { $seed.FullName }); SteamRunning = [bool](Get-Process -Name steam -ErrorAction SilentlyContinue); OwnerNewestWrite = Get-NewestOwnerWrite
-    }
-}
-
-function Assert-InputAllowed($run) {
-    if (Test-Path -LiteralPath $StopFile) { Fail 'STOP file present' }
-    if (Test-Path -LiteralPath $PauseFile) { Fail "pause file present: $PauseFile" }
-    if (Test-CodRunning) { Fail 'a cod process is running' }
-    if (Test-Path -LiteralPath (Join-Path $RunDir 'PAUSED')) { Fail 'PAUSED (human input seen); -Action Resume once the owner is clear' }
-    if ([DateTime]::UtcNow.Ticks -gt [long]$run.deadlineTicks) { Fail 'run deadline passed' }
-    $p = Get-OwnedProcess $run
-    if (-not $p) { Fail 'owned game process is not running' }
-    $p.Refresh(); $h = $p.MainWindowHandle
-    if ($h -eq [IntPtr]::Zero -or -not [VcNative]::IsWindowVisible($h) -or [VcNative]::IsIconic($h)) { Fail 'owned window not visible' }
-    if ([VcNative]::GetForegroundWindow() -ne $h) { Fail 'owned window is not the foreground window; -Action Focus first (or the owner is using another app)' }
-    $c = Get-Cursor
-    $last = [VcNative]::LastInput()
-    if (Test-VCHumanInput -ArmedLastInput ([long]$run.lastInput) -LastInput ([long]$last) -ArmedCursor @($run.cursor) -Cursor @($c.X, $c.Y)) {
-        Set-Content -LiteralPath (Join-Path $RunDir 'PAUSED') -Value ("human input at {0:o}: cursor ({1},{2}), input tick {3} vs {4}" -f [DateTime]::UtcNow, $c.X, $c.Y, $last, $run.lastInput)
-        Fail 'human keyboard or mouse input since the last action; wrote PAUSED'
-    }
-    $h
-}
-function Get-ScreenPoint([IntPtr]$h) {
-    $cl = Get-Client $h
-    if ($X -lt 0 -or $Y -lt 0 -or $X -ge $cl.W -or $Y -ge $cl.H) { Fail "point ($X,$Y) is outside the client area $($cl.W)x$($cl.H)" }
-    [pscustomobject]@{ X = $cl.X + $X; Y = $cl.Y + $Y }
-}
-function Complete-Input($run) { Start-Sleep -Milliseconds 150; Set-Armed $run }
-function Request-Probe($run, [string]$file, [string]$body) { Set-Content -LiteralPath (Join-Path $run.vcheckDir $file) -Value $body -NoNewline }
-function Get-ProbeLog($run) {
-    $log = Join-Path $run.vcheckDir ('vcheck-' + $run.pid + '.log')
-    if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log } else { @() }
-}
-function Start-Game($run) {
-    $game2 = (Resolve-SE2Installation -Game2Dir $Game2Dir -SteamDir $SteamDir).Game2Dir
-    $env:IF_VCHECK_DIR = $run.vcheckDir
-    $arguments = @('-allowMultiple', '-nosplash', '-windowed', '-forceDisableCrashReporting', ('-start:' + $run.save),
-        ('-appData:' + $run.appData), ('-plugins:' + $PlayerDll + ';' + $ProbeDll))
-    $p = Start-Process -FilePath (Join-Path $game2 'SpaceEngineers2.exe') -WorkingDirectory $RunDir -ArgumentList $arguments -PassThru
-    Remove-Item Env:IF_VCHECK_DIR
-    $run.launcherPid = $p.Id; $run.launcherTicks = $p.StartTime.ToUniversalTime().Ticks
-    $run.launches += , @{ launcherPid = $p.Id; args = $arguments }
-    Save-Run $run
-    Write-Step ("started launcher pid {0}: {1}" -f $p.Id, ($arguments -join ' '))
-    Connect-Game $run
-}
-
 switch ($Action) {
     'R01Preflight' {
         $pf = Test-R01Preflight
@@ -918,186 +1100,55 @@ switch ($Action) {
         Write-Output 'R01 PREFLIGHT OK'
     }
     'R01' { Invoke-R01 }
-    'Preflight' {
-        $pf = Test-Preflight
-        $pf | Format-List | Out-String | Write-Output
-        if ($pf.Problems.Count) { exit 2 }
-        Write-Output 'PREFLIGHT OK'
-    }
-    'Launch' {
-        $pf = Test-Preflight
-        if ($pf.Problems.Count) { Fail ($pf.Problems -join '; ') }
-        $RunDir = Join-Path $V020 ('run-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
-        $null = New-Item -ItemType Directory -Path $RunDir, (Join-Path $RunDir 'appdata'), (Join-Path $RunDir 'vcheck'), (Join-Path $RunDir 'evidence\frames')
-        $seed = Get-SeedSave
-        # As the harness: start in the run folder with its own steam_appid.txt (never written in the game install).
-        '1133870' | Set-Content -LiteralPath (Join-Path $RunDir 'steam_appid.txt') -Encoding ascii
-        $saves = Join-Path $RunDir 'appdata\AppData\SaveGames'
-        $null = New-Item -ItemType Directory -Force -Path $saves
-        Copy-Item -LiteralPath $seed.FullName -Destination $saves -Recurse
-        if (-not (Test-Path -Path (Join-Path $saves ($seed.Name + '\*')))) { Fail 'seed copy failed' }
-        $run = @{ appData = (Join-Path $RunDir 'appdata'); vcheckDir = (Join-Path $RunDir 'vcheck'); save = $seed.Name
-            deadlineTicks = [DateTime]::UtcNow.AddMinutes($MaxMinutes).Ticks; deadlineUtc = [DateTime]::UtcNow.AddMinutes($MaxMinutes).ToString('u'); ownerNewestBefore = $pf.OwnerNewestWrite
-            playerSha256 = $pf.PlayerSha256; probeSha256 = $pf.ProbeSha256; build = $pf.Build; launches = @(); pid = 0; startTicks = 0 }
-        Save-Run $run
-        Write-Step "run folder $RunDir"
-        Start-Game $run
-    }
-    'Relaunch' {
-        $run = Read-Run
-        if (Get-OwnedProcess $run) { Fail 'the owned game is still running; Close first' }
-        $problems = @(Get-SafetyProblems)
-        if ($problems.Count) { Fail ($problems -join '; ') }
-        if ([DateTime]::UtcNow.Ticks -gt [long]$run.deadlineTicks) { Fail 'run deadline passed' }
-        Start-Game $run
-    }
-    'Adopt' {
-        $run = Read-Run
-        if (-not $run.launcherPid) { Fail 'no launcher pid' }
-        Connect-Game $run
-    }
     'State' {
         $run = Read-Run
-        $p = Get-OwnedProcess $run
+        $tree = @(Get-OwnedTree $run)
         $fg = [VcNative]::GetForegroundWindow(); $fgPid = 0u; $null = [VcNative]::GetWindowThreadProcessId($fg, [ref]$fgPid)
-        $c = Get-Cursor
-        $o = [ordered]@{ pid = $run.pid; alive = [bool]$p; foregroundPid = $fgPid; cursor = "$($c.X),$($c.Y)"; armedCursor = ($run.cursor -join ',')
-            inputSinceArm = ([long][VcNative]::LastInput() -ne [long]$run.lastInput); paused = (Test-Path (Join-Path $RunDir 'PAUSED'))
-            stop = (Test-Path $StopFile); pauseFile = (Test-Path $PauseFile); deadlineUtc = $run.deadlineUtc }
-        if ($p) { $p.Refresh(); $cl = Get-Client $p.MainWindowHandle; $o.client = "$($cl.W)x$($cl.H) at ($($cl.X),$($cl.Y))"; $o.foreground = ($fg -eq $p.MainWindowHandle) }
-        [pscustomobject]$o | Format-List | Out-String | Write-Output
-    }
-    'Focus' {
-        $run = Read-Run
-        if (Test-Path -LiteralPath $StopFile) { Fail 'STOP file present' }
+        $o = [ordered]@{ launcherPid = $run.launcherPid; enginePid = $run.pid; watchdogPid = $run.watchdogPid; ownedRunning = (@($tree | ForEach-Object Id) -join ',')
+            foregroundPid = $fgPid; foregroundIsEngine = ([int]$fgPid -eq [int]$run.pid -and [int]$run.pid -gt 0)
+            paused = (Test-Path (Join-Path $RunDir 'PAUSED')); stop = (Test-Path $StopFile); pauseFile = (Test-Path $PauseFile); deadlineUtc = $run.deadlineUtc }
         $p = Get-OwnedProcess $run
-        if (-not $p) { Fail 'owned game process is not running' }
-        $p.Refresh()
-        $ok = [VcNative]::SetForegroundWindow($p.MainWindowHandle)
-        Start-Sleep -Milliseconds 300
-        Write-Step ("SetForegroundWindow={0}; foreground now ours={1}" -f $ok, ([VcNative]::GetForegroundWindow() -eq $p.MainWindowHandle))
-        Set-Armed $run
-    }
-    'Resume' {
-        $run = Read-Run
-        Remove-Item -LiteralPath (Join-Path $RunDir 'PAUSED') -ErrorAction SilentlyContinue
-        Set-Armed $run
-        Write-Step 'guard re-armed'
-    }
-    'Click' {
-        $run = Read-Run; $h = Assert-InputAllowed $run; $pt = Get-ScreenPoint $h
-        Send-MoveTo $pt; Send-LeftClick
-        Complete-Input $run; Write-Step "click client ($X,$Y)"
-    }
-    'Wheel' {
-        $run = Read-Run; $h = Assert-InputAllowed $run; $pt = Get-ScreenPoint $h
-        if ($Notches -eq 0) { Fail '-Notches required' }
-        Send-MoveTo $pt; Send-WheelNotches $Notches
-        Complete-Input $run; Write-Step "wheel $Notches at client ($X,$Y)"
-    }
-    'Keys' {
-        $run = Read-Run; $null = Assert-InputAllowed $run
-        Send-Chord $Combo
-        Complete-Input $run; Write-Step "keys $Combo"
-    }
-    'Text' {
-        $run = Read-Run; $null = Assert-InputAllowed $run
-        if (-not $Value) { Fail '-Value required' }
-        Send-Digits $Value
-        Complete-Input $run; Write-Step "text '$Value'"
-    }
-    'Still' {
-        # The game's own render target (VisibleCheckProbe), never the desktop.
-        $run = Read-Run; if (-not $Name) { Fail '-Name required' }
-        $p = Get-OwnedProcess $run; if (-not $p) { Fail 'owned game process is not running' }
-        $p.Refresh(); $cl = Get-Client $p.MainWindowHandle
-        Request-Probe $run ("still-$Name.request") ("{0}x{1}" -f $cl.W, $cl.H)
-        $sw = [Diagnostics.Stopwatch]::StartNew()
-        while ($sw.Elapsed.TotalSeconds -lt 20 -and -not ((Get-ProbeLog $run) -match "still $Name (done|failed)")) { Start-Sleep -Milliseconds 300 }
-        $line = @((Get-ProbeLog $run) -match "still $Name ") | Select-Object -Last 1
-        $png = Get-ChildItem -LiteralPath $run.appData -Recurse -Filter "$Name.png" -ErrorAction SilentlyContinue | Where-Object { $_.Directory.Name -eq 'vcheck' } | Select-Object -First 1
-        if (-not $png) { Fail "no frame ($line)" }
-        $dest = Join-Path $RunDir "evidence\frames\$Name.png"
-        Copy-Item -LiteralPath $png.FullName -Destination $dest -Force
-        Write-Step "frame $dest ($($png.Length) bytes; $line)"
-    }
-    'Gif' {
-        $run = Read-Run; if (-not $Name) { Fail '-Name required' }
-        if (-not (Get-OwnedProcess $run)) { Fail 'owned game process is not running' }
-        Request-Probe $run ("gif-$Name.request") ''
-        $logs = Join-Path $run.appData 'Temp\Logs'
-        $file = "vcheck-$Name.gif"; $wrote = $null
-        $sw = [Diagnostics.Stopwatch]::StartNew()
-        while ($sw.Elapsed.TotalSeconds -lt 40 -and -not $wrote) {
-            Start-Sleep -Milliseconds 500
-            foreach ($log in Get-ChildItem -LiteralPath $logs -Filter "*_$($run.pid)_Render12.log" -ErrorAction SilentlyContinue) {
-                $hit = @(Select-String -LiteralPath $log.FullName -SimpleMatch -Pattern '[FrameHistory]' | Where-Object { $_.Line -like "*Wrote*$file" -or $_.Line -like '*No frames*' -or $_.Line -like '*ignored*' } | Select-Object -Last 1)
-                if ($hit.Count -and $sw.Elapsed.TotalSeconds -gt 1) { $wrote = $hit[0].Line }
-            }
-        }
-        $gif = Get-ChildItem -LiteralPath (Join-Path $run.appData 'Temp\FrameHistory') -Filter $file -ErrorAction SilentlyContinue | Select-Object -First 1
-        if (-not $gif) { Fail "no GIF ($wrote)" }
-        $dest = Join-Path $RunDir "evidence\frames\$file"
-        Copy-Item -LiteralPath $gif.FullName -Destination $dest -Force
-        Write-Step "gif $dest ($($gif.Length) bytes; $wrote)"
-    }
-    'Evidence' {
-        $run = Read-Run
-        $ev = Join-Path $RunDir 'evidence'
-        $if = Join-Path $run.appData 'IndustrialFrontier'
-        $settings = Join-Path $if 'settings.json'
-        Write-Output ('settings.json: ' + $(if (Test-Path $settings) { Get-Content -LiteralPath $settings -Raw } else { '(none)' }))
-        $lines = foreach ($log in Get-ChildItem -LiteralPath (Join-Path $if 'logs') -Filter 'session-*.log' -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc) {
-            Get-Content -LiteralPath $log.FullName | Where-Object { $_ -match 'Ledger loaded|Enable|Exchange|trading|port|bind|Bind|order|Order|receipt|refus|Refus|error|Error|exception|Exception|Untested|Hotkey|Panel' } |
-                ForEach-Object { $log.Name + ': ' + $_ }
-        }
-        $lines | Set-Content -LiteralPath (Join-Path $ev 'player-log-lines.txt') -Encoding utf8
-        Write-Output "player log lines: $(@($lines).Count) (evidence\player-log-lines.txt); last 25:"
-        @($lines) | Select-Object -Last 25 | Write-Output
-        $zip = Get-ChildItem -LiteralPath (Join-Path $if 'bug-reports') -Filter '*.zip' -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
-        if ($zip) {
-            $out = Join-Path $ev ('bugreport-' + $zip.BaseName)
-            if (-not (Test-Path $out)) { Expand-Archive -LiteralPath $zip.FullName -DestinationPath $out }
-            $ledger = Get-ChildItem -LiteralPath $out -Recurse -Filter 'ledger.json' | Select-Object -First 1
-            Write-Output "bug report $($zip.Name) -> $out"
-            if ($ledger) { Write-Output ('ledger.json: ' + (Get-Content -LiteralPath $ledger.FullName -Raw)) } else { Write-Output 'no ledger.json in the report' }
-        } else { Write-Output 'no bug report yet' }
-        Get-ChildItem -LiteralPath (Join-Path $run.appData 'AppData\SaveGames') -Directory -ErrorAction SilentlyContinue |
-            ForEach-Object { Write-Output ("save {0} last write {1:o}" -f $_.Name, $_.LastWriteTimeUtc) }
-        $now = Get-NewestOwnerWrite
-        Write-Output ("owner %APPDATA%\SpaceEngineers2 newest write: before {0}, now {1} ({2})" -f $run.ownerNewestBefore, $now, $(if ($now -eq $run.ownerNewestBefore) { 'untouched' } else { 'CHANGED' }))
-        if ($run.ContainsKey('vcheckDir') -and $run.vcheckDir) { Write-Output ("probe log: " + ((Get-ProbeLog $run) -join ' | ')) }
+        if ($p) { $p.Refresh(); $cl = Get-Client $p.MainWindowHandle; $o.client = "$($cl.W)x$($cl.H) at ($($cl.X),$($cl.Y))" }
+        [pscustomobject]$o | Format-List | Out-String | Write-Output
     }
     'Close' {
         $run = Read-Run
-        if (-not (Close-Owned $run $TimeoutSeconds)) { Write-Step 'still running after WM_CLOSE; use -Action Kill'; exit 3 }
+        if (-not (Stop-OwnedTree $run $TimeoutSeconds 'Close')) { exit 3 }
     }
     'Kill' {
         $run = Read-Run
-        $p = Get-OwnedProcess $run
-        if (-not $p) { Write-Step 'owned process not running' } else { Stop-Process -Id $p.Id -Force; Write-Step "killed owned pid $($p.Id)" }
+        $null = Stop-OwnedTree $run 0 'Kill'
     }
     'Watchdog' {
-        $run = Read-Run
+        if ($DriverPid -le 0 -or $DriverTicks -le 0) { Fail '-DriverPid and -DriverTicks required' }
         $log = Join-Path $RunDir 'watchdog.log'
-        Add-Content -LiteralPath $log -Value ("{0:o} watching pid {1}; STOP {2}; pause file {3}" -f [DateTime]::UtcNow, $run.pid, $StopFile, $PauseFile)
-        $deadline = [long]$run.deadlineTicks
+        function Write-Watch([string]$Text) { Add-Content -LiteralPath $log -Value ('{0:o} {1}' -f [DateTime]::UtcNow, $Text) }
+        Write-Watch "watching driver pid $DriverPid and the run's owned processes; STOP $StopFile; pause file $PauseFile"
+        $empty = 0
         while ($true) {
             Start-Sleep -Seconds 1
-            $p = Get-OwnedProcess $run
-            if (-not $p) { Add-Content -LiteralPath $log -Value ("{0:o} pid gone; exit" -f [DateTime]::UtcNow); break }
-            $why = if (Test-Path -LiteralPath $StopFile) { 'STOP file' } elseif (Test-Path -LiteralPath $PauseFile) { 'pause file' } elseif (Test-CodRunning) { 'cod process' }
-                elseif ([DateTime]::UtcNow.Ticks -gt $deadline + [TimeSpan]::FromMinutes(3).Ticks) { 'deadline' } else { $null }
-            if ($why) {
+            $run = Read-RunOrNull
+            if (-not $run) { continue }
+            if (-not @(Get-OwnedTree $run).Count) {
+                # Three empty looks in a row: the launcher may hand over to the engine between two looks.
+                if (++$empty -ge 3) { Write-Watch 'no owned process left; exit'; break }
+                continue
+            }
+            $empty = 0
+            $driverAlive = [bool](Get-ProcessIfSame $DriverPid $DriverTicks)
+            $why = if (-not $driverAlive) { 'the driver exited' } elseif (Test-Path -LiteralPath $StopFile) { 'STOP file' } elseif (Test-Path -LiteralPath $PauseFile) { 'pause file' }
+                elseif (Test-CodRunning) { 'cod process' } elseif ([DateTime]::UtcNow.Ticks -gt [long]$run.deadlineTicks + [TimeSpan]::FromMinutes(3).Ticks) { 'deadline' } else { $null }
+            if (-not $why) { continue }
+            if ($driverAlive) {
                 # The driver closes first on the same signals; the watchdog acts if it has not within a few seconds.
                 Start-Sleep -Seconds 5
-                if (-not (Get-OwnedProcess $run)) { break }
-                Add-Content -LiteralPath $log -Value ("{0:o} {1}: WM_CLOSE" -f [DateTime]::UtcNow, $why)
-                $p.Refresh()
-                if ($p.MainWindowHandle -ne [IntPtr]::Zero) { $null = [VcNative]::PostMessage($p.MainWindowHandle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) }
-                if (-not $p.WaitForExit(60000)) { Stop-Process -Id $p.Id -Force; Add-Content -LiteralPath $log -Value ("{0:o} killed" -f [DateTime]::UtcNow) }
-                break
+                $run = Read-RunOrNull
+                if (-not $run -or -not @(Get-OwnedTree $run).Count) { break }
             }
+            Write-Watch "${why}: closing the owned processes"
+            $closed = Stop-OwnedTree $run 60 ('watchdog: ' + $why)
+            Write-Watch $(if ($closed) { 'owned processes exited' } else { 'owned processes killed after 60 s' })
+            break
         }
     }
 }

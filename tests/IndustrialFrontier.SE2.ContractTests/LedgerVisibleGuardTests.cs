@@ -277,7 +277,7 @@ public sealed class LedgerVisibleGuardTests
         Assert.DoesNotMatch(new Regex(types.Groups[1].Value), "LedgerVisibleProbeX");
         var strings = Regex.Match(policy, @"\$script:IFForbiddenStrings = '([^']+)'");
         Assert.True(strings.Success);
-        foreach (var text in new[] { "IF_R00_LEDGER_VISIBLE", LedgerDriverConfig.VisibleStateName, LedgerDriverConfig.VisibleRequestName })
+        foreach (var text in new[] { "IF_R00_LEDGER_VISIBLE", LedgerDriverConfig.VisibleStateName, LedgerDriverConfig.VisibleRequestName, "if-visible-state/1", "IF_VCHECK_DIR" })
             Assert.Matches(new Regex(strings.Groups[1].Value), text);
         foreach (var name in new[] { "LedgerVisibleProbe*.cs", "LedgerVisibleUi*.cs" })
             Assert.EndsWith(".Dev.cs", Directory.GetFiles(Path.Combine(root, "src", "IndustrialFrontier.SE2.LedgerDriver"), name).Single(), StringComparison.Ordinal);

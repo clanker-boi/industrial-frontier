@@ -41,7 +41,7 @@ foreach ($pattern in @(
         '\[string\]\$PauseFile = \(Join-Path \$HOME ''IF-PAUSE''\)',
         '\[string\]\$Game2Dir = \$env:SE2_GAME2_DIR',
         '\[ValidateRange\(1, 64\)\]\[double\]\$MinFreeRamGB = 6',
-        '\[string\]\$LedgerBuildManifest', '\[string\]\$SeedSave', '\[string\]\$PackageDir', '\[string\]\$ProbeDll', '\[string\]\$SeedDir')) {
+        '\[string\]\$LedgerBuildManifest', '\[string\]\$SeedSave', '\[string\]\$RunDir')) {
     Assert-True ($driver -match $pattern) "driver parameter missing: $pattern"
 }
 Assert-True ($driver.Contains("if (`$WorkDir.StartsWith(`$RepoRoot, [StringComparison]::OrdinalIgnoreCase))")) 'the work folder must be refused inside the repo'
@@ -51,10 +51,105 @@ Assert-True ($driver.Contains("`$WorkDir -match '[\s"";]'")) 'the work folder mu
 foreach ($needle in @(
         'Get-ForeignSE2', "Get-Process -Name 'cod'", 'FreePhysicalMemory', "Join-Path `$WorkDir 'STOP'",
         "Stop-R01 'STOP file'", "Stop-R01 ('pause file '", "Stop-R01 'a cod process started'", "Stop-R01 'deadline passed'",
-        "Enter-R01Pause 'human keyboard or mouse input'", "Enter-R01Pause 'the game window lost the foreground'",
-        "Join-Path `$RunDir 'PAUSED'", '-Action Watchdog -RunDir','Test-CodRunning', '(Test-Path -LiteralPath $PauseFile)')) {
+        "Suspend-R01 'human keyboard or mouse input'", "Suspend-R01 'the game window lost the foreground'", "Suspend-R01 'the game window is minimized'",
+        "Suspend-R01 ('another window is under the click point", '[VcNative]::RootAt($c.X, $c.Y)', 'GetAncestor(WindowFromPoint(p), 2)',
+        "Join-Path `$RunDir 'PAUSED'", '-Action Watchdog -RunDir', '-DriverPid {4} -DriverTicks {5}', "'the driver exited'",
+        'Test-CodRunning', '(Test-Path -LiteralPath $PauseFile)', "Stop-R01 'no engine window after 300 s'")) {
     Assert-True ($driver.Contains($needle)) "driver safety check missing: $needle"
 }
+
+# ---- structure: parse the driver once for the checks below ----
+$tokens = $null; $errors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($driverPath, [ref]$tokens, [ref]$errors)
+function Get-DriverFunction([string]$Name) {
+    $f = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -ceq $Name }, $true))
+    Assert-True ($f.Count -eq 1) "driver function $Name not found exactly once"
+    $f[0]
+}
+function Get-EnclosingFunctionName($Node) {
+    $p = $Node.Parent
+    while ($p) { if ($p -is [System.Management.Automation.Language.FunctionDefinitionAst]) { return $p.Name }; $p = $p.Parent }
+    $null
+}
+
+# Only R01Preflight, R01 and the read/close helpers remain: none of the v0.2.0 coordinate, key, text, still or GIF actions.
+$actionParam = @($ast.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -ceq 'Action' })[0]
+$set = @($actionParam.Attributes | Where-Object { $_.TypeName.Name -ceq 'ValidateSet' })[0]
+$actions = @($set.PositionalArguments | ForEach-Object { $_.Value })
+Assert-True ((@($actions | Sort-Object) -join ',') -ceq 'Close,Kill,R01,R01Preflight,State,Watchdog') ('driver actions: ' + ($actions -join ','))
+Assert-True (-not (Test-Path -LiteralPath (Join-Path $folder 'VisibleCheckProbe'))) 'the v0.2.0 capture probe must be gone'
+foreach ($gone in @('IF_VCHECK_DIR = ', 'fh-enable.request', 'still-', 'gif-','FrameHistory', '.png', '.gif', 'vcheckDir', 'Request-Probe')) {
+    Assert-True (-not $driver.Contains($gone)) "the driver must not keep v0.2.0 capture plumbing ($gone)"
+}
+
+# Every SendInput call and cursor move sits inside the one guarded wrapper; nothing else reaches SendInput.
+$raw = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.InvokeMemberExpressionAst] -and
+            $n.Static -and $n.Expression -is [System.Management.Automation.Language.TypeExpressionAst] -and $n.Expression.TypeName.Name -ceq 'VcNative' -and $n.Member.Value -cin 'Send', 'SendInput', 'SetCursorPos' }, $true))
+Assert-True ($raw.Count -ge 3) "raw input calls not found ($($raw.Count))"
+foreach ($call in $raw) {
+    $owner = Get-EnclosingFunctionName $call
+    Assert-True ($owner -ceq 'Send-GuardedInput') ("raw [VcNative]::{0} outside Send-GuardedInput (in {1}, line {2})" -f $call.Member.Value, $owner, $call.Extent.StartLineNumber)
+}
+# In the native type, SendInput is declared once and called only by Send.
+$native = [regex]::Match($driver, "(?s)public static class VcNative \{.*?\n\}").Value
+Assert-True ([regex]::Matches($native, '\bSendInput\(').Count -eq 2) 'SendInput must be declared once and called only by VcNative.Send'
+Assert-True ($native -match 'public static uint Send\(INPUT\[\] inputs\) \{ return SendInput\(') 'VcNative.Send wraps SendInput'
+# The wrapper runs the guard before anything is sent, and on a failed guard only releases held input, then rethrows.
+$wrapper = (Get-DriverFunction 'Send-GuardedInput').Extent.Text
+$guardAt = $wrapper.IndexOf('& $script:InputGuard $Inputs $CursorTo')
+$sendAt = $wrapper.IndexOf('$n = [VcNative]::Send($Inputs)')
+$cursorAt = $wrapper.IndexOf('[VcNative]::SetCursorPos(')
+Assert-True ($guardAt -gt 0 -and $sendAt -gt $guardAt -and $cursorAt -gt $guardAt) 'the guard must run before SendInput and SetCursorPos'
+Assert-True ($wrapper.Contains("if (-not `$script:InputGuard) { throw 'no input guard armed' }")) 'no input without an armed guard'
+Assert-True ($wrapper.Contains('catch { Send-GuardedInput -ReleaseHeld; throw }')) 'a failed guard releases held input and stops'
+Assert-True ($wrapper.Contains('if (Test-OwnedForeground) { $null = [VcNative]::Send($ups)')) 'held input is released only while the game is the foreground'
+# The input helpers send one event per guarded call (each key, each button edge, each wheel notch, each cursor move).
+foreach ($helper in @('Send-MoveTo', 'Send-LeftClick', 'Send-WheelNotches', 'Send-Chord', 'Send-Digits')) {
+    $body = (Get-DriverFunction $helper).Extent.Text
+    Assert-True ($body.Contains('Send-GuardedInput')) "$helper must use Send-GuardedInput"
+    foreach ($m in [regex]::Matches($body, 'Send-GuardedInput -Inputs @\(([^\n]*)')) {
+        Assert-True ([regex]::Matches($m.Groups[1].Value, '\[VcNative\]::(Mouse|Key|Uni)\(').Count -eq 1) "$helper must send one event per guarded call: $($m.Value)"
+    }
+}
+# The R01 guard: stop conditions, foreground window AND process, minimized, input since the driver's own, root window at a click.
+$guard = (Get-DriverFunction 'Assert-R01InputGuard').Extent.Text
+foreach ($needle in @('Assert-R01Running', 'GetForegroundWindow()', 'GetWindowThreadProcessId($fg', '[int]$fgPid -ne [int]$script:R.run.pid', 'IsIconic($h)',
+        'Assert-R01NoHumanInput', 'IsClickOrWheel', 'Test-VCOwnedRoot')) {
+    Assert-True ($guard.Contains($needle)) "the per-input guard misses $needle"
+}
+Assert-True ($driver.Contains('$script:InputGuard = { param($i, $c) Assert-R01InputGuard $i $c }')) 'R01 arms the per-input guard'
+# No unconditional re-arm: the input baseline moves only at start (Connect-Game) and on an owner resume (Enter-R01Pause).
+$resets = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -ceq 'Reset-InputBaseline' }, $true))
+Assert-True ((@($resets | ForEach-Object { Get-EnclosingFunctionName $_ } | Sort-Object) -join ',') -ceq 'Connect-Game,Enter-R01Pause') 'the input baseline may move only at start and on an owner resume'
+Assert-True (-not $driver.Contains('Set-Armed') -and -not $driver.Contains('Set-R01Armed')) 'no unconditional re-arm after actions'
+Assert-True ((Get-DriverFunction 'Confirm-R01Armed').Extent.Text.Contains('Assert-R01NoHumanInput')) 'after an action the driver checks for human input'
+Assert-True ((Get-DriverFunction 'Send-GuardedInput').Extent.Text.Contains('$script:Sent.tick = [long][VcNative]::LastInput()')) 'the tick is recorded right after the driver''s own input'
+
+# Ownership: launcher pid and start time saved at launch, the watchdog started then, every exit stops the owned tree.
+$r01 = (Get-DriverFunction 'Invoke-R01').Extent.Text
+$launchAt = $r01.IndexOf('$launcher = [Diagnostics.Process]::Start($start)')
+foreach ($needle in @('$script:OwnsGame = $true', '$run.launcherTicks = $launcher.StartTime.ToUniversalTime().Ticks', 'Save-Run $run', 'Start-Watchdog $run', 'Connect-Game $run')) {
+    $at = $r01.IndexOf($needle, [Math]::Max(0, $launchAt))
+    Assert-True ($launchAt -gt 0 -and $at -gt $launchAt) "after the launch, Invoke-R01 must reach: $needle"
+    $launchAt = $at
+}
+Assert-True ($r01 -match '(?s)\$launcher = \[Diagnostics\.Process\]::Start.*\} finally \{\s+Stop-OwnedOnExit') 'Invoke-R01 must stop the owned tree in a finally (Ctrl+C, throw, exit)'
+Assert-True ((Get-DriverFunction 'Fail').Extent.Text.Contains('Stop-OwnedOnExit')) 'a refusal after the launch stops the owned tree'
+Assert-True ((Get-DriverFunction 'Get-OwnedTree').Extent.Text.Contains('Get-ProcessIfSame ([int]$run.launcherPid) ([long]$run.launcherTicks)')) 'the launcher is matched by pid and start time'
+Assert-True ((Get-DriverFunction 'Stop-OwnedTree').Extent.Text.Contains('Stop-Process -Id $p.Id -Force')) 'the owned tree is killed when WM_CLOSE is not enough'
+Assert-True ($driver -match '(?s)''Watchdog'' \{.*Get-ProcessIfSame \$DriverPid \$DriverTicks.*Stop-OwnedTree \$run 60') 'the watchdog closes the owned tree when the driver dies'
+
+# A pause after a committing click never redoes the step.
+$step = (Get-DriverFunction 'Invoke-R01Step').Extent.Text
+Assert-True ($step -match '(?s)\$commit = \$script:R\.commit\s+Enter-R01Pause \$why\s+if \(\$commit\) \{.*Resume-R01Commit \$commit.*return') 'a pause after a commit resumes instead of redoing'
+Assert-True ((Get-DriverFunction 'Invoke-R01Click').Extent.Text.Contains('Send-LeftClick { if ($Commit) { $Commit.What = $ControlName; $script:R.commit = $Commit } }')) 'the commit is recorded when the button goes down'
+foreach ($needle in @("Invoke-R01Click 'IfPanelExchangeConfirm' `$commit", "Invoke-R01Click 'IfPanelExchangeApplyBind' @{ Kind = 'bind'",
+        "Invoke-R01Click 'IfPanelExchangeApplyBind' @{ Kind = 'setup' }", "Invoke-R01Click 'IfPanelExchangeTrading' @{ Kind = 'trading'; Expected = `$true }",
+        "Invoke-R01Click 'IfPanelExchangeTrading' @{ Kind = 'trading'; Expected = `$false }", "Invoke-R01Click 'IfPanelAllowUntested' @{ Kind = 'untested'")) {
+    Assert-True ($driver.Contains($needle)) "committing click not marked: $needle"
+}
+Assert-True ((Get-DriverFunction 'Resume-R01Commit').Extent.Text.Contains('if ($count -gt [int]$Commit.Count) {')) 'a receipt that landed during the pause fails the trade step'
+Assert-True (-not ((Get-DriverFunction 'Resume-R01Commit').Extent.Text -match 'Invoke-R01Click|Send-')) 'resuming never clicks or types'
 # R01 starts only after its preflight (which includes the safety problems) passed.
 Assert-True ($driver -match '(?s)function Invoke-R01 \{\s+\$pf = Test-R01Preflight\s+if \(\$pf\.Problems\.Count\) \{ Fail') 'R01 must run its preflight first'
 Assert-True ($driver -match '(?s)function Test-R01Preflight \{.*?Get-SafetyProblems') 'the R01 preflight must include the safety checks'
@@ -104,6 +199,16 @@ Assert-True (@(Get-VCPreflightProblems -FreeRamGB 6).Count -eq 0) 'exactly 6 GB 
 Assert-True (-not (Test-VCHumanInput -ArmedLastInput 5 -LastInput 5 -ArmedCursor @(10, 10) -Cursor @(13, 12))) 'small jitter is not human input'
 Assert-True (Test-VCHumanInput -ArmedLastInput 5 -LastInput 6 -ArmedCursor @(10, 10) -Cursor @(10, 10)) 'a new input tick is human input'
 Assert-True (Test-VCHumanInput -ArmedLastInput 5 -LastInput 5 -ArmedCursor @(10, 10) -Cursor @(20, 10)) 'cursor movement is human input'
+$tol = $script:VCDriverInputToleranceMs
+Assert-True ($tol -gt 0 -and $tol -le 20) "the driver-input tolerance is a few ms ($tol)"
+Assert-True (-not (Test-VCHumanInput -ArmedLastInput 1000 -LastInput (1000 + $tol) -ArmedCursor @(10, 10) -Cursor @(10, 10) -ToleranceMs $tol)) 'the driver''s own stamp within the tolerance'
+Assert-True (Test-VCHumanInput -ArmedLastInput 1000 -LastInput (1001 + $tol) -ArmedCursor @(10, 10) -Cursor @(10, 10) -ToleranceMs $tol) 'input after the tolerance is human'
+Assert-True (Test-VCHumanInput -ArmedLastInput 4294967290 -LastInput 40 -ArmedCursor @(10, 10) -Cursor $null -ToleranceMs $tol) 'the 32-bit tick wraps'
+Assert-True (-not (Test-VCHumanInput -ArmedLastInput 4294967290 -LastInput 4 -ArmedCursor @(10, 10) -Cursor $null -ToleranceMs $tol)) 'within the tolerance across the wrap'
+Assert-True (-not (Test-VCHumanInput -ArmedLastInput 7 -LastInput 7 -ArmedCursor @(10, 10) -Cursor $null)) 'no cursor test while the game holds the cursor'
+Assert-True (Test-VCOwnedRoot 0x1234 0x1234) 'the owned window under the click point'
+Assert-True (-not (Test-VCOwnedRoot 0x9999 0x1234)) 'another window on top refuses the click'
+Assert-True (-not (Test-VCOwnedRoot 0 0)) 'no owned window refuses the click'
 
 # Pixel mapping.
 $pt = Get-VCClientPoint -Box @(100, 50, 40, 20) -ClientDip @(1280, 720) -ClientPxW 1920 -ClientPxH 1080
@@ -137,7 +242,11 @@ Assert-True (-not (Test-VCLoadVerdict (ConvertTo-State @{ schema = 'if-visible-s
 
 # Panel and trading.
 Assert-True (Test-VCPanelVerdict (New-State) $true).Pass 'panel open'
-Assert-True (Test-VCPanelVerdict (New-State @{} @{ panel = 'None' }) $false).Pass 'panel closed'
+Assert-True (Test-VCPanelVerdict (New-State @{} @{ panel = 'Closed'; disposed = $true }) $false).Pass 'panel closed'
+Assert-True (-not (Test-VCPanelVerdict (New-State @{} @{ panel = 'None' }) $false).Pass) 'no panel screen is not an explicit close'
+Assert-True (-not (Test-VCPanelVerdict (New-State @{} @{ panel = 'Closed'; disposed = $false }) $false).Pass) 'closed but not disposed'
+Assert-True (-not (Test-VCPanelVerdict (New-State @{} @{ panel = 'Closing'; disposed = $true }) $false).Pass) 'closing is not closed'
+Assert-True (-not (Test-VCPanelVerdict (New-State @{} @{ panel = 'InvalidOperationException' }) $false).Pass) 'an unreadable state is not closed'
 $on = New-State @{ tradingOptIn = $true } @{ controls = @(@{ name = 'IfPanelExchangeTrading'; type = 'CheckBox'; visible = $true; enabled = $true; hitTest = $true; box = @(1, 2, 3, 4); checked = $true }) }
 Assert-True (Test-VCTradingVerdict $on $true $true).Pass 'trading on'
 Assert-True (-not (Test-VCTradingVerdict $on $true $false).Pass) 'settings.json must agree'
@@ -206,3 +315,22 @@ Assert-True ((Get-VCScrollDirection $below $scroll) -eq -1) 'scroll down to a co
 Assert-True ((Get-VCScrollDirection $above $scroll) -eq 1) 'scroll up to a control above'
 Assert-True ((Get-VCScrollDirection (ConvertTo-State @{ inViewport = $true; box = @(1, 1, 1, 1) }) $scroll) -eq 0) 'in view'
 Write-Host 'PASS: visible check verdicts judge only published game state.'
+
+# ---- the Player package policy refuses the visible check's types, flag, files and schema (negative case) ----
+. (Join-Path $repo 'scripts/SE2.PlayerPackage.ps1')
+function New-Dump([object[]]$Types = @(), [string[]]$Strings = @()) {
+    [pscustomobject]@{ types = @($Types); userStrings = @($Strings); assemblyReferences = @(); assemblyAttributes = @() }
+}
+function New-DumpType([string]$Namespace, [string]$Name) {
+    [pscustomobject]@{ name = $Name; fullName = ($Namespace + '.' + $Name); methods = @(); fields = @(); properties = @(); events = @() }
+}
+Assert-True (@(Get-IFDevContentViolations (New-Dump @(New-DumpType 'IndustrialFrontier.SE2.Plugin' 'LedgerPanelScreen') @('settings.json'))).Count -eq 0) 'a clean dump passes the package policy'
+foreach ($type in @('LedgerVisibleProbe', 'LedgerVisibleProbes', 'LedgerVisibleUi')) {
+    $found = @(Get-IFDevContentViolations (New-Dump @(New-DumpType 'IndustrialFrontier.SE2.LedgerDriver' $type)))
+    Assert-True ($found -ccontains "type IndustrialFrontier.SE2.LedgerDriver.$type") "the package policy must refuse type $type"
+}
+foreach ($text in @('IF_R00_LEDGER_VISIBLE', 'visible-state.json', 'visible-request.json', 'if-visible-state/1', 'IF_VCHECK_DIR')) {
+    $found = @(Get-IFDevContentViolations (New-Dump @() @($text)))
+    Assert-True ($found -ccontains "string $text") "the package policy must refuse the string '$text'"
+}
+Write-Host 'PASS: the Player package policy refuses the visible check''s types, flag, files and schema.'

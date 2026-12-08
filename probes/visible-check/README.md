@@ -1,8 +1,10 @@
 # Visible hands-on checks (test-only)
 
-Real game, visible, real panel, real keyboard and mouse. This folder holds the tooling for the R01 real-input check and
-the earlier v0.2.0 check. None of it is in the solution, the Player package, the release gate or CI. No Harmony, no
+Real game, visible, real panel, real keyboard and mouse. This folder holds the tooling for the R01 real-input check. None
+of it is in the solution, the Player package or the release gate; CI runs only its policy test. No Harmony, no
 reflection. It runs only with the owner's explicit permission for a visible run, and never drives a game it did not start.
+The earlier v0.2.0 one-action-per-call tooling (coordinate clicks, keys, text, and the render-target still and GIF capture
+plugin) was removed: nothing here takes or reads a picture.
 
 ## R01 real-input check
 
@@ -65,8 +67,9 @@ passed; 1: a step failed; 2: refused or aborted.
 | bid-recovers | none (waits up to two economy periods) | tick advanced, foundry bid above its post-sale value |
 | wheel | wheel over the tab's scroll area, 3 down then 3 up | scroll offset rises, then falls |
 | trading-off | Settings tab, trading checkbox | checkbox, session setting and `settings.json` all false |
-| close-panel | the panel's Close button | `ui.panel` no longer Open |
-| game-exit | WM_CLOSE | the engine exits within 120 s |
+| untested-off (only after allow-untested) | Settings tab, Allow on untested build | the checkbox reads unchecked |
+| close-panel | the panel's Close button | `ui.panel` is Closed and the screen disposed |
+| game-exit | WM_CLOSE | the launcher and engine exit within 120 s |
 
 Combo boxes are opened with a click; the item is clicked when the popup reports its box, else picked with Down/Up and
 Enter. Controls below the fold are scrolled into view with the wheel first.
@@ -75,14 +78,23 @@ Enter. Controls below the fold are scrolled into view with the wheel first.
 
 - Refuses to start when a SpaceEngineers2 process is already running, the pause file (`-PauseFile`, default `~\IF-PAUSE`)
   exists, a `cod` process is running, free RAM is under 6 GB (`-MinFreeRamGB`), or `<WorkDir>\STOP` exists.
-- Closes the game cleanly (WM_CLOSE, kill after 60-120 s) when STOP or the pause file appears, a `cod` process starts, the
-  deadline (`-MaxMinutes`, default 50) passes, or on any driver error. A hidden watchdog does the same if the driver dies.
-- Human keyboard or mouse input (or a lost foreground) pauses the run: it writes `<run>\PAUSED` and waits. Delete PAUSED to
-  resume; the interrupted step is redone from fresh state.
-- Clicks only allowlisted panel controls (never Advance, Initialize, Enable, Acknowledge or the bug-report button), at the
-  boxes the panel reports. Keys: Ctrl+Shift+I, Ctrl+A, Enter, Up, Down and digits.
-- Takes no screenshots and reads no other window. The owner's `%APPDATA%\SpaceEngineers2` is never used; the result records
-  whether its newest write changed.
+- Owns only what it started: the launcher, by pid and start time written to `run.json` right at launch, and the launcher's
+  SpaceEngineers2 children (the engine, by pid and start time once its window appears). Every exit after the launch (a
+  failed step, an abort, a refusal, no window within 300 s, STOP during the load, Ctrl+C) closes them: WM_CLOSE, then a kill.
+- A hidden watchdog, started right at launch, closes them too when STOP or the pause file appears, a `cod` process starts,
+  the deadline (`-MaxMinutes`, default 50, plus 3 minutes) passes, or the driver itself dies.
+- Every SendInput call and cursor move passes one guard first: STOP, pause file, `cod`, deadline, the owned window (and its
+  process) in the foreground and not minimized, no input since the driver's own last one (the GetLastInputInfo tick, and the
+  cursor while the panel is open), and for a click or wheel notch the root window under the cursor must be the game. A
+  failed guard sends nothing more; a held key or button gets its up event only while the game is still the foreground.
+- Then the run pauses: it writes `<run>\PAUSED` and waits. Delete PAUSED to resume. A step is redone from fresh state only
+  if nothing committing was clicked yet; after Confirm, Apply or a settings checkbox went down the step instead waits on
+  that click's result, and a receipt that landed during the pause fails the trade step. Nothing is ever clicked twice.
+- Clicks only allowlisted panel controls (never Advance, Initialize, Enable, Acknowledge or the bug-report button), the tab
+  headers and list items, at the boxes the panel reports. Keys: Ctrl+Shift+I, Ctrl+A, Enter, Up, Down and digits.
+- Reads no pixels: no screenshots, no frame capture, no desktop or window reads. The owner's `%APPDATA%\SpaceEngineers2`
+  is never used; the result records whether its newest write changed.
+- `-Action State`, `Close` and `Kill` (with `-RunDir`) show, close or kill a run's owned processes and nothing else.
 
 ### Where files go
 
@@ -91,13 +103,3 @@ repo): `STOP`, and one `artifacts\se2-playtests\<run>\` per R01 check with `appd
 `visible-state.json`, `ledger-observations.jsonl`, `evidence\` (a state snapshot per step), `verdicts.json`,
 `r01-result.json`, `actions.log`, `watchdog.log` and `run.json`.
 
-## v0.2.0 check
-
-- `VisibleCheckProbe/`: a capture-only companion plugin for the v0.2.0 check. It loads beside the unmodified, hash-checked
-  Player plugin, and is inert unless `IF_VCHECK_DIR` is set. Request files make it take game-render stills (the main render
-  target's `TakeScreenshotAsync`) or frame-history GIFs (`DumpFrameHistoryAnim`). Neither reads the desktop or another
-  window. It never touches the ledger, the world or input.
-- `Invoke-VisibleCheck.ps1` actions Preflight, Launch, Relaunch, State, Focus, Resume, Click, Wheel, Keys, Text, Still,
-  Gif, Evidence, Close, Kill and Adopt: one action per call, same guards as above. Inputs default to `<WorkDir>\v020\`
-  (`package\`, `probe-build\VisibleCheckProbe.dll`, `seed\` holding one `IF-R00-*` save) or `-PackageDir`, `-ProbeDll`
-  and `-SeedDir`; one `run-<stamp>\` per check goes there too.

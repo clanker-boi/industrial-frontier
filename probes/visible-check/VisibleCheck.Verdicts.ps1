@@ -45,12 +45,23 @@ function Get-VCPreflightProblems {
     return $problems   # callers wrap in @()
 }
 
+# True when input arrived that the driver did not send. $ArmedLastInput is the GetLastInputInfo tick recorded right
+# after the driver's own last input (or at start and at an owner resume); any later tick beyond $ToleranceMs is someone
+# else's. $ArmedCursor is where the driver last put the cursor; $Cursor $null skips the cursor test (the game recentres a
+# captured cursor while the panel is closed). The tick is a 32-bit millisecond counter that wraps.
+$script:VCDriverInputToleranceMs = 16
 function Test-VCHumanInput {
-    param([long]$ArmedLastInput, [long]$LastInput, [int[]]$ArmedCursor, [int[]]$Cursor)
-    if ($LastInput -ne $ArmedLastInput) { return $true }
+    param([long]$ArmedLastInput, [long]$LastInput, [int[]]$ArmedCursor, [int[]]$Cursor, [int]$ToleranceMs = 0)
+    $delta = $LastInput - $ArmedLastInput
+    if ($delta -lt 0) { $delta += 4294967296 }
+    if ($delta -gt $ToleranceMs) { return $true }
+    if ($null -eq $Cursor -or @($Cursor).Count -lt 2 -or $null -eq $ArmedCursor -or @($ArmedCursor).Count -lt 2) { return $false }
     $moved = [Math]::Abs($Cursor[0] - $ArmedCursor[0]) + [Math]::Abs($Cursor[1] - $ArmedCursor[1])
     return $moved -gt $script:VCHumanCursorPixels
 }
+
+# The root window under the click point must be the owned game window (nothing on top of it).
+function Test-VCOwnedRoot([long]$RootAtPoint, [long]$Owned) { $Owned -ne 0 -and $RootAtPoint -eq $Owned }
 
 function Get-VCProp($Object, [string]$Name) {
     if ($null -eq $Object) { return $null }
@@ -178,7 +189,9 @@ function Test-VCLoadVerdict($State) {
 function Test-VCPanelVerdict($State, [bool]$Open) {
     $panel = [string](Get-VCProp (Get-VCProp $State 'ui') 'panel')
     if ($Open) { return New-VCVerdict ($panel -ceq 'Open' -and (Get-VCProp (Get-VCProp $State 'ui') 'topLevel') -eq $true) ('panel ' + $panel) }
-    return New-VCVerdict ($panel -cne 'Open') ('panel ' + $panel)
+    # Closed means the screen says so: state Closed and disposed (what the UI probe accepts), not merely "not Open".
+    $disposed = Get-VCProp (Get-VCProp $State 'ui') 'disposed'
+    return New-VCVerdict ($panel -ceq 'Closed' -and $disposed -eq $true) ('panel ' + $panel + ', disposed ' + $disposed)
 }
 
 function Test-VCTradingVerdict($State, [bool]$Expected, $SettingsTrading) {
