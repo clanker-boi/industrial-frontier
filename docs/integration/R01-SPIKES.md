@@ -1245,23 +1245,24 @@ hidden case. The case uses the Dev-only probe `LedgerW4Probe.Dev.cs` with the
 `-Mode Ledger -LedgerCase W4` harness, and every case asserts concrete
 outcomes. A truncated or unknown fixture scan fails every case.
 
-**Historical verdict:** all eight W4 cases passed the original verifier in
-Batch 2 (source `fdbcb75`, one batch of two launches). Batch 1 found a harness
-fault. Batch 2 changed the economy seed and reran after that source change.
-The strengthened verifier requires evidence the first two batches did not
-collect, including exact full-ring timings and observed haul deltas. Its
-verdict is pending a new hidden batch.
+**Verdict: all eight W4 cases passed the strengthened verifier in Batch 3**
+(source `cf1ca2e`, one batch of two launches). The strengthened verifier
+requires evidence the first two batches did not collect, including exact
+full-ring timings and observed haul deltas. Earlier, all eight passed the
+original verifier in Batch 2 (`fdbcb75`). Batch 1 found a harness fault, and
+Batch 2 changed the economy seed and reran after that source change.
 
 | Item | Value |
 | --- | --- |
-| Date | 2026-12-07, two hidden batches |
+| Date | 2026-12-07 (Batches 1 and 2) and 2026-12-08 (Batch 3) |
 | Command | `-Mode Ledger -LedgerCase W4`, isolated `-appData`, pinned `Build-SE2Ledger.ps1` manifest of the clean candidate |
 | Batch 1 | `ee03450`. Both launches ran, and seven cases passed. PriceResponse failed because the foundry stock never fell (a harness fault; see Bugs) |
-| Batch 2 | `fdbcb75`. Both launches ran and **all eight cases passed** |
+| Batch 2 | `fdbcb75`. Both launches ran and all eight cases passed the original verifier |
+| Batch 3 | `cf1ca2e` (strengthened verifier and probe fields). Both launches ran and **all eight cases passed** |
 | Evidence | Kept local only, outside the repository. Never committed |
 
 Before every batch there was no foreign SE2, no `IF-PAUSE` file, no `cod`
-process, and more than 13 GB of memory was free. A watcher checked for
+process, and more than 12 GB of memory was free. A watcher checked for
 `IF-PAUSE` and `cod` throughout each run, and neither appeared. Every launch
 exited 0 with a clean engine shutdown and no forced stop. Every launch also
 recorded 0 focus samples on an owned process. The owner ran on the current
@@ -1314,6 +1315,40 @@ to the shipped driver alone, so the case can show that the driver ticks.
 
 The Player package forbids the new types. `Test-LedgerSmokePolicy` holds a
 good verdict set and a single-failure bad value for each assertion.
+
+### Batch 3 (strengthened verifier)
+
+The first Batch 3 attempt never launched the game. Claude Code's memory guard
+stopped the batch script while the runner was still preparing, so no case
+ran. The retry on the unchanged `cf1ca2e` started with 16.5 GB free and a
+commit charge of 23.8 of 37.6 GB. The watcher logged memory once a minute.
+Each SE2 launch held about 14 GB private, and the commit charge peaked at 39.1
+of a grown 39.6 GB limit. **Leave about 16 GB of commit headroom before a W4
+batch.**
+
+| Case | Verdict | Key numbers |
+| --- | --- | --- |
+| Bind | **Pass** | Both bound by the real host bind, 2416.1 m apart. The far bind refused `CandidateMissing` |
+| Two-station loop | **Pass** | Buy 60 Applied (245.28, credits 1000 → 754.72). The haul stand-in observed the quarry ore drop by 60 and the foundry ore rise by 60. Sell 60 Applied (817.70, credits 746.09 → 1563.79). Every applied trade moved the account by exactly its receipt total, with no replay |
+| Price response (MKT-003) | **Pass** | Stock 40 → 100 → 85, bid 21.95 → 8.91 → 10.46, at ticks 11480 → 11480 → 11483 |
+| Amendment 7 | **Pass** | Set-up tick 11480 equals the target. Over 77 samples there were 3 single steps, with none backwards, ahead or lagging. Of 3 Advanced results, all were single ticks and 1 was the driver's own |
+| Refusals (MKT-002) | **Pass** | The same five refusals as Batch 2. Each moved no ore and no credits, and its revision changed by exactly the number of economy ticks between submit and completion (0 in every case) |
+| Round trip | **Pass** | 23.15 + 23.65 against a quote of 46.80, sold back for 38.17, a loss of 8.63 |
+| PERF-002 additions | **Pass** | Every timing below was taken at exactly 1,024 receipts, except the fill timings |
+| Copied save | **Pass** | 2 bindings with distinct keys, the same last order and 1,024 receipts. Credits 1129.44 on both sides. The copy's ledger was Active at tick 11483, both ports were Isolated, and the copy's sell Applied |
+
+| Measure (Batch 3) | Value |
+| --- | --- |
+| Ring fill | 1,020 host trades, 0 failures, 0 stale retries. Payload 436,674 bytes, the same in the copy |
+| Fill host trade | Median 16.42 ms for the first 64. With 960 or more receipts: median 16.44 ms and p95 17.25 ms over 65 trades. Maximum 51.0 ms |
+| Trades at 1,024 receipts before and after | Buy 20.5 ms, sell 20.8 ms. The copy's sell took 45.9 ms (its first trade after load) |
+| Economy tick, Advanced | 2.09 ms at 1,024 receipts, 0.74 ms on a small ring (one sample each) |
+| Economy tick, NotDue | 0.0066 ms median at 1,024 receipts (30 samples) |
+| The panel's port read (`CapturePorts`) | 0.0074 ms median at 1,024 receipts (47 samples). 0.0145 ms on a small ring |
+
+Both launches exited 0 with a clean shutdown and no forced stop. There were 0
+focus samples on an owned process and 0 logged warnings. The watcher never
+triggered.
 
 ### Per case (Batch 2)
 
@@ -1372,7 +1407,7 @@ No product bug was found.
 - The foundry site comes from the analytic surface sample, which lay 830 m
   below the quarry's tangent plane at 2.3 km. Its static state was read at
   bind time, about 2 minutes after the spawn, not sampled over the whole run.
-- One run, one world and one spawn point. The Advanced tick timings are one
-  sample each.
+- One world and one spawn point. The Advanced tick timings are one sample
+  each in both batches.
 - Seated presence, the panel's own buttons and the Player build, as in W2
   and W3.
