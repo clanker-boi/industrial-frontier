@@ -71,9 +71,13 @@ $Scripts = Join-Path $RepoRoot 'scripts'
 . (Join-Path $Scripts 'SE2.LedgerSmoke.ps1')
 . (Join-Path $PSScriptRoot 'VisibleCheck.Verdicts.ps1')
 
-$WorkDir = [IO.Path]::GetFullPath($WorkDir).TrimEnd('\', '/')
+$WorkDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($WorkDir).TrimEnd('\', '/')
 if ($WorkDir -match '[\s";]') { Write-Output "REFUSED: -WorkDir must not contain spaces, quotes or semicolons: $WorkDir"; exit 2 }
 if ($WorkDir.StartsWith($RepoRoot, [StringComparison]::OrdinalIgnoreCase)) { Write-Output 'REFUSED: -WorkDir is inside the repo'; exit 2 }
+foreach ($name in 'LedgerBuildManifest', 'SeedSave', 'PackageDir', 'ProbeDll', 'SeedDir', 'RunDir') {
+    $v = Get-Variable -Name $name -ValueOnly
+    if ($v) { Set-Variable -Name $name -Value $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($v) }
+}
 $StopFile = Join-Path $WorkDir 'STOP'
 $V020 = Join-Path $WorkDir 'v020'
 if (-not $PackageDir) { $PackageDir = Join-Path $V020 'package' }
