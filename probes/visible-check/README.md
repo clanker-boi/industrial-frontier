@@ -92,6 +92,12 @@ Enter. Controls below the fold are scrolled into view with the wheel first.
   that click's result, and a receipt that landed during the pause fails the trade step. Nothing is ever clicked twice.
 - Clicks only allowlisted panel controls (never Advance, Initialize, Enable, Acknowledge or the bug-report button), the tab
   headers and list items, at the boxes the panel reports. Keys: Ctrl+Shift+I, Ctrl+A, Enter, Up, Down and digits.
+- If the game loses the foreground between a key or button going down and its release, the release is deliberately NOT
+  sent (it would land in whatever window is in front). So after a PAUSED, Ctrl, Shift or the left mouse button may still
+  read as held: tap them once to clear before resuming.
+- If every click pauses with "another window is under the click point" on the first run, the likely cause is that the
+  game's render window is not the root (GetAncestor GA_ROOT) of the window under the cursor, not a real overlap. Report it
+  with the run's `actions.log`; do not work around the check.
 - Reads no pixels: no screenshots, no frame capture, no desktop or window reads. The owner's `%APPDATA%\SpaceEngineers2`
   is never used; the result records whether its newest write changed.
 - `-Action State`, `Close` and `Kill` (with `-RunDir`) show, close or kill a run's owned processes and nothing else.

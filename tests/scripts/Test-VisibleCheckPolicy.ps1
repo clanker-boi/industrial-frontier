@@ -135,6 +135,16 @@ foreach ($needle in @('$script:OwnsGame = $true', '$run.launcherTicks = $launche
 }
 Assert-True ($r01 -match '(?s)\$launcher = \[Diagnostics\.Process\]::Start.*\} finally \{\s+Stop-OwnedOnExit') 'Invoke-R01 must stop the owned tree in a finally (Ctrl+C, throw, exit)'
 Assert-True ((Get-DriverFunction 'Fail').Extent.Text.Contains('Stop-OwnedOnExit')) 'a refusal after the launch stops the owned tree'
+# The exit path stops from the in-memory record (run.json may be stale), and kills the launcher by handle as a last resort.
+$onExit = (Get-DriverFunction 'Stop-OwnedOnExit').Extent.Text
+Assert-True ($onExit.Contains('$run = if ($script:OwnedRun) { $script:OwnedRun } else { Read-RunOrNull }')) 'stop from the in-memory run record first'
+Assert-True ($onExit.Contains('$script:Launcher.Kill($true)')) 'the launcher handle is the last resort'
+Assert-True ($r01.IndexOf('$script:OwnedRun = $run') -ge 0 -and $r01.IndexOf('$script:OwnedRun = $run') -lt $r01.IndexOf('$launcher = [Diagnostics.Process]::Start($start)')) 'the in-memory record is armed before the launch'
+Assert-True ($r01.Contains('$script:Launcher = $launcher')) 'the launcher handle is kept'
+# run.json: replaced with retries; read with full sharing.
+$save = (Get-DriverFunction 'Save-Run').Extent.Text
+Assert-True ($save.Contains('Move-Item -LiteralPath $tmp -Destination (Get-RunFile) -Force; return') -and $save.Contains('if ($try -ge 8) { throw }') -and $save.Contains('Start-Sleep -Milliseconds (50 * $try)')) 'Save-Run retries the replace with a backoff'
+Assert-True ((Get-DriverFunction 'Read-RunOrNull').Extent.Text.Contains('[IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete')) 'run.json is read with full sharing'
 Assert-True ((Get-DriverFunction 'Get-OwnedTree').Extent.Text.Contains('Get-ProcessIfSame ([int]$run.launcherPid) ([long]$run.launcherTicks)')) 'the launcher is matched by pid and start time'
 Assert-True ((Get-DriverFunction 'Stop-OwnedTree').Extent.Text.Contains('Stop-Process -Id $p.Id -Force')) 'the owned tree is killed when WM_CLOSE is not enough'
 Assert-True ($driver -match '(?s)''Watchdog'' \{.*Get-ProcessIfSame \$DriverPid \$DriverTicks.*Stop-OwnedTree \$run 60') 'the watchdog closes the owned tree when the driver dies'

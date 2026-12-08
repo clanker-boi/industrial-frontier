@@ -158,7 +158,12 @@ function Get-SafetyProblems {
 function Get-RunFile { Join-Path $RunDir 'run.json' }
 function Read-RunOrNull {
     if (-not $RunDir -or -not (Test-Path -LiteralPath (Get-RunFile))) { return $null }
-    try { Get-Content -LiteralPath (Get-RunFile) -Raw | ConvertFrom-Json -AsHashtable } catch { $null }
+    try {
+        # Share read, write and delete, so the driver's replace of run.json never fails on this reader.
+        $fs = [IO.File]::Open((Get-RunFile), [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete)
+        try { $text = ([IO.StreamReader]::new($fs)).ReadToEnd() } finally { $fs.Dispose() }
+        $text | ConvertFrom-Json -AsHashtable
+    } catch { $null }
 }
 function Read-Run {
     $run = Read-RunOrNull
@@ -169,7 +174,15 @@ function Save-Run($run) {
     # Atomic: the watchdog reads run.json while the driver writes it.
     $tmp = (Get-RunFile) + '.tmp'
     $run | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $tmp -Encoding utf8
-    Move-Item -LiteralPath $tmp -Destination (Get-RunFile) -Force
+    # A reader (the watchdog, an antivirus scan) can hold run.json for a moment: retry the replace with a short backoff.
+    for ($try = 1; ; $try++) {
+        try { Move-Item -LiteralPath $tmp -Destination (Get-RunFile) -Force; return }
+        catch {
+            # Sharing violations surface as IOException or UnauthorizedAccessException, possibly wrapped by the cmdlet.
+            if ($try -ge 8) { throw }
+            Start-Sleep -Milliseconds (50 * $try)
+        }
+    }
 }
 function Get-ProcessIfSame([int]$Id, [long]$Ticks) {
     if ($Id -le 0 -or $Ticks -le 0) { return $null }
@@ -225,9 +238,18 @@ function Stop-OwnedOnExit([string]$Why) {
     $script:OwnsGame = $false
     $script:InputGuard = $null
     try { Send-GuardedInput -ReleaseHeld } catch { }
-    $run = Read-RunOrNull
-    if ($run) { $null = Stop-OwnedTree $run 30 $Why } else { Write-Step "could not read run.json to stop the owned processes ($Why)" }
+    # The in-memory run record first (run.json may be stale if a save failed); the file only when there is none.
+    $run = if ($script:OwnedRun) { $script:OwnedRun } else { Read-RunOrNull }
+    if ($run) { try { $null = Stop-OwnedTree $run 30 $Why } catch { Write-Step "stopping the owned tree failed: $($_.Exception.Message)" } }
+    else { Write-Step "no run record to stop the owned processes from ($Why)" }
+    # Last resort: the launcher's own handle, when its start time never reached the record (the tree goes with it).
+    if ($script:Launcher) {
+        try { if (-not $script:Launcher.HasExited) { $script:Launcher.Kill($true); Write-Step "killed the launcher tree by handle (pid $($script:Launcher.Id))" } }
+        catch { Write-Step "could not kill the launcher by handle: $($_.Exception.Message)" }
+    }
 }
+$script:OwnedRun = $null
+$script:Launcher = $null
 function Fail([string]$Text) {
     Write-Step ('REFUSED: ' + $Text)
     Stop-OwnedOnExit 'refused after the launch'
@@ -1043,7 +1065,9 @@ function Invoke-R01 {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     try {
         # From the launch on, every way out (return, throw, exit, Ctrl+C) passes the finally below.
+        $script:OwnedRun = $run          # the in-memory record is what every exit path stops (run.json is a copy)
         $launcher = [Diagnostics.Process]::Start($start)
+        $script:Launcher = $launcher     # a handle to this very process: usable even before its start time is known
         $script:OwnsGame = $true
         $run.launcherPid = $launcher.Id
         $run.launcherTicks = $launcher.StartTime.ToUniversalTime().Ticks
@@ -1068,7 +1092,7 @@ function Invoke-R01 {
         # Close the game (also after an abort), then the last verdict.
         $script:InputGuard = $null
         Send-GuardedInput -ReleaseHeld
-        $closed = Stop-OwnedTree (Read-Run) 120 'end of the check'
+        $closed = Stop-OwnedTree $run 120 'end of the check'
         $script:OwnsGame = $false
         if (-not $aborted) {
             Add-R01Verdict 'game-exit' 'WM_CLOSE to the owned window; the launcher and engine exit within 120 s' (New-VCVerdict $closed $(if ($closed) { 'exited' } else { 'killed after 120 s' }))
