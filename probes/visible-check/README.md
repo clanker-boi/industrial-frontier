@@ -114,8 +114,9 @@ Enter. Controls below the fold are scrolled into view with the wheel first.
   process) in the foreground and not minimized, no input since the driver's own last one (the GetLastInputInfo tick, and the
   cursor while the panel is open), and for a click or wheel notch the root window under the cursor must be the game. A
   failed guard sends nothing more; a held key or button gets its up event only while the game is still the foreground.
-- Then the run pauses: it writes `<run>\PAUSED` and waits. Delete PAUSED once to resume (if the game is not in front,
-  click its title bar once afterwards; the run goes on after 5 s without input). Every human-input pause first logs its
+- Then the run pauses: it writes `<run>\PAUSED` and waits. Delete PAUSED once to resume. If the game is not in front
+  after that, a second PAUSED appears asking for one click on the SE2 title bar: click it and do NOT delete that one
+  (it goes away by itself after 5 s without input). Every human-input pause first logs its
   diagnostics to `actions.log` and `<run>\pauses.jsonl`: which test fired (the input tick or the cursor), the
   GetLastInputInfo tick against the driver's own last-send tick and what it sent, the time since, the cursor against
   where the driver left it, whether the game was in front and the running input tools. A tick a few ms after a driver
@@ -133,11 +134,13 @@ Enter. Controls below the fold are scrolled into view with the wheel first.
 - Reads no pixels: no screenshots, no frame capture, no desktop or window reads. The owner's `%APPDATA%\SpaceEngineers2`
   is never used; the result records whether its newest write changed.
 - `-Action State`, `Close` and `Kill` (with `-RunDir`) show, close or kill a run's owned processes and nothing else.
-- `-NotifyCommand` (R01 and OwnerPlay; default none) runs on every pause and at the end. A script block, or text in braces,
-  runs in the driver with the arguments event, message and run folder. Any other text is a command line for `cmd.exe`,
-  started in a hidden window so it never takes the foreground. Both see `IF_VC_EVENT` (`pause` or `end`),
-  `IF_VC_MESSAGE` and `IF_VC_RUNDIR`. It is waited on for 30 s at most, and a failure is only logged. Example:
-  `-NotifyCommand '{ param($e, $m) [console]::Beep() }'`.
+- `-NotifyCommand` (R01 and OwnerPlay; default none) runs on every pause, at the end, and (OwnerPlay) 5 minutes before
+  the cap. A script block, or text in braces, runs in its own runspace with the arguments event, message and run folder.
+  Any other text is a command line for `cmd.exe`, started in a hidden window so it never takes the foreground. Both see
+  `IF_VC_EVENT` (`pause`, `warning` or `end`), `IF_VC_MESSAGE` and `IF_VC_RUNDIR`. Treat these as untrusted text: the
+  event and message are reduced to letters, digits, space and `.,:()_-` and cut at 200 characters, and `-WorkDir`
+  refuses shell metacharacters, but quote them anyway. Either form is waited on for 30 s at most (a script block still
+  running then is abandoned), and a failure is only logged. Example: `-NotifyCommand '{ param($e, $m) [console]::Beep() }'`.
 
 ### Where files go
 

@@ -61,6 +61,10 @@ Optional checks:
 - Or create the `STOP` file in the work folder (default `%LOCALAPPDATA%\IndustrialFrontier\visible-check\STOP`), or the
   pause file `~\IF-PAUSE`. Either closes the game within seconds (WM_CLOSE, then a kill after 60 s). So does a `cod`
   process starting, or the session cap (`-MaxMinutes`, default 75).
+- The cap, STOP and `~\IF-PAUSE` all close the LIVE game, even mid-flight. Only play progress in the disposable save copy
+  is lost; your own saves and `%APPDATA%\SpaceEngineers2` are never touched. Five minutes before the cap, `actions.log`
+  says "closing in 5 min" and `-NotifyCommand` (if given) gets a `warning` event. For a longer session, start with a
+  higher cap, for example `-MaxMinutes 90` (90 is the most).
 - A hidden watchdog closes the game too if the OwnerPlay window itself is closed.
 - Afterwards, `owner-play-result.json` in the run folder holds the summary from the player plugin's own log: the ledger
   load, the Exchange host and the last bound-port read. Send that and your note.

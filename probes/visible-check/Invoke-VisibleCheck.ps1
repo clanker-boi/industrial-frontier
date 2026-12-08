@@ -55,7 +55,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][ValidateSet('R01Preflight', 'R01', 'OwnerPlay', 'State', 'Close', 'Kill', 'Watchdog')][string]$Action,
-    # Every run folder and the STOP file live here. Outside the repo; no spaces or quotes.
+    # Every run folder and the STOP file live here. Outside the repo; no spaces, quotes or shell metacharacters.
     [string]$WorkDir = (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'IndustrialFrontier\visible-check'),
     [string]$Game2Dir = $env:SE2_GAME2_DIR,
     [string]$SteamDir,
@@ -75,8 +75,10 @@ param(
     [ValidateRange(10, 300)][int]$TimeoutSeconds = 90,
     # R01 and OwnerPlay: run on every pause and at the end; default none. A script block (or text in braces, '{ ... }')
     # runs in this process with the arguments event, message and run folder; any other text is a command line for
-    # cmd.exe, started hidden so it never takes the foreground. Both see IF_VC_EVENT (pause or end), IF_VC_MESSAGE and
-    # IF_VC_RUNDIR. Waited on for at most 30 s; a failure is logged and never stops the run.
+    # cmd.exe, started hidden so it never takes the foreground. Both see IF_VC_EVENT (pause, warning or end), IF_VC_MESSAGE and
+    # IF_VC_RUNDIR. Treat them as untrusted text: the event and message are reduced to [A-Za-z0-9 .,:()_-] and 200
+    # characters, but quote them anyway. Waited on for at most 30 s (a script block runs in its own runspace and is
+    # abandoned on timeout); a failure is logged and never stops the run.
     [object]$NotifyCommand = $null,
     # Watchdog only: the driver process it watches (pid and start time).
     [int]$DriverPid = 0,
@@ -95,7 +97,7 @@ $Scripts = Join-Path $RepoRoot 'scripts'
 . (Join-Path $PSScriptRoot 'VisibleCheck.Verdicts.ps1')
 
 $WorkDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($WorkDir).TrimEnd('\', '/')
-if ($WorkDir -match '[\s";]') { Write-Output "REFUSED: -WorkDir must not contain spaces, quotes or semicolons: $WorkDir"; exit 2 }
+if ($WorkDir -match '[\s";&|<>%^!]') { Write-Output "REFUSED: -WorkDir must not contain spaces, quotes, semicolons or shell metacharacters (& | < > % ^ !): $WorkDir"; exit 2 }
 if ($WorkDir.StartsWith($RepoRoot, [StringComparison]::OrdinalIgnoreCase)) { Write-Output 'REFUSED: -WorkDir is inside the repo'; exit 2 }
 foreach ($name in 'LedgerBuildManifest', 'SeedSave', 'RunDir') {
     $v = Get-Variable -Name $name -ValueOnly
@@ -387,21 +389,47 @@ function Reset-InputBaseline {
     $script:Sent.sentAtTick = [long][VcNative]::Now()
 }
 
-# -NotifyCommand on a pause or at the end. Never fatal, never focuses anything (a command line runs in a hidden window).
+# Text handed to the notify command: only [A-Za-z0-9 .,:()_-] survive (no & | > < " % ^ for a cmd.exe echo), at most 200
+# characters. An abort message can carry a script position, so it is never passed through raw.
+function ConvertTo-NotifyText([string]$Text) {
+    $safe = (([string]$Text) -replace '[^A-Za-z0-9 .,:()_-]', ' ' -replace '\s+', ' ').Trim()
+    if ($safe.Length -gt 200) { $safe = $safe.Substring(0, 200) }
+    $safe
+}
+
+# -NotifyCommand on a pause or at the end. Never fatal, never focuses anything (a command line runs in a hidden window),
+# never waits more than 30 s: a script block runs in its own runspace and is abandoned on timeout. The event and message
+# are sanitized (ConvertTo-NotifyText); the run folder is under -WorkDir, which refuses spaces and shell metacharacters.
 function Invoke-Notify([string]$Event, [string]$Message) {
     if ($null -eq $NotifyCommand -or ($NotifyCommand -is [string] -and -not $NotifyCommand.Trim())) { return }
+    $Event = ConvertTo-NotifyText $Event
+    $Message = ConvertTo-NotifyText $Message
     $env:IF_VC_EVENT = $Event; $env:IF_VC_MESSAGE = $Message; $env:IF_VC_RUNDIR = [string]$RunDir
     try {
-        $block = if ($NotifyCommand -is [scriptblock]) { $NotifyCommand }
-            elseif (([string]$NotifyCommand).Trim() -match '^\{(?s)(.*)\}$') { [scriptblock]::Create($Matches[1]) } else { $null }
-        if ($block) {
-            $null = & $block $Event $Message ([string]$RunDir)
+        $blockText = if ($NotifyCommand -is [scriptblock]) { $NotifyCommand.ToString() }
+            elseif (([string]$NotifyCommand).Trim() -match '^\{(?s)(.*)\}$') { $Matches[1] } else { $null }
+        if ($null -ne $blockText) {
+            $ps = [powershell]::Create()
+            $null = $ps.AddScript($blockText).AddArgument($Event).AddArgument($Message).AddArgument([string]$RunDir)
+            $handle = $ps.BeginInvoke()
+            if (-not $handle.AsyncWaitHandle.WaitOne(30000)) {
+                $null = $ps.BeginStop($null, $null)   # abandoned: never waited on again
+                Write-Step "notify script block still running after 30 s ($Event); abandoned"
+                return
+            }
+            try {
+                $null = $ps.EndInvoke($handle)
+                if ($ps.Streams.Error.Count) { throw $ps.Streams.Error[0].Exception }
+            } finally { $ps.Dispose() }
         } else {
             $p = Start-Process -FilePath $env:ComSpec -ArgumentList ('/d /c ' + ([string]$NotifyCommand).Trim()) -WindowStyle Hidden -PassThru
-            if (-not $p.WaitForExit(30000)) { Write-Step "notify command still running after 30 s ($Event); not waiting for it" }
+            if (-not $p.WaitForExit(30000)) { Write-Step "notify command still running after 30 s ($Event); not waiting for it"; return }
         }
         Write-Step "notified ($Event)"
-    } catch { Write-Step "notify command failed ($Event): $($_.Exception.Message)" }
+    } catch {
+        $e = $_.Exception; while ($e.InnerException) { $e = $e.InnerException }
+        Write-Step "notify command failed ($Event): $($e.Message)"
+    }
     finally { foreach ($n in 'IF_VC_EVENT', 'IF_VC_MESSAGE', 'IF_VC_RUNDIR') { Remove-Item -LiteralPath "env:$n" -ErrorAction SilentlyContinue } }
 }
 
@@ -609,8 +637,9 @@ function Confirm-R01Armed { Assert-R01NoHumanInput }
 # front it asks for one title-bar click in a PAUSED it removes itself, and takes the new input baseline after 5 s quiet.
 function Enter-R01Pause([string]$Why) {
     $paused = Join-Path $RunDir 'PAUSED'
-    Set-Content -LiteralPath $paused -Value (('{0:o} {1}. Delete this file to resume (once is enough; if the game is not in front, then click ' +
-        'the SE2 title bar once). Create {2} to stop.') -f [DateTime]::UtcNow, $Why, $StopFile)
+    Set-Content -LiteralPath $paused -Value (('{0:o} {1}. Delete this file to resume. If the game is not in front after that, a second PAUSED ' +
+        'appears asking you to click the SE2 title bar once: click it, and do NOT delete that second file (it goes away by itself after 5 s ' +
+        'without input). Create {2} to stop.') -f [DateTime]::UtcNow, $Why, $StopFile)
     Write-R01 "PAUSED: $Why (delete $paused to resume)"
     Invoke-Notify 'pause' $Why
     while (Test-Path -LiteralPath $paused) { Assert-R01Running; Start-Sleep -Seconds 1 }
@@ -1341,8 +1370,15 @@ function Invoke-OwnerPlay {
             Connect-Game $run -NoMove
             Write-Step "the game is yours: play by hand (this driver sends no input). Quit the game normally to end, or create $StopFile"
             $empty = 0
+            $warnAt = [long]$run.deadlineTicks - [TimeSpan]::FromMinutes(5).Ticks
+            $warned = $false
             while (-not $why) {
                 Start-Sleep -Seconds 2
+                if (-not $warned -and [DateTime]::UtcNow.Ticks -ge $warnAt) {
+                    $warned = $true
+                    Write-Step "closing in 5 min: the cap ($($run.deadlineUtc)) closes the game; only play progress in this disposable copy is lost"
+                    Invoke-Notify 'warning' 'OwnerPlay closing in 5 min (cap reached)'
+                }
                 $empty = if (@(Get-OwnedTree $run).Count) { 0 } else { $empty + 1 }
                 $why = Get-VCOwnerPlayStop -EmptyLooks $empty -StopExists (Test-Path -LiteralPath $StopFile) -PauseExists (Test-Path -LiteralPath $PauseFile) `
                     -CodRunning (Test-CodRunning) -NowTicks ([DateTime]::UtcNow.Ticks) -DeadlineTicks ([long]$run.deadlineTicks)

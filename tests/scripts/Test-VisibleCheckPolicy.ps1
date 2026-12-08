@@ -45,7 +45,7 @@ foreach ($pattern in @(
     Assert-True ($driver -match $pattern) "driver parameter missing: $pattern"
 }
 Assert-True ($driver.Contains("if (`$WorkDir.StartsWith(`$RepoRoot, [StringComparison]::OrdinalIgnoreCase))")) 'the work folder must be refused inside the repo'
-Assert-True ($driver.Contains("`$WorkDir -match '[\s"";]'")) 'the work folder must be refused with spaces or quotes'
+Assert-True ($driver.Contains("`$WorkDir -match '[\s"";&|<>%^!]'")) 'the work folder must be refused with spaces, quotes or shell metacharacters'
 
 # ---- safety: refuse, stop, pause ----
 foreach ($needle in @(
@@ -171,27 +171,48 @@ Assert-True ($driver.Contains('[object]$NotifyCommand = $null')) 'NotifyCommand 
 $notifyCalls = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -ceq 'Invoke-Notify' }, $true))
 Assert-True ((@($notifyCalls | ForEach-Object { Get-EnclosingFunctionName $_ } | Sort-Object -Unique) -join ',') -ceq 'Enter-R01Pause,Fail,Invoke-OwnerPlay,Invoke-R01,Wait-R01Ready') 'notify on every pause and at every end'
 $notify = (Get-DriverFunction 'Invoke-Notify').Extent.Text
-Assert-True ($notify.Contains('-WindowStyle Hidden -PassThru') -and $notify.Contains('$p.WaitForExit(30000)') -and $notify.Contains('} catch { Write-Step "notify command failed')) 'the notify command is hidden, bounded and never fatal'
-# Run the real function (lifted from the driver) on stubs: a script block, braced text, none, and a failing block.
+Assert-True ($notify.Contains('-WindowStyle Hidden -PassThru') -and $notify.Contains('$p.WaitForExit(30000)') -and $notify.Contains('Write-Step "notify command failed')) 'the notify command is hidden, bounded and never fatal'
+# The script-block form has the same 30 s bound: its own runspace, abandoned on timeout.
+Assert-True ($notify.Contains('$ps = [powershell]::Create()') -and $notify.Contains('$handle.AsyncWaitHandle.WaitOne(30000)') -and $notify.Contains('$null = $ps.BeginStop($null, $null)')) 'a script block is bounded to 30 s and abandoned'
+Assert-True ($notify -notmatch '& \$block') 'a script block never runs inline in the driver'
+# The event and message are sanitized before they reach the environment or the command.
+$sanitizeAt = $notify.IndexOf('$Message = ConvertTo-NotifyText $Message')
+Assert-True ($sanitizeAt -gt 0 -and $notify.IndexOf('$Event = ConvertTo-NotifyText $Event') -gt 0 -and $sanitizeAt -lt $notify.IndexOf('$env:IF_VC_MESSAGE = $Message')) 'the message is sanitized before IF_VC_MESSAGE'
+$sanitize = (Get-DriverFunction 'ConvertTo-NotifyText').Extent.Text
+. ([scriptblock]::Create($sanitize))
+$dirty = 'driver error: x & del y | z > "f" %PATH% ^ <a> !b! ' + ('q' * 300)
+$clean = ConvertTo-NotifyText $dirty
+Assert-True ($clean -notmatch '[^A-Za-z0-9 .,:()_-]' -and $clean.Length -le 200 -and $clean.StartsWith('driver error: x del y z f PATH a b')) "notify text is sanitized and capped ($clean)"
+Assert-True ((ConvertTo-NotifyText 'R01 PASS: 15/15 steps (31.4 min)') -ceq 'R01 PASS: 15 15 steps (31.4 min)') 'plain text survives'
+Assert-True ($driver.Contains("`$WorkDir -match '[\s"";&|<>%^!]'")) 'the work folder refuses shell metacharacters (the run folder reaches IF_VC_RUNDIR)'
+# OwnerPlay: a warning 5 minutes before the cap, in actions.log and to the notify command.
+$ownerPlay = (Get-DriverFunction 'Invoke-OwnerPlay').Extent.Text
+Assert-True ($ownerPlay.Contains('$warnAt = [long]$run.deadlineTicks - [TimeSpan]::FromMinutes(5).Ticks') -and $ownerPlay.Contains('Write-Step "closing in 5 min') -and
+    $ownerPlay.Contains("Invoke-Notify 'warning' 'OwnerPlay closing in 5 min")) 'OwnerPlay warns 5 minutes before the cap'
+# The human-pause PAUSED text says a second PAUSED may follow and must not be deleted.
+Assert-True ((Get-DriverFunction 'Enter-R01Pause').Extent.Text -match '(?s)a second PAUSED.*click the SE2 title bar once.*do NOT delete that second file') 'the pause text warns about the second PAUSED'
+# Run the real function (lifted from the driver) on stubs: a script block, braced text, none, and a failing block. The
+# block runs in its own runspace, so it reports back through a process environment variable.
 $script:NotifyLog = [Collections.Generic.List[string]]::new()
 function Write-Step([string]$Text) { $script:NotifyLog.Add($Text) }
 . ([scriptblock]::Create($notify))
 $RunDir = 'run-folder'
-$script:Got = $null
-$NotifyCommand = { param($e, $m, $r) $script:Got = "$e|$m|$r|$env:IF_VC_EVENT" }
-Invoke-Notify 'pause' 'why'
-Assert-True ($script:Got -ceq 'pause|why|run-folder|pause') "a script block gets the event, message and run folder ($script:Got)"
+$env:VC_NOTIFY_TEST_GOT = $null
+$NotifyCommand = { param($e, $m, $r) $env:VC_NOTIFY_TEST_GOT = "$e|$m|$r|$env:IF_VC_EVENT|$env:IF_VC_MESSAGE" }
+Invoke-Notify 'pause' 'why & <x>'
+Assert-True ($env:VC_NOTIFY_TEST_GOT -ceq 'pause|why x|run-folder|pause|why x') "a script block gets the sanitized event, message and run folder ($env:VC_NOTIFY_TEST_GOT)"
 Assert-True ($null -eq $env:IF_VC_EVENT) 'the notify environment is cleared afterwards'
-$NotifyCommand = '{ param($e, $m) $script:Got = "text-$e-$m" }'
+$NotifyCommand = '{ param($e, $m) $env:VC_NOTIFY_TEST_GOT = "text-$e-$m" }'
 Invoke-Notify 'end' 'done'
-Assert-True ($script:Got -ceq 'text-end-done') "braced text runs as a script block ($script:Got)"
+Assert-True ($env:VC_NOTIFY_TEST_GOT -ceq 'text-end-done') "braced text runs as a script block ($env:VC_NOTIFY_TEST_GOT)"
 $NotifyCommand = $null; $script:NotifyLog.Clear()
 Invoke-Notify 'end' 'x'
 Assert-True ($script:NotifyLog.Count -eq 0) 'no notify command, nothing runs'
 $NotifyCommand = { throw 'boom' }
 Invoke-Notify 'end' 'x'
-Assert-True (@($script:NotifyLog | Where-Object { $_ -like 'notify command failed (end): boom' }).Count -eq 1) 'a failing notify is logged, not thrown'
-Remove-Item function:Write-Step, function:Invoke-Notify
+Assert-True (@($script:NotifyLog | Where-Object { $_ -like 'notify command failed (end): boom' }).Count -eq 1) ('a failing notify is logged, not thrown: ' + ($script:NotifyLog -join ' / '))
+Remove-Item env:VC_NOTIFY_TEST_GOT -ErrorAction SilentlyContinue
+Remove-Item function:Write-Step, function:Invoke-Notify, function:ConvertTo-NotifyText
 Write-Host 'PASS: no focus calls, ready waits, one-delete resume, input preflight, pause diagnostics and notify are in place.'
 Assert-True (-not $driver.Contains('Set-Armed') -and -not $driver.Contains('Set-R01Armed')) 'no unconditional re-arm after actions'
 Assert-True ((Get-DriverFunction 'Confirm-R01Armed').Extent.Text.Contains('Assert-R01NoHumanInput')) 'after an action the driver checks for human input'
