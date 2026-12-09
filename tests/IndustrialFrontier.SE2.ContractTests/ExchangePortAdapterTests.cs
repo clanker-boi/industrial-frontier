@@ -654,25 +654,87 @@ public sealed class ExchangePortAdapterTests
 
     // Regression (bound-depot, hidden run): the settle window used to start at the FIRST survey (the first look the panel
     // took), so a bind made a minute after load still saw an age of 0 and was refused ConveyorUnknown. The ledger session
-    // now starts the clock when it finishes loading.
+    // starts the clock at load through ExchangePorts.StartSettleClock. The two worlds below are two readers over the SAME
+    // session and clock (as the load-time start and the host's survey are in the plugin).
+    private static FakePortWorld ClockedWorld(SessionAgeClock clock, object session, Func<TimeSpan?> gameTime) =>
+        new() { Player = new PortPoint(0, 0, 0), AgeSource = () => clock.Age(session, gameTime()) };
+
     [Fact]
-    public void TheSettleClockIsStartedWhenTheLedgerSessionLoadsNotAtTheFirstSurvey()
+    public void TheSettleClockStartsOnLoadSoTheFirstSurveyAMinuteLaterIsAlreadySettled()
     {
         long now = 0;
         var clock = new SessionAgeClock(() => now);
         object session = new();
-        var game = TimeSpan.FromDays(8);
-        clock.Age(session, game); // the load-time start
+        var game = TimeSpan.FromDays(8); // a saved game's clock does not start at zero
+        var loader = ClockedWorld(clock, session, () => game);
+        Assert.True(ExchangePorts.StartSettleClock(loader));
         now += 66_000;
         game += TimeSpan.FromSeconds(66);
-        Assert.True(clock.Age(session, game) >= ExchangePorts.SettleWindow); // the first survey, 66 s later, is already settled
+        var surveyor = ClockedWorld(clock, session, () => game);
+        var container = surveyor.AddContainer(new PortPoint(20, 0, 0), blockAt: new PortPoint(0, 4, 3));
+        container.Reach = 0;
+        container.Linked = false;
+        var survey = ExchangePorts.SurveyBindCandidates(surveyor, Exchange())!;
+        Assert.False(survey.Settling);
+        Assert.True(survey.SessionAgeSeconds >= ExchangePorts.SettleWindow.TotalSeconds);
+        Assert.False(survey.Candidates.Single().ConveyorConnected); // Isolated, so a bind is not refused ConveyorUnknown
+        // Without the load-time start the first survey is the start: age 0, settling, conveyor unknown (the old behaviour).
+        object other = new();
+        var lazy = ClockedWorld(clock, other, () => game);
+        var late = lazy.AddContainer(new PortPoint(20, 0, 0), blockAt: new PortPoint(0, 4, 3));
+        late.Reach = 0;
+        late.Linked = false;
+        var first = ExchangePorts.SurveyBindCandidates(lazy, Exchange())!;
+        Assert.True(first.Settling);
+        Assert.Null(first.Candidates.Single().ConveyorConnected);
+    }
+
+    [Fact]
+    public void AnUnreadableGameTimeAtLoadIsRetriedAndLoggedOnceNotSwallowed()
+    {
+        long now = 0;
+        var clock = new SessionAgeClock(() => now);
+        object session = new();
+        TimeSpan? game = null; // IGameTime missing at load
+        var world = ClockedWorld(clock, session, () => game);
+        var lines = new List<string>();
+        var starter = new SettleClockStarter(() => ExchangePorts.StartSettleClock(world), lines.Add);
+        Assert.False(starter.Ensure());
+        Assert.False(starter.Ensure());
+        Assert.Single(lines); // one Verbose line, however many retries
+        Assert.Contains("not started", lines[0]);
+        Assert.False(starter.Started);
+        now += 5_000;
+        game = TimeSpan.FromDays(8); // the next tick reads it: the clock starts here, as early as it could
+        Assert.True(starter.Ensure());
+        Assert.True(starter.Started);
+        now += 61_000;
+        game += TimeSpan.FromSeconds(61);
+        Assert.True(clock.Age(session, game) >= ExchangePorts.SettleWindow);
+        var calls = 0;
+        var once = new SettleClockStarter(() => { calls++; return true; }, _ => { });
+        once.Ensure();
+        once.Ensure();
+        Assert.Equal(1, calls); // idempotent once running
+        // A throwing start is logged and retried, never swallowed silently.
+        var failing = new List<string>();
+        var broken = new SettleClockStarter(() => throw new InvalidOperationException(), failing.Add);
+        Assert.False(broken.Ensure());
+        Assert.Single(failing);
+    }
+
+    [Fact]
+    public void TheLedgerSessionStartsTheClockAtLoadAndTheEconomyTickRetriesIt()
+    {
+        // The wiring (engine-bound, so pinned by source): load starts it, the economy host retries it on its readings.
         var root = Repo();
-        var component = File.ReadAllText(Path.Combine(root, "src", "IndustrialFrontier.SE2.Plugin", "LedgerSessionComponent.cs"));
+        var plugin = Path.Combine(root, "src", "IndustrialFrontier.SE2.Plugin");
+        var component = File.ReadAllText(Path.Combine(plugin, "LedgerSessionComponent.cs"));
         var loaded = component[component.IndexOf("protected override void OnSessionLoaded()", StringComparison.Ordinal)..];
         loaded = loaded[..loaded.IndexOf("}", StringComparison.Ordinal)];
         Assert.Contains("StartSettleClock();", loaded);
-        var native = File.ReadAllText(Path.Combine(root, "src", "IndustrialFrontier.SE2.Plugin", "ExchangePortNative.cs"));
-        Assert.Contains("partial void StartSettleClock() => RetailExchangePortProvider.Instance.StartSettleClock(Session);", native);
+        Assert.Contains("new EconomyTickHost(server, RetrySettleClockNow)", component);
+        Assert.Contains("onTimeRead", File.ReadAllText(Path.Combine(plugin, "EconomyTickHost.cs")));
     }
 
     [Fact]
@@ -855,6 +917,7 @@ internal sealed class FakePortWorld : IExchangePortWorld
     public List<FakeContainer> Containers { get; } = [];
     public bool OnScene { get; set; } = true;
     public TimeSpan? Age { get; set; } = TimeSpan.FromMinutes(5);
+    public Func<TimeSpan?>? AgeSource { get; set; }
     public bool ThrowOnAge { get; set; }
     public PortPoint? Player { get; set; }
     public PortItemDefinition? Item { get; set; } = IronOre;
@@ -882,7 +945,7 @@ internal sealed class FakePortWorld : IExchangePortWorld
 
     public bool OnServerScene() => OnScene;
 
-    public TimeSpan? SessionAge() => ThrowOnAge ? throw new InvalidOperationException("age") : Age;
+    public TimeSpan? SessionAge() => ThrowOnAge ? throw new InvalidOperationException("age") : AgeSource is { } source ? source() : Age;
 
     public PortScan SlotsAtCell(Func<PortPoint, bool> gridMatches, int cellX, int cellY, int cellZ, int maxGrids)
     {

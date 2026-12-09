@@ -747,7 +747,15 @@ internal sealed class LedgerPanelViewModel : ScreenViewModel
 
     private string copyStatus = string.Empty;
 
-    private bool CanCopyDiagnostics => binding.CurrentDiagnostics is not null || exchange.LastDiagnostics is not null;
+    private bool CanCopyDiagnostics
+    {
+        get
+        {
+            var any = binding.CurrentDiagnostics is not null || exchange.LastDiagnostics is not null;
+            if (!any) copyStatus = string.Empty; // a stale "Copied" never outlives the diagnostics it was about
+            return any;
+        }
+    }
 
     // UI thread, a button click. Copies the reason code and facts of the refusal(s) on show (the bind refusal, then the last
     // refused trade) as one short text block through the engine's clipboard. Nothing is focused or opened.
@@ -758,11 +766,19 @@ internal sealed class LedgerPanelViewModel : ScreenViewModel
             .OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion ?? "unknown";
         var blocks = new[] { binding.CurrentDiagnostics, exchange.LastDiagnostics }.Where(d => d is not null)
             .Select(d => d!.ToBlock(version)).ToArray();
-        copyStatus = blocks.Length == 0 ? string.Empty
-            : actions.CopyText(string.Join(Environment.NewLine + Environment.NewLine, blocks))
-                ? "Copied the diagnostics to the clipboard." : "The diagnostics could not be copied.";
-        RenderExchange();
+        if (blocks.Length == 0) { copyStatus = string.Empty; RenderExchange(); return; }
+        // The clipboard call completes later; its outcome comes back on the UI thread. A panel closed meanwhile ignores it.
+        var text = string.Join(Environment.NewLine + Environment.NewLine, blocks);
+        actions.CopyText(text, copied =>
+        {
+            if (IsClosing) return;
+            copyStatus = copied ? CopiedText : CopyFailedText + Environment.NewLine + text;
+            RenderExchange();
+        });
     }
+
+    internal const string CopiedText = "Copied";
+    internal const string CopyFailedText = "Couldn't copy; select the text below instead";
 
     internal void RequestClose() => SignalWantsClose();
 

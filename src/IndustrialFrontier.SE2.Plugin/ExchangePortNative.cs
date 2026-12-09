@@ -37,7 +37,21 @@ namespace IndustrialFrontier.SE2.Plugin;
 
 public sealed partial class LedgerSessionComponent
 {
-    partial void StartSettleClock() => RetailExchangePortProvider.Instance.StartSettleClock(Session);
+    private SettleClockStarter? settleClock;
+
+    // At load: start the settle clock now; if the game time is not readable yet, the economy tick retries (RetrySettleClock)
+    // and so does the first survey. The one failure line goes to the Verbose log.
+    partial void StartSettleClock()
+    {
+        var server = Session;
+        if (server is null) return;
+        var starter = new SettleClockStarter(() => RetailExchangePortProvider.Instance.StartSettleClock(server),
+            line => PlayerDiagnostics.SessionLog?.Write(line, DiagnosticsLogLevel.Verbose));
+        settleClock = starter;
+        starter.Ensure();
+    }
+
+    partial void RetrySettleClock(ref bool started) => started = settleClock?.Ensure() ?? false;
 }
 
 public sealed partial class LifecyclePlugin
@@ -70,16 +84,11 @@ internal sealed class RetailExchangePortProvider : IExchangePortProvider
     public PortConveyorFacts? ConveyorFacts(Session server, string portKey) => ExchangePorts.ConveyorFactsFor(World(server), portKey);
 
     /// <summary>
-    /// Starts the settle window's clock for this session. Called when the ledger session finishes loading, so the window is
-    /// measured from the load, not from the first time the panel looks at a container (a clock started lazily made the first
-    /// bind after load refuse ConveyorUnknown for a further full window). A no-op when already started or the game time
-    /// cannot be read.
+    /// Starts the settle window's clock for this session (called through <see cref="SettleClockStarter"/> when the ledger
+    /// session loads, and again on later ticks), so the window is measured from the load, not from the first time the panel
+    /// looks at a container. True when the clock is running; false when the game time cannot be read yet.
     /// </summary>
-    public void StartSettleClock(Session server)
-    {
-        try { _ = new ExchangePortNative(server ?? throw new ArgumentNullException(nameof(server)), clock).SessionAge(); }
-        catch (Exception ex) when (ex is not OutOfMemoryException) { }
-    }
+    public bool StartSettleClock(Session server) => ExchangePorts.StartSettleClock(World(server));
 
     private ExchangePortNative World(Session server) => new(server ?? throw new ArgumentNullException(nameof(server)), clock);
 }

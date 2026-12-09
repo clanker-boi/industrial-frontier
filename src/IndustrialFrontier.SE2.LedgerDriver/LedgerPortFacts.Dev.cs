@@ -91,8 +91,6 @@ internal static class LedgerPortFacts
                     };
                     fact["graph"] = Graph(inventory);
                     fact["reachableNative"] = Safe(() => world.ReachableInventories(inventory, ExchangePorts.ReachCap));
-                    // The verdict at the provider's own settle clock (the survey row), not a fresh clock: see surveyConveyorConnected.
-                    fact["isolationAtFreshClock"] = ExchangePorts.Isolation(world, inventory).ToString();
                     fact["boundTo"] = exchange?.Ports.FirstOrDefault(x => x.PortKey == key)?.StationId;
                     if (key is not null && survey?.Find(key) is { } candidate)
                     {

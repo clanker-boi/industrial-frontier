@@ -345,6 +345,16 @@ public sealed partial class LedgerSessionComponent : SessionComponent
     /// <summary>Starts the Exchange settle window's clock at load (implemented by the retail provider file, ExchangePortNative.cs).</summary>
     partial void StartSettleClock();
 
+    /// <summary>One more try at the settle clock's start (the economy tick calls it until it is running).</summary>
+    partial void RetrySettleClock(ref bool started);
+
+    private bool RetrySettleClockNow()
+    {
+        var started = true; // without the retail file (contract doubles) there is nothing to retry
+        RetrySettleClock(ref started);
+        return started;
+    }
+
     protected override void OnSessionLoaded()
     {
         base.OnSessionLoaded();
@@ -381,7 +391,7 @@ public sealed partial class LedgerSessionComponent : SessionComponent
             PeriodicEconomyTickDriver? driver = null;
             try
             {
-                var host = new EconomyTickHost(server);
+                var host = new EconomyTickHost(server, RetrySettleClockNow);
                 var scheduler = new EconomyScheduler(current, host, diagnostic: LedgerRuntime.Report);
                 driver = new PeriodicEconomyTickDriver(scheduler, host,
                     noClockRetryCallbacks: TimerPeriodicSource.NoClockRetryCallbacks);

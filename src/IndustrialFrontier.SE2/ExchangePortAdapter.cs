@@ -311,6 +311,14 @@ public static class ExchangePorts
         return double.IsFinite(meters) ? new StationPresence(portKey, meters) : null;
     }
 
+    /// <summary>Starts the settle clock: reading the session age is what starts it. True when the clock is running (the game
+    /// time was readable); false when it could not be read yet.</summary>
+    public static bool StartSettleClock(IExchangePortWorld world)
+    {
+        ArgumentNullException.ThrowIfNull(world);
+        return world.SessionAge() is not null;
+    }
+
     /// <summary>
     /// The bind survey (D1, D2, D4): every cargo-family container whose block is within 50 m of the local player (at most
     /// MaxCandidates, nearest first), with its facts, and the state of each bound port. Bound ports are resolved by key, not
@@ -454,6 +462,45 @@ public static class ExchangePorts
                 return (PortRead.Unavailable(resolved.Missing ? "Port container not found." : "Port container could not be resolved exactly once."), null);
             return (Read(world, slot, boundKey, itemDefinitionId), slot);
         }
+    }
+}
+
+/// <summary>
+/// Starts a session's settle clock as early as the game time can be read: Ensure() is called at load and again on later
+/// scheduler ticks (and the survey reads the clock lazily anyway), until one call starts it. Not started is logged once at
+/// Verbose, never swallowed. Idempotent and thread safe; the start itself is the supplied function (true: started).
+/// </summary>
+public sealed class SettleClockStarter(Func<bool> tryStart, Action<string> verbose)
+{
+    private int started;
+    private int logged;
+
+    public bool Started => Volatile.Read(ref started) == 1;
+
+    public bool Ensure()
+    {
+        if (Started) return true;
+        bool ok;
+        try { ok = tryStart(); }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            ok = false;
+            Note($"Exchange settle clock not started ({ex.GetType().Name}); it will start at the next tick or survey.");
+        }
+        if (ok)
+        {
+            Volatile.Write(ref started, 1);
+            return true;
+        }
+        Note("Exchange settle clock not started: the game time could not be read at load; it will start at the next tick or survey.");
+        return false;
+    }
+
+    private void Note(string text)
+    {
+        if (Interlocked.Exchange(ref logged, 1) != 0) return;
+        try { verbose(text); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { }
     }
 }
 
