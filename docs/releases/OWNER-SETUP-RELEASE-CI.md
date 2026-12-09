@@ -4,7 +4,8 @@ One-time setup for `.github/workflows/release.yml`. The lead does the GitHub
 setup as `clanker-boi` (the repo owner account), at the owner's request; the
 owner remains the required reviewer of every release run. Other agents never
 create or change the repo, the deploy key, the environment, the secret or the
-ruleset, and never push to the stub repo. Background and legal reasoning are in
+ruleset. They push to the stub repo only through `Publish-RefStubs.ps1`, with the
+owner's go-ahead for each game update, as clanker-boi. Background and legal reasoning are in
 [HOSTED-CI](../integration/HOSTED-CI.md), under "Release builds against
 reference stubs".
 
@@ -21,7 +22,8 @@ reference stubs".
 5. Add the REQUIRED `v*` tag ruleset: tag create, update and delete restricted
    to repo admins.
 6. On the owner's PC: `scripts/Publish-RefStubs.ps1 -WhatIf`, then run it
-   without `-WhatIf`.
+   without `-WhatIf`. An agent may do this with the owner's go-ahead for each game
+   update, as clanker-boi.
 7. Push a `v*` tag, then the owner approves the run.
 8. Review the draft release and publish it.
 
@@ -136,7 +138,8 @@ To rerun by hand: Actions, the release workflow, Run workflow, and pick the
 
 1. Let Steam update SE2 and close the game.
 2. Run `Publish-RefStubs.ps1 -WhatIf`, then without `-WhatIf`. It pushes a new
-   `builds/<new build>/`.
+   `builds/<new build>/`. An agent may run these steps with the owner's go-ahead
+   for each game update, as clanker-boi.
 3. In a PR, set `steamBuildId` and `gameVersion` in
    `release/se2-reference.json`. The script prints the values.
 4. Tag the patch release.

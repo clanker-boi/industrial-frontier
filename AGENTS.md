@@ -150,9 +150,13 @@ still open. No work continues automatically after the chat response.
 20261204-2331-industrial-frontier-the-install-plan-is, 0012 and 0014).** Reference
 stubs (metadata only: public API, no IL bodies, no resources, no field data) of
 the game assemblies the plugin compiles against may exist ONLY in the owner's
-PRIVATE stub repo. Only the owner's scripts/Publish-RefStubs.ps1 pushes them;
-agents never push there and may run it only with -WhatIf or -Verify, with output
-in the git-ignored .local/. Only .github/workflows/release.yml fetches them, after
+PRIVATE stub repo. Agents may run scripts/Publish-RefStubs.ps1 (including the push)
+with the owner's go-ahead for each game update, as the clanker-boi account; its
+output stays in the git-ignored .local/. The script keeps these checks live: the
+stub repo must be PRIVATE (checked), stubs are metadata-only (checked), and stub
+tags are immutable. The owner removed the old rule (only the owner pushes; agents
+only -WhatIf or -Verify) in signed lan-mail REF
+20261209-0321-if-steam-updated-se2-to-4-1-1-84-today-b, message 0004. Only .github/workflows/release.yml fetches them, after
 "release" environment approval (owner as required reviewer), with a read-only SSH
 deploy key whose private half exists only as the "release" environment secret
 SE2_REF_STUBS_DEPLOY_KEY (set up by the lead as clanker-boi; v* tags are limited to

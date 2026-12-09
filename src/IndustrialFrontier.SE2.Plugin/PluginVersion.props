@@ -17,7 +17,7 @@
     "unknown", which the plugin treats as an untested build.
   -->
   <PropertyGroup>
-    <IFModVersion>0.2.2</IFModVersion>
+    <IFModVersion>0.2.3</IFModVersion>
     <Version>$(IFModVersion)</Version>
     <IFLedgerSchema>3</IFLedgerSchema>
     <IFSteamBuild Condition="'$(IFSteamBuild)' == ''">unknown</IFSteamBuild>

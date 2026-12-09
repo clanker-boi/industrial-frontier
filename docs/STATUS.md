@@ -398,8 +398,8 @@ branch `local/r01-ref-dll-ci`, stacked on PR #47. Details are in
 docs/integration/HOSTED-CI.md. Owner steps are in
 docs/releases/OWNER-SETUP-RELEASE-CI.md.
 
-- `scripts/Publish-RefStubs.ps1` is owner-run. Agents may run it only with
-  `-WhatIf` or `-Verify`.
+- `scripts/Publish-RefStubs.ps1` runs on the owner's PC: by the owner, or by an
+  agent with the owner's go-ahead for each game update, as clanker-boi.
 - `.github/workflows/release.yml`: `v*` tags, or a manual run from a tag; the
   `release` environment; a draft holding only the zip and `.sha256`.
 - **Local `-Verify` and `-WhatIf` at Steam build 26536832 (4.0.0.3169).**
