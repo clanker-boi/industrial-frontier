@@ -1,0 +1,19 @@
+{
+  "schema": "if-scenario-template/1",
+  "name": "atmo-hauler",
+  "description": "KNOWN GOOD (the B1 FlightSeed ship): cargo container with a connector on its conveyor network, cockpit, two batteries, a gyroscope and atmospheric thrusters on all six axes. For planet (SurvivalNOFTUE) worlds. Part names are the ship's name plus the suffix (ship S: SC, SK, SP, SB1, ...).",
+  "parts": [
+    { "suffix": "C", "block": "Cargo150", "role": "cargo" },
+    { "suffix": "K", "block": "Connector150", "role": "connector", "cell": [0, 0, -5] },
+    { "suffix": "P", "block": "Cockpit150", "role": "cockpit", "anchor": "C", "side": "Up" },
+    { "suffix": "B1", "block": "Battery150", "role": "battery", "anchor": "C", "side": "Backward" },
+    { "suffix": "B2", "block": "Battery150", "role": "battery", "anchor": "P", "side": "Backward" },
+    { "suffix": "G", "block": "Gyroscope50", "role": "gyroscope", "anchor": "C", "side": "Right" },
+    { "suffix": "TU", "block": "AtmoThruster250", "role": "thruster", "thrust": "Up", "anchor": "C", "side": "Down" },
+    { "suffix": "TD", "block": "AtmoThruster100", "role": "thruster", "thrust": "Down", "anchor": "B2", "side": "Up" },
+    { "suffix": "TF", "block": "AtmoThruster100", "role": "thruster", "thrust": "Forward", "anchor": "B1", "side": "Backward" },
+    { "suffix": "TB", "block": "AtmoThruster100", "role": "thruster", "thrust": "Backward", "anchor": "C", "side": "Left" },
+    { "suffix": "TL", "block": "AtmoThruster100", "role": "thruster", "thrust": "Left", "anchor": "P", "side": "Right" },
+    { "suffix": "TR", "block": "AtmoThruster100", "role": "thruster", "thrust": "Right", "anchor": "P", "side": "Left" }
+  ]
+}

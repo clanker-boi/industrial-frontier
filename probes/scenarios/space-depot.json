@@ -1,0 +1,37 @@
+{
+  "$schema": "./scenario.schema.json",
+  "schema": "if-scenario/1",
+  "name": "space-depot",
+  "description": "Example: two stations 600 m apart in empty space, each with a port and a dock pad; two ion-hauler ships (one parked at each station); the Exchange set up with the quarry port bound (the character beside it for the settle window first) and the foundry port left unbound; 60 iron ore seeded into the quarry port; the character seated in the first ship's cockpit. Trading on.",
+  "world": "EmptyWorld",
+  "prefix": "IF-SC-",
+  "settleSeconds": 65,
+  "ledger": {
+    "active": true,
+    "exchange": true,
+    "trading": true,
+    "bindings": [ { "station": "quarry", "port": "AP" } ]
+  },
+  "stations": [
+    { "name": "A", "port": "AP", "offset": { "forward": 20 }, "isolated": true },
+    { "name": "B", "port": "BP", "anchor": "A", "offset": { "forward": 600 } }
+  ],
+  "ships": [
+    { "name": "H", "template": "ion-hauler", "anchor": "A", "offset": { "right": 30 }, "owned": true },
+    { "name": "J", "template": "ion-hauler", "anchor": "B", "offset": { "right": 30 }, "owned": true }
+  ],
+  "pads": [
+    { "name": "AD", "connector": "ADK", "anchor": "A", "offset": { "right": 15 }, "facing": "right" },
+    { "name": "BD", "connector": "BDK", "anchor": "B", "offset": { "right": 15 }, "facing": "right" }
+  ],
+  "character": { "anchor": "H", "offset": { "right": -3 }, "seat": "HP" },
+  "inventory": [ { "block": "AP", "item": "IronOre", "units": 60 } ],
+  "gates": {
+    "distances": [
+      { "from": "AP", "to": "BP", "min": 590, "max": 610 },
+      { "from": "H", "to": "AP", "min": 20, "max": 40 },
+      { "from": "J", "to": "BP", "min": 20, "max": 40 }
+    ],
+    "maxDriftMeters": 0.25
+  }
+}

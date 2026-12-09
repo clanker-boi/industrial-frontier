@@ -1,0 +1,135 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/clanker-boi/industrial-frontier/probes/scenarios/scenario.schema.json",
+  "title": "Industrial Frontier test scenario (if-scenario/1)",
+  "description": "One disposable test world: stations with ports, dock pads, ships from templates, the character, the ledger and Exchange state, inventory seeds and the gates the hidden Scenario case checks. scripts/SE2.Scenario.ps1 validates a file against these rules and compiles it into the driver's scenario plan.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "name", "world", "stations"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "schema": { "const": "if-scenario/1" },
+    "name": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,47}$", "description": "Also the seed folder name (saves/<name>-seed)." },
+    "description": { "type": "string", "maxLength": 2000 },
+    "world": { "enum": ["SurvivalNOFTUE", "EmptyWorld"], "description": "SurvivalNOFTUE: a planet (surface placement, gravity). EmptyWorld: empty space." },
+    "prefix": { "enum": ["IF-SC-", "IF-VR-"], "default": "IF-SC-", "description": "Grid and block debug-name prefix. IF-VR- keeps the visible check's names." },
+    "settleSeconds": { "type": "integer", "minimum": 0, "maximum": 300, "default": 20, "description": "Wait beside each port before its bind, and before the check reads isolated ports. 65 or more for a bind (the host's 60 s settle window)." },
+    "ledger": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "active": { "type": "boolean", "default": true, "description": "Initialize the ledger from the real fixture market." },
+        "exchange": { "type": "boolean", "default": false, "description": "Set the Exchange up through the product ExchangeHost." },
+        "trading": { "type": "boolean", "default": false, "description": "IFExchangeTrading in the run's own settings.json." },
+        "bindings": {
+          "type": "array", "maxItems": 8,
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["station", "port"],
+            "properties": {
+              "station": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$", "description": "Ledger station id (the fixture market has quarry and foundry)." },
+              "port": { "$ref": "#/$defs/name", "description": "A station's port block name." }
+            }
+          }
+        }
+      }
+    },
+    "stations": { "type": "array", "minItems": 1, "maxItems": 8, "items": { "$ref": "#/$defs/station" } },
+    "ships": { "type": "array", "maxItems": 4, "items": { "$ref": "#/$defs/ship" } },
+    "pads": { "type": "array", "maxItems": 8, "items": { "$ref": "#/$defs/pad" } },
+    "character": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "anchor": { "$ref": "#/$defs/name" },
+        "offset": { "$ref": "#/$defs/offset" },
+        "seat": { "$ref": "#/$defs/name", "description": "A ship's cockpit block (for example SP for ship S)." }
+      }
+    },
+    "inventory": {
+      "type": "array", "maxItems": 16,
+      "description": "Inventory seeds (disposable fixture worlds only).",
+      "items": {
+        "type": "object", "additionalProperties": false, "required": ["block", "item", "units"],
+        "properties": {
+          "block": { "$ref": "#/$defs/name" },
+          "item": { "type": "string", "description": "A name from blocks.json items." },
+          "units": { "type": "number", "exclusiveMinimum": 0, "maximum": 100000 }
+        }
+      }
+    },
+    "gates": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "distances": {
+          "type": "array", "maxItems": 16,
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["from", "to"],
+            "properties": {
+              "from": { "type": "string", "description": "An entity, a block, or 'character'." },
+              "to": { "type": "string" },
+              "min": { "type": "number", "minimum": 0 },
+              "max": { "type": "number", "minimum": 0 }
+            }
+          }
+        },
+        "characterMaxMeters": { "type": "number", "minimum": 0, "default": 3, "description": "How far the character may end from its declared spot (unseated)." },
+        "maxDriftMeters": { "type": "number", "minimum": 0, "default": 0.25, "description": "How far a ship may move between the two late samples." }
+      }
+    }
+  },
+  "$defs": {
+    "name": { "type": "string", "pattern": "^[A-Za-z0-9]{1,24}$" },
+    "offset": {
+      "type": "object", "additionalProperties": false,
+      "description": "Metres along the scenario frame (taken from the character at load): right, up, forward.",
+      "properties": {
+        "right": { "type": "number", "minimum": -10000, "maximum": 10000 },
+        "up": { "type": "number", "minimum": -10000, "maximum": 10000 },
+        "forward": { "type": "number", "minimum": -10000, "maximum": 10000 }
+      }
+    },
+    "facing": { "enum": ["forward", "right", "back", "left"] },
+    "station": {
+      "type": "object", "additionalProperties": false, "required": ["name"],
+      "properties": {
+        "name": { "$ref": "#/$defs/name" },
+        "port": { "$ref": "#/$defs/name", "description": "The port block's name; default the station name plus P." },
+        "block": { "type": "string", "default": "Cargo150", "description": "The port block (a blocks.json name with an inventory)." },
+        "anchor": { "$ref": "#/$defs/name", "description": "An earlier station; none means the character's spot at load." },
+        "offset": { "$ref": "#/$defs/offset" },
+        "surface": { "type": "boolean", "description": "Drop to the planet surface (default true on SurvivalNOFTUE)." },
+        "lift": { "type": "number", "minimum": -10, "maximum": 100, "default": 0 },
+        "facing": { "$ref": "#/$defs/facing" },
+        "isolated": { "type": "boolean", "default": false, "description": "The check requires the port to read Isolated after the settle window." }
+      }
+    },
+    "ship": {
+      "type": "object", "additionalProperties": false, "required": ["name", "template"],
+      "properties": {
+        "name": { "$ref": "#/$defs/name" },
+        "template": { "type": "string", "description": "A templates/<name>.json ship template (atmo-hauler, ion-hauler)." },
+        "anchor": { "$ref": "#/$defs/name" },
+        "offset": { "$ref": "#/$defs/offset" },
+        "surface": { "type": "boolean" },
+        "lift": { "type": "number", "minimum": -10, "maximum": 100, "default": 0, "description": "Off-planet only; on a planet the ship drops from dropMargin above the ground." },
+        "facing": { "$ref": "#/$defs/facing" },
+        "dampeners": { "type": "boolean", "default": true },
+        "owned": { "type": "boolean", "default": true, "description": "Owned by the local identity." },
+        "dropMargin": { "type": "number", "minimum": 0, "maximum": 5, "default": 0.5 }
+      }
+    },
+    "pad": {
+      "type": "object", "additionalProperties": false, "required": ["name"],
+      "properties": {
+        "name": { "$ref": "#/$defs/name" },
+        "connector": { "$ref": "#/$defs/name", "description": "The pad's connector block; default the pad name plus K." },
+        "block": { "type": "string", "default": "Connector150" },
+        "anchor": { "$ref": "#/$defs/name" },
+        "offset": { "$ref": "#/$defs/offset" },
+        "surface": { "type": "boolean" },
+        "lift": { "type": "number", "minimum": -10, "maximum": 100, "default": 0 },
+        "levelWith": { "$ref": "#/$defs/name", "description": "A ship: the pad sits level with that ship's resting origin (its connector)." },
+        "facing": { "$ref": "#/$defs/facing" }
+      }
+    }
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "schema": "if-scenario-template/1",
+  "name": "ion-hauler",
+  "description": "The atmo-hauler layout with ion thrusters, for space (EmptyWorld). Laid out by the same mount-point-aware planner from the ion thrusters' own definitions; proven by the scenario case's gates, not by a flight. Part names are the ship's name plus the suffix.",
+  "parts": [
+    { "suffix": "C", "block": "Cargo150", "role": "cargo" },
+    { "suffix": "K", "block": "Connector150", "role": "connector", "cell": [0, 0, -5] },
+    { "suffix": "P", "block": "Cockpit150", "role": "cockpit", "anchor": "C", "side": "Up" },
+    { "suffix": "B1", "block": "Battery150", "role": "battery", "anchor": "C", "side": "Backward" },
+    { "suffix": "B2", "block": "Battery150", "role": "battery", "anchor": "P", "side": "Backward" },
+    { "suffix": "G", "block": "Gyroscope50", "role": "gyroscope", "anchor": "C", "side": "Right" },
+    { "suffix": "TU", "block": "IonThruster150", "role": "thruster", "thrust": "Up", "anchor": "C", "side": "Down" },
+    { "suffix": "TD", "block": "IonThruster100", "role": "thruster", "thrust": "Down", "anchor": "B2", "side": "Up" },
+    { "suffix": "TF", "block": "IonThruster100", "role": "thruster", "thrust": "Forward", "anchor": "B1", "side": "Backward" },
+    { "suffix": "TB", "block": "IonThruster100", "role": "thruster", "thrust": "Backward", "anchor": "C", "side": "Left" },
+    { "suffix": "TL", "block": "IonThruster100", "role": "thruster", "thrust": "Left", "anchor": "P", "side": "Right" },
+    { "suffix": "TR", "block": "IonThruster100", "role": "thruster", "thrust": "Right", "anchor": "P", "side": "Left" }
+  ]
+}

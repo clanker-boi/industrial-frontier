@@ -60,8 +60,14 @@ param(
     # gyroscope, thrusters on all six axes, cargo empty, connector unconnected) and a lone-connector dock pad beside each
     # port; copied to saves/flight-seed. Hidden, never in the default set; the owner flies it by hand
     # (Invoke-VisibleCheck.ps1 -Action OwnerPlay, which launches the released Player package and sends no input).
-    [ValidateSet('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad', 'Rollback', 'DebugPanel', 'UiProbe', 'LedgerPanel', 'Performance', 'Mutation', 'PhysicalRoundtrip', 'Untouched', 'NeverInitialized', 'Withheld', 'LateDeclare', 'PlayerFresh', 'EnableFlow', 'V1Load', 'CompatPause', 'V2InV1', 'PlayerLateDeclare', 'PanelVisual', 'PanelInput', 'Spikes', 'AnchoredPort', 'EconomyTick', 'W1b', 'W2', 'W3', 'W4', 'PlayerExchange', 'VisibleSeed', 'FlightSeed')][string[]]$LedgerCase = @('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'),
+    # Scenario (probes/scenarios/README.md) builds -ScenarioFile into a save in a fresh disposable world with the Dev pair
+    # (Scenario spike), loads a COPY of that save (ScenarioCheck spike, never saved), runs the generic gates over what the
+    # check read, copies the seed to saves/<scenario>-seed and writes scenario-report.json beside it. Hidden, never in the
+    # default set. A new test is a scenario file (plus, for the visible driver, a step file), not new driver code.
+    [ValidateSet('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad', 'Rollback', 'DebugPanel', 'UiProbe', 'LedgerPanel', 'Performance', 'Mutation', 'PhysicalRoundtrip', 'Untouched', 'NeverInitialized', 'Withheld', 'LateDeclare', 'PlayerFresh', 'EnableFlow', 'V1Load', 'CompatPause', 'V2InV1', 'PlayerLateDeclare', 'PanelVisual', 'PanelInput', 'Spikes', 'AnchoredPort', 'EconomyTick', 'W1b', 'W2', 'W3', 'W4', 'PlayerExchange', 'VisibleSeed', 'FlightSeed', 'Scenario')][string[]]$LedgerCase = @('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'),
     [switch]$LedgerDebug,
+    # The Scenario case's scenario file (probes/scenarios/*.json, schema if-scenario/1).
+    [string]$ScenarioFile,
     [string]$PlayerBuildDir,
     # R00.5 phase 6 V1Load/V2InV1: import a ledger save written by another build; V2InV1 also loads the older (v1) build named here.
     [string]$ImportLedgerSave, [string]$ImportLedgerSha, [long]$ImportLedgerRevision = -1, [string]$ImportLedgerWorldId,
@@ -84,6 +90,7 @@ param(
 . (Join-Path $PSScriptRoot 'SE2.ForegroundGuard.ps1')
 . (Join-Path $PSScriptRoot 'SE2.FrameHistory.ps1')
 . (Join-Path $PSScriptRoot 'SE2.EconomyTick.ps1')
+. (Join-Path $PSScriptRoot 'SE2.Scenario.ps1')
 $repo = Split-Path $PSScriptRoot -Parent
 if ($env:OS -ne 'Windows_NT') { throw 'The retail lifecycle fixture requires Windows.' }
 $installation = Resolve-SE2Installation -Game2Dir $Game2Dir -SteamDir $SteamDir
@@ -113,6 +120,13 @@ if (($OldLedgerBuildInfo -or $OldLedgerSource) -and ($Mode -ne 'Ledger' -or $Led
 if ($FrameHistoryGif -and $Mode -ne 'Ledger') { throw '-FrameHistoryGif requires -Mode Ledger.' }
 if ($FrameHistoryGif -and $LedgerCase -contains 'Performance') { throw '-FrameHistoryGif would skew the Performance case; run it without GIFs.' }
 if ($Mode -eq 'Ledger' -and $LedgerCase -contains 'PanelVisual' -and -not $FrameHistoryGif) { throw 'The PanelVisual case records GIFs: add -FrameHistoryGif.' }
+# The Scenario case compiles its file before anything launches: a refused scenario never starts a game.
+$scenario = $null
+if ($Mode -eq 'Ledger' -and $LedgerCase -contains 'Scenario') {
+    if (-not $ScenarioFile) { throw 'The Scenario case needs -ScenarioFile: a probes/scenarios/*.json scenario file.' }
+    $ScenarioFile = [IO.Path]::GetFullPath($ScenarioFile)
+    $scenario = Read-SE2Scenario $ScenarioFile
+} elseif ($ScenarioFile) { throw '-ScenarioFile is only for the Scenario ledger case.' }
 if ($LedgerDebug -and ($Mode -ne 'Ledger' -or $LedgerCase -notcontains 'DebugPanel')) {
     throw '-LedgerDebug requires -Mode Ledger and the DebugPanel case.'
 }
@@ -1591,6 +1605,75 @@ if ($Mode -eq 'Ledger') {
                 # The exact folder the visible check or the owner playtest loads (their -SeedSave).
                 $case['seedSaveDir'] = $seedDir
                 Write-Host "Ledger case ${seedCase}: seed save $seedDir"
+            }
+        }
+        if ($LedgerCase -contains 'Scenario') {
+            Invoke-SE2LedgerCase 'Scenario' {
+                param($case)
+                # The generic scenario case (probes/scenarios/README.md). 1. Build: the Dev pair with the Scenario spike in a fresh
+                # disposable world (-startContent:<world>), the ledger initialized from the real fixture market when the scenario
+                # declares it Active, the run's own settings.json with IFExchangeTrading on when it declares trading; the probe
+                # builds scenario-plan.json, records it and the driver saves this run's own save. 2. Check: a COPY of that save
+                # under a new run name, loaded with the ScenarioCheck spike (same plan, same settings), recorded, never saved.
+                # The verdict is Get-SE2ScenarioGates over the check's scenarioVerify record plus the build's phase facts.
+                $case['scenario'] = $scenario.name
+                $case['scenarioFile'] = [IO.Path]::GetFileName($ScenarioFile)
+                $case['runIds'] = [ordered]@{}
+                $gateLaunch = {
+                    param($read, [bool]$saves)
+                    $gate = @(Get-SE2LedgerLaunchFailures -Check $read.Check -Events $read.Events -RunId $runId | Where-Object { $_ -cne 'loggedWarningsOrErrors' })
+                    $phases = @($read.Events | ForEach-Object { [string](Get-SE2EventValue $_ 'phase') })
+                    if ($phases -cnotcontains 'spikeDone') { $gate += 'noSpikeDone' }
+                    if ($saves -and -not $read.Check.saveContainerOnDisk) { $gate += 'noSave' }
+                    if (-not $saves -and @($phases | Where-Object { $_ -cin 'saveRequested', 'saveCompleted' }).Count) { $gate += 'savedWithoutSaveName' }
+                    $start = @($read.Events | Where-Object { [string](Get-SE2EventValue $_ 'phase') -ceq 'scenarioStart' } | Select-Object -Last 1)
+                    if ($start.Count -and $start[0].errorType) { $gate += ('plan' + $start[0].errorType + ':' + $start[0].planProblem) }
+                    return @($gate)
+                }
+                # 1. Build.
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case.runId = $runId
+                $case.runIds['build'] = $runId
+                $save = 'IF-R00-' + $runId
+                $null = Write-SE2ScenarioPlan $scenario $root
+                $null = Write-SE2ScenarioSettings $scenario $appData
+                $probe = $(if ($scenario.ledger.active) { New-SE2LedgerProbe -RunId $runId -Initialize -SaveName $save -Spike 'Scenario' }
+                    else { New-SE2LedgerProbe -RunId $runId -SaveName $save -Spike 'Scenario' })
+                $read = Invoke-SE2LedgerLaunch 'scenario-build' $probe ('-startContent:' + $scenario.world) '"phase":"(save(Completed|Failed)|spikeFailed|ledgerFailed)"' `
+                    @{ MinWorldSeconds = 30; CloseCapSeconds = 600; LaunchTimeoutSeconds = 500 }
+                $gate = @(& $gateLaunch $read $true)
+                $buildFacts = Get-SE2ScenarioBuildFacts $scenario $read.Events
+                $read.Check['scenarioBuild'] = $buildFacts
+                $read.Check['failures'] = $gate
+                $case.launches += $read.Check
+                if ($gate.Count) { $case.failure = 'build: ' + ($gate -join ', '); return }
+                $buildSave = Get-SE2LedgerSaveDir $save
+                # 2. Check, on a copy.
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case.runIds['check'] = $runId
+                $checkSave = 'IF-R00-' + $runId
+                $null = Copy-SE2LedgerSave -Source $buildSave -Destination (Get-SE2LedgerSaveDir $checkSave)
+                $null = Write-SE2ScenarioPlan $scenario $root
+                $null = Write-SE2ScenarioSettings $scenario $appData
+                $read = Invoke-SE2LedgerLaunch 'scenario-check' (New-SE2LedgerProbe -RunId $runId -Spike 'ScenarioCheck') ('-start:' + $checkSave) `
+                    '"phase":"(spikeDone|spikeFailed|ledgerFailed)"' @{ MinWorldSeconds = 30; CloseCapSeconds = 600; LaunchTimeoutSeconds = 500 }
+                $gate = @(& $gateLaunch $read $false)
+                $verify = @($read.Events | Where-Object { [string](Get-SE2EventValue $_ 'phase') -ceq 'scenarioVerify' } | Select-Object -Last 1)
+                $gates = @(Get-SE2ScenarioGates $scenario $(if ($verify.Count) { $verify[0] } else { $null }) $buildFacts)
+                $failedGates = @($gates | Where-Object { -not $_.pass } | ForEach-Object { $_.id })
+                $read.Check['failures'] = @($gate) + $failedGates
+                $case.launches += $read.Check
+                # The seed and its report are kept even when a gate fails, so the failure can be read; the case still fails.
+                $seedDir = [IO.Path]::GetFullPath((Join-Path $root ('saves/' + $scenario.name + '-seed')))
+                $case['seedSave'] = Copy-SE2LedgerSave -Source $buildSave -Destination $seedDir
+                $case['seedSaveName'] = $save
+                $case['seedSaveDir'] = $seedDir
+                $report = New-SE2ScenarioReport $scenario $ScenarioFile $gates $(if ($verify.Count) { $verify[0] } else { $null }) $case.runIds $seedDir
+                $case['scenarioReport'] = Write-SE2ScenarioReport $report (Join-Path (Split-Path -Parent $seedDir) $script:SE2ScenarioReportName)
+                $case['gates'] = $gates
+                Write-Host "Ledger case Scenario ($($scenario.name)): seed save $seedDir"
+                Write-Host "Ledger case Scenario ($($scenario.name)): report $($case.scenarioReport)"
+                if ($gate.Count -or $failedGates.Count) { $case.failure = 'check: ' + (@($gate) + $failedGates -join ', ') }
             }
         }
         if ($LedgerCase -contains 'EconomyTick') {
