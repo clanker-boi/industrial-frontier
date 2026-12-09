@@ -47,7 +47,7 @@ public sealed record PortBindFacts(string PortKey, bool IsStatic, PortWriters Wr
 /// after an accepted command; Rebound says it replaced an earlier one.
 /// </summary>
 public sealed record PortBindResult(LedgerCommandRefusal Refusal, PortBindRefusal BindRefusal, string? Error,
-    LedgerSnapshot? Snapshot, PortBinding? Binding, bool Rebound)
+    LedgerSnapshot? Snapshot, PortBinding? Binding, bool Rebound, PortRefusalDiagnostics? Diagnostics = null)
 {
     public bool Accepted => Refusal == LedgerCommandRefusal.None;
 }
@@ -118,6 +118,7 @@ public sealed partial class LedgerSessionState
         PortBindSurvey? survey)
     {
         var bindRefusal = PortBindRefusal.None;
+        PortRefusalDiagnostics? diagnostics = null;
         var rebound = false;
         var result = ExecuteLedger(context, ledger =>
         {
@@ -128,6 +129,7 @@ public sealed partial class LedgerSessionState
             if (!verdict.Eligible)
             {
                 bindRefusal = verdict.Refusal;
+                diagnostics = verdict.Diagnostics;
                 return Refusal(LedgerCommandRefusal.PortIneligible, verdict.Refusal.ToString());
             }
             rebound = verdict.Rebind;
@@ -136,7 +138,7 @@ public sealed partial class LedgerSessionState
         var binding = result.Accepted
             ? result.Snapshot?.Ledger?.Exchange?.Ports.FirstOrDefault(p => string.Equals(p.StationId, stationId, StringComparison.Ordinal))
             : null;
-        return new(result.Refusal, bindRefusal, result.Error, result.Snapshot, binding, result.Accepted && rebound);
+        return new(result.Refusal, bindRefusal, result.Error, result.Snapshot, binding, result.Accepted && rebound, diagnostics);
     }
 
     // N1a's bind checks against the current ledger (see BindPort).

@@ -1,0 +1,44 @@
+{
+  "schema": "if-steps/1",
+  "name": "bound-depot-bind",
+  "description": "Hidden-mode check on a bound-depot seed (Invoke-VisibleCheck.ps1 -Action Hidden -StepFile this file -SeedSave <bound-depot seed>). No input. Reads the Dev port-facts dump (server.portFacts, schema if-port-facts/1): the quarry container IF-SC-AP must stop being a ConveyorUnknown bind candidate once the settle window has passed, with the conveyor facts showing it registered and unlinked. The launcher adds game-exit.",
+  "steps": [
+    {
+      "id": "load",
+      "title": "the seed loads: Active ledger, a character, the port dump present",
+      "actions": [ { "type": "load", "seconds": 420 } ],
+      "pass": [
+        { "path": "server.characterFound", "op": "eq", "value": true },
+        { "path": "server.ledgerMode", "op": "eq", "value": "Active" },
+        { "path": "server.portFacts.schema", "op": "eq", "value": "if-port-facts/1" },
+        { "path": "server.portFacts.surveyAvailable", "op": "eq", "value": true }
+      ],
+      "stopOnFail": true
+    },
+    {
+      "id": "settle",
+      "title": "70 s after load the settle window has passed",
+      "actions": [
+        { "type": "wait", "seconds": 70 },
+        { "type": "request", "op": "dump-port-facts", "failDetail": "dump request not handled" }
+      ],
+      "pass": [
+        { "path": "server.lastRequestSeq", "op": "eq", "value": "$requestSeq" },
+        { "path": "server.portFacts.settling", "op": "eq", "value": false },
+        { "path": "server.portFacts.sessionAgeSeconds", "op": "ge", "value": 60 }
+      ],
+      "timeoutSeconds": 20
+    },
+    {
+      "id": "conveyor-facts",
+      "title": "IF-SC-AP: registered, no links, and not refused for its conveyor",
+      "actions": [],
+      "pass": [
+        { "path": "server.portFacts.containers[block='IF-SC-AP'].conveyor.registered", "op": "eq", "value": true },
+        { "path": "server.portFacts.containers[block='IF-SC-AP'].conveyor.hasConnectedSystems", "op": "eq", "value": false },
+        { "path": "server.portFacts.containers[block='IF-SC-AP'].bindVerdict", "op": "ne", "value": "ConveyorUnknown" }
+      ],
+      "timeoutSeconds": 10
+    }
+  ]
+}

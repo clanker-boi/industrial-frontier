@@ -446,7 +446,7 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
         }
         var next = new LedgerPanelViewModel(selected.Factory, initial, exchangeTab, bindTab, new LedgerPanelActions(
             Request, OnModelDisposed, Enable, SaveBugReport, SetDiagnostics, SetAllowUntestedBuild, SetExchangeTrading,
-            SubmitExchange, AcknowledgeExchange, SubmitSetUp, SubmitBind, ShowBindView, RefreshBindSurvey));
+            SubmitExchange, AcknowledgeExchange, SubmitSetUp, SubmitBind, ShowBindView, RefreshBindSurvey, CopyText));
         Volatile.Write(ref model, next);
         try
         {
@@ -512,6 +512,39 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
     {
         if (!IsActive(source) || !bindViewOpen) return;
         if (TellBinder(binder.RequestBindSurvey)) RefreshSoon();
+    }
+
+    // UI thread: the "Copy diagnostics" button. The engine's own clipboard call: it only sets the clipboard text, so it
+    // opens nothing, takes no focus and reads nothing back. It returns a task, which is observed off the UI thread and the
+    // outcome handed back to the UI thread (LedgerHostCommands.Dispatch); the UI thread never waits on it.
+    private void CopyText(string text, Action<bool> done)
+    {
+        Keen.VRage.Library.Threading.Task copying;
+        try { copying = Singleton<VRageCore>.Instance.Engine.Single<IPlatformWindows>().SetClipboardTextAsync(text); }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            report($"Copy diagnostics failed ({ex.GetType().Name}).");
+            done(false);
+            return;
+        }
+        _ = ObserveCopy(copying, done);
+    }
+
+    // The engine's task is its own awaitable (no ContinueWith): awaited here so the UI thread never waits, then the outcome
+    // is handed to the UI thread through the same dispatch every panel callback uses.
+    private async System.Threading.Tasks.Task ObserveCopy(Keen.VRage.Library.Threading.Task copying, Action<bool> done)
+    {
+        var copied = false;
+        try
+        {
+            await copying;
+            copied = true;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            report($"Copy diagnostics failed ({ex.GetType().Name}).");
+        }
+        LedgerHostCommands.Dispatch(() => done(copied), report);
     }
 
     private void SetBindView(bool open)
@@ -765,4 +798,5 @@ internal sealed record LedgerPanelActions(
     Action<LedgerPanelViewModel, ExchangeSetUpRequest> SubmitSetUp,
     Action<LedgerPanelViewModel, PortBindRequest> SubmitBind,
     Action<LedgerPanelViewModel, bool> ShowBindView,
-    Action<LedgerPanelViewModel> RefreshBindSurvey);
+    Action<LedgerPanelViewModel> RefreshBindSurvey,
+    Action<string, Action<bool>> CopyText);

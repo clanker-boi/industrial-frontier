@@ -35,6 +35,25 @@ namespace IndustrialFrontier.SE2.Plugin;
 // (tests/scripts/Test-PlayerBuild.ps1); the guard tests pin its native call set. No Dev harness, fixture or probe type
 // lives here: those stay in *.Dev.cs files and the Dev-only LedgerDriver.
 
+public sealed partial class LedgerSessionComponent
+{
+    private volatile SettleClockStarter? settleClock;
+
+    // At load: start the settle clock now; if the game time is not readable yet, the economy tick retries (RetrySettleClock)
+    // and so does the first survey. The one failure line goes to the Verbose log.
+    partial void StartSettleClock()
+    {
+        var server = Session;
+        if (server is null) return;
+        var starter = new SettleClockStarter(() => RetailExchangePortProvider.Instance.StartSettleClock(server),
+            line => PlayerDiagnostics.SessionLog?.Write(line, DiagnosticsLogLevel.Verbose));
+        settleClock = starter;
+        starter.Ensure();
+    }
+
+    partial void RetrySettleClock(ref bool started) => started = settleClock?.Ensure() ?? false;
+}
+
 public sealed partial class LifecyclePlugin
 {
     // Both configurations: the panel's Exchange host runs over the retail provider. Gated by the host, not here.
@@ -61,6 +80,15 @@ internal sealed class RetailExchangePortProvider : IExchangePortProvider
 
     public PortBindSurvey? SurveyBindCandidates(Session server, WorldExchange exchange) =>
         ExchangePorts.SurveyBindCandidates(World(server), exchange);
+
+    public PortConveyorFacts? ConveyorFacts(Session server, string portKey) => ExchangePorts.ConveyorFactsFor(World(server), portKey);
+
+    /// <summary>
+    /// Starts the settle window's clock for this session (called through <see cref="SettleClockStarter"/> when the ledger
+    /// session loads, and again on later ticks), so the window is measured from the load, not from the first time the panel
+    /// looks at a container. True when the clock is running; false when the game time cannot be read yet.
+    /// </summary>
+    public bool StartSettleClock(Session server) => ExchangePorts.StartSettleClock(World(server));
 
     private ExchangePortNative World(Session server) => new(server ?? throw new ArgumentNullException(nameof(server)), clock);
 }
@@ -217,6 +245,14 @@ internal sealed class ExchangePortNative(Session server, SessionAgeClock clock) 
         var conveyor = inventory.ConveyorSystem;
         // No conveyor system iterates as empty, and an unregistered inventory is not in the graph: both are unknown.
         if (conveyor is null || !conveyor.IsInventoryRegistered(inventory)) return null;
+        var count = RawReach(inventory, cap);
+        // Nothing reached although this grid's conveyor system is linked to another grid's: the link may be latent (W1b I c
+        // saw a docked container reach nothing), so this is unknown, never isolated. HasConnectedSystems only demotes.
+        return count == 0 && conveyor.HasConnectedSystems ? null : count;
+    }
+
+    private static int RawReach(InventoryComponent inventory, int cap)
+    {
         var count = 0;
         foreach (var direction in Directions)
             foreach (var other in ConveyorSystemComponent.IterateReachableInventories(inventory, null, direction))
@@ -224,9 +260,28 @@ internal sealed class ExchangePortNative(Session server, SessionAgeClock clock) 
                 if (ReferenceEquals(other, inventory)) continue;
                 if (++count >= cap) return count;
             }
-        // Nothing reached although this grid's conveyor system is linked to another grid's: the link may be latent (W1b I c
-        // saw a docked container reach nothing), so this is unknown, never isolated. HasConnectedSystems only demotes.
-        return count == 0 && conveyor.HasConnectedSystems ? null : count;
+        return count;
+    }
+
+    // Diagnostics only (no decision reads it): the raw conveyor facts behind the two null answers above. Allocates one
+    // small set (GetConnectedSystems) and only runs for a container whose isolation is not Isolated, or a refused trade.
+    public PortConveyorFacts? ConveyorFacts(object handle)
+    {
+        var inventory = Inventory(handle);
+        var conveyor = inventory.ConveyorSystem;
+        if (conveyor is null) return new PortConveyorFacts(false, null, null, null, null, null);
+        var registered = conveyor.IsInventoryRegistered(inventory);
+        int? systems = null;
+        try { systems = conveyor.GetConnectedSystems().Count - 1; }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { }
+        bool? linked = null;
+        if (registered)
+        {
+            try { linked = PhysicallyLinked(handle); }
+            catch (Exception ex) when (ex is not OutOfMemoryException) { }
+        }
+        return new PortConveyorFacts(true, registered, systems, conveyor.HasConnectedSystems,
+            registered ? RawReach(inventory, ExchangePorts.ReachCap) : null, linked);
     }
 
     public bool? IsLootGenerated(object handle) => Inventory(handle).IsLootGenerated;

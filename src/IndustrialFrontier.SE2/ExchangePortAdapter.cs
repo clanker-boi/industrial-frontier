@@ -100,6 +100,13 @@ public interface IExchangePortWorld
     /// </summary>
     bool? PhysicallyLinked(object handle);
 
+    /// <summary>
+    /// The raw conveyor facts of the container, for diagnostics only (no decision reads them): whether it has a conveyor
+    /// system, is registered in it, how many other systems are linked to that system, the engine's connected-systems flag
+    /// flag, and the two verdict inputs. Null when the world cannot report them. Read-only and bounded.
+    /// </summary>
+    PortConveyorFacts? ConveyorFacts(object handle) => null;
+
     /// <summary>The engine's IsLootGenerated flag, or null.</summary>
     bool? IsLootGenerated(object handle);
 
@@ -148,6 +155,21 @@ public static class ExchangePorts
     /// isolated, and "no container at the key" is unknown, never missing. Generous on purpose: it only delays trading.
     /// </summary>
     public static readonly TimeSpan SettleWindow = TimeSpan.FromSeconds(60);
+
+    /// <summary>
+    /// The raw conveyor facts of the container behind a bound key, for a refusal's diagnostics. Null when the key does not
+    /// resolve to exactly one static container or the world cannot read them. Read-only; never throws.
+    /// </summary>
+    public static PortConveyorFacts? ConveyorFactsFor(IExchangePortWorld world, string portKey)
+    {
+        ArgumentNullException.ThrowIfNull(world);
+        try
+        {
+            if (!world.OnServerScene()) return null;
+            return Resolve(world, portKey).Slot is { } slot ? world.ConveyorFacts(slot.Handle) : null;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return null; }
+    }
 
     /// <summary>Bounds of every native scan. The grid walk is the whole scene's grid list (W1b: 79 grids).</summary>
     public const int MaxGrids = 512;
@@ -289,6 +311,14 @@ public static class ExchangePorts
         return double.IsFinite(meters) ? new StationPresence(portKey, meters) : null;
     }
 
+    /// <summary>Starts the settle clock: reading the session age is what starts it. True when the clock is running (the game
+    /// time was readable); false when it could not be read yet.</summary>
+    public static bool StartSettleClock(IExchangePortWorld world)
+    {
+        ArgumentNullException.ThrowIfNull(world);
+        return world.SessionAge() is not null;
+    }
+
     /// <summary>
     /// The bind survey (D1, D2, D4): every cargo-family container whose block is within 50 m of the local player (at most
     /// MaxCandidates, nearest first), with its facts, and the state of each bound port. Bound ports are resolved by key, not
@@ -343,7 +373,13 @@ public static class ExchangePorts
             .Take(MaxCandidates)
             .Select(n => Candidate(world, n.Slot, n.Key, n.Meters, positions))
             .ToArray();
-        return new PortBindSurvey(candidates, states) { Settling = StillSettling(world) };
+        var age = Safe(() => world.SessionAge());
+        return new PortBindSurvey(candidates, states)
+        {
+            Settling = StillSettling(world),
+            SessionAgeSeconds = age is { } t ? Math.Round(t.TotalSeconds, 1) : null,
+            SettleWindowSeconds = SettleWindow.TotalSeconds
+        };
     }
 
     private static PortBindCandidate Candidate(IExchangePortWorld world, PortSlot slot, string key, double meters,
@@ -357,7 +393,8 @@ public static class ExchangePorts
         var name = Safe(() => world.DisplayName(slot.Handle));
         return new PortBindCandidate(key, string.IsNullOrWhiteSpace(name) ? CargoBlocks[slot.BlockDefinitionId] : name, meters,
             slot.GridStatic, IsCargoBlock: true, conveyor, Safe(() => world.IsLootGenerated(slot.Handle)),
-            Safe(() => world.Contents(slot.Handle))?.Stacks?.ToArray(), distances);
+            Safe(() => world.Contents(slot.Handle))?.Stacks?.ToArray(), distances,
+            isolation == PortWriters.Isolated ? null : Safe(() => world.ConveyorFacts(slot.Handle)));
     }
 
     private static T? Safe<T>(Func<T?> read)
@@ -425,6 +462,45 @@ public static class ExchangePorts
                 return (PortRead.Unavailable(resolved.Missing ? "Port container not found." : "Port container could not be resolved exactly once."), null);
             return (Read(world, slot, boundKey, itemDefinitionId), slot);
         }
+    }
+}
+
+/// <summary>
+/// Starts a session's settle clock as early as the game time can be read: Ensure() is called at load and again on later
+/// scheduler ticks (and the survey reads the clock lazily anyway), until one call starts it. Not started is logged once at
+/// Verbose, never swallowed. Idempotent and thread safe; the start itself is the supplied function (true: started).
+/// </summary>
+public sealed class SettleClockStarter(Func<bool> tryStart, Action<string> verbose)
+{
+    private int started;
+    private int logged;
+
+    public bool Started => Volatile.Read(ref started) == 1;
+
+    public bool Ensure()
+    {
+        if (Started) return true;
+        bool ok;
+        try { ok = tryStart(); }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            ok = false;
+            Note($"Exchange settle clock not started ({ex.GetType().Name}); it will start at the next tick or survey.");
+        }
+        if (ok)
+        {
+            Volatile.Write(ref started, 1);
+            return true;
+        }
+        Note("Exchange settle clock not started: the game time could not be read at load; it will start at the next tick or survey.");
+        return false;
+    }
+
+    private void Note(string text)
+    {
+        if (Interlocked.Exchange(ref logged, 1) != 0) return;
+        try { verbose(text); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { }
     }
 }
 

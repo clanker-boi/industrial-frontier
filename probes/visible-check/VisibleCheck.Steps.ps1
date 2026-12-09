@@ -15,7 +15,7 @@ $script:VCStepChords = @('Ctrl+Shift+I', 'Ctrl+A')
 $script:VCComboOnlyChords = @('Enter', 'Up', 'Down')
 $script:VCStepTabs = @('Ledger', 'Exchange', 'Diagnostics', 'Settings')
 $script:VCStepCombos = @('IfPanelExchangeBindStation', 'IfPanelExchangeBindCandidate', 'IfPanelExchangeStation', 'IfPanelExchangeSide')
-$script:VCStepRequestOps = @('teleport-quarry', 'teleport-foundry', 'haul', 'teleport', 'move-items')
+$script:VCStepRequestOps = @('teleport-quarry', 'teleport-foundry', 'haul', 'teleport', 'move-items', 'dump-port-facts')
 # Request ops that change the world: each commits once its request file is out (Send-R01Request), so a pause after it
 # resumes by waiting on lastRequestSeq and never sends it again. Decided here, never by the step file.
 $script:VCStepCommittingRequestOps = @('teleport-quarry', 'teleport-foundry', 'haul', 'teleport', 'move-items')

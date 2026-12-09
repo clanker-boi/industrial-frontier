@@ -22,9 +22,9 @@ see `probes/scenarios/README.md`) plus optionally a step file
   seed and the Exchange set-up. The bind was refused NotStatic: the game makes a static
   grid with no voxel to anchor to dynamic, so the compiler now refuses bindings and
   isolated stations on EmptyWorld. The run without the binding is still to do.
-- bound-depot: the bind is refused ConveyorUnknown and the check reads the port's writers
-  as Unknown after the settle window. Not yet understood; the next hidden run is
-  visible-seed with an isolated quarry (no ship or pad nearby) to split the cause.
+- bound-depot: was refused ConveyorUnknown because the settle clock started at the first survey. Fixed by starting it at
+  ledger session load (needs release approval as v0.2.2); the hidden bound-depot run now binds. New diagnostics: refusal
+  reason code and facts, panel "Copy diagnostics", Verbose per-port log, Dev port-facts dump.
 - Visible check: `Invoke-VisibleCheck.ps1 -Action Hidden | Driven | R01 | R01Preflight | OwnerPlay`.
   R01 now runs `r01.steps.json` through the same per-step guard and no-redo-after-commit
   rule. Optional pre-launch hold hook: `~/.if-prelaunch-hold.ps1`.

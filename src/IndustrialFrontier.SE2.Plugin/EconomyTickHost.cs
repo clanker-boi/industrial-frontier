@@ -13,8 +13,9 @@ namespace IndustrialFrontier.SE2.Plugin;
 /// scene. Every member is safe from any thread and never throws into the engine. The host is no write authority:
 /// the ledger's own gate decides every write (ADR-009).
 /// </summary>
-internal sealed class EconomyTickHost(Session server) : IEconomyTickHost
+internal sealed class EconomyTickHost(Session server, Func<bool>? onTimeRead = null) : IEconomyTickHost
 {
+    private bool timeReadHandled;
     private readonly Session server = server ?? throw new ArgumentNullException(nameof(server));
 
     /// <summary>True only on THIS session's server scene thread, and never while it unloads.</summary>
@@ -40,6 +41,8 @@ internal sealed class EconomyTickHost(Session server) : IEconomyTickHost
             var frameTime = time.FrameTime;
             if (frameTime < TimeSpan.Zero) return false;
             elapsedMilliseconds = frameTime.Ticks / TimeSpan.TicksPerMillisecond;
+            // The first readings also (re)try the Exchange settle clock, until it reports running.
+            if (!timeReadHandled && onTimeRead is not null) timeReadHandled = onTimeRead();
             return true;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException) { return false; }

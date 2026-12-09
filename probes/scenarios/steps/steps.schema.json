@@ -145,7 +145,7 @@
         {
           "properties": {
             "type": { "const": "request" },
-            "op": { "enum": [ "teleport-quarry", "teleport-foundry", "haul", "teleport", "move-items" ] },
+            "op": { "enum": [ "teleport-quarry", "teleport-foundry", "haul", "teleport", "move-items", "dump-port-facts" ] },
             "units": { "$ref": "#/$defs/units" },
             "target": { "$ref": "#/$defs/entity" },
             "from": { "$ref": "#/$defs/entity" },
