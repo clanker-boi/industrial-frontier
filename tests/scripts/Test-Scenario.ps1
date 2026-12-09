@@ -90,7 +90,8 @@ Assert-Refused (New-Case ',"character":{"seat":null}') 'character.seat is null' 
 Assert-Refused (New-Case ',"settleSeconds":null') 'settleSeconds is null' $library
 Assert-Refused (New-Case ',"gates":{"distances":[{"to":"AP","max":5}]}') "distance gate from ''" $library
 Assert-Refused (New-Case ',"gates":{"distances":[{"from":"","to":"AP","max":5}]}') "distance gate from ''" $library
-Assert-True ((Get-SE2ScenarioReportName 'flight-seed') -ceq 'flight-seed-scenario-report.json') 'the report file is <name>-scenario-report.json'Assert-Refused (New-Case ',"pads":[{"name":"D","levelWith":"A"}]') 'levelWith must name a ship' $library
+Assert-True ((Get-SE2ScenarioReportName 'flight-seed') -ceq 'flight-seed-scenario-report.json') 'the report file is <name>-scenario-report.json'
+Assert-Refused (New-Case ',"pads":[{"name":"D","levelWith":"A"}]') 'levelWith must name a ship' $library
 Assert-Refused (New-Case ',"gates":{"distances":[{"from":"AP","to":"Nowhere","max":5}]}') "'Nowhere'" $library
 Assert-Refused (New-Case ',"gates":{"distances":[{"from":"AP","to":"BP"}]}') 'min or max' $library
 Assert-Refused (New-Case ',"settleSeconds":65,"ledger":{"exchange":true,"bindings":[{"station":"quarry","port":"AP"}]}') 'EmptyWorld has no voxels' $library
