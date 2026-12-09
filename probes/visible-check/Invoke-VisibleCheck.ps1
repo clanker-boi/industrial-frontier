@@ -27,7 +27,7 @@
                   closed.
     R01           Driven with probes/scenarios/steps/r01.steps.json on the VisibleSeed save: the R01 real-input check.
                   Hidden, Driven and R01 exit 0 when every step passed, 1 when a step failed, 2 refused or aborted.
-    OwnerPlay     B1 owner playtest (OWNER-PLAYTEST.md): the RELEASED v0.2.1 player package (-PlayerPackage, or downloaded
+    OwnerPlay     B1 owner playtest (OWNER-PLAYTEST.md): the RELEASED player package (-Release, default v0.2.2; -PlayerPackage, or downloaded
                   from the GitHub release; refused unless its SHA-256 is the published one) launched visibly on a copy of
                   the FlightSeed save (-SeedSave) in an isolated -appData. Sends NO input and never moves or focuses the
                   window: the owner plays by hand and quits normally. Closes the game on STOP, the pause file, cod or the
@@ -97,9 +97,15 @@ param(
     [string]$PrelaunchHold = (Join-Path $HOME '.if-prelaunch-hold.ps1'),
     [string]$RunDir,
     [ValidateRange(10, 90)][int]$MaxMinutes = 50,
-    # OwnerPlay only: the released v0.2.1 player zip; downloaded from the GitHub release into <WorkDir>\packages when
+    # OwnerPlay only: the released player zip of -Release; downloaded from the GitHub release into <WorkDir>\packages when
     # omitted. Either way its SHA-256 must equal the published one ($VCOwnerPlayZipSha256).
     [string]$PlayerPackage,
+    # OwnerPlay only: which pinned release to play. Only the tags in the allowlist ($VCOwnerPlayReleases, with the zip name
+    # and SHA-256 of each) are accepted; there is no way to give a hash or a URL.
+    [ValidateSet('v0.2.1', 'v0.2.2')][string]$Release = 'v0.2.2',
+    # OwnerPlay only: do everything up to the launch (checks, download, SHA-256 and package verification, launch decision),
+    # then exit without starting the game. Extracts into artifacts\owner-play-verify and removes it again.
+    [switch]$VerifyOnly,
     [ValidateRange(10, 300)][int]$TimeoutSeconds = 90,
     # Hidden, Driven, R01 and OwnerPlay: run on every pause and at the end; default none. A script block (or text in braces, '{ ... }')
     # runs in this process with the arguments event, message and run folder; any other text is a command line for
@@ -1556,7 +1562,7 @@ function Invoke-DevRun([ValidateSet('Driven', 'Hidden')][string]$Mode) {
 }
 
 # =====================================================================================================================
-# B1 owner playtest (OWNER-PLAYTEST.md): the released v0.2.1 player package on a copy of the FlightSeed save, visible in a
+# B1 owner playtest (OWNER-PLAYTEST.md): the released player package (-Release) on a copy of the FlightSeed save, visible in a
 # normal window. The owner plays by hand. This action sends NO input and never moves, raises or focuses the window: it
 # launches, watches and closes, and it reads only the player plugin's own log afterwards.
 # =====================================================================================================================
@@ -1590,6 +1596,7 @@ function Get-OwnerPlayDecision([string]$BuildInfo, [string]$Game2) {
 }
 
 function Invoke-OwnerPlay {
+    Set-VCOwnerPlayRelease $Release
     $problems = [Collections.Generic.List[string]]::new()
     foreach ($p in @(Get-SafetyProblems)) { $problems.Add($p) }
     $installation = $null
@@ -1603,7 +1610,7 @@ function Invoke-OwnerPlay {
     if ($zipSha -cne $VCOwnerPlayZipSha256) { Fail "the package $zip has SHA-256 $zipSha, not the published v$VCOwnerPlayVersion $VCOwnerPlayZipSha256 (delete it to download again)" }
 
     $runId = [Guid]::NewGuid().ToString('N')
-    $script:RunDir = Join-Path $WorkDir ('artifacts\owner-play\' + $runId)
+    $script:RunDir = if ($VerifyOnly) { Join-Path $WorkDir ('artifacts\owner-play-verify\' + $runId) } else { Join-Path $WorkDir ('artifacts\owner-play\' + $runId) }
     $appData = Join-Path $RunDir 'appdata'
     $deploy = Join-Path $RunDir 'deploy'
     foreach ($d in @($RunDir, $appData, $deploy)) {
@@ -1624,6 +1631,12 @@ function Invoke-OwnerPlay {
     if (-not $decision.CanLaunch) { Fail ("the package's launch decision is $($decision.Status): $($decision.Message)") }
     Write-Step "released package v$VCOwnerPlayVersion verified (zip $zipSha, SHA256SUMS and build-info match); game build: $($decision.Status)"
     if ($decision.Status -cne 'Tested') { Write-Step "NOTE: $($decision.Message)" }
+    if ($VerifyOnly) {
+        Remove-Item -LiteralPath $RunDir -Recurse -Force -ErrorAction SilentlyContinue
+        Write-Output "VERIFY ONLY OK: $Release package $VCOwnerPlayZipName (SHA-256 $zipSha) verified; game build $($decision.Status); nothing launched"
+        Invoke-Notify 'end' "OwnerPlay verify-only OK ($Release)"
+        return
+    }
 
     $save = 'IF-B1-' + $runId
     $null = Copy-SE2LedgerSave -Source $SeedSave -Destination (Join-Path $appData ('AppData\SaveGames\' + $save))
