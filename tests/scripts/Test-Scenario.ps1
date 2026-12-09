@@ -194,7 +194,7 @@ $events = @(
 $facts = Get-SE2ScenarioBuildFacts $bound $events
 Assert-True ($null -eq $facts['spawn'] -and $facts['layout'] -like '*S:layoutFailures=STU:mount*' -and $null -eq $facts['deposits'] -and $null -eq $facts['setUp']) 'build facts read spawn, layout, deposits and set-up'
 Assert-True ($facts['bind:quarry'] -ceq 'Refused' -and $null -eq $facts['seat']) 'build facts read each bind and the seat'
-$report = New-SE2ScenarioReport $flight 'C:\x\flight-seed.json' $gates $verify @{ build = 'a'; check = 'b' } 'C:\seed'
+$report = New-SE2ScenarioReport $flight (Join-Path ([IO.Path]::GetTempPath()) 'flight-seed.json') $gates $verify @{ build = 'a'; check = 'b' } (Join-Path ([IO.Path]::GetTempPath()) 'seed')
 Assert-True ($report.passed -and $report.schema -ceq 'if-scenario-report/1' -and $report.scenarioFile -ceq 'flight-seed.json') 'the report carries the verdict and the file name only'
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ('if-scenario-test-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $tmp | Out-Null
