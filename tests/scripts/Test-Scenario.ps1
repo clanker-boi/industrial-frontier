@@ -55,8 +55,13 @@ Assert-True ((@($ship.blocks[1].cell) -join ',') -ceq '0,0,-5') 'flight-seed: th
 Assert-True ($flight.entities[3].level -ceq 'S' -and $flight.entities[3].facing -ceq 'right' -and $flight.entities[3].blocks[0].name -ceq 'QDK') 'flight-seed: the quarry pad level with the ship'
 $depot = $compiled['space-depot']
 Assert-True ($depot.world -ceq 'EmptyWorld' -and -not $depot.entities[0].surface) 'space-depot: empty space, no surface placement'
-Assert-True ($depot.ledger.exchange -and $depot.ledger.trading -and @($depot.ledger.bindings).Count -eq 1 -and $depot.settleSeconds -ge 65) 'space-depot: Exchange, trading, one binding after the settle window'
+Assert-True ($depot.ledger.exchange -and $depot.ledger.trading -and @($depot.ledger.bindings).Count -eq 0 -and -not @($depot.entities | Where-Object { $_.isolated }).Count) 'space-depot: Exchange and trading, no binding and no isolated station (nothing anchors a station in empty space)'
 Assert-True ($depot.character.seat -ceq 'HP' -and @($depot.inventory).Count -eq 1 -and $depot.inventory[0].units -eq 60) 'space-depot: seated, one inventory seed'
+Assert-True ((@($depot.entities | Where-Object { $_.kind -ceq 'ship' } | ForEach-Object { $_.template }) -join ',') -ceq 'ion-hauler,ion-hauler') 'space-depot: two ion haulers'
+$bound = $compiled['bound-depot']
+Assert-True ($bound.world -ceq 'SurvivalNOFTUE' -and $bound.entities[0].surface -and $bound.entities[0].isolated) 'bound-depot: on the planet, the quarry station isolated'
+Assert-True ($bound.ledger.exchange -and $bound.ledger.trading -and @($bound.ledger.bindings).Count -eq 1 -and $bound.ledger.bindings[0]['block'] -ceq 'AP' -and $bound.settleSeconds -ge 65) 'bound-depot: Exchange, trading, the quarry port bound after the settle window'
+Assert-True ($bound.character.seat -ceq 'SP' -and @($bound.inventory).Count -eq 1) 'bound-depot: seated, one inventory seed'
 Write-Host 'PASS: the VisibleSeed and FlightSeed scenario ports keep the spikes'' names, geometry and order.'
 
 # ---- refusals ----
@@ -80,7 +85,9 @@ Assert-Refused (New-Case ',"inventory":[{"block":"AP","item":"IronOre","units":0
 Assert-Refused (New-Case ',"pads":[{"name":"D","levelWith":"A"}]') 'levelWith must name a ship' $library
 Assert-Refused (New-Case ',"gates":{"distances":[{"from":"AP","to":"Nowhere","max":5}]}') "'Nowhere'" $library
 Assert-Refused (New-Case ',"gates":{"distances":[{"from":"AP","to":"BP"}]}') 'min or max' $library
-$ok = ConvertTo-SE2Scenario ((New-Case ',"settleSeconds":65,"ledger":{"exchange":true,"trading":true,"bindings":[{"station":"quarry","port":"AP"}]},"ships":[{"name":"S","template":"ion-hauler","anchor":"A"}],"character":{"seat":"SP"}') | ConvertFrom-Json) $library
+Assert-Refused (New-Case ',"settleSeconds":65,"ledger":{"exchange":true,"bindings":[{"station":"quarry","port":"AP"}]}') 'EmptyWorld has no voxels' $library
+Assert-Refused ($base.Replace('{"name":"A"}', '{"name":"A","isolated":true}').Replace('%EXTRA%', '')) 'EmptyWorld has no voxels' $library
+$ok = ConvertTo-SE2Scenario ((New-Case ',"settleSeconds":65,"ledger":{"exchange":true,"trading":true,"bindings":[{"station":"quarry","port":"AP"}]},"ships":[{"name":"S","template":"ion-hauler","anchor":"A"}],"character":{"seat":"SP"}').Replace('"EmptyWorld"', '"SurvivalNOFTUE"') | ConvertFrom-Json) $library
 Assert-True (@($ok.plan.bindings).Count -eq 1 -and $ok.plan.bindings[0].block -ceq 'AP' -and $ok.plan.character.seat -ceq 'SP') 'a bound, seated scenario compiles'
 Write-Host 'PASS: bad scenarios are refused before anything launches, each for its own reason.'
 
@@ -156,36 +163,36 @@ Assert-True ((Get-Failed $flight $broken) -ccontains 'ship:S:found') 'a missing 
 Assert-True ((Get-Failed $flight $null) -ccontains 'verifyRecord') 'no verify record fails'
 Assert-True ((Get-Failed $flight $verify ([ordered]@{ spawn = 'Prerequisite' })) -ccontains 'build:spawn') 'a failed build phase fails'
 # The bound, seated, seeded example: bindings must match the ports' keys exactly; the seed must be there; the seat must hold.
-$dv = New-Verify $depot
+$dv = New-Verify $bound
 $dv.ledger.exchange = $true; $dv.ledger.tradingOptIn = $true
 $dv.ledger.bindings = @([pscustomobject]@{ station = 'quarry'; key = 'k-AP' })
-$dv.character.seatedIn = 'IF-SC-HP'
+$dv.character.seatedIn = 'IF-SC-SP'
 $dv.entities[0].blockFacts[0].ore = 60
-$dfail = @(Get-Failed $depot $dv | Where-Object { $_ -notlike 'distance:*' })
-Assert-True ($dfail.Count -eq 0) ('a clean space-depot record passes (distances aside); failed: ' + ($dfail -join ', '))
+$dfail = @(Get-Failed $bound $dv | Where-Object { $_ -notlike 'distance:*' })
+Assert-True ($dfail.Count -eq 0) ('a clean bound-depot record passes (distances aside); failed: ' + ($dfail -join ', '))
 $broken = Copy-Verify $dv; $broken.ledger.bindings = @()
-Assert-True ((Get-Failed $depot $broken) -ccontains 'ledger:bindings') 'a missing binding fails'
+Assert-True ((Get-Failed $bound $broken) -ccontains 'ledger:bindings') 'a missing binding fails'
 $broken = Copy-Verify $dv; $broken.ledger.bindings = @([pscustomobject]@{ station = 'quarry'; key = 'k-BP' })
-Assert-True ((Get-Failed $depot $broken) -ccontains 'ledger:bindings') 'a binding to the wrong port fails'
+Assert-True ((Get-Failed $bound $broken) -ccontains 'ledger:bindings') 'a binding to the wrong port fails'
 $broken = Copy-Verify $dv; $broken.entities[0].blockFacts[0].ore = 0
-Assert-True ((Get-Failed $depot $broken) -ccontains 'inventory:AP') 'a missing inventory seed fails'
+Assert-True ((Get-Failed $bound $broken) -ccontains 'inventory:AP') 'a missing inventory seed fails'
 $broken = Copy-Verify $dv; $broken.character.seatedIn = $null
-Assert-True ((Get-Failed $depot $broken) -ccontains 'character:seated:HP') 'an unseated character fails'
+Assert-True ((Get-Failed $bound $broken) -ccontains 'character:seated:SP') 'an unseated character fails'
 $broken = Copy-Verify $dv; $broken.entities[0].blockFacts[0].writers = 'Shared'
-Assert-True ((Get-Failed $depot $broken) -ccontains 'port:AP:isolated') 'a shared port fails an isolated station'
+Assert-True ((Get-Failed $bound $broken) -ccontains 'port:AP:isolated') 'a shared port fails an isolated station'
 $broken = Copy-Verify $dv; $broken.ledger.tradingOptIn = $false
-Assert-True ((Get-Failed $depot $broken) -ccontains 'ledger:trading') 'trading off fails a trading scenario'
+Assert-True ((Get-Failed $bound $broken) -ccontains 'ledger:trading') 'trading off fails a trading scenario'
 Write-Host 'PASS: the generic gates pass clean records and fail each broken fact.'
 
 # ---- build facts and the report ----
 $events = @(
-    [pscustomobject]@{ phase = 'scenarioSpawn'; errorType = $null; 'H:layoutFailures' = @(); 'H:inScene' = $true; 'J:layoutFailures' = @('HTU:mount'); 'J:inScene' = $true },
+    [pscustomobject]@{ phase = 'scenarioSpawn'; errorType = $null; 'S:layoutFailures' = @('STU:mount'); 'S:inScene' = $true },
     [pscustomobject]@{ phase = 'scenarioDeposit'; errorType = $null; block = 'AP'; deposited = 60 },
     [pscustomobject]@{ phase = 'scenarioSetUp'; errorType = $null },
     [pscustomobject]@{ phase = 'scenarioBind'; errorType = 'Refused'; station = 'quarry' },
     [pscustomobject]@{ phase = 'scenarioSeat'; errorType = $null })
-$facts = Get-SE2ScenarioBuildFacts $depot $events
-Assert-True ($null -eq $facts['spawn'] -and $facts['layout'] -like '*J:layoutFailures=HTU:mount*' -and $null -eq $facts['deposits'] -and $null -eq $facts['setUp']) 'build facts read spawn, layout, deposits and set-up'
+$facts = Get-SE2ScenarioBuildFacts $bound $events
+Assert-True ($null -eq $facts['spawn'] -and $facts['layout'] -like '*S:layoutFailures=STU:mount*' -and $null -eq $facts['deposits'] -and $null -eq $facts['setUp']) 'build facts read spawn, layout, deposits and set-up'
 Assert-True ($facts['bind:quarry'] -ceq 'Refused' -and $null -eq $facts['seat']) 'build facts read each bind and the seat'
 $report = New-SE2ScenarioReport $flight 'C:\x\flight-seed.json' $gates $verify @{ build = 'a'; check = 'b' } 'C:\seed'
 Assert-True ($report.passed -and $report.schema -ceq 'if-scenario-report/1' -and $report.scenarioFile -ceq 'flight-seed.json') 'the report carries the verdict and the file name only'

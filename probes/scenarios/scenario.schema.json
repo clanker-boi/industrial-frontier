@@ -11,7 +11,7 @@
     "schema": { "const": "if-scenario/1" },
     "name": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,47}$", "description": "Also the seed folder name (saves/<name>-seed)." },
     "description": { "type": "string", "maxLength": 2000 },
-    "world": { "enum": ["SurvivalNOFTUE", "EmptyWorld"], "description": "SurvivalNOFTUE: a planet (surface placement, gravity). EmptyWorld: empty space." },
+    "world": { "enum": ["SurvivalNOFTUE", "EmptyWorld"], "description": "SurvivalNOFTUE: a planet (surface placement, gravity). EmptyWorld: empty space; it has no voxels to anchor a station, so the game makes station grids dynamic and the compiler refuses bindings and isolated stations there." },
     "prefix": { "enum": ["IF-SC-", "IF-VR-"], "default": "IF-SC-", "description": "Grid and block debug-name prefix. IF-VR- keeps the visible check's names." },
     "settleSeconds": { "type": "integer", "minimum": 0, "maximum": 300, "default": 20, "description": "Wait beside each port before its bind, and before the check reads isolated ports. 65 or more for a bind (the host's 60 s settle window)." },
     "ledger": {

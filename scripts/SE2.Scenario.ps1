@@ -273,6 +273,10 @@ function ConvertTo-SE2Scenario($File, $Library) {
     Assert-SE2Scenario (@($bindings | ForEach-Object { $_.station } | Sort-Object -Unique).Count -eq $bindings.Count) 'a station is bound once'
     Assert-SE2Scenario (@($bindings | ForEach-Object { $_.block } | Sort-Object -Unique).Count -eq $bindings.Count) 'a port is bound once'
     Assert-SE2Scenario ($bindings.Count -eq 0 -or $settle -ge 65) 'a bind needs settleSeconds 65 or more (the host''s 60 s settle window)'
+    # The game turns a static grid that finds no voxel to anchor to into a dynamic one (GridsNeedSupport, on by default),
+    # and the Exchange binds and reads only ports on static grids. EmptyWorld has no voxels, so its stations end dynamic.
+    $isolatedStations = @($entities | Where-Object { $_.isolated })
+    Assert-SE2Scenario ($world -cne 'EmptyWorld' -or ($bindings.Count -eq 0 -and $isolatedStations.Count -eq 0)) 'EmptyWorld has no voxels to anchor a station, so the game makes its grids dynamic and the Exchange cannot bind or read their ports: use SurvivalNOFTUE for bindings and isolated stations'
 
     $inventory = @(foreach ($d in @(Get-SE2ScenarioMember $File 'inventory' @())) {
         Assert-SE2ScenarioKeys $d @('block', 'item', 'units') 'an inventory seed'
