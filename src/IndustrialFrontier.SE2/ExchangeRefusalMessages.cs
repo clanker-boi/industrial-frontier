@@ -88,6 +88,27 @@ public static class ExchangeRefusalMessages
         ? ForBind(result.BindRefusal) ?? PortIneligible
         : ForLedger(result.Refusal, result.Error);
 
+    /// <summary>A short plain-words reason a nearby container is not offered as a port (the panel's "Why?" list).</summary>
+    public static string PlainBindReason(PortBindRefusal reason) => reason switch
+    {
+        PortBindRefusal.NotStatic => "not on a stationary grid",
+        PortBindRefusal.StaticUnknown => "could not confirm it is on a stationary grid",
+        PortBindRefusal.NotCargoBlock => "not a cargo container",
+        PortBindRefusal.CargoBlockUnknown => "could not confirm it is a cargo container",
+        PortBindRefusal.LootContainer => "a loot container",
+        PortBindRefusal.LootUnknown => "could not confirm it is not a loot container",
+        PortBindRefusal.ConveyorConnected => "linked to another conveyor system",
+        PortBindRefusal.ConveyorUnknown => "could not confirm it has no conveyor connections",
+        PortBindRefusal.TooFar => "too far away",
+        PortBindRefusal.TooClose => "too close to the other station's port",
+        PortBindRefusal.OtherPortMissing => "the other station's port could not be checked",
+        PortBindRefusal.AlreadyBound => "already a station's port",
+        PortBindRefusal.AlreadyThisPort => "already this station's port",
+        PortBindRefusal.CurrentPortNotEmpty or PortBindRefusal.CurrentPortUnknown => "this station's current port is not empty",
+        PortBindRefusal.CandidateMissing or PortBindRefusal.InvalidFacts => "could not be checked",
+        _ => "cannot be a port right now"
+    };
+
     /// <summary>R01 N1 binding: why a container cannot become, or replace, a station's port (D1, D2, D4).</summary>
     public static string? ForBind(PortBindRefusal reason) => reason switch
     {

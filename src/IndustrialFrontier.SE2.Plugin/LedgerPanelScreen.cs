@@ -85,6 +85,10 @@ public sealed class LedgerPanelScreen : ScreenView
     // Copies the reason code and facts of the refusal on show. A button click only: no text box, nothing takes keyboard focus.
     private readonly Button copyDiagnostics = ActionButton(LedgerPanelView.ExchangeCopyDiagnosticsName, LedgerPanelView.ExchangeCopyDiagnosticsLabel);
     private readonly TextBlock copyStatus = Field("IfPanelExchangeCopyStatus");
+    // Containers that cannot be ports are never pickable; this line and its read-only list say why.
+    private readonly TextBlock hiddenSummary = Field("IfPanelExchangeHiddenSummary");
+    private readonly Button hiddenWhy = ActionButton(LedgerPanelView.ExchangeWhyName, LedgerPanelView.ExchangeWhyLabel);
+    private readonly TextBlock hiddenList = Field("IfPanelExchangeHiddenList");
     private IReadOnlyList<ExchangeBindStation> bindStations = [];
     private IReadOnlyList<ExchangeBindRow> bindRows = [];
 
@@ -197,11 +201,16 @@ public sealed class LedgerPanelScreen : ScreenView
         bindRefresh.Click += (_, _) => model?.RefreshBindCandidates();
         copyDiagnostics.Click += (_, _) => model?.CopyDiagnostics();
         copyDiagnostics.Focusable = false;
+        hiddenWhy.Click += (_, _) => model?.ToggleBindHidden();
+        hiddenWhy.Focusable = false;
         bindSection.Children.Add(Heading("Set up ports"));
         bindSection.Children.Add(bindAccess);
         bindSection.Children.Add(bindStation);
         bindSection.Children.Add(bindCandidate);
         bindSection.Children.Add(bindSurveyAge);
+        bindSection.Children.Add(Buttons(hiddenWhy));
+        bindSection.Children.Add(hiddenSummary);
+        bindSection.Children.Add(hiddenList);
         bindSection.Children.Add(bindDetail);
         bindSection.Children.Add(bindPrompt);
         bindSection.Children.Add(Buttons(setUp, bindPort, rebindPort, bindRefresh, bindApply, bindCancel));
@@ -411,8 +420,15 @@ public sealed class LedgerPanelScreen : ScreenView
             bindAccess.Text = bind.ReadOnlyReason ?? (bind.SetUpRequired ? "Set up the Frontier Exchange before binding ports." :
                 bind.SurveyPending ? "Listing nearby containers…" :
                 bind.SurveyUnavailable ? "Nearby containers could not be read. Try again in a moment." :
+                bind.Settling ? ExchangeRefusalMessages.ConveyorSettling :
+                bind.SelectedStation is not null && bindRows.Count == 0 && bind.Hidden.Count == 0
+                    ? "No containers found within 50 m. Stand near a cargo container on a static grid." :
                 bind.SelectedStation is not null && bindRows.Count == 0
-                    ? "No containers found within 50 m. Stand near a cargo container on a static grid." : string.Empty);
+                    ? "No nearby container can be a port right now." : string.Empty);
+            hiddenSummary.Text = bind.HiddenSummary;
+            hiddenSummary.IsVisible = hiddenWhy.IsVisible = bind.HiddenSummary.Length > 0;
+            hiddenList.Text = bind.HiddenText;
+            hiddenList.IsVisible = bind.HiddenText.Length > 0;
             bindAccess.IsVisible = bindAccess.Text.Length > 0;
             bindStation.IsVisible = bindCandidate.IsVisible = !bind.SetUpRequired;
             Lock(bindStation, !idle || bind.ReadOnlyReason is not null);
@@ -751,7 +767,7 @@ internal sealed class LedgerPanelViewModel : ScreenViewModel
     {
         get
         {
-            var any = binding.CurrentDiagnostics is not null || exchange.LastDiagnostics is not null;
+            var any = binding.CurrentDiagnostics is not null || binding.CopyableDiagnostics.Count > 0 || exchange.LastDiagnostics is not null;
             if (!any) copyStatus = string.Empty; // a stale "Copied" never outlives the diagnostics it was about
             return any;
         }
@@ -764,7 +780,7 @@ internal sealed class LedgerPanelViewModel : ScreenViewModel
         if (IsClosing) return;
         var version = typeof(LedgerPanelViewModel).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
             .OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion ?? "unknown";
-        var blocks = new[] { binding.CurrentDiagnostics, exchange.LastDiagnostics }.Where(d => d is not null)
+        var blocks = binding.CopyableDiagnostics.Prepend(binding.CurrentDiagnostics).Append(exchange.LastDiagnostics).Where(d => d is not null).Distinct()
             .Select(d => d!.ToBlock(version)).ToArray();
         if (blocks.Length == 0) { copyStatus = string.Empty; RenderExchange(); return; }
         // The clipboard call completes later; its outcome comes back on the UI thread. A panel closed meanwhile ignores it.
@@ -890,6 +906,13 @@ internal sealed class LedgerPanelViewModel : ScreenViewModel
     {
         if (IsClosing) return;
         binding.SelectStation(stationId);
+        RenderExchange();
+    }
+
+    internal void ToggleBindHidden()
+    {
+        if (IsClosing) return;
+        binding.ToggleHidden();
         RenderExchange();
     }
 

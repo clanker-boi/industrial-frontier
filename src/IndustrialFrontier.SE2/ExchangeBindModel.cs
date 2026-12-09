@@ -19,7 +19,7 @@ internal sealed record ExchangeBindStation(string Id, string Name, string? PortK
 
 /// <summary>One listed container and its verdict for the selected station. Refusal is the player message, if any.</summary>
 internal sealed record ExchangeBindRow(string PortKey, string Label, bool Eligible, string? Refusal,
-    PortRefusalDiagnostics? Diagnostics = null);
+    PortRefusalDiagnostics? Diagnostics = null, string? PlainReason = null);
 
 internal enum ExchangeBindStage { None, ConfirmSetUp, ConfirmBind, Submitting }
 
@@ -42,7 +42,29 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
         "The ledger updated just as you applied, so nothing was bound. The port and station are unchanged: select Apply again.";
 
     public IReadOnlyList<ExchangeBindStation> Stations { get; private set; } = [];
+    /// <summary>Only the containers that would bind right now. A refused container is never listed here (owner decision:
+    /// "if I can't choose them, they should not be in the list"); the server-side refusal stays the authority at bind time.</summary>
     public IReadOnlyList<ExchangeBindRow> Candidates { get; private set; } = [];
+
+    /// <summary>The nearby containers that cannot be ports, each with its reason in plain words. Read-only, never pickable.
+    /// Empty while the conveyor facts are still settling (the settle message is shown instead).</summary>
+    public IReadOnlyList<ExchangeBindRow> Hidden { get; private set; } = [];
+
+    /// <summary>The first minute after loading: conveyor facts are not settled, so no container can be confirmed yet.</summary>
+    public bool Settling => Visible && !SetUpRequired && Survey is { Settling: true };
+
+    /// <summary>The one small line above the read-only list, or empty when nothing is hidden.</summary>
+    public string HiddenSummary => Hidden.Count == 0 ? string.Empty : Hidden.Count == 1
+        ? "1 nearby container can't be a port."
+        : FormattableString.Invariant($"{Hidden.Count} nearby containers can't be ports.");
+
+    public bool HiddenExpanded { get; private set; }
+
+    public void ToggleHidden() => HiddenExpanded = !HiddenExpanded;
+
+    /// <summary>The expanded "Why?" text: one line per hidden container with its reason.</summary>
+    public string HiddenText => !HiddenExpanded || Hidden.Count == 0 ? string.Empty
+        : string.Join(Environment.NewLine, Hidden.Select(r => $"{r.Label}: {r.PlainReason}"));
     public string? SelectedStationId { get; private set; }
     public string? SelectedPortKey { get; private set; }
     public ExchangeBindStage Stage { get; private set; }
@@ -56,6 +78,10 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
     /// Null when nothing is refused. Read-only.
     /// </summary>
     public PortRefusalDiagnostics? CurrentDiagnostics => lastRefusal ?? SelectedCandidate?.Diagnostics;
+
+    /// <summary>The refusal on show plus every hidden container's, for "Copy diagnostics" (at most 6 blocks).</summary>
+    public IReadOnlyList<PortRefusalDiagnostics> CopyableDiagnostics => new[] { lastRefusal }
+        .Concat(Hidden.Select(h => h.Diagnostics)).Where(d => d is not null).Select(d => d!).Take(6).ToArray();
 
     /// <summary>"Reason: &lt;code&gt;" for the refusal the panel is showing, or empty.</summary>
     public string ReasonLine => CurrentDiagnostics is { } d ? "Reason: " + d.Code : string.Empty;
@@ -317,22 +343,23 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
             return;
         }
 
-        Candidates = listed.Where(c => c is not null).OrderBy(c => c.DistanceMeters).ThenBy(c => c.PortKey, StringComparer.Ordinal)
+        var rows = listed.Where(c => c is not null).OrderBy(c => c.DistanceMeters).ThenBy(c => c.PortKey, StringComparer.Ordinal)
             .Select(c =>
             {
                 // A key listed twice is ambiguous: Find refuses it, so the row says so.
                 var verdict = PortBindRules.Evaluate(ledger, station.Id, station.PortKey, survey.Find(c.PortKey), survey);
                 var distance = double.IsFinite(c.DistanceMeters) ? FormattableString.Invariant($"{c.DistanceMeters:N0} m") : "distance unknown";
-                // Conveyor facts are unknown for the first minute of a session (the host's settle window): say it is
-                // still checking, not that the container cannot be used.
-                var settling = survey.Settling && verdict.Refusal == PortBindRefusal.ConveyorUnknown;
-                var label = $"{Label(c.DisplayName, "Container")} · {distance} · {PortBindRules.ContentsLabel(c.Contents)} · " +
-                    (verdict.Eligible ? "eligible" : settling ? "checking conveyors…" :
-                        verdict.Refusal == PortBindRefusal.ConveyorUnknown ? "conveyor status unknown" : "not eligible");
-                return new ExchangeBindRow(c.PortKey, label, verdict.Eligible,
-                    settling ? ExchangeRefusalMessages.ConveyorSettling : ExchangeRefusalMessages.ForBind(verdict.Refusal),
-                    verdict.Eligible ? null : verdict.Diagnostics);
+                var name = $"{Label(c.DisplayName, "Container")} · {distance}";
+                return new ExchangeBindRow(c.PortKey, $"{name} · {PortBindRules.ContentsLabel(c.Contents)} · eligible", verdict.Eligible,
+                    verdict.Eligible ? null : ExchangeRefusalMessages.ForBind(verdict.Refusal),
+                    verdict.Eligible ? null : verdict.Diagnostics,
+                    verdict.Eligible ? null : ExchangeRefusalMessages.PlainBindReason(verdict.Refusal)) { };
             }).ToArray();
+        Candidates = rows.Where(r => r.Eligible).ToArray();
+        // While settling every container reads "unknown": show the settle message, not a list of refusals.
+        Hidden = survey.Settling ? [] : rows.Where(r => !r.Eligible)
+            .Select(r => r with { Label = r.Label.Replace(" · eligible", string.Empty) }).ToArray();
+        if (Hidden.Count == 0) HiddenExpanded = false;
         if (SelectedCandidate is null) SelectedPortKey = null;
     }
 
