@@ -214,7 +214,8 @@ try {
     $p2 = Read-TestPin '{"appId":1133870,"steamBuildId":"26536832","gameVersion":"4.0.0.3169","refStubTag":"steam-26536832-r2"}'
     AssertTrue ((Get-IFRefStubTag $p2 '26536832') -ceq 'steam-26536832-r2' -and (Get-IFRefStubTag $p2 '27000000') -ceq 'steam-27000000') 'A new Steam build (not yet pinned) gets steam-<build>; the pinned build gets the pinned tag.'
 } finally { Remove-Item -LiteralPath $pinWork -Recurse -Force }
-AssertTrue ($pin.refStubTag -cmatch '^steam-26536832-r2$') 'This release pins the VRage.Physics stub revision steam-26536832-r2, not the v0.1.0 tag.'
+AssertTrue ($pin.steamBuildId -ceq '27207783' -and $pin.gameVersion -ceq '4.1.1.84') 'This release pins Steam build 27207783 (game 4.1.1.84).'
+AssertTrue ((Get-IFRefStubTag $pin $pin.steamBuildId) -ceq 'steam-27207783') 'The 27207783 pin has no refStubTag, so the release builds from the steam-27207783 stub tag.'
 $releaseWorkflow = Get-Content -LiteralPath (Join-Path $repo '.github/workflows/release.yml') -Raw
 AssertTrue ($releaseWorkflow.Contains('"stub_tag=$($pin.refStubTag)" >> $env:GITHUB_OUTPUT') -and $releaseWorkflow.Contains('ref: ${{ steps.pin.outputs.stub_tag }}') -and
     -not $releaseWorkflow.Contains('ref: steam-${{')) 'The release workflow checks out the pinned stub tag.'
