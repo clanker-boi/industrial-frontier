@@ -533,6 +533,28 @@ public sealed class ExchangePortAdapterTests
     }
 
     [Fact]
+    public void TheSurveyCarriesTheRawConveyorFactsTheSessionAgeAndTheWindowForAnUnreadableContainer()
+    {
+        var world = new FakePortWorld { Player = new PortPoint(0, 0, 0), Age = TimeSpan.FromSeconds(12.34) };
+        var container = world.AddContainer(new PortPoint(20, 0, 0), blockAt: new PortPoint(0, 4, 3));
+        container.Reach = null;
+        container.Facts = new PortConveyorFacts(true, false, 0, false, null, null);
+        var survey = ExchangePorts.SurveyBindCandidates(world, Exchange())!;
+        Assert.Equal(12.3, survey.SessionAgeSeconds);
+        Assert.Equal(ExchangePorts.SettleWindow.TotalSeconds, survey.SettleWindowSeconds);
+        var candidate = survey.Candidates.Single();
+        Assert.Null(candidate.ConveyorConnected);
+        Assert.Equal(container.Facts, candidate.Conveyor);
+        // A fact read that throws never breaks the survey; an isolated container carries none (nothing to explain).
+        world.Age = TimeSpan.FromMinutes(5);
+        container.Reach = 0;
+        container.Linked = false;
+        var settled = ExchangePorts.SurveyBindCandidates(world, Exchange())!;
+        Assert.False(settled.Candidates.Single().ConveyorConnected);
+        Assert.Null(settled.Candidates.Single().Conveyor);
+    }
+
+    [Fact]
     public void TheSurveyDropsDuplicateKeysAndCapsTheList()
     {
         var world = new FakePortWorld { Player = new PortPoint(0, 0, 0) };
@@ -772,6 +794,7 @@ public sealed class ExchangePortAdapterTests
 /// <summary>One fake container: one inventory slot of one block on one grid.</summary>
 internal sealed class FakeContainer
 {
+    public PortConveyorFacts? Facts { get; set; }
     public object Handle { get; } = new();
     public PortPoint GridAt { get; init; }
     public (int X, int Y, int Z) Cell { get; init; } = (1, 2, 3);
@@ -869,6 +892,8 @@ internal sealed class FakePortWorld : IExchangePortWorld
         if (c.ThrowOnReach) throw new InvalidOperationException("reach");
         return c.Reach is { } r ? Math.Min(r, cap) : null;
     }
+
+    public PortConveyorFacts? ConveyorFacts(object handle) => Find(handle).Facts;
 
     public bool? PhysicallyLinked(object handle)
     {
