@@ -219,7 +219,9 @@ example `r01.steps.json`). A new scenario that needs a visible step adds a step 
   anchor to into a dynamic one (on by default), and the Exchange binds and reads only ports on static grids. `EmptyWorld`
   has no voxels, so the compiler refuses both there; `space-depot` keeps its ports unbound and `bound-depot` shows a bind.
 - `ion-hauler` is unproven in flight. The scenario case's gates cover its build (space-depot).
-- Pre-bound and isolated ports are not proven yet: `bound-depot`'s bind is refused `ConveyorUnknown` (the port's
-  writers read Unknown after the settle window). `visible-seed`, `flight-seed` and the ships' gates are proven.
+- `bound-depot` binds: its hidden run is accepted (v0.2.2 work). It was refused `ConveyorUnknown` because the host's
+  settle clock started at the first survey, not at load. The Dev port-facts dump (`server.portFacts`, schema
+  `if-port-facts/1`, `dump-port-facts` request, `steps/bound-depot-bind.steps.json`) shows the container's conveyor
+  facts for any hidden run. `visible-seed`, `flight-seed` and the ships' gates are proven.
 - The ledger is initialized from the fixture market only. Stations are limited to 8 and the fixture market has `quarry`
   and `foundry`.
