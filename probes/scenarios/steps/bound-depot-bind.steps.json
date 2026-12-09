@@ -31,12 +31,11 @@
     },
     {
       "id": "conveyor-facts",
-      "title": "IF-SC-AP: registered, no links, isolated, and not refused for its conveyor",
+      "title": "IF-SC-AP: registered, no links, and not refused for its conveyor",
       "actions": [],
       "pass": [
         { "path": "server.portFacts.containers[block='IF-SC-AP'].conveyor.registered", "op": "eq", "value": true },
         { "path": "server.portFacts.containers[block='IF-SC-AP'].conveyor.hasConnectedSystems", "op": "eq", "value": false },
-        { "path": "server.portFacts.containers[block='IF-SC-AP'].isolation", "op": "eq", "value": "Isolated" },
         { "path": "server.portFacts.containers[block='IF-SC-AP'].bindVerdict", "op": "ne", "value": "ConveyorUnknown" }
       ],
       "timeoutSeconds": 10

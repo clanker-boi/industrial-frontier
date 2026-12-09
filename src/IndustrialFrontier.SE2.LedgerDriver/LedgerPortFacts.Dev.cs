@@ -7,6 +7,7 @@ using Keen.Game2.Simulation.WorldObjects.CubeGrids.ResourceDistribution.Conveyor
 using Keen.Game2.Simulation.WorldObjects.Items;
 using Keen.VRage.Core;
 using Keen.VRage.Core.Game.Components;
+using Keen.VRage.Core.Game.GameSystems.GameTimes;
 using Keen.VRage.Core.Game.Systems;
 using Keen.VRage.DCS.Components;
 using Keen.VRage.Physics.Data;
@@ -90,7 +91,8 @@ internal static class LedgerPortFacts
                     };
                     fact["graph"] = Graph(inventory);
                     fact["reachableNative"] = Safe(() => world.ReachableInventories(inventory, ExchangePorts.ReachCap));
-                    fact["isolation"] = ExchangePorts.Isolation(world, inventory).ToString();
+                    // The verdict at the provider's own settle clock (the survey row), not a fresh clock: see surveyConveyorConnected.
+                    fact["isolationAtFreshClock"] = ExchangePorts.Isolation(world, inventory).ToString();
                     fact["boundTo"] = exchange?.Ports.FirstOrDefault(x => x.PortKey == key)?.StationId;
                     if (key is not null && survey?.Find(key) is { } candidate)
                     {
@@ -118,6 +120,8 @@ internal static class LedgerPortFacts
             ["settling"] = survey?.Settling,
             ["sessionAgeSeconds"] = survey?.SessionAgeSeconds,
             ["surveyAvailable"] = survey is not null,
+            ["gameFrameTimeSeconds"] = Safe(() => (double?)Math.Round(server.TryGet<IGameTime>()?.FrameTime.TotalSeconds ?? double.NaN, 1)),
+            ["wallUptimeSeconds"] = Math.Round(Environment.TickCount64 / 1000.0, 1),
             ["bindings"] = exchange?.Ports.Select(p => new Dictionary<string, object?> { ["station"] = p.StationId, ["key"] = p.PortKey }).ToArray()
                 ?? Array.Empty<Dictionary<string, object?>>(),
             ["truncated"] = truncated,
