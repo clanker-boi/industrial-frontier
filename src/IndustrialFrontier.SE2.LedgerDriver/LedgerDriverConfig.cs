@@ -67,6 +67,11 @@ internal sealed class LedgerDriverConfig
     // FlightSeed (the B1 owner playtest seed, probes/visible-check/OWNER-PLAYTEST.md, never in a default set) is a survey
     // like VisibleSeed (same probe, same ports) that also gives each port a dock connector and parks one small player-owned
     // ship near the quarry port; it saves. Its save is only ever loaded by the released Player package, by hand.
+    // Scenario and ScenarioCheck (the generic scenario builder, probes/scenarios/README.md, never in a default set) follow the
+    // same split: Scenario is the survey (a fresh EmptyWorld or SurvivalNOFTUE world; Initialize exactly when the plan's
+    // ledger is Active) that builds the run folder's scenario-plan.json, records it and saves; ScenarioCheck loads this run's
+    // own save (a COPY), re-reads the plan, records it and never saves. Snapshot is the Visible probe's state file and Dev
+    // requests on this run's own save, hidden (-hiddenWindow, no UI read), never saved.
     // Economy (R01 N2a, the EconomyTick case): optional, Fresh or Reload. Runs alone (Steps 0, no Fill, Initialize, panel,
     // UI, performance, fixture, declare or spike), single-player, and issues no ledger command: it only samples the
     // product economy tick (FrameTime, Tick, revision, the driver's last result) on the server scene. Fresh needs the
@@ -117,6 +122,17 @@ internal sealed class LedgerDriverConfig
     /// <summary>The B1 owner playtest seed (probes/visible-check/OWNER-PLAYTEST.md): VisibleSeed's two ports, each with a
     /// dock connector, plus one small player-owned ship parked near the quarry port. A survey like VisibleSeed.</summary>
     public const string SpikeFlightSeed = "FlightSeed";
+    /// <summary>The generic scenario builder (probes/scenarios/README.md): builds the run folder's scenario-plan.json into a
+    /// fresh disposable EmptyWorld or SurvivalNOFTUE world, records it and saves. Initialize follows the plan's ledger.</summary>
+    public const string SpikeScenario = "Scenario";
+    /// <summary>Loads this run's own save (a COPY of the Scenario save), re-reads the same plan, records it, never saves.</summary>
+    public const string SpikeScenarioCheck = "ScenarioCheck";
+    /// <summary>The hidden snapshot run (Invoke-VisibleCheck.ps1 -Action Hidden): the Visible probe's state file and Dev
+    /// requests on this run's own save, with -hiddenWindow and no UI read. Never saves.</summary>
+    public const string SpikeSnapshot = "Snapshot";
+    /// <summary>The run-folder file the scenario compiler writes for Scenario and ScenarioCheck.</summary>
+    public const string ScenarioPlanName = "scenario-plan.json";
+    public const int MaxScenarioPlanBytes = 256 * 1024;
     /// <summary>The run-folder file the Visible probe publishes (atomically replaced) for the external visible driver.</summary>
     public const string VisibleStateName = "visible-state.json";
     /// <summary>The run-folder file the external visible driver writes to request one Dev stand-in (teleport or haul).</summary>
@@ -124,11 +140,15 @@ internal sealed class LedgerDriverConfig
     public const int MaxVisibleRequestBytes = 4096;
     public const int MaxVisibleStateChars = 1 << 20;
     internal static bool IsSurveySpike(string? spike) =>
-        spike is SpikeSurvey or SpikeAnchorSurvey or SpikeW1bSurvey or SpikeW2Survey or SpikeW3Survey or SpikeW4Survey or SpikeVisibleSeed or SpikeFlightSeed;
+        spike is SpikeSurvey or SpikeAnchorSurvey or SpikeW1bSurvey or SpikeW2Survey or SpikeW3Survey or SpikeW4Survey or SpikeVisibleSeed or SpikeFlightSeed or
+        SpikeScenario;
     internal static bool IsW2Spike(string? spike) => spike is SpikeW2Survey or SpikeW2Verify;
     internal static bool IsW3Spike(string? spike) => spike is SpikeW3Survey or SpikeW3Perf or SpikeW3Kill or SpikeW3Reload;
     internal static bool IsW4Spike(string? spike) => spike is SpikeW4Survey or SpikeW4Copy;
-    internal static bool IsVisibleSpike(string? spike) => spike is SpikeVisibleSeed or SpikeVisible or SpikeFlightSeed;
+    internal static bool IsVisibleSpike(string? spike) => spike is SpikeVisibleSeed or SpikeVisible or SpikeFlightSeed or SpikeSnapshot;
+    internal static bool IsScenarioSpike(string? spike) => spike is SpikeScenario or SpikeScenarioCheck;
+    /// <summary>The spikes that publish visible-state.json and take visible-request.json: Visible (windowed) and Snapshot (hidden).</summary>
+    internal static bool IsStateSpike(string? spike) => spike is SpikeVisible or SpikeSnapshot;
     /// <summary>The spikes whose fresh world the driver initializes (an Active ledger for the Exchange): only these, always.</summary>
     internal static bool IsInitializingSpike(string? spike) => spike is SpikeW2Survey or SpikeW3Survey or SpikeW4Survey or SpikeVisibleSeed or SpikeFlightSeed;
     /// <summary>A spike saves exactly when it is a survey: a Verify (W2Verify trades) must never overwrite the survey's save.</summary>
@@ -402,16 +422,18 @@ internal sealed class LedgerDriverConfig
         if (spike is null) return true;
         if (spike is not (SpikeSurvey or SpikeVerify or SpikeAnchorSurvey or SpikeAnchorVerify or SpikeW1bSurvey or SpikeW1bVerify or
                 SpikeW2Survey or SpikeW2Verify or SpikeW3Survey or SpikeW3Perf or SpikeW3Kill or SpikeW3Reload or SpikeW4Survey or SpikeW4Copy or
-                SpikeVisibleSeed or SpikeVisible or SpikeFlightSeed))
+                SpikeVisibleSeed or SpikeVisible or SpikeFlightSeed or SpikeScenario or SpikeScenarioCheck or SpikeSnapshot))
             return false;
-        // Only W2Survey, W3Survey, W4Survey, VisibleSeed and FlightSeed initialize the fresh world's ledger, and they always do.
-        if (initialize != IsInitializingSpike(spike)) return false;
+        // Only W2Survey, W3Survey, W4Survey, VisibleSeed and FlightSeed initialize the fresh world's ledger, and they always do;
+        // Scenario initializes it exactly when its plan's ledger is Active (the compiler sets Initialize from the plan).
+        if (spike != SpikeScenario && initialize != IsInitializingSpike(spike)) return false;
         if (steps != 0 || fill || plant is not null || panel is not null || ui is not null || perf || fixture ||
             declare is not null) return false;
         if (args.Contains("-enableMultiplayer", StringComparer.OrdinalIgnoreCase)) return false;
         var starts = args.Where(a => a.StartsWith("-startContent:", StringComparison.Ordinal) ||
             a.StartsWith("-start:", StringComparison.Ordinal)).ToArray();
         if (starts.Length != 1) return false;
+        if (spike == SpikeScenario) return starts[0] == FixtureContentStart || starts[0] == "-startContent:EmptyWorld";
         return IsSurveySpike(spike)
             ? starts[0] == FixtureContentStart
             : starts[0] == "-start:IF-R00-" + runId.ToString("N");
@@ -469,7 +491,7 @@ internal sealed class LedgerDriverConfig
     /// </summary>
     internal string? ReadVisibleRequest()
     {
-        if (Spike != SpikeVisible) return null;
+        if (!IsStateSpike(Spike)) return null;
         try
         {
             var path = Path.Combine(Path.GetDirectoryName(reportFile)!, VisibleRequestName);
@@ -486,7 +508,7 @@ internal sealed class LedgerDriverConfig
     /// </summary>
     internal bool WriteVisibleState(string json)
     {
-        if (Spike != SpikeVisible || json.Length > MaxVisibleStateChars) return false;
+        if (!IsStateSpike(Spike) || json.Length > MaxVisibleStateChars) return false;
         try
         {
             var path = Path.Combine(Path.GetDirectoryName(reportFile)!, VisibleStateName);
@@ -498,6 +520,23 @@ internal sealed class LedgerDriverConfig
         }
         catch (IOException) { return false; }
         catch (UnauthorizedAccessException) { return false; }
+    }
+
+    /// <summary>
+    /// Scenario and ScenarioCheck only: the scenario compiler's plan file in this run folder (at most MaxScenarioPlanBytes),
+    /// or null. Never follows a reparse point.
+    /// </summary>
+    internal string? ReadScenarioPlan()
+    {
+        if (!IsScenarioSpike(Spike)) return null;
+        try
+        {
+            var path = Path.Combine(Path.GetDirectoryName(reportFile)!, ScenarioPlanName);
+            if (HasReparseAncestor(path) || !File.Exists(path) || new FileInfo(path).Length > MaxScenarioPlanBytes) return null;
+            return File.ReadAllText(path);
+        }
+        catch (IOException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
     }
 
     /// <summary>True once the runner asked for the end-of-case GIF of THIS run (FrameHistory runs only).</summary>

@@ -343,6 +343,24 @@ try {
     AssertTrue (@(Get-IFReleaseBuildInfoViolations '{"modVersion": "0.1.0"}').Count -eq 0) 'A build-info without dryRun must pass the release check.'
     $script:rejected += 1
     Write-Host 'PASS: -Release passes the clean phase 4 package (IF.PlayerLedgerDeclare=on-saved-entry); a missing, wrong or duplicated marker fails.'
+    # ---- The generic scenario builder (probes/scenarios): its Dev types, plan and report files and name prefix ------
+    function New-ScenarioDump([object[]]$Types = @(), [string[]]$Strings = @()) {
+        [pscustomobject]@{ types = @($Types); userStrings = @($Strings); assemblyReferences = @(); assemblyAttributes = @() }
+    }
+    function New-ScenarioType([string]$Name) {
+        [pscustomobject]@{ name = $Name; fullName = "IndustrialFrontier.SE2.LedgerDriver.$Name"; methods = @(); fields = @(); properties = @(); events = @() }
+    }
+    AssertTrue (@(Get-IFDevContentViolations (New-ScenarioDump @(New-ScenarioType 'ScenarioPlanner') @('scenario'))).Count -eq 0) 'A near-miss type and string must pass.'
+    foreach ($type in @('LedgerScenarioProbe', 'LedgerScenarioProbes', 'LedgerScenarioPlan', 'ScenarioPlan', 'ScenarioEntity', 'ScenarioBlock',
+            'ScenarioCharacter', 'ScenarioBinding', 'ScenarioDeposit', 'DevShipLayout')) {
+        AssertTrue (@(Get-IFDevContentViolations (New-ScenarioDump @(New-ScenarioType $type))) -ccontains "type IndustrialFrontier.SE2.LedgerDriver.$type") "The policy must refuse the Dev type $type."
+        $script:rejected += 1
+    }
+    foreach ($text in @('scenario-plan.json', 'scenario-report.json', 'if-scenario-plan/1', 'if-scenario/1', 'IF-SC-')) {
+        AssertTrue (@(Get-IFDevContentViolations (New-ScenarioDump @() @($text))) -ccontains "string $text") "The policy must refuse the string '$text'."
+        $script:rejected += 1
+    }
+    Write-Host 'PASS: the policy refuses the scenario builder''s Dev types, plan and report file names, schemas and name prefix.'
     Write-Host "PASS: player package check (clean Player package passes; $($script:rejected) planted violations rejected)."
 } finally {
     if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }

@@ -146,7 +146,7 @@ public sealed class LedgerW2GuardTests
         string[] Naming(string pattern) => sources.Where(f => Regex.IsMatch(File.ReadAllText(f), pattern))
             .Select(f => Path.GetFileName(f)).Order(StringComparer.Ordinal).ToArray();
         // The accessor lives in the Dev-only panel partial and only the Dev-only driver's W2, W3 and W4 probes read it.
-        Assert.Equal(["LedgerVisibleProbe.Dev.cs", "LedgerW2Probe.Dev.cs", "LedgerW3Probe.Dev.cs", "LedgerW4Probe.Dev.cs", "LifecyclePlugin.LedgerPanel.Dev.cs"], Naming(@"\bDevExchangeProvider\b"));
+        Assert.Equal(["LedgerScenarioProbe.Dev.cs", "LedgerVisibleProbe.Dev.cs", "LedgerW2Probe.Dev.cs", "LedgerW3Probe.Dev.cs", "LedgerW4Probe.Dev.cs", "LifecyclePlugin.LedgerPanel.Dev.cs"], Naming(@"\bDevExchangeProvider\b"));
         var dev = File.ReadAllText(Path.Combine(root, "src", "IndustrialFrontier.SE2.Plugin", "LifecyclePlugin.LedgerPanel.Dev.cs"));
         Assert.Contains("internal static IExchangePortProvider DevExchangeProvider => RetailExchangePortProvider.Instance;", dev, StringComparison.Ordinal);
         var props = File.ReadAllText(Path.Combine(root, "src", "IndustrialFrontier.SE2.Plugin", "PluginSources.props"));
