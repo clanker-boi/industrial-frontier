@@ -303,6 +303,12 @@ public sealed record StationTradeResult(LedgerCommandRefusal Refusal, string? Er
     StationAdmissionKind? Admission = null)
 {
     public bool Accepted => Refusal == LedgerCommandRefusal.None;
+
+    /// <summary>
+    /// The reason code and the raw port facts behind a refusal, added by the host after the ledger decided (null: accepted,
+    /// replayed, or the host could not measure). Never used to decide anything.
+    /// </summary>
+    public PortRefusalDiagnostics? Diagnostics { get; init; }
 }
 
 /// <summary>

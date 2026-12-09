@@ -100,6 +100,13 @@ public interface IExchangePortWorld
     /// </summary>
     bool? PhysicallyLinked(object handle);
 
+    /// <summary>
+    /// The raw conveyor facts of the container, for diagnostics only (no decision reads them): whether it has a conveyor
+    /// system, is registered in it, how many other systems are linked to that system, the engine's connected-systems flag
+    /// flag, and the two verdict inputs. Null when the world cannot report them. Read-only and bounded.
+    /// </summary>
+    PortConveyorFacts? ConveyorFacts(object handle) => null;
+
     /// <summary>The engine's IsLootGenerated flag, or null.</summary>
     bool? IsLootGenerated(object handle);
 
@@ -148,6 +155,21 @@ public static class ExchangePorts
     /// isolated, and "no container at the key" is unknown, never missing. Generous on purpose: it only delays trading.
     /// </summary>
     public static readonly TimeSpan SettleWindow = TimeSpan.FromSeconds(60);
+
+    /// <summary>
+    /// The raw conveyor facts of the container behind a bound key, for a refusal's diagnostics. Null when the key does not
+    /// resolve to exactly one static container or the world cannot read them. Read-only; never throws.
+    /// </summary>
+    public static PortConveyorFacts? ConveyorFactsFor(IExchangePortWorld world, string portKey)
+    {
+        ArgumentNullException.ThrowIfNull(world);
+        try
+        {
+            if (!world.OnServerScene()) return null;
+            return Resolve(world, portKey).Slot is { } slot ? world.ConveyorFacts(slot.Handle) : null;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return null; }
+    }
 
     /// <summary>Bounds of every native scan. The grid walk is the whole scene's grid list (W1b: 79 grids).</summary>
     public const int MaxGrids = 512;
@@ -343,7 +365,13 @@ public static class ExchangePorts
             .Take(MaxCandidates)
             .Select(n => Candidate(world, n.Slot, n.Key, n.Meters, positions))
             .ToArray();
-        return new PortBindSurvey(candidates, states) { Settling = StillSettling(world) };
+        var age = Safe(() => world.SessionAge());
+        return new PortBindSurvey(candidates, states)
+        {
+            Settling = StillSettling(world),
+            SessionAgeSeconds = age is { } t ? Math.Round(t.TotalSeconds, 1) : null,
+            SettleWindowSeconds = SettleWindow.TotalSeconds
+        };
     }
 
     private static PortBindCandidate Candidate(IExchangePortWorld world, PortSlot slot, string key, double meters,
@@ -357,7 +385,8 @@ public static class ExchangePorts
         var name = Safe(() => world.DisplayName(slot.Handle));
         return new PortBindCandidate(key, string.IsNullOrWhiteSpace(name) ? CargoBlocks[slot.BlockDefinitionId] : name, meters,
             slot.GridStatic, IsCargoBlock: true, conveyor, Safe(() => world.IsLootGenerated(slot.Handle)),
-            Safe(() => world.Contents(slot.Handle))?.Stacks?.ToArray(), distances);
+            Safe(() => world.Contents(slot.Handle))?.Stacks?.ToArray(), distances,
+            isolation == PortWriters.Isolated ? null : Safe(() => world.ConveyorFacts(slot.Handle)));
     }
 
     private static T? Safe<T>(Func<T?> read)

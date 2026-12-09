@@ -68,6 +68,8 @@ internal sealed class ExchangeHost : IExchangePanelHost, IExchangeBindHost
     private readonly Func<bool> exchangePaused;
     private readonly Action wake;
     private readonly Func<long> clock;
+    // Verbose-only decision lines (one per port check and bind decision, rate limited by ExchangeDecisionLog).
+    private readonly ExchangeDecisionLog decisions;
     private PortCache? ports;
     private SurveyCache? survey;
     private Refresh? refreshing;
@@ -95,7 +97,7 @@ internal sealed class ExchangeHost : IExchangePanelHost, IExchangeBindHost
     /// </summary>
 #if IF_CONTRACT_TESTS
     internal ExchangeHost(IExchangePortProvider provider, Action<string> report, Func<bool>? tradingEnabled = null,
-        Func<bool>? exchangePaused = null, Action? wake = null, Func<long>? milliseconds = null)
+        Func<bool>? exchangePaused = null, Action? wake = null, Func<long>? milliseconds = null, Action<string>? verbose = null)
 #else
     internal ExchangeHost(IExchangePortProvider provider, Action<string> report)
 #endif
@@ -107,13 +109,20 @@ internal sealed class ExchangeHost : IExchangePanelHost, IExchangeBindHost
         this.exchangePaused = exchangePaused ?? (() => LedgerRuntime.ExchangePaused);
         this.wake = wake ?? LedgerRuntime.WakeEconomy;
         clock = milliseconds ?? (static () => Environment.TickCount64);
+        decisions = verbose is null ? SessionDecisionLog(clock) : new ExchangeDecisionLog(verbose, static () => true, clock);
 #else
         this.tradingEnabled = () => PlayerDiagnostics.Settings.IFExchangeTrading;
         this.exchangePaused = () => LedgerRuntime.ExchangePaused;
         this.wake = LedgerRuntime.WakeEconomy;
         clock = static () => Environment.TickCount64;
+        decisions = SessionDecisionLog(clock);
 #endif
     }
+
+    // The player's session log, at its Verbose level: written only while the panel's "Verbose logging" is on.
+    private static ExchangeDecisionLog SessionDecisionLog(Func<long> clock) => new(
+        line => PlayerDiagnostics.SessionLog?.Write(line, DiagnosticsLogLevel.Verbose),
+        static () => PlayerDiagnostics.SessionLog?.Verbose == true, clock);
 
     public bool IsTradingAvailable => Available(provider);
 
@@ -259,6 +268,8 @@ internal sealed class ExchangeHost : IExchangePanelHost, IExchangeBindHost
             if (read?.Observation is not { } observation || observation.PortKey != binding.PortKey) continue;
             var presence = Read(() => provider.MeasurePresence(selected.Server, binding.PortKey), "presence");
             observed.Add(new(binding.StationId, observation, presence?.PortKey == binding.PortKey ? presence.DistanceMeters : null));
+            if (decisions.Enabled)
+                decisions.Log(binding.PortKey, ExchangeDecisionLines.Bound(binding.StationId, binding.PortKey, observation.Writers));
         }
         if (!Publish(ref ports, new PortCache(generation, exchange.Ports, observed.ToArray(), epoch), epoch)) return;
         ReportPortSummary(FormattableString.Invariant(
@@ -266,6 +277,9 @@ internal sealed class ExchangeHost : IExchangePanelHost, IExchangeBindHost
             epoch);
         if (!maySurvey || !SurveyDue(generation, exchange.Ports, out var view)) return;
         var measured = Read(() => provider.SurveyBindCandidates(selected.Server, exchange), "bind survey");
+        if (measured is not null && decisions.Enabled)
+            foreach (var candidate in measured.Candidates ?? [])
+                if (candidate is not null) decisions.Log(candidate.PortKey, ExchangeDecisionLines.Check(candidate, measured.Settling));
         // Measured for the bind-view epoch read before the scan: a close or reopen meanwhile makes it unreadable.
         Publish(ref survey, new SurveyCache(generation, exchange.Ports, measured, clock(), view, epoch), epoch);
     }
@@ -335,10 +349,28 @@ internal sealed class ExchangeHost : IExchangePanelHost, IExchangeBindHost
                 // a missing port or presence never blocks the answer to a retry. A port with no adapter reads as unavailable.
                 var port = Read(() => provider.PortFor(selected.Server, order.PortKey), "port") ?? MissingPort.Instance;
                 var presence = Read(() => provider.MeasurePresence(selected.Server, order.PortKey), "presence");
-                return selected.State.ApplyStationTrade(
+                var traded = selected.State.ApplyStationTrade(
                     new LedgerCommandContext(caller, confirmation.SessionGeneration, order.ExpectedRevision), order, presence, port);
+                return WithTradeDiagnostics(selected, order, traded);
             },
             _ => false);
+
+    // Server scene. A refused trade carries its reason code and the port's raw facts (read after the decision, only for a
+    // refusal): the panel shows the code and "Copy diagnostics" copies the block. Nothing here changes the result's outcome.
+    private StationTradeResult WithTradeDiagnostics(LedgerHostCommands.Host selected, StationOrder order, StationTradeResult result)
+    {
+        if (result.Accepted || result.Replayed) return result;
+        PortRefusalDiagnostics diagnostics;
+        try
+        {
+            var conveyor = Read(() => provider.ConveyorFacts(selected.Server, order.PortKey), "conveyor facts");
+            var code = result.PortRefusal != PortRefusal.None ? result.PortRefusal.ToString() : result.Refusal.ToString();
+            diagnostics = new PortRefusalDiagnostics(code, order.PortKey, null, null, null, conveyor, false, null, null, null, "trade");
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return result; }
+        if (decisions.Enabled) decisions.Log("trade", diagnostics.ToLine());
+        return result with { Diagnostics = diagnostics };
+    }
 
     public void Acknowledge(ExchangeAcknowledgement acknowledgement, Func<bool> maySubmit,
         Action<StationAcknowledgeResult?> completed) =>
@@ -377,7 +409,9 @@ internal sealed class ExchangeHost : IExchangePanelHost, IExchangeBindHost
                 var exchange = selected.State.Capture().Ledger?.Exchange;
                 var fresh = exchange is null ? null
                     : Read(() => provider.SurveyBindCandidates(selected.Server, exchange), "bind survey");
-                return ExchangeBindCommands.Bind(selected.State, caller, request!, fresh);
+                var bound = ExchangeBindCommands.Bind(selected.State, caller, request!, fresh);
+                if (decisions.Enabled) decisions.Log("bind", ExchangeDecisionLines.Bind(request!, bound));
+                return bound;
             },
             _ => false);
 

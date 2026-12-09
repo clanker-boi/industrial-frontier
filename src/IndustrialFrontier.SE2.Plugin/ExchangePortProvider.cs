@@ -55,6 +55,12 @@ internal interface IExchangePortProvider
     /// most once per ExchangeHost.SurveyInterval (5 s), and once per Bind. Never while the panel or its Exchange tab is closed.
     /// </summary>
     PortBindSurvey? SurveyBindCandidates(Session server, WorldExchange exchange);
+
+    /// <summary>
+    /// The raw conveyor facts of the container behind <paramref name="portKey"/>, for a refused trade's diagnostics only.
+    /// Null when unreadable. Read-only; called only after a refusal.
+    /// </summary>
+    PortConveyorFacts? ConveyorFacts(Session server, string portKey) => null;
 }
 
 /// <summary>

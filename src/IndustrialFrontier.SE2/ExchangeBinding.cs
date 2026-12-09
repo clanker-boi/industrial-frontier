@@ -17,13 +17,15 @@ namespace IndustrialFrontier.SE2;
 /// - IsLootContainer: the block is a loot container (null: the host cannot tell). D2: false only.
 /// - Contents: every stack in the container (null: the host could not read it). Display only: a first bind accepts a
 ///   container that already holds items (R01 N1b).
+/// - Conveyor: the raw conveyor facts behind ConveyorConnected, read only for a container whose isolation is not
+///   Isolated (null: not read). Diagnostics only: no rule uses it.
 /// - BoundPortDistances: the distance from this container to each port bound to a station, keyed by that port's key.
 ///   A null value, or no entry, means the host could not find that port. The rules use only the ports bound to OTHER
 ///   stations; extra entries are ignored.
 /// </summary>
 public sealed record PortBindCandidate(string PortKey, string DisplayName, double DistanceMeters, bool? IsStatic,
     bool? IsCargoBlock, bool? ConveyorConnected, bool? IsLootContainer, IReadOnlyList<PortStack>? Contents,
-    IReadOnlyDictionary<string, double?>? BoundPortDistances);
+    IReadOnlyDictionary<string, double?>? BoundPortDistances, PortConveyorFacts? Conveyor = null);
 
 /// <summary>
 /// The host's answer to "which containers can the player bind here". Candidates: the containers within
@@ -46,6 +48,12 @@ public sealed record PortBindSurvey(IReadOnlyList<PortBindCandidate> Candidates,
     /// says the conveyor status is unknown, never an endless check.
     /// </summary>
     public bool Settling { get; init; }
+
+    /// <summary>The settle timer: seconds since the host first saw the session (null: unreadable). Diagnostics only; not part of SameFacts.</summary>
+    public double? SessionAgeSeconds { get; init; }
+
+    /// <summary>The settle window the age is compared with, in seconds (null: not reported). Diagnostics only.</summary>
+    public double? SettleWindowSeconds { get; init; }
 
     /// <summary>
     /// Whether two surveys report the same facts, compared field by field (records hold lists and dictionaries, which
@@ -126,7 +134,8 @@ public enum PortBindRefusal
 }
 
 /// <summary>The verdict on one candidate for one station. Facts is the N1a fact set BindPort re-checks, when eligible.</summary>
-public sealed record PortBindEligibility(PortBindRefusal Refusal, bool Rebind, PortBindFacts? Facts)
+public sealed record PortBindEligibility(PortBindRefusal Refusal, bool Rebind, PortBindFacts? Facts,
+    PortRefusalDiagnostics? Diagnostics = null)
 {
     public bool Eligible => Refusal == PortBindRefusal.None;
 }
@@ -151,7 +160,8 @@ public static class PortBindRules
         ArgumentNullException.ThrowIfNull(ledger);
         var exchange = ledger.Exchange ?? throw new ArgumentException("The ledger has no Exchange.", nameof(ledger));
         var rebind = replacesPortKey is not null;
-        PortBindEligibility Refuse(PortBindRefusal refusal) => new(refusal, rebind, null);
+        PortBindEligibility Refuse(PortBindRefusal refusal) =>
+            new(refusal, rebind, null, PortBindDiagnostics.For(refusal, candidate, survey));
 
         if (candidate is null) return Refuse(PortBindRefusal.CandidateMissing);
         if (!WellFormed(candidate)) return Refuse(PortBindRefusal.InvalidFacts);
@@ -226,4 +236,13 @@ public static class PortBindRules
         (candidate.BoundPortDistances is null ||
             candidate.BoundPortDistances.Values.All(d => d is null || double.IsFinite(d.Value) && d.Value >= 0)) &&
         (candidate.Contents is null || candidate.Contents.All(s => s is not null && !string.IsNullOrEmpty(s.DefinitionId) && s.Amount > 0));
+}
+
+/// <summary>Builds the diagnostics a bind refusal carries: its code and the facts the verdict was decided from.</summary>
+public static class PortBindDiagnostics
+{
+    public static PortRefusalDiagnostics For(PortBindRefusal refusal, PortBindCandidate? candidate, PortBindSurvey? survey) =>
+        new(refusal.ToString(), candidate?.PortKey, candidate?.IsStatic, candidate?.IsCargoBlock, candidate?.IsLootContainer,
+            candidate?.Conveyor, survey?.Settling ?? false, survey?.SessionAgeSeconds, survey?.SettleWindowSeconds,
+            candidate is { } c && double.IsFinite(c.DistanceMeters) ? c.DistanceMeters : null);
 }

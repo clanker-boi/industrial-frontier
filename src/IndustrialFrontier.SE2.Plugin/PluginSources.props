@@ -56,6 +56,9 @@
     <!-- R01 N1 binding: bind-time rules (D1, D2, D4), the IExchangeBindHost seam (unavailable by default) and the Exchange
          tab's set-up model. Engine-free; the retail adapter is ExchangePortNative.cs. -->
     <Compile Include="$(IFSharedDir)ExchangeBinding.cs" Link="Shared/ExchangeBinding.cs" />
+    <!-- Exchange diagnostics: a refusal's reason code and raw facts, the "Copy diagnostics" block and the verbose per-port
+         lines. Engine-free, read-only. -->
+    <Compile Include="$(IFSharedDir)ExchangeDiagnostics.cs" Link="Shared/ExchangeDiagnostics.cs" />
     <Compile Include="$(IFSharedDir)ExchangeBindHost.cs" Link="Shared/ExchangeBindHost.cs" />
     <Compile Include="$(IFSharedDir)ExchangeBindModel.cs" Link="Shared/ExchangeBindModel.cs" />
     <Compile Include="$(IFSharedDir)ExactTransferArithmetic.cs" Link="Shared/ExactTransferArithmetic.cs" />

@@ -352,11 +352,11 @@ try {
     }
     AssertTrue (@(Get-IFDevContentViolations (New-ScenarioDump @(New-ScenarioType 'ScenarioPlanner') @('scenario'))).Count -eq 0) 'A near-miss type and string must pass.'
     foreach ($type in @('LedgerScenarioProbe', 'LedgerScenarioProbes', 'LedgerScenarioPlan', 'ScenarioPlan', 'ScenarioEntity', 'ScenarioBlock',
-            'ScenarioCharacter', 'ScenarioBinding', 'ScenarioDeposit', 'DevShipLayout')) {
+            'ScenarioCharacter', 'ScenarioBinding', 'ScenarioDeposit', 'DevShipLayout', 'LedgerPortFacts')) {
         AssertTrue (@(Get-IFDevContentViolations (New-ScenarioDump @(New-ScenarioType $type))) -ccontains "type IndustrialFrontier.SE2.LedgerDriver.$type") "The policy must refuse the Dev type $type."
         $script:rejected += 1
     }
-    foreach ($text in @('scenario-plan.json', 'scenario-report.json', 'if-scenario-plan/1', 'if-scenario/1', 'IF-SC-')) {
+    foreach ($text in @('scenario-plan.json', 'scenario-report.json', 'if-scenario-plan/1', 'if-scenario/1', 'IF-SC-', 'if-port-facts/1', 'dump-port-facts')) {
         AssertTrue (@(Get-IFDevContentViolations (New-ScenarioDump @() @($text))) -ccontains "string $text") "The policy must refuse the string '$text'."
         $script:rejected += 1
     }

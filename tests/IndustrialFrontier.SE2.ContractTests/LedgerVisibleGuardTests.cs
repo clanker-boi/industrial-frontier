@@ -286,7 +286,7 @@ public sealed class LedgerVisibleGuardTests
         var handle = ProbeSourceScan.Method(masked, "HandleRequest").Body(probe);
         Assert.Contains("if (request is null || request.Seq <= lastRequestSeq) return;", handle, StringComparison.Ordinal);
         Assert.Contains("UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow", probe, StringComparison.Ordinal);
-        Assert.Equal(["\"haul\"", "\"move-items\"", "\"teleport\"", "\"teleport-foundry\"", "\"teleport-quarry\""],
+        Assert.Equal(["\"dump-port-facts\"", "\"haul\"", "\"move-items\"", "\"teleport\"", "\"teleport-foundry\"", "\"teleport-quarry\""],
             Regex.Matches(handle, @"case (""[\w-]+""):").Select(m => m.Groups[1].Value).Order(StringComparer.Ordinal).ToArray());
     }
 

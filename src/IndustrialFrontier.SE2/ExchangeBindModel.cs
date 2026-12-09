@@ -18,7 +18,8 @@ internal sealed record ExchangeBindInput(WorldLedger? Ledger, Guid SessionGenera
 internal sealed record ExchangeBindStation(string Id, string Name, string? PortKey);
 
 /// <summary>One listed container and its verdict for the selected station. Refusal is the player message, if any.</summary>
-internal sealed record ExchangeBindRow(string PortKey, string Label, bool Eligible, string? Refusal);
+internal sealed record ExchangeBindRow(string PortKey, string Label, bool Eligible, string? Refusal,
+    PortRefusalDiagnostics? Diagnostics = null);
 
 internal enum ExchangeBindStage { None, ConfirmSetUp, ConfirmBind, Submitting }
 
@@ -47,6 +48,17 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
     public ExchangeBindStage Stage { get; private set; }
     public string Prompt { get; private set; } = string.Empty;
     public string Status { get; private set; } = string.Empty;
+
+    private PortRefusalDiagnostics? lastRefusal; // the last bind the host refused (a completion), until the player moves on
+
+    /// <summary>
+    /// The facts behind the refusal the panel is showing: the last refused bind, else the selected container's own verdict.
+    /// Null when nothing is refused. Read-only.
+    /// </summary>
+    public PortRefusalDiagnostics? CurrentDiagnostics => lastRefusal ?? SelectedCandidate?.Diagnostics;
+
+    /// <summary>"Reason: &lt;code&gt;" for the refusal the panel is showing, or empty.</summary>
+    public string ReasonLine => CurrentDiagnostics is { } d ? "Reason: " + d.Code : string.Empty;
 
     /// <summary>
     /// The section shows only with the Exchange opt-in on, a native host installed and a ledger loaded. The production
@@ -94,6 +106,7 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
             previous.Ledger?.WorldBindingId != updated.Ledger?.WorldBindingId)
         {
             Reset();
+            lastRefusal = null;
             SelectedStationId = null;
             SelectedPortKey = null;
             Status = string.Empty;
@@ -139,6 +152,7 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
         if (Stage != ExchangeBindStage.None || stationId == SelectedStationId || Stations.All(s => s.Id != stationId)) return;
         SelectedStationId = stationId;
         SelectedPortKey = null;
+        lastRefusal = null;
         Status = string.Empty;
         Evaluate();
     }
@@ -147,6 +161,7 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
     {
         if (Stage != ExchangeBindStage.None) return;
         SelectedPortKey = Candidates.Any(c => c.PortKey == portKey) ? portKey : null;
+        lastRefusal = null;
         Status = string.Empty;
     }
 
@@ -239,6 +254,7 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
         var offered = offeredExchange;
         var prompt = offeredPrompt;
         Reset();
+        lastRefusal = result is { Accepted: false, Diagnostics: { } refused } ? refused : null;
         // Refused only because a revision (an economy tick or a trade) published between Apply and the server scene, and the panel (refreshed
         // before this completion) still shows the same bindings and an eligible selection: offer the same bind again at
         // the current revision. Nothing is resubmitted without the player's Apply.
@@ -314,7 +330,8 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
                     (verdict.Eligible ? "eligible" : settling ? "checking conveyors…" :
                         verdict.Refusal == PortBindRefusal.ConveyorUnknown ? "conveyor status unknown" : "not eligible");
                 return new ExchangeBindRow(c.PortKey, label, verdict.Eligible,
-                    settling ? ExchangeRefusalMessages.ConveyorSettling : ExchangeRefusalMessages.ForBind(verdict.Refusal));
+                    settling ? ExchangeRefusalMessages.ConveyorSettling : ExchangeRefusalMessages.ForBind(verdict.Refusal),
+                    verdict.Eligible ? null : verdict.Diagnostics);
             }).ToArray();
         if (SelectedCandidate is null) SelectedPortKey = null;
     }

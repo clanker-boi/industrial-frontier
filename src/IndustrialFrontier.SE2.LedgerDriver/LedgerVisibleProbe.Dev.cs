@@ -471,6 +471,21 @@ internal sealed class LedgerVisibleProbe(LedgerDriverConfig cfg, LedgerSessionSt
     }
 
     /// <summary>Server scene: the ledger, both ports and the character, as the external driver's verdicts need them.</summary>
+    private const long PortFactsEveryMs = 4000;
+    private long portFactsAt = long.MinValue;
+    private Dictionary<string, object?>? portFacts;
+
+    /// <summary>The Dev port-facts dump (LedgerPortFacts), re-read at most every few seconds and on a dump-port-facts request.</summary>
+    private Dictionary<string, object?>? PortFacts(bool force = false)
+    {
+        var now = Environment.TickCount64;
+        if (!force && portFacts is not null && now - portFactsAt < PortFactsEveryMs) return portFacts;
+        portFactsAt = now;
+        try { portFacts = LedgerPortFacts.Capture(server, state, provider); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { portFacts = new Dictionary<string, object?> { ["schema"] = LedgerPortFacts.Schema, ["error"] = ex.GetType().Name }; }
+        return portFacts;
+    }
+
     private Dictionary<string, object?> ServerFacts()
     {
         var snapshot = state.Capture();
@@ -560,6 +575,7 @@ internal sealed class LedgerVisibleProbe(LedgerDriverConfig cfg, LedgerSessionSt
             ["seated"] = character is null ? null : SeatedIn(character) is not null
         };
         facts["entities"] = Entities(at);
+        facts["portFacts"] = PortFacts();
         facts["portSeparationMeters"] = positions[Quarry] is { } q && positions[Foundry] is { } f ? Math.Round(Distance(q, f), 1) : null;
         facts["scanTruncated"] = scanTruncated;
         facts["lastRequestSeq"] = lastRequestSeq;
@@ -1085,6 +1101,9 @@ internal sealed class LedgerVisibleProbe(LedgerDriverConfig cfg, LedgerSessionSt
                 break;
             case "teleport-foundry":
                 MoveBeside(Foundry, detail);
+                break;
+            case "dump-port-facts":
+                PortFacts(force: true);
                 break;
             case "haul":
                 Haul(request.Units, detail);

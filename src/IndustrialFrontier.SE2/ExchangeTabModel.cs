@@ -45,6 +45,9 @@ internal sealed class ExchangeTabModel(Func<long>? milliseconds = null)
     public ExchangeQuoteView? Quote { get; private set; }
     public ExchangeLimitChange? LimitChange { get; private set; }
     public string Status { get; private set; } = string.Empty;
+
+    /// <summary>The reason code and raw facts of the last refused order, or null (none refused, or the last order was accepted).</summary>
+    public PortRefusalDiagnostics? LastDiagnostics { get; private set; }
     public bool Waiting { get; private set; }
     public bool CanEdit => ReadOnlyReason is null && pending is null;
     public bool CanConfirm => ReadOnlyReason is null && !Waiting && (pending is not null || Quote?.Confirmation is not null);
@@ -157,6 +160,7 @@ internal sealed class ExchangeTabModel(Func<long>? milliseconds = null)
         if (pending is null) return null;
         Waiting = true;
         submittedAt = clock();
+        LastDiagnostics = null;
         Status = "Submitting order…";
         return pending;
     }
@@ -178,6 +182,7 @@ internal sealed class ExchangeTabModel(Func<long>? milliseconds = null)
         pending = null;
         outcomeUnknown = false;
         Edit();
+        LastDiagnostics = result.Accepted ? null : result.Diagnostics;
         if (result.Refusal == LedgerCommandRefusal.StaleRevision && !result.NativeInvoked && !result.Replayed &&
             result.Receipt is null)
         {

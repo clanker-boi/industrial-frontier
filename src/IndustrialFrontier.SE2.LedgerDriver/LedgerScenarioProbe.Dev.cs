@@ -476,6 +476,7 @@ internal sealed class LedgerScenarioProbe(LedgerDriverConfig cfg, LedgerSessionS
             ["entities"] = entities,
             ["ledger"] = ledgerFacts,
             ["scanTruncated"] = scanTruncated,
+            ["portFacts"] = DumpPortFacts(),
             ["build"] = Build ? build : null
         });
     }
@@ -864,6 +865,12 @@ internal sealed class LedgerScenarioProbe(LedgerDriverConfig cfg, LedgerSessionS
             result is { Accepted: true } ? null : result?.Refusal.ToString() ?? "unknown"));
     }
 
+    private Dictionary<string, object?>? DumpPortFacts()
+    {
+        try { return LedgerPortFacts.Capture(server, state, provider); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return new Dictionary<string, object?> { ["schema"] = LedgerPortFacts.Schema, ["error"] = ex.GetType().Name }; }
+    }
+
     private void Bind(ScenarioBinding binding)
     {
         var block = FindBlock(plan!.Prefix + binding.Block);
@@ -881,6 +888,8 @@ internal sealed class LedgerScenarioProbe(LedgerDriverConfig cfg, LedgerSessionS
             facts["bindRefusal"] = result?.BindRefusal.ToString();
             facts["error"] = result?.Error;
             facts["bound"] = result?.Binding?.PortKey;
+            facts["diagnostics"] = result?.Diagnostics?.ToLine();
+            facts["portFacts"] = DumpPortFacts();
             Completed(label, facts, result is { Accepted: true } ? null : result?.Refusal.ToString() ?? "unknown");
         });
     }
