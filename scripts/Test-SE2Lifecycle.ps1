@@ -124,7 +124,7 @@ if ($Mode -eq 'Ledger' -and $LedgerCase -contains 'PanelVisual' -and -not $Frame
 $scenario = $null
 if ($Mode -eq 'Ledger' -and $LedgerCase -contains 'Scenario') {
     if (-not $ScenarioFile) { throw 'The Scenario case needs -ScenarioFile: a probes/scenarios/*.json scenario file.' }
-    $ScenarioFile = [IO.Path]::GetFullPath($ScenarioFile)
+    $ScenarioFile = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ScenarioFile)
     $scenario = Read-SE2Scenario $ScenarioFile
 } elseif ($ScenarioFile) { throw '-ScenarioFile is only for the Scenario ledger case.' }
 if ($LedgerDebug -and ($Mode -ne 'Ledger' -or $LedgerCase -notcontains 'DebugPanel')) {
