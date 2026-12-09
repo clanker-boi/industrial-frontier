@@ -541,13 +541,14 @@ Assert-True ((Get-VCScrollDirection (ConvertTo-State @{ inViewport = $true; box 
 Write-Host 'PASS: visible check verdicts judge only published game state.'
 
 # ---- B1 OwnerPlay: the released pinned packages, no input, no focus, the same refusals and watchdog ----
-# The allowlist: exactly v0.2.1 and v0.2.2, each with its tag, zip name and published SHA-256; the default is v0.2.2.
-Assert-True ((@($script:VCOwnerPlayReleases.Keys) -join ',') -ceq 'v0.2.1,v0.2.2') 'OwnerPlay knows exactly the releases v0.2.1 and v0.2.2'
-Assert-True ($script:VCOwnerPlayDefaultRelease -ceq 'v0.2.2') 'OwnerPlay defaults to v0.2.2'
+# The allowlist: exactly v0.2.1, v0.2.2 and v0.2.3, each with its tag, zip name and published SHA-256; the default is v0.2.3.
+Assert-True ((@($script:VCOwnerPlayReleases.Keys) -join ',') -ceq 'v0.2.1,v0.2.2,v0.2.3') 'OwnerPlay knows exactly the releases v0.2.1, v0.2.2 and v0.2.3'
+Assert-True ($script:VCOwnerPlayDefaultRelease -ceq 'v0.2.3') 'OwnerPlay defaults to v0.2.3'
 $pins = @{
     'v0.2.1' = @('IndustrialFrontier-0.2.1-se2-4.0.0.3169.zip', '213a99dd39c13b930b744728d68fbbeecaecebe5b4e19c2fa1e4ee214ec61b79')
-    'v0.2.2' = @('IndustrialFrontier-0.2.2-se2-4.0.0.3169.zip', 'df60f8a179fbcc994160af40d88b71d1bd389473ff338e49934cc66d98a929d4') }
-foreach ($tag in 'v0.2.1', 'v0.2.2') {
+    'v0.2.2' = @('IndustrialFrontier-0.2.2-se2-4.0.0.3169.zip', 'df60f8a179fbcc994160af40d88b71d1bd389473ff338e49934cc66d98a929d4')
+    'v0.2.3' = @('IndustrialFrontier-0.2.3-se2-4.1.1.84.zip', '33f8dc59e1f7bcfb7b482c54da0047f53cd21cd99211f395e6bc263706cf618d') }
+foreach ($tag in 'v0.2.1', 'v0.2.2', 'v0.2.3') {
     Set-VCOwnerPlayRelease $tag
     Assert-True ($script:VCOwnerPlayZipName -ceq $pins[$tag][0] -and $script:VCOwnerPlayVersion -ceq $tag.Substring(1)) "OwnerPlay $tag pins its zip name and version"
     Assert-True ($script:VCOwnerPlayZipSha256 -ceq $pins[$tag][1]) "OwnerPlay $tag pins the published zip SHA-256"
@@ -557,7 +558,7 @@ $refused = $false; try { Set-VCOwnerPlayRelease 'v9.9.9' } catch { $refused = $t
 Assert-True $refused 'an unknown release tag is refused'
 $refused = $false; try { Set-VCOwnerPlayRelease ('df60f8a179fbcc994160af40d88b71d1bd389473ff338e49934cc66d98a929d4') } catch { $refused = $true }
 Assert-True $refused 'a SHA-256 is not a release tag'
-Assert-True ($driver.Contains("[ValidateSet('v0.2.1', 'v0.2.2')][string]`$Release = 'v0.2.2'")) 'the driver accepts only -Release v0.2.1|v0.2.2 and defaults to v0.2.2'
+Assert-True ($driver.Contains("[ValidateSet('v0.2.1', 'v0.2.2', 'v0.2.3')][string]`$Release = 'v0.2.3'")) 'the driver accepts only -Release v0.2.1|v0.2.2|v0.2.3 and defaults to v0.2.3'
 Assert-True ($driver -cnotmatch '\[string\]\$(Sha|Hash|ZipSha|PackageSha|ZipUrl|Url)') 'the driver takes no SHA-256 or URL from the command line'
 Set-VCOwnerPlayRelease $script:VCOwnerPlayDefaultRelease
 Assert-True ($driver.Contains("'OwnerPlay' { Invoke-OwnerPlay }")) 'OwnerPlay is wired'

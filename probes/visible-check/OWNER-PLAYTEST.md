@@ -1,6 +1,6 @@
 # B1 owner playtest (R01-WRAPUP B1)
 
-You fly, by hand, in a normal window, on the released v0.2.2 player package. Nothing sends input for you. About 30-45
+You fly, by hand, in a normal window, on the released v0.2.3 player package. Nothing sends input for you. About 30-45
 minutes. The result is a short note: pass, or what broke and where.
 
 ## Start it
@@ -9,7 +9,7 @@ minutes. The result is a short note: pass, or what broke and where.
    `pwsh scripts/Test-SE2Lifecycle.ps1 -Mode Ledger -LedgerCase Scenario -ScenarioFile probes/scenarios/flight-seed.json -MarkerBuildInfo <ledger-build-info.json> -MarkerSource <revision> -Run`
 2. The game (PowerShell 7, with no other Space Engineers 2 running):
    `pwsh probes/visible-check/Invoke-VisibleCheck.ps1 -Action OwnerPlay -SeedSave <the printed seed folder>`
-   (add `-VerifyOnly` to check the package and stop before any launch; `-Release v0.2.1` plays the older pinned release)
+   (add `-VerifyOnly` to check the package and stop before any launch; `-Release v0.2.2` or `v0.2.1` plays an older pinned release)
    (optional: `-NotifyCommand <command>` runs when the session ends; see README.md, Safety)
 
 Right before the launch, the pre-launch hold hook runs if `~\.if-prelaunch-hold.ps1` exists (or the file given with
@@ -17,8 +17,8 @@ Right before the launch, the pre-launch hold hook runs if `~\.if-prelaunch-hold.
 OwnerPlay is the only mode where you play: the other modes (Hidden, Driven, R01, R01Preflight) are agent checks; README.md,
 Modes, has their exact commands.
 
-OwnerPlay downloads `IndustrialFrontier-0.2.2-se2-4.0.0.3169.zip` from the v0.2.2 GitHub release (or takes
-`-PlayerPackage <zip>`). It refuses the zip unless its SHA-256 is the published `df60f8a1...29d4`, and unless every file
+OwnerPlay downloads `IndustrialFrontier-0.2.3-se2-4.1.1.84.zip` from the v0.2.3 GitHub release (or takes
+`-PlayerPackage <zip>`). It refuses the zip unless its SHA-256 is the published `33f8dc59...618d`, and unless every file
 matches `SHA256SUMS.txt` and `build-info.json`. Then it starts the game windowed with that package's plugin only, on a copy
 of the seed in its own `-appData`. Your `%APPDATA%\SpaceEngineers2` is not used; the result says whether it changed.
 
@@ -54,7 +54,7 @@ Optional checks:
 
 - **Seated presence**: sit in the cockpit within about 10 m of a port and open the panel. Note whether the bind list and
   trades still treat you as near that port.
-- **S5 GPS marker**: v0.2.2 ships no marker, so there is nothing to see. Note only if a marker appears anyway.
+- **S5 GPS marker**: v0.2.3 ships no marker, so there is nothing to see. Note only if a marker appears anyway.
 
 ## Gotchas
 
@@ -63,8 +63,8 @@ Optional checks:
   pads are deliberately separate. If a port says Shared, unlock or remove what touches it and give it a few seconds.
 - The panel is **Ctrl+Shift+I** (the hotkey box in Settings can change it).
 - The conveyor settle window (about 60 s) now counts from world load. Until it ends the panel shows a checking message; wait.
-- If commands read paused on this game build, Settings has "Allow on untested build". v0.2.2 is tested on 4.0.0.3169; the
-  OwnerPlay preflight prints the game-build status, and on a newer game (for example 4.1.1.84) you need that checkbox.
+- v0.2.3 is tested on 4.1.1.84, the current Steam build. If Steam updates the game again and commands read paused,
+  Settings has "Allow on untested build"; the OwnerPlay preflight prints the game-build status.
 
 ## Stop
 
