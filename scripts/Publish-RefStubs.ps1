@@ -1,12 +1,14 @@
 <#
 .SYNOPSIS
-OWNER-RUN ONLY. Generates metadata-only reference stubs of the game assemblies the plugin compiles against, proves
-they build the same Player plugin as the real install, and pushes them to the PRIVATE stub repo for the release
-workflow.
+Run on the owner's PC: by the owner, or by an agent with the owner's go-ahead for each game update, as the clanker-boi
+account. Generates metadata-only reference stubs of the game assemblies the plugin compiles against, proves they
+build the same Player plugin as the real install, and pushes them to the PRIVATE stub repo for the release workflow.
 
 .DESCRIPTION
-Agents never run this script except with -WhatIf or -Verify, and never push to the stub repo. Raw game DLLs never
-leave this PC: only stubs (public API metadata, no IL method bodies, no resources, no field data) are pushed.
+Agents may run this script (including the push) with the owner's go-ahead for each game update, as clanker-boi. The
+script keeps these protections live: the stub repo must be PRIVATE (checked), stubs are metadata-only (checked), and
+stub tags are immutable. Raw game DLLs never leave this PC: only stubs (public API metadata, no IL method bodies, no
+resources, no field data) are pushed.
 See docs/integration/HOSTED-CI.md and docs/releases/OWNER-SETUP-RELEASE-CI.md.
 
   1. Refuses while Space Engineers 2 is running.

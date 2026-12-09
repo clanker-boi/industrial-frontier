@@ -24,7 +24,7 @@ The game DLLs themselves never leave the owner's PC.
 
 **How it works.**
 
-1. On the owner's PC, `scripts/Publish-RefStubs.ps1` (owner-run) reads the
+1. On the owner's PC, `scripts/Publish-RefStubs.ps1` reads the
    `GameAssembly` list from the plugin project. It generates one stub per
    assembly with the pinned JetBrains Refasmer (`.config/dotnet-tools.json`,
    `-r -p`: reference assembly, public types only).
@@ -35,7 +35,8 @@ The game DLLs themselves never leave the owner's PC.
      and once against only the stubs. The two DLLs must be byte-identical.
    - Only then does it push the stubs and `ref-stubs.json` to the private repo,
      in `builds/<steam build>/` with tag `steam-<steam build>`. It uses the
-     owner's own git credentials.
+     git credentials of the account running it: the owner's, or clanker-boi
+     when an agent runs it with the owner's go-ahead for each game update.
 2. A `v*` tag, or a manual run from a `v*` tag, starts `release.yml`. The job
    waits in the protected `release` environment until the owner approves it.
 3. After approval, the job checks out the private repo at the tag for the Steam
@@ -61,7 +62,9 @@ The game DLLs themselves never leave the owner's PC.
 - No `actions/cache` and no `upload-artifact`. Artifacts on this public repo can
   be downloaded by anyone signed in to GitHub.
 - The stubs never go into a log, the release or this repo.
-- Agents never push to the private repo, and nothing prints the deploy key.
+- Only `Publish-RefStubs.ps1` pushes to the private repo, run by the owner or by an
+  agent with the owner's go-ahead for each game update, as clanker-boi. Nothing
+  prints the deploy key.
 
 `tests/scripts/Test-ReleaseWorkflow.ps1` and `tests/scripts/Test-RefStubs.ps1`
 enforce this on every PR.

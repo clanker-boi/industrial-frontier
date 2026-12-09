@@ -92,7 +92,7 @@ update:
    - PASS: everything we bind to is still there. Rebuild, then go on to the normal playtests.
    - FAIL: the report lists every break and the plugin methods that use it. Fix those first. Do not launch the old
      plugin in the new build.
-3. **Publishing stubs for the new build (owner).** `scripts/Publish-RefStubs.ps1` checks the Player plugin it built
+3. **Publishing stubs for the new build (owner, or an agent with the owner's go-ahead).** `scripts/Publish-RefStubs.ps1` checks the Player plugin it built
    against the new stubs before anything is pushed. A failure there stops the push. Pass the old DLLs to see their
    breaks against the new build in the same run:
    `pwsh ./scripts/Publish-RefStubs.ps1 -Verify -CompatPlugin <old Player dll>`. Breaks in `-CompatPlugin` DLLs are
