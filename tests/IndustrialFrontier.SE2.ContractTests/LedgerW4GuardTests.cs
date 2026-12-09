@@ -92,7 +92,9 @@ public sealed class LedgerW4GuardTests
             plugin.IndexOf("LedgerW4Probes.Create(cfg, state, server", StringComparison.Ordinal));
         // W4 asserts consumption: its world starts from the real fixture market, never the consumption-zeroed script seed.
         // (The visible check's seed starts from it too: its Foundry bid must recover after the delivery.)
-        Assert.Contains("var seed = LedgerDriverConfig.IsW4Spike(cfg.Spike) || LedgerDriverConfig.IsVisibleSpike(cfg.Spike)\n" +
+        // (So does the generic scenario builder: a scenario's market is the real fixture market.)
+        Assert.Contains("var seed = LedgerDriverConfig.IsW4Spike(cfg.Spike) || LedgerDriverConfig.IsVisibleSpike(cfg.Spike) ||\n" +
+            "                LedgerDriverConfig.IsScenarioSpike(cfg.Spike)\n" +
             "                ? FrontierState.Fixture(worldId) : LedgerDriverScript.Seed(worldId, cfg.Fill);\n" +
             "            var result = state.InitializeForWorld(context, worldId, seed);", plugin, StringComparison.Ordinal);
         Assert.Single(Regex.Matches(plugin, @"state\.InitializeForWorld\(context, worldId,"));

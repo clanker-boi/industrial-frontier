@@ -11,6 +11,11 @@ minutes. The result is a short note: pass, or what broke and where.
    `pwsh probes/visible-check/Invoke-VisibleCheck.ps1 -Action OwnerPlay -SeedSave <the printed seed folder>`
    (optional: `-NotifyCommand <command>` runs when the session ends; see README.md, Safety)
 
+Right before the launch, the pre-launch hold hook runs if `~\.if-prelaunch-hold.ps1` exists (or the file given with
+`-PrelaunchHold <file>`): hidden, at most 60 s. A non-zero exit code or a timeout refuses the launch. No file, no hold.
+OwnerPlay is the only mode where you play: the other modes (Hidden, Driven, R01, R01Preflight) are agent checks; README.md,
+Modes, has their exact commands.
+
 OwnerPlay downloads `IndustrialFrontier-0.2.1-se2-4.0.0.3169.zip` from the v0.2.1 GitHub release (or takes
 `-PlayerPackage <zip>`). It refuses the zip unless its SHA-256 is the published `213a99dd...1b79`, and unless every file
 matches `SHA256SUMS.txt` and `build-info.json`. Then it starts the game windowed with that package's plugin only, on a copy

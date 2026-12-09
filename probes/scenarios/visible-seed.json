@@ -1,0 +1,20 @@
+{
+  "$schema": "./scenario.schema.json",
+  "schema": "if-scenario/1",
+  "name": "visible-seed",
+  "description": "The R01 visible check's seed as a scenario: W4's two empty ports (static Cargo150s) 2.3 km apart on the planet, the character beside the quarry port, the ledger Active from the real fixture market with no Exchange (the player sets it up and binds by clicking). Same names as the VisibleSeed spike (IF-VR-*), so its save drives the R01 step file unchanged.",
+  "world": "SurvivalNOFTUE",
+  "prefix": "IF-VR-",
+  "ledger": { "active": true, "exchange": false, "trading": false },
+  "stations": [
+    { "name": "Q", "port": "QP", "offset": { "right": -8 } },
+    { "name": "F", "port": "FP", "anchor": "Q", "offset": { "forward": 2300 }, "lift": -0.15 }
+  ],
+  "character": { "anchor": "Q", "offset": { "right": -3, "up": 1.5 } },
+  "gates": {
+    "distances": [
+      { "from": "QP", "to": "FP", "min": 2000, "max": 2600 },
+      { "from": "character", "to": "QP", "max": 10 }
+    ]
+  }
+}

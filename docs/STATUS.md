@@ -1,5 +1,38 @@
 # Industrial Frontier — DEV-003 native marker compile checkpoint
 
+## Test tooling: generic scenarios and step files (draft PR), December 8
+
+A new test is a scenario file (`probes/scenarios/*.json`, schema `if-scenario/1`,
+see `probes/scenarios/README.md`) plus optionally a step file
+(`probes/scenarios/steps/*.steps.json`, `if-steps/1`). No new driver or probe code.
+
+- Hidden ledger case: `scripts/Test-SE2Lifecycle.ps1 -Mode Ledger -LedgerCase Scenario -ScenarioFile <file>`.
+  It builds in a fresh disposable world (Scenario spike, saves), checks a copy
+  (ScenarioCheck spike, never saved), runs the generic gates, copies the seed to
+  `saves/<name>-seed` and writes `scenario-report.json`.
+- Shipped scenarios: `visible-seed` and `flight-seed` (ports of the VisibleSeed and
+  FlightSeed cases); `space-depot` (EmptyWorld, two stations 600 m apart, two
+  ion-thruster ships, Exchange set up, an inventory seed, the character seated);
+  `bound-depot` (planet, a pre-bound isolated quarry port, an atmo-hauler, a seated character).
+- Hidden runs passed locally: visible-seed (20/20 gates); flight-seed (36/36 gates:
+  ship roles, six thrust axes, 11/11 powered, cargo reaches the connector, connectors
+  unconnected).
+- space-depot's first run (then with a binding) passed every gate except the bind: both
+  ion haulers (roles, six axes, 11/11 powered, cargo reaches the connector), the seat, the
+  seed and the Exchange set-up. The bind was refused NotStatic: the game makes a static
+  grid with no voxel to anchor to dynamic, so the compiler now refuses bindings and
+  isolated stations on EmptyWorld. The run without the binding is still to do.
+- bound-depot: the bind is refused ConveyorUnknown and the check reads the port's writers
+  as Unknown after the settle window. Not yet understood; the next hidden run is
+  visible-seed with an isolated quarry (no ship or pad nearby) to split the cause.
+- Visible check: `Invoke-VisibleCheck.ps1 -Action Hidden | Driven | R01 | R01Preflight | OwnerPlay`.
+  R01 now runs `r01.steps.json` through the same per-step guard and no-redo-after-commit
+  rule. Optional pre-launch hold hook: `~/.if-prelaunch-hold.ps1`.
+- Not yet verified: Driven and OwnerPlay have not been run visibly with this tooling.
+  The ion-hauler template is unproven in flight.
+- Dev-only: the Player package policy refuses the new types, file names, schemas and
+  the `IF-SC-` prefix.
+
 ## R01 E5 Exchange tab presentation and schema v3 review
 
 The SE2 assembly formats board rows and receipts from one v3 ledger snapshot.

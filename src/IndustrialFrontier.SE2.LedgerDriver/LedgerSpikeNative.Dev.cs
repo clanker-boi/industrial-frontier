@@ -3,6 +3,7 @@ using Keen.Game2.Simulation.GameSystems.Ownership;
 using Keen.Game2.Simulation.Utils;
 using Keen.Game2.Simulation.WorldObjects.CubeBlocks;
 using Keen.Game2.Simulation.WorldObjects.CubeBlocks.MechanicalBlocks;
+using Keen.Game2.Simulation.WorldObjects.CubeBlocks.Pilotable;
 using Keen.Game2.Simulation.WorldObjects.CubeGrids;
 using Keen.Game2.Simulation.WorldObjects.Items;
 using Keen.VRage.Core.Game.Definitions;
@@ -21,7 +22,8 @@ namespace IndustrialFrontier.SE2.LedgerDriver;
 // server scene thread of a disposable SurvivalNOFTUE run (LedgerDriverConfig.IsValidSpike: Survey only; R01 W2's
 // SpawnBlocks adds multi-block fixture grids with set build and health ratios, also Survey only; R01 W3 adds the
 // on/off toggle and the connector lock, W3Survey only; the B1 FlightSeed adds block orientation, the grid owner and the
-// dampener state to SpawnBlocks, FlightSeed only). No Harmony,
+// dampener state to SpawnBlocks, FlightSeed only; the generic scenario builder, LedgerScenarioProbe, reuses SpawnBlocks,
+// Deposit and adds Seat, Scenario only). No Harmony,
 // no patching, no reflection.
 internal static class LedgerSpikeNative
 {
@@ -133,4 +135,9 @@ internal static class LedgerSpikeNative
     /// own RequestConnect makes once it has found its counterpart. Returns the engine's answer (false when not aligned or
     /// not ready). Dev probes only, in a disposable fixture world.</summary>
     public static bool Connect(MechanicalBlockComponent own, MechanicalBlockComponent other) => own.TryConnect(other);
+
+    /// <summary>Scenario builder: seats the character in a cockpit through ISeat.TrySetPilotAsync, the call the cockpit's own
+    /// use action makes. The answer is not awaited: the caller reads ISeat.Pilot on a later tick. Dev probes only, in a
+    /// disposable fixture world.</summary>
+    public static void Seat(ISeat seat, Entity pilot) => _ = seat.TrySetPilotAsync(pilot);
 }

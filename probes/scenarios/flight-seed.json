@@ -1,0 +1,29 @@
+{
+  "$schema": "./scenario.schema.json",
+  "schema": "if-scenario/1",
+  "name": "flight-seed",
+  "description": "The B1 owner playtest seed as a scenario: the visible seed plus one small player-owned ship (the known-good atmo-hauler template) about 40 m from the quarry port, dampeners off, cargo empty and on its connector's network, and a lone-connector dock pad beside each port level with the ship's connector. Same names as the FlightSeed spike.",
+  "world": "SurvivalNOFTUE",
+  "prefix": "IF-VR-",
+  "ledger": { "active": true, "exchange": false, "trading": false },
+  "stations": [
+    { "name": "Q", "port": "QP", "offset": { "right": -8 } },
+    { "name": "F", "port": "FP", "anchor": "Q", "offset": { "forward": 2300 }, "lift": -0.15 }
+  ],
+  "ships": [
+    { "name": "S", "template": "atmo-hauler", "anchor": "Q", "offset": { "right": 40 }, "dampeners": false, "owned": true, "dropMargin": 0.5 }
+  ],
+  "pads": [
+    { "name": "QD", "connector": "QDK", "anchor": "Q", "offset": { "right": 20 }, "facing": "right", "levelWith": "S" },
+    { "name": "FD", "connector": "FDK", "anchor": "F", "offset": { "right": 20 }, "facing": "right", "levelWith": "S" }
+  ],
+  "character": { "anchor": "Q", "offset": { "right": -3, "up": 1.5 } },
+  "gates": {
+    "distances": [
+      { "from": "QP", "to": "FP", "min": 2000, "max": 2600 },
+      { "from": "character", "to": "QP", "max": 10 },
+      { "from": "S", "to": "QP", "min": 30, "max": 60 }
+    ],
+    "maxDriftMeters": 0.25
+  }
+}

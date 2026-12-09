@@ -13,6 +13,7 @@ using Keen.Game2.Simulation.WorldObjects.Characters;
 using Keen.Game2.Simulation.WorldObjects.CubeBlocks;
 using Keen.Game2.Simulation.WorldObjects.CubeBlocks.MechanicalBlocks;
 using Keen.Game2.Simulation.WorldObjects.CubeBlocks.Movement;
+using Keen.Game2.Simulation.WorldObjects.CubeBlocks.Pilotable;
 using Keen.Game2.Simulation.WorldObjects.CubeGrids;
 using Keen.Game2.Simulation.WorldObjects.CubeGrids.Physicss;
 using Keen.Game2.Simulation.WorldObjects.CubeGrids.ResourceDistribution.Conveyors;
@@ -69,6 +70,9 @@ namespace IndustrialFrontier.SE2.LedgerDriver;
 internal sealed class LedgerVisibleProbe(LedgerDriverConfig cfg, LedgerSessionState state, Session server, Action done) : ILedgerUiProbe
 {
     internal const string Prefix = "IF-VR-";
+    /// <summary>The generic scenario builder's default name prefix (LedgerScenarioProbe, probes/scenarios).</summary>
+    internal const string ScenarioPrefix = "IF-SC-";
+    private const int MaxEntities = 256;
     internal const string QuarryGrid = Prefix + "Q";
     internal const string QuarryPort = Prefix + "QP";
     internal const string FoundryGrid = Prefix + "F";
@@ -171,7 +175,9 @@ internal sealed class LedgerVisibleProbe(LedgerDriverConfig cfg, LedgerSessionSt
 
     private bool Survey => cfg.Spike is LedgerDriverConfig.SpikeVisibleSeed or LedgerDriverConfig.SpikeFlightSeed;
     private bool Flight => cfg.Spike == LedgerDriverConfig.SpikeFlightSeed;
-    private bool Visible => cfg.Spike == LedgerDriverConfig.SpikeVisible;
+    private bool Visible => LedgerDriverConfig.IsStateSpike(cfg.Spike);
+    /// <summary>The windowed Visible run reads the panel; the hidden Snapshot run publishes the same state with no UI read.</summary>
+    private bool Watched => cfg.Spike == LedgerDriverConfig.SpikeVisible;
 
     public void Start()
     {
@@ -199,7 +205,7 @@ internal sealed class LedgerVisibleProbe(LedgerDriverConfig cfg, LedgerSessionSt
                 try
                 {
                     // The screen manager is the engine's; observe it from the engine queue, as the UI probes do.
-                    if (Visible) ui.Observe();
+                    if (Watched) ui.Observe();
                     server.Scene.MoveToDCS().OnCompleted(() =>
                     {
                         try { lock (gate) Tick(); }
@@ -313,6 +319,110 @@ internal sealed class LedgerVisibleProbe(LedgerDriverConfig cfg, LedgerSessionSt
     }
 
     private PortHit? FindPort(string blockName) => Ports().TryGetValue(blockName, out var hit) ? hit : null;
+
+    private static bool Named(string? name) => name is not null &&
+        (name.StartsWith(Prefix, StringComparison.Ordinal) || name.StartsWith(ScenarioPrefix, StringComparison.Ordinal));
+
+    /// <summary>The snapshot's entities: every visible-check or scenario grid (IF-VR-*, IF-SC-*) and every named block on it,
+    /// by debug name, with its position, distance from the character, port key, iron ore, stack count and connector state.</summary>
+    private Dictionary<string, object?> Entities(Vector3D? character)
+    {
+        var entities = new Dictionary<string, object?>(StringComparer.Ordinal);
+        int grids = 0, blocks = 0;
+        var ore = Item(IronOre);
+        foreach (Entity grid in server.GetEntitiesOfType<CubeGridComponent>())
+        {
+            if (++grids > MaxGrids || blocks > MaxScanBlocks || entities.Count >= MaxEntities) { scanTruncated = true; break; }
+            if (!Named(grid.DebugName) || Position(grid) is not { } g) continue;
+            var gridName = grid.DebugName!;
+            entities[gridName] = Fact("grid", gridName, g, character, null, null, null);
+            grid.TryGet<CubeGridComponent>()?.VisitAllBlocksWithComponent<CubeBlockComponent>(block =>
+            {
+                if (++blocks > MaxScanBlocks || entities.Count >= MaxEntities || block.Entity.DebugName is not { } name || !Named(name)) return;
+                var inventory = FirstInventory(block.Entity);
+                var min = block.AABB.Min;
+                var key = inventory is null ? null : PortKey.TryFormat(g.X, g.Y, g.Z, min.X, min.Y, min.Z, block.Definition.Guid, 0);
+                var fact = Fact("block", gridName, block.Grid?.GetWorldTransform(min).Position, character, key, inventory, ore);
+                fact["connected"] = block.Entity.TryGet<ConnectorComponent>()?.IsConnected;
+                entities[name] = fact;
+            }, includeSubgrids: false);
+        }
+        if (blocks > MaxScanBlocks) scanTruncated = true;
+        return entities;
+    }
+
+    private static Dictionary<string, object?> Fact(string kind, string grid, Vector3D? position, Vector3D? character, string? key,
+        InventoryComponent? inventory, ItemDefinition? ore)
+    {
+        int? stacks = null;
+        if (inventory is not null)
+        {
+            stacks = 0;
+            foreach (var _ in inventory.Items) stacks++;
+        }
+        return new Dictionary<string, object?>
+        {
+            ["kind"] = kind,
+            ["grid"] = grid,
+            ["position"] = Xyz(position),
+            ["fromCharacterMeters"] = position is { } p && character is { } c ? Math.Round(Distance(p, c), 2) : null,
+            ["key"] = key,
+            ["ore"] = inventory is not null && ore is not null ? (decimal)inventory.CountItem(ore) : null,
+            ["stacks"] = stacks,
+            ["connected"] = null
+        };
+    }
+
+    private static double[]? Xyz(Vector3D? v) => v is { } p ? [Math.Round(p.X, 3), Math.Round(p.Y, 3), Math.Round(p.Z, 3)] : null;
+
+    /// <summary>The named block (IF-VR-* or IF-SC-*) on a named grid, or null.</summary>
+    private CubeBlockComponent? FindNamed(string? name)
+    {
+        if (!Named(name)) return null;
+        CubeBlockComponent? found = null;
+        var grids = 0;
+        foreach (Entity grid in server.GetEntitiesOfType<CubeGridComponent>())
+        {
+            if (++grids > MaxGrids || found is not null) break;
+            if (!Named(grid.DebugName)) continue;
+            grid.TryGet<CubeGridComponent>()?.VisitAllBlocksWithComponent<CubeBlockComponent>(block =>
+            {
+                if (found is null && block.Entity.DebugName == name) found = block;
+            }, includeSubgrids: false);
+        }
+        return found;
+    }
+
+    private Entity? FindNamedGrid(string? name)
+    {
+        if (!Named(name)) return null;
+        var seen = 0;
+        foreach (Entity grid in server.GetEntitiesOfType<CubeGridComponent>())
+        {
+            if (++seen > MaxGrids) break;
+            if (grid.DebugName == name) return grid;
+        }
+        return null;
+    }
+
+    /// <summary>The seat the character sits in, by block debug name, or null.</summary>
+    private string? SeatedIn(Entity character)
+    {
+        string? seated = null;
+        var grids = 0;
+        foreach (Entity grid in server.GetEntitiesOfType<CubeGridComponent>())
+        {
+            if (++grids > MaxGrids || seated is not null) break;
+            if (!Named(grid.DebugName)) continue;
+            grid.TryGet<CubeGridComponent>()?.VisitAllBlocksWithComponent<CubeBlockComponent>(block =>
+            {
+                if (seated is not null) return;
+                foreach (var component in block.Entity.Components)
+                    if (component is ISeat { Pilot: { } pilot } && ReferenceEquals(pilot, character)) seated = block.Entity.DebugName ?? "?";
+            }, includeSubgrids: false);
+        }
+        return seated;
+    }
 
     private WorldExchange? Exchange => state.Capture().Ledger?.Exchange;
 
@@ -443,6 +553,13 @@ internal sealed class LedgerVisibleProbe(LedgerDriverConfig cfg, LedgerSessionSt
                 ["presenceMeters"] = presence is null ? null : Math.Round(presence.DistanceMeters, 2)
             };
         }
+        facts["character"] = new Dictionary<string, object?>
+        {
+            ["found"] = character is not null,
+            ["position"] = Xyz(at),
+            ["seated"] = character is null ? null : SeatedIn(character) is not null
+        };
+        facts["entities"] = Entities(at);
         facts["portSeparationMeters"] = positions[Quarry] is { } q && positions[Foundry] is { } f ? Math.Round(Distance(q, f), 1) : null;
         facts["scanTruncated"] = scanTruncated;
         facts["lastRequestSeq"] = lastRequestSeq;
@@ -465,7 +582,7 @@ internal sealed class LedgerVisibleProbe(LedgerDriverConfig cfg, LedgerSessionSt
         var serverFacts = ServerFacts();
         var sequence = Interlocked.Increment(ref published);
         var started = wall.ElapsedMilliseconds;
-        ui.Read(panel =>
+        void Write(object? panel)
         {
             string json;
             try
@@ -489,10 +606,13 @@ internal sealed class LedgerVisibleProbe(LedgerDriverConfig cfg, LedgerSessionSt
                 try { cfg.WriteVisibleState(json); }
                 finally { Interlocked.Exchange(ref publishing, 0); }
             });
-        });
+        }
+        if (Watched) ui.Read(panel => Write(panel));
+        else Write(null);
     }
 
-    internal sealed record VisibleRequest(long Seq, string? Op, long Units);
+    /// <summary>One Dev request. Target (teleport) and From/To (move-items) are entity debug names (IF-VR-* or IF-SC-*).</summary>
+    internal sealed record VisibleRequest(long Seq, string? Op, long Units, string? Target = null, string? From = null, string? To = null);
 
     // ---- frame and surface ray (VisibleSeed) ------------------------------------------------------------------------
     private void TrackSettle(Entity? character)
@@ -737,13 +857,11 @@ internal sealed class LedgerVisibleProbe(LedgerDriverConfig cfg, LedgerSessionSt
     }
 
     // ---- FlightSeed ship plan (reads only) ---------------------------------------------------------------------------
-    private readonly record struct ShipPart(string Name, PrefabDefinition Prefab, IntegerOrientation Orientation, Vector3I Cell, BoundingBoxI Box);
-
-    /// <summary>FlightSeed: the ship's blocks laid out from their own definitions (bounds in 0.25 m cells, thrust direction).
-    /// Each part sits flush against an earlier one and never overlaps one; the connector sits at W3's proven cell in front of
-    /// the cargo container (one conveyor network). Ship forward is -Z, up +Y. Null, with the reason in detail, when a prefab
-    /// or definition is missing.</summary>
-    private static List<ShipPart>? ShipPlan(Dictionary<string, object?> detail)
+    /// <summary>FlightSeed: the ship's blocks laid out by DevShipLayout from their own definitions (bounds in 0.25 m cells,
+    /// thrust direction, mount points). Each part sits flush against an earlier one and never overlaps one; the connector
+    /// sits at W3's proven cell in front of the cargo container (one conveyor network). Ship forward is -Z, up +Y. Null, with
+    /// the reason in detail, when a prefab or definition is missing.</summary>
+    private static List<DevShipLayout.Part>? ShipPlan(Dictionary<string, object?> detail)
     {
         var cargo = Prefab(Cargo150ServerPrefab);
         var connector = Prefab(Connector150ServerPrefab);
@@ -757,138 +875,28 @@ internal sealed class LedgerVisibleProbe(LedgerDriverConfig cfg, LedgerSessionSt
             detail["shipPrefabs"] = "missing";
             return null;
         }
-        var placed = new List<ShipPart>();
-        var failures = new List<string>();
-        var relocated = new List<string>();
-        void Add(string name, PrefabDefinition prefab, IntegerOrientation? orientation, string? anchor, Base6Directions.Direction side, Vector3I? at = null)
-        {
-            if (orientation is not { } turn || RotatedBounds(prefab, turn) is not { } bounds) { failures.Add(name + ":definition"); return; }
-            var anchorPart = placed.FindIndex(p => p.Name == anchor);
-            var cell = at ?? (anchor is null ? Vector3I.Zero : anchorPart >= 0 ? Flush(placed, placed[anchorPart].Box, side, bounds) : null);
-            if (cell is not { } c) { failures.Add(name + ":place"); return; }
-            var part = new ShipPart(name, prefab, turn, c, Shift(bounds, c));
-            if (placed.Any(p => Overlaps(p.Box, part.Box))) { failures.Add(name + ":overlap"); return; }
-            if (placed.Count > 0 && !Joined(part, placed))
-            {
-                // The preferred face has no mount point on one side (the grid would split the block off): try every face of
-                // every placed part, in order, and keep the first that both overlaps nothing and mounts.
-                ShipPart? moved = null;
-                foreach (var other in placed)
-                {
-                    foreach (var face in Base6Directions.EnumDirections)
-                    {
-                        if (Flush(placed, other.Box, face, bounds) is not { } free) continue;
-                        var trial = new ShipPart(name, prefab, turn, free, Shift(bounds, free));
-                        if (Joined(trial, placed)) { moved = trial; break; }
-                    }
-                    if (moved is not null) break;
-                }
-                if (moved is not { } found) { failures.Add(name + ":mount"); return; }
-                part = found;
-                relocated.Add(name);
-            }
-            placed.Add(part);
-        }
         var identity = IntegerOrientation.Identity;
-        Add(ShipCargo, cargo, identity, null, Base6Directions.Direction.Forward);
-        Add(ShipConnector, connector, identity, null, Base6Directions.Direction.Forward, new Vector3I(0, 0, ConnectorZ));
-        Add(ShipCockpit, cockpit, identity, ShipCargo, Base6Directions.Direction.Up);
-        Add(ShipBattery + "1", battery, identity, ShipCargo, Base6Directions.Direction.Backward);
-        Add(ShipBattery + "2", battery, identity, ShipCockpit, Base6Directions.Direction.Backward);
-        Add(ShipGyro, gyro, identity, ShipCargo, Base6Directions.Direction.Right);
         // Each thruster's force direction (its exhaust points the other way, away from the ship).
-        Add(ShipThruster + "U", large, Thrusting(large, Base6Directions.Direction.Up), ShipCargo, Base6Directions.Direction.Down);
-        Add(ShipThruster + "D", small, Thrusting(small, Base6Directions.Direction.Down), ShipBattery + "2", Base6Directions.Direction.Up);
-        Add(ShipThruster + "F", small, Thrusting(small, Base6Directions.Direction.Forward), ShipBattery + "1", Base6Directions.Direction.Backward);
-        Add(ShipThruster + "B", small, Thrusting(small, Base6Directions.Direction.Backward), ShipCargo, Base6Directions.Direction.Left);
-        Add(ShipThruster + "L", small, Thrusting(small, Base6Directions.Direction.Left), ShipCockpit, Base6Directions.Direction.Right);
-        Add(ShipThruster + "R", small, Thrusting(small, Base6Directions.Direction.Right), ShipCockpit, Base6Directions.Direction.Left);
-        detail["shipPlanParts"] = placed.Count;
-        detail["shipPlanFailures"] = failures.ToArray();
-        detail["shipPlanRelocated"] = relocated.ToArray();
-        detail["shipPlanCells"] = placed.Select(p => $"{p.Name}@{p.Cell.X},{p.Cell.Y},{p.Cell.Z}").ToArray();
-        return failures.Count == 0 ? placed : null;
+        return DevShipLayout.Plan(
+        [
+            new(ShipCargo, cargo, identity, null, Base6Directions.Direction.Forward),
+            new(ShipConnector, connector, identity, null, Base6Directions.Direction.Forward, new Vector3I(0, 0, ConnectorZ)),
+            new(ShipCockpit, cockpit, identity, ShipCargo, Base6Directions.Direction.Up),
+            new(ShipBattery + "1", battery, identity, ShipCargo, Base6Directions.Direction.Backward),
+            new(ShipBattery + "2", battery, identity, ShipCockpit, Base6Directions.Direction.Backward),
+            new(ShipGyro, gyro, identity, ShipCargo, Base6Directions.Direction.Right),
+            new(ShipThruster + "U", large, DevShipLayout.Thrusting(large, Base6Directions.Direction.Up), ShipCargo, Base6Directions.Direction.Down),
+            new(ShipThruster + "D", small, DevShipLayout.Thrusting(small, Base6Directions.Direction.Down), ShipBattery + "2", Base6Directions.Direction.Up),
+            new(ShipThruster + "F", small, DevShipLayout.Thrusting(small, Base6Directions.Direction.Forward), ShipBattery + "1", Base6Directions.Direction.Backward),
+            new(ShipThruster + "B", small, DevShipLayout.Thrusting(small, Base6Directions.Direction.Backward), ShipCargo, Base6Directions.Direction.Left),
+            new(ShipThruster + "L", small, DevShipLayout.Thrusting(small, Base6Directions.Direction.Left), ShipCockpit, Base6Directions.Direction.Right),
+            new(ShipThruster + "R", small, DevShipLayout.Thrusting(small, Base6Directions.Direction.Right), ShipCockpit, Base6Directions.Direction.Left)
+        ], detail, "shipPlan");
     }
-
-    /// <summary>The block's cell bounds (max-inclusive) turned by an orientation about cell 0, as the grid places it.</summary>
-    private static BoundingBoxI? RotatedBounds(PrefabDefinition prefab, IntegerOrientation orientation)
-    {
-        var definition = prefab.Get().Definition.TryGetDefinition<CubeBlockComponent, CubeBlockDefinition>();
-        if (definition is null) return null;
-        var a = definition.BoundingBox.Min * orientation;
-        var b = definition.BoundingBox.Max * orientation;
-        return new BoundingBoxI(Vector3I.Min(a, b), Vector3I.Max(a, b));
-    }
-
-    /// <summary>An orientation that makes the thruster push the ship toward <paramref name="force"/>, from its definition's
-    /// thrust direction; null when the prefab has no thruster definition.</summary>
-    private static IntegerOrientation? Thrusting(PrefabDefinition prefab, Base6Directions.Direction force)
-    {
-        var thruster = prefab.Get().Definition.TryGetDefinition<ThrusterComponent, ThrusterDefinition>();
-        if (thruster is null) return null;
-        for (var f = 0; f < 6; f++)
-            for (var u = 0; u < 6; u++)
-            {
-                var (forward, up) = ((Base6Directions.Direction)f, (Base6Directions.Direction)u);
-                var (fv, uv) = (forward.GetIntVector(), up.GetIntVector());
-                if (fv.X * uv.X + fv.Y * uv.Y + fv.Z * uv.Z != 0) continue;
-                var turn = new IntegerOrientation(forward, up);
-                if (turn.TransformDirection(thruster.ThrustDirection) == force) return turn;
-            }
-        return null;
-    }
-
-    /// <summary>The cell that puts a part's bounds flush against the anchor's on one side, centred on the other two axes, moved
-    /// outward until it overlaps nothing placed.</summary>
-    private static Vector3I? Flush(List<ShipPart> placed, BoundingBoxI anchor, Base6Directions.Direction side, BoundingBoxI bounds)
-    {
-        var axis = side.GetIntVector();
-        static int Along(int dir, int amin, int amax, int lmin, int lmax) =>
-            dir > 0 ? amax + 1 - lmin : dir < 0 ? amin - 1 - lmax : (int)Math.Floor((amin + amax - lmin - lmax) / 2.0);
-        var cell = new Vector3I(Along(axis.X, anchor.Min.X, anchor.Max.X, bounds.Min.X, bounds.Max.X),
-            Along(axis.Y, anchor.Min.Y, anchor.Max.Y, bounds.Min.Y, bounds.Max.Y),
-            Along(axis.Z, anchor.Min.Z, anchor.Max.Z, bounds.Min.Z, bounds.Max.Z));
-        for (var step = 0; step < 32; step++)
-        {
-            var box = Shift(bounds, cell);
-            if (!placed.Any(p => Overlaps(p.Box, box))) return cell;
-            cell += axis;
-        }
-        return null;
-    }
-
-    /// <summary>True when the part shares a face with some placed part and both have a mount point on it, the test the grid's
-    /// own connectivity makes (CubeBlockComponent.CanConnectBlock, both ways); a block that fails it is split off.</summary>
-    private static bool Joined(ShipPart part, List<ShipPart> placed) =>
-        placed.Any(other => Base6Directions.EnumDirections.Any(face =>
-            Mounts(part, other.Box, face) && Mounts(other, part.Box, Base6Directions.GetOppositeDirection(face))));
-
-    /// <summary>Mirrors CubeBlockComponent.CanConnectBlock on a planned part: a mount group on the part's face toward
-    /// <paramref name="direction"/>, turned by its orientation, moved by its cell and one step out, touches the other box.</summary>
-    private static bool Mounts(ShipPart part, BoundingBoxI other, Base6Directions.Direction direction)
-    {
-        var definition = part.Prefab.Get().Definition.TryGetDefinition<CubeBlockComponent, CubeBlockDefinition>();
-        if (definition is null || !definition.MountPointsGroupsPerDirection.TryGetValue(part.Orientation.TransformDirectionInverse(direction), out var groups))
-            return false;
-        var turn = new MatrixI(part.Orientation);
-        var offset = part.Cell + direction.GetIntVector();
-        foreach (var group in groups)
-        {
-            var a = Vector3I.Transform(group.GroupBoundingBox.Min, in turn);
-            var b = Vector3I.Transform(group.GroupBoundingBox.Max, in turn);
-            if (Overlaps(new BoundingBoxI(Vector3I.Min(a, b) + offset, Vector3I.Max(a, b) + offset), other)) return true;
-        }
-        return false;
-    }
-
-    private static BoundingBoxI Shift(BoundingBoxI box, Vector3I cell) => new(box.Min + cell, box.Max + cell);
-
-    private static bool Overlaps(BoundingBoxI a, BoundingBoxI b) =>
-        a.Min.X <= b.Max.X && b.Min.X <= a.Max.X && a.Min.Y <= b.Max.Y && b.Min.Y <= a.Max.Y && a.Min.Z <= b.Max.Z && b.Min.Z <= a.Max.Z;
 
     /// <summary>The highest ground sampled under the ship's footprint corners, in metres along up from the centre sample (never
     /// below it).</summary>
-    private double Ground(Vector3D centre, (double X, double Y, double Z) forward, List<ShipPart> plan, Dictionary<string, object?> detail)
+    private double Ground(Vector3D centre, (double X, double Y, double Z) forward, List<DevShipLayout.Part> plan, Dictionary<string, object?> detail)
     {
         int minX = plan.Min(p => p.Box.Min.X), maxX = plan.Max(p => p.Box.Max.X);
         int minZ = plan.Min(p => p.Box.Min.Z), maxZ = plan.Max(p => p.Box.Max.Z);
@@ -1081,6 +1089,15 @@ internal sealed class LedgerVisibleProbe(LedgerDriverConfig cfg, LedgerSessionSt
             case "haul":
                 Haul(request.Units, detail);
                 break;
+            case "teleport":
+                detail["target"] = request.Target;
+                Teleport(request.Target, detail);
+                break;
+            case "move-items":
+                detail["from"] = request.From;
+                detail["to"] = request.To;
+                MoveItems(request.From, request.To, request.Units, detail);
+                break;
             default:
                 detail["error"] = "UnknownOp";
                 break;
@@ -1141,6 +1158,59 @@ internal sealed class LedgerVisibleProbe(LedgerDriverConfig cfg, LedgerSessionSt
         var deposited = LedgerSpikeNative.Deposit(to.Inventory, ore, units);
         detail["deposited"] = deposited;
         detail["foundryOreAfter"] = Ore(foundry);
+        if (deposited != units) detail["error"] = "DepositMismatch";
+    }
+
+    /// <summary>The generic teleport: the local (live) character 3 m beside the grid of a named block or grid (along the
+    /// grid's -X, a little above it), taken from that grid's own transform.</summary>
+    private void Teleport(string? target, Dictionary<string, object?> detail)
+    {
+        if (!Visible) return;
+        var character = Characters().FirstAlive;
+        var gridEntity = FindNamed(target)?.Grid?.Entity ?? FindNamedGrid(target);
+        if (character is null || Transform(character) is not { } before || gridEntity is null || Transform(gridEntity) is not { } grid)
+        {
+            detail["error"] = "Prerequisite";
+            return;
+        }
+        var x = Unit(grid.Orientation * new Vector3(1, 0, 0));
+        var up = Unit(grid.Orientation.GetUp());
+        var spot = Offset(grid.Position, x, -TeleportBeside, up, QuarryTeleportUp);
+        detail["fromMeters"] = Math.Round(Distance(before.Position, spot), 1);
+        DevCharacterPlacement.Teleport(character, spot, before.Orientation);
+        detail["afterFromTargetMeters"] = Position(character) is { } a ? Math.Round(Distance(a, spot), 3) : null;
+    }
+
+    /// <summary>The generic Dev move: iron ore out of one named block's inventory and the same units into another's. The
+    /// deposit runs only after a withdrawal of exactly that many.</summary>
+    private void MoveItems(string? from, string? to, long units, Dictionary<string, object?> detail)
+    {
+        if (!Visible) return;
+        var ore = Item(IronOre);
+        var source = FindNamed(from) is { } a ? FirstInventory(a.Entity) : null;
+        var target = FindNamed(to) is { } b ? FirstInventory(b.Entity) : null;
+        var sourceBefore = source is not null && ore is not null ? (decimal)source.CountItem(ore) : (decimal?)null;
+        var targetBefore = target is not null && ore is not null ? (decimal)target.CountItem(ore) : (decimal?)null;
+        detail["fromBefore"] = sourceBefore;
+        detail["toBefore"] = targetBefore;
+        if (units is <= 0 or > MaxHaulUnits || ore is null || source is null || target is null || ReferenceEquals(source, target) ||
+            sourceBefore < units || targetBefore is null)
+        {
+            detail["error"] = "Prerequisite";
+            return;
+        }
+        var withdrawn = LedgerSpikeNative.Withdraw(source, ore, units);
+        detail["withdrawn"] = withdrawn;
+        var sourceAfter = (decimal)source.CountItem(ore);
+        detail["fromAfter"] = sourceAfter;
+        if (withdrawn != units || sourceAfter != sourceBefore - units)
+        {
+            detail["error"] = "WithdrawMismatch";
+            return;
+        }
+        var deposited = LedgerSpikeNative.Deposit(target, ore, units);
+        detail["deposited"] = deposited;
+        detail["toAfter"] = (decimal)target.CountItem(ore);
         if (deposited != units) detail["error"] = "DepositMismatch";
     }
 

@@ -1,0 +1,108 @@
+{
+  "$schema": "./scenario.schema.json",
+  "schema": "if-scenario/1",
+  "name": "space-depot",
+  "description": "Example: two stations 600 m apart in empty space, each with a port and a dock pad; two ion-hauler ships (one parked at each station); the Exchange set up with no port bound; 60 iron ore seeded into the quarry station's port; the character seated in the first ship's cockpit. Trading on. EmptyWorld has no voxels to anchor a station, so the game makes the station grids dynamic: bindings and isolated stations belong on a planet (see bound-depot).",
+  "world": "EmptyWorld",
+  "prefix": "IF-SC-",
+  "settleSeconds": 20,
+  "ledger": {
+    "active": true,
+    "exchange": true,
+    "trading": true
+  },
+  "stations": [
+    {
+      "name": "A",
+      "port": "AP",
+      "offset": {
+        "forward": 20
+      }
+    },
+    {
+      "name": "B",
+      "port": "BP",
+      "anchor": "A",
+      "offset": {
+        "forward": 600
+      }
+    }
+  ],
+  "ships": [
+    {
+      "name": "H",
+      "template": "ion-hauler",
+      "anchor": "A",
+      "offset": {
+        "right": 30
+      },
+      "owned": true
+    },
+    {
+      "name": "J",
+      "template": "ion-hauler",
+      "anchor": "B",
+      "offset": {
+        "right": 30
+      },
+      "owned": true
+    }
+  ],
+  "pads": [
+    {
+      "name": "AD",
+      "connector": "ADK",
+      "anchor": "A",
+      "offset": {
+        "right": 15
+      },
+      "facing": "right"
+    },
+    {
+      "name": "BD",
+      "connector": "BDK",
+      "anchor": "B",
+      "offset": {
+        "right": 15
+      },
+      "facing": "right"
+    }
+  ],
+  "character": {
+    "anchor": "H",
+    "offset": {
+      "right": -3
+    },
+    "seat": "HP"
+  },
+  "inventory": [
+    {
+      "block": "AP",
+      "item": "IronOre",
+      "units": 60
+    }
+  ],
+  "gates": {
+    "distances": [
+      {
+        "from": "AP",
+        "to": "BP",
+        "min": 590,
+        "max": 610
+      },
+      {
+        "from": "H",
+        "to": "AP",
+        "min": 20,
+        "max": 40
+      },
+      {
+        "from": "J",
+        "to": "BP",
+        "min": 20,
+        "max": 40
+      }
+    ],
+    "maxDriftMeters": 0.25
+  }
+}

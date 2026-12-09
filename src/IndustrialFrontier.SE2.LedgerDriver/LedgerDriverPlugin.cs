@@ -227,7 +227,8 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
             // W4 asserts consumption (the foundry bid recovering, amendment 7's stock at defaults): it starts from the real
             // fixture market, and so does the visible check's seed (its Foundry bid must recover after the delivery). Every
             // other spike keeps the scripted seed with consumption zeroed.
-            var seed = LedgerDriverConfig.IsW4Spike(cfg.Spike) || LedgerDriverConfig.IsVisibleSpike(cfg.Spike)
+            var seed = LedgerDriverConfig.IsW4Spike(cfg.Spike) || LedgerDriverConfig.IsVisibleSpike(cfg.Spike) ||
+                LedgerDriverConfig.IsScenarioSpike(cfg.Spike)
                 ? FrontierState.Fixture(worldId) : LedgerDriverScript.Seed(worldId, cfg.Fill);
             var result = state.InitializeForWorld(context, worldId, seed);
             cfg.WriteEvent("initialized", result.Accepted ? null : result.Refusal.ToString(), new Dictionary<string, object?>
@@ -257,8 +258,12 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
             // R01 W4 (the two-station loop, LedgerW4Probe) likewise; only W4Survey saves.
             // The R01 visible check (LedgerVisibleProbe) gets the state to READ: VisibleSeed places and saves, Visible publishes
             // the state for the external driver and never saves; neither builds a host or issues a ledger command.
+            // The generic scenario builder (LedgerScenarioProbe) places the run folder's plan and saves (Scenario), or re-reads
+            // a copy of that save and never saves (ScenarioCheck); it drives the product host only for the plan's set-up and binds.
             ILedgerUiProbe? probe;
-            if (LedgerDriverConfig.IsVisibleSpike(cfg.Spike))
+            if (LedgerDriverConfig.IsScenarioSpike(cfg.Spike))
+                lock (gate) probe = spikeProbe ??= LedgerScenarioProbes.Create(cfg, state, server, () => StartSave(server));
+            else if (LedgerDriverConfig.IsVisibleSpike(cfg.Spike))
                 lock (gate) probe = spikeProbe ??= LedgerVisibleProbes.Create(cfg, state, server, () => StartSave(server));
             else if (LedgerDriverConfig.IsW4Spike(cfg.Spike))
                 lock (gate) probe = spikeProbe ??= LedgerW4Probes.Create(cfg, state, server, () => StartSave(server));
@@ -676,6 +681,22 @@ internal static class LedgerVisibleProbes
 #else
     public static ILedgerUiProbe? Create(LedgerDriverConfig cfg, LedgerSessionState state, Session? server, Action done) =>
         server is null ? null : new LedgerVisibleProbe(cfg, state, server, done);
+#endif
+}
+
+/// <summary>
+/// The generic scenario builder is never linked into the contract tests; they compile a replaceable factory.
+/// </summary>
+internal static class LedgerScenarioProbes
+{
+#if IF_CONTRACT_TESTS
+    public static Func<LedgerDriverConfig, LedgerSessionState, Action, ILedgerUiProbe?> Factory { get; set; } = (_, _, _) => null;
+
+    public static ILedgerUiProbe? Create(LedgerDriverConfig cfg, LedgerSessionState state, Session? server, Action done) =>
+        Factory(cfg, state, done);
+#else
+    public static ILedgerUiProbe? Create(LedgerDriverConfig cfg, LedgerSessionState state, Session? server, Action done) =>
+        server is null ? null : new LedgerScenarioProbe(cfg, state, server, done);
 #endif
 }
 

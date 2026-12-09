@@ -242,7 +242,12 @@ public sealed class LedgerVisibleGuardTests
         // The B1 ship and dock pads spawn only in FlightSeed: SpawnFlight checks Flight too, and is called only behind it.
         Assert.Contains("if (!Survey || !Flight) return;", probe, StringComparison.Ordinal);
         Assert.Single(Regex.Matches(probe, @"if \(Flight\) SpawnFlight\("));
-        Assert.Contains("private bool Visible => cfg.Spike == LedgerDriverConfig.SpikeVisible;", probe, StringComparison.Ordinal);
+        // Visible covers the windowed Visible run and the hidden Snapshot run (the same state file and requests); only the
+        // windowed run reads the panel.
+        Assert.Contains("private bool Visible => LedgerDriverConfig.IsStateSpike(cfg.Spike);", probe, StringComparison.Ordinal);
+        Assert.Contains("private bool Watched => cfg.Spike == LedgerDriverConfig.SpikeVisible;", probe, StringComparison.Ordinal);
+        Assert.Contains("if (Watched) ui.Observe();", probe, StringComparison.Ordinal);
+        Assert.Contains("if (Watched) ui.Read(panel => Write(panel));", probe, StringComparison.Ordinal);
         foreach (Match write in Regex.Matches(probe, @"(LedgerSpikeNative|DevCharacterPlacement)\.\w+\("))
             Assert.True(write.Index > start && write.Index < end || write.Index > visibleStart && write.Index < visibleEnd, write.Value);
         Assert.Single(Regex.Matches(probe[start..end], @"DevCharacterPlacement\.Teleport\("));
@@ -252,7 +257,7 @@ public sealed class LedgerVisibleGuardTests
         // HandleRequest behind the Visible mode; the spawn never runs there.
         var masked = ProbeSourceScan.Mask(probe);
         var methods = ProbeSourceScan.Methods(masked, visibleStart, visibleEnd);
-        string[] visibleWriters = ["HandleRequest", "MoveBeside", "Haul"];
+        string[] visibleWriters = ["HandleRequest", "MoveBeside", "Haul", "Teleport", "MoveItems"];
         Assert.Equal(visibleWriters, methods.Select(m => m.Name).ToArray());
         Assert.All(methods, m => Assert.Equal("if(!Visible)return", m.FirstStatement));
         var outside = masked[..visibleStart] + masked[visibleEnd..];
@@ -262,9 +267,14 @@ public sealed class LedgerVisibleGuardTests
             Assert.DoesNotMatch(new Regex(@"(?<![\w.])" + name + @"\s*\("), outside);
         var region = probe[visibleStart..visibleEnd];
         Assert.DoesNotMatch(new Regex(@"SpawnBlocks|BlocksFor|Spawn\("), region);
-        Assert.Single(Regex.Matches(region, @"LedgerSpikeNative\.Withdraw\("));
-        Assert.Single(Regex.Matches(region, @"LedgerSpikeNative\.Deposit\("));
-        Assert.Single(Regex.Matches(region, @"DevCharacterPlacement\.Teleport\("));
+        Assert.Equal(2, Regex.Matches(region, @"LedgerSpikeNative\.Withdraw\(").Count);
+        Assert.Equal(2, Regex.Matches(region, @"LedgerSpikeNative\.Deposit\(").Count);
+        Assert.Equal(2, Regex.Matches(region, @"DevCharacterPlacement\.Teleport\(").Count);
+        // The generic move is bounded the same way: needs the units in the source, deposits only after an exact withdrawal.
+        var move = ProbeSourceScan.Method(masked, "MoveItems").Body(probe);
+        Assert.Contains("if (units is <= 0 or > MaxHaulUnits || ore is null || source is null || target is null || ReferenceEquals(source, target) ||", move, StringComparison.Ordinal);
+        Assert.Contains("if (withdrawn != units || sourceAfter != sourceBefore - units)", move, StringComparison.Ordinal);
+        Assert.True(move.IndexOf("WithdrawMismatch", StringComparison.Ordinal) < move.IndexOf("LedgerSpikeNative.Deposit(", StringComparison.Ordinal));
         // The haul is bounded, needs the units in the quarry port, and deposits only after an exact withdrawal.
         var haul = ProbeSourceScan.Method(masked, "Haul").Body(probe);
         Assert.Contains("if (units is <= 0 or > MaxHaulUnits || ore is null || quarry is not { } from || foundry is not { } to || quarryBefore < units || foundryBefore is null)", haul, StringComparison.Ordinal);
@@ -276,7 +286,7 @@ public sealed class LedgerVisibleGuardTests
         var handle = ProbeSourceScan.Method(masked, "HandleRequest").Body(probe);
         Assert.Contains("if (request is null || request.Seq <= lastRequestSeq) return;", handle, StringComparison.Ordinal);
         Assert.Contains("UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow", probe, StringComparison.Ordinal);
-        Assert.Equal(["\"haul\"", "\"teleport-foundry\"", "\"teleport-quarry\""],
+        Assert.Equal(["\"haul\"", "\"move-items\"", "\"teleport\"", "\"teleport-foundry\"", "\"teleport-quarry\""],
             Regex.Matches(handle, @"case (""[\w-]+""):").Select(m => m.Groups[1].Value).Order(StringComparer.Ordinal).ToArray());
     }
 

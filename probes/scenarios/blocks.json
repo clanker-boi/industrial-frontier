@@ -1,0 +1,18 @@
+{
+  "schema": "if-scenario-blocks/1",
+  "description": "Block and item names a scenario file may use, mapped to the game's own server prefab and item definition ids (the same ids the Dev probes already use). Add a block here before a scenario or template names it.",
+  "blocks": {
+    "Cargo150": "a17bf3a3-8ffc-4543-925e-3c59ffb18c1b",
+    "Connector150": "c5d67afb-8335-4699-a14f-f40d1a2fe557",
+    "Cockpit150": "e3b5f8ef-2446-4504-83ad-8c4091ffdf2f",
+    "Battery150": "7046873e-c9fe-408c-96c8-53a7f0e62bcd",
+    "Gyroscope50": "088eacd4-b212-45f0-819e-16679bba8633",
+    "AtmoThruster100": "b71b659d-b27f-46ef-b1d0-33ef52f32981",
+    "AtmoThruster250": "90c41d51-8ec6-4409-8c15-7faab87d804c",
+    "IonThruster100": "25f62d6e-e80f-4a28-8b92-2be2c79f117d",
+    "IonThruster150": "48b44f16-45b5-443f-9b96-3b8d87df6ed0"
+  },
+  "items": {
+    "IronOre": "cb651320-76fb-413d-bdde-c46f35b7180d"
+  }
+}

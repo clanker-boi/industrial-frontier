@@ -1,0 +1,34 @@
+{
+  "$schema": "./scenario.schema.json",
+  "schema": "if-scenario/1",
+  "name": "bound-depot",
+  "description": "Example: a pre-bound Exchange on the planet. Two surface stations 600 m apart; the Exchange set up and the quarry station's port bound (the character waits beside it for the host's settle window first) and checked Isolated; 60 iron ore seeded into that port; an atmo-hauler parked 40 m from it with a level dock pad between; the character seated in the ship's cockpit. Trading on.",
+  "world": "SurvivalNOFTUE",
+  "prefix": "IF-SC-",
+  "settleSeconds": 65,
+  "ledger": {
+    "active": true,
+    "exchange": true,
+    "trading": true,
+    "bindings": [ { "station": "quarry", "port": "AP" } ]
+  },
+  "stations": [
+    { "name": "A", "port": "AP", "offset": { "right": -8 }, "isolated": true },
+    { "name": "B", "port": "BP", "anchor": "A", "offset": { "forward": 600 }, "lift": -0.15 }
+  ],
+  "ships": [
+    { "name": "S", "template": "atmo-hauler", "anchor": "A", "offset": { "right": 40 }, "dampeners": false, "owned": true, "dropMargin": 0.5 }
+  ],
+  "pads": [
+    { "name": "AD", "connector": "ADK", "anchor": "A", "offset": { "right": 20 }, "facing": "right", "levelWith": "S" }
+  ],
+  "character": { "seat": "SP" },
+  "inventory": [ { "block": "AP", "item": "IronOre", "units": 60 } ],
+  "gates": {
+    "distances": [
+      { "from": "AP", "to": "BP", "min": 500, "max": 700 },
+      { "from": "S", "to": "AP", "min": 30, "max": 60 }
+    ],
+    "maxDriftMeters": 0.25
+  }
+}
