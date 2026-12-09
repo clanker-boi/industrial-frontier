@@ -340,8 +340,9 @@ function Test-VCWheelVerdict($Before, $After, [int]$Direction) {
 $script:VCOwnerPlayReleases = [ordered]@{
     'v0.2.1' = @{ Version = '0.2.1'; ZipName = 'IndustrialFrontier-0.2.1-se2-4.0.0.3169.zip'; Sha256 = '213a99dd39c13b930b744728d68fbbeecaecebe5b4e19c2fa1e4ee214ec61b79' }
     'v0.2.2' = @{ Version = '0.2.2'; ZipName = 'IndustrialFrontier-0.2.2-se2-4.0.0.3169.zip'; Sha256 = 'df60f8a179fbcc994160af40d88b71d1bd389473ff338e49934cc66d98a929d4' }
+    'v0.2.3' = @{ Version = '0.2.3'; ZipName = 'IndustrialFrontier-0.2.3-se2-4.1.1.84.zip'; Sha256 = '33f8dc59e1f7bcfb7b482c54da0047f53cd21cd99211f395e6bc263706cf618d' }
 }
-$script:VCOwnerPlayDefaultRelease = 'v0.2.2'
+$script:VCOwnerPlayDefaultRelease = 'v0.2.3'
 
 # Select the pinned release by tag: sets the four VCOwnerPlay* pins below. Throws for any tag not in the allowlist.
 function Set-VCOwnerPlayRelease {

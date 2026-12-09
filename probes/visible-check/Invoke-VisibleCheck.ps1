@@ -27,7 +27,7 @@
                   closed.
     R01           Driven with probes/scenarios/steps/r01.steps.json on the VisibleSeed save: the R01 real-input check.
                   Hidden, Driven and R01 exit 0 when every step passed, 1 when a step failed, 2 refused or aborted.
-    OwnerPlay     B1 owner playtest (OWNER-PLAYTEST.md): the RELEASED player package (-Release, default v0.2.2; -PlayerPackage, or downloaded
+    OwnerPlay     B1 owner playtest (OWNER-PLAYTEST.md): the RELEASED player package (-Release, default v0.2.3; -PlayerPackage, or downloaded
                   from the GitHub release; refused unless its SHA-256 is the published one) launched visibly on a copy of
                   the FlightSeed save (-SeedSave) in an isolated -appData. Sends NO input and never moves or focuses the
                   window: the owner plays by hand and quits normally. Closes the game on STOP, the pause file, cod or the
@@ -102,7 +102,7 @@ param(
     [string]$PlayerPackage,
     # OwnerPlay only: which pinned release to play. Only the tags in the allowlist ($VCOwnerPlayReleases, with the zip name
     # and SHA-256 of each) are accepted; there is no way to give a hash or a URL.
-    [ValidateSet('v0.2.1', 'v0.2.2')][string]$Release = 'v0.2.2',
+    [ValidateSet('v0.2.1', 'v0.2.2', 'v0.2.3')][string]$Release = 'v0.2.3',
     # OwnerPlay only: do everything up to the launch (checks, download, SHA-256 and package verification, launch decision),
     # then exit without starting the game. Extracts into artifacts\owner-play-verify and removes it again.
     [switch]$VerifyOnly,

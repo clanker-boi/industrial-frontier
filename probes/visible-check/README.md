@@ -91,7 +91,7 @@ plugin) was removed: nothing here takes or reads a picture.
 
 ## B1 owner playtest
 
-[OWNER-PLAYTEST.md](OWNER-PLAYTEST.md): the owner flies by hand on a RELEASED player package (v0.2.2 by default). The hidden
+[OWNER-PLAYTEST.md](OWNER-PLAYTEST.md): the owner flies by hand on a RELEASED player package (v0.2.3 by default). The hidden
 `FlightSeed` case (`Test-SE2Lifecycle.ps1 -LedgerCase FlightSeed`) builds the seed: the VisibleSeed placement, plus one
 small player-owned ship parked about 40 m from the Quarry port and a lone-connector dock pad beside each port. Its
 `flightSeed` record gates:
@@ -101,7 +101,7 @@ small player-owned ship parked about 40 m from the Quarry port and a lone-connec
 - the unconnected connector;
 - the owner and the distance.
 
-`Invoke-VisibleCheck.ps1 -Action OwnerPlay -SeedSave <folder>` verifies the package against its published SHA-256. `-Release v0.2.1|v0.2.2` (default v0.2.2) picks one of the pinned releases (an exact
+`Invoke-VisibleCheck.ps1 -Action OwnerPlay -SeedSave <folder>` verifies the package against its published SHA-256. `-Release v0.2.1|v0.2.2|v0.2.3` (default v0.2.3) picks one of the pinned releases (an exact
 allowlist of tag, zip name and SHA-256 in `VisibleCheck.Verdicts.ps1`; no hash or URL is accepted). `-VerifyOnly` does everything up to the launch, then exits. It
 launches it visibly in an isolated `-appData`, with the same refusals and watchdog as R01. It sends no input and never
 moves or focuses the window. It writes a summary from the player plugin's own log. Its run folders are
