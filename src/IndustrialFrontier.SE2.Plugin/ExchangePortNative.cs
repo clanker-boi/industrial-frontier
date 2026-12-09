@@ -35,6 +35,11 @@ namespace IndustrialFrontier.SE2.Plugin;
 // (tests/scripts/Test-PlayerBuild.ps1); the guard tests pin its native call set. No Dev harness, fixture or probe type
 // lives here: those stay in *.Dev.cs files and the Dev-only LedgerDriver.
 
+public sealed partial class LedgerSessionComponent
+{
+    partial void StartSettleClock() => RetailExchangePortProvider.Instance.StartSettleClock(Session);
+}
+
 public sealed partial class LifecyclePlugin
 {
     // Both configurations: the panel's Exchange host runs over the retail provider. Gated by the host, not here.
@@ -63,6 +68,18 @@ internal sealed class RetailExchangePortProvider : IExchangePortProvider
         ExchangePorts.SurveyBindCandidates(World(server), exchange);
 
     public PortConveyorFacts? ConveyorFacts(Session server, string portKey) => ExchangePorts.ConveyorFactsFor(World(server), portKey);
+
+    /// <summary>
+    /// Starts the settle window's clock for this session. Called when the ledger session finishes loading, so the window is
+    /// measured from the load, not from the first time the panel looks at a container (a clock started lazily made the first
+    /// bind after load refuse ConveyorUnknown for a further full window). A no-op when already started or the game time
+    /// cannot be read.
+    /// </summary>
+    public void StartSettleClock(Session server)
+    {
+        try { _ = new ExchangePortNative(server ?? throw new ArgumentNullException(nameof(server)), clock).SessionAge(); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { }
+    }
 
     private ExchangePortNative World(Session server) => new(server ?? throw new ArgumentNullException(nameof(server)), clock);
 }

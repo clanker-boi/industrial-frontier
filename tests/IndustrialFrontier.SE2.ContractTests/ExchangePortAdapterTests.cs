@@ -652,6 +652,29 @@ public sealed class ExchangePortAdapterTests
         Assert.Null(ExchangePorts.CommodityDefinitionId(world));
     }
 
+    // Regression (bound-depot, hidden run): the settle window used to start at the FIRST survey (the first look the panel
+    // took), so a bind made a minute after load still saw an age of 0 and was refused ConveyorUnknown. The ledger session
+    // now starts the clock when it finishes loading.
+    [Fact]
+    public void TheSettleClockIsStartedWhenTheLedgerSessionLoadsNotAtTheFirstSurvey()
+    {
+        long now = 0;
+        var clock = new SessionAgeClock(() => now);
+        object session = new();
+        var game = TimeSpan.FromDays(8);
+        clock.Age(session, game); // the load-time start
+        now += 66_000;
+        game += TimeSpan.FromSeconds(66);
+        Assert.True(clock.Age(session, game) >= ExchangePorts.SettleWindow); // the first survey, 66 s later, is already settled
+        var root = Repo();
+        var component = File.ReadAllText(Path.Combine(root, "src", "IndustrialFrontier.SE2.Plugin", "LedgerSessionComponent.cs"));
+        var loaded = component[component.IndexOf("protected override void OnSessionLoaded()", StringComparison.Ordinal)..];
+        loaded = loaded[..loaded.IndexOf("}", StringComparison.Ordinal)];
+        Assert.Contains("StartSettleClock();", loaded);
+        var native = File.ReadAllText(Path.Combine(root, "src", "IndustrialFrontier.SE2.Plugin", "ExchangePortNative.cs"));
+        Assert.Contains("partial void StartSettleClock() => RetailExchangePortProvider.Instance.StartSettleClock(Session);", native);
+    }
+
     [Fact]
     public void TheSessionClockStartsAtFirstSightPerSession()
     {

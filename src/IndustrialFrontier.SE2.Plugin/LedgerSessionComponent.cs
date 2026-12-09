@@ -342,12 +342,16 @@ public sealed partial class LedgerSessionComponent : SessionComponent
         }
     }
 
+    /// <summary>Starts the Exchange settle window's clock at load (implemented by the retail provider file, ExchangePortNative.cs).</summary>
+    partial void StartSettleClock();
+
     protected override void OnSessionLoaded()
     {
         base.OnSessionLoaded();
         var current = state;
         if (current is null) return;
         current.MarkReady();
+        StartSettleClock();
         StartEconomy(current);
         NotifyReady(current);
     }
