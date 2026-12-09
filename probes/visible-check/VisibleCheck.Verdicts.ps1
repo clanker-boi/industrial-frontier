@@ -334,21 +334,35 @@ function Test-VCWheelVerdict($Before, $After, [int]$Direction) {
 }
 
 # ---- B1 owner playtest (Invoke-VisibleCheck.ps1 -Action OwnerPlay, OWNER-PLAYTEST.md) ----
-# The released v0.2.1 player package, pinned to the SHA-256 published with the GitHub release. OwnerPlay launches only
-# this package's two DLLs, never a Dev build, and sends no input at all.
-$script:VCOwnerPlayVersion = '0.2.1'
-$script:VCOwnerPlayZipName = 'IndustrialFrontier-0.2.1-se2-4.0.0.3169.zip'
-$script:VCOwnerPlayZipUrl = 'https://github.com/clanker-boi/industrial-frontier/releases/download/v0.2.1/' + $script:VCOwnerPlayZipName
-$script:VCOwnerPlayZipSha256 = '213a99dd39c13b930b744728d68fbbeecaecebe5b4e19c2fa1e4ee214ec61b79'
+# The released player packages OwnerPlay may launch: an exact allowlist, each pinned to the SHA-256 published with its
+# GitHub release. Nothing but a tag from this table is accepted (never a hash or URL from the command line). OwnerPlay
+# launches only the chosen package's two DLLs, never a Dev build, and sends no input at all.
+$script:VCOwnerPlayReleases = [ordered]@{
+    'v0.2.1' = @{ Version = '0.2.1'; ZipName = 'IndustrialFrontier-0.2.1-se2-4.0.0.3169.zip'; Sha256 = '213a99dd39c13b930b744728d68fbbeecaecebe5b4e19c2fa1e4ee214ec61b79' }
+    'v0.2.2' = @{ Version = '0.2.2'; ZipName = 'IndustrialFrontier-0.2.2-se2-4.0.0.3169.zip'; Sha256 = 'df60f8a179fbcc994160af40d88b71d1bd389473ff338e49934cc66d98a929d4' }
+}
+$script:VCOwnerPlayDefaultRelease = 'v0.2.2'
+
+# Select the pinned release by tag: sets the four VCOwnerPlay* pins below. Throws for any tag not in the allowlist.
+function Set-VCOwnerPlayRelease {
+    param([Parameter(Mandatory)][string]$Tag)
+    if (-not $script:VCOwnerPlayReleases.Contains($Tag)) { throw ('release ' + $Tag + ' is not a known pinned release (' + (@($script:VCOwnerPlayReleases.Keys) -join ', ') + ')') }
+    $r = $script:VCOwnerPlayReleases[$Tag]
+    $script:VCOwnerPlayVersion = $r.Version
+    $script:VCOwnerPlayZipName = $r.ZipName
+    $script:VCOwnerPlayZipUrl = 'https://github.com/clanker-boi/industrial-frontier/releases/download/' + $Tag + '/' + $r.ZipName
+    $script:VCOwnerPlayZipSha256 = $r.Sha256
+}
+Set-VCOwnerPlayRelease $script:VCOwnerPlayDefaultRelease
 $script:VCOwnerPlayFiles = @('IndustrialFrontier.Core.dll', 'IndustrialFrontier.SE2.Plugin.dll')
 $script:VCOwnerPlayDefaultMinutes = 75
 
 # Problems with an extracted package: the zip's SHA-256 is not the pinned one, a file disagrees with SHA256SUMS.txt (or
-# is missing from it), or build-info.json is not the v0.2.1 player build with the two DLLs' hashes. Empty when clean.
+# is missing from it), or build-info.json is not the pinned release's player build with the two DLLs' hashes. Empty when clean.
 function Get-VCOwnerPackageProblems {
     param([string]$ZipSha256, [hashtable]$FileSha256, [string]$Sums, $BuildInfo)
     $problems = @()
-    if ($ZipSha256 -cne $script:VCOwnerPlayZipSha256) { $problems += ('package SHA-256 ' + $ZipSha256 + ' is not the published v0.2.1 ' + $script:VCOwnerPlayZipSha256) }
+    if ($ZipSha256 -cne $script:VCOwnerPlayZipSha256) { $problems += ('package SHA-256 ' + $ZipSha256 + ' is not the published v' + $script:VCOwnerPlayVersion + ' ' + $script:VCOwnerPlayZipSha256) }
     $listed = @{}
     foreach ($line in @(([string]$Sums -split "`r?`n") | Where-Object { $_.Trim() })) {
         if ($line -cnotmatch '^([0-9a-f]{64})  (\S+)$') { $problems += ('SHA256SUMS.txt line unreadable: ' + $line); continue }

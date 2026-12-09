@@ -540,9 +540,26 @@ Assert-True ((Get-VCScrollDirection $above $scroll) -eq 1) 'scroll up to a contr
 Assert-True ((Get-VCScrollDirection (ConvertTo-State @{ inViewport = $true; box = @(1, 1, 1, 1) }) $scroll) -eq 0) 'in view'
 Write-Host 'PASS: visible check verdicts judge only published game state.'
 
-# ---- B1 OwnerPlay: the released v0.2.1 package, no input, no focus, the same refusals and watchdog ----
-Assert-True ($script:VCOwnerPlayZipSha256 -ceq '213a99dd39c13b930b744728d68fbbeecaecebe5b4e19c2fa1e4ee214ec61b79') 'OwnerPlay pins the published v0.2.1 zip SHA-256'
-Assert-True ($script:VCOwnerPlayZipUrl -ceq 'https://github.com/clanker-boi/industrial-frontier/releases/download/v0.2.1/IndustrialFrontier-0.2.1-se2-4.0.0.3169.zip') 'OwnerPlay downloads only the v0.2.1 release asset'
+# ---- B1 OwnerPlay: the released pinned packages, no input, no focus, the same refusals and watchdog ----
+# The allowlist: exactly v0.2.1 and v0.2.2, each with its tag, zip name and published SHA-256; the default is v0.2.2.
+Assert-True ((@($script:VCOwnerPlayReleases.Keys) -join ',') -ceq 'v0.2.1,v0.2.2') 'OwnerPlay knows exactly the releases v0.2.1 and v0.2.2'
+Assert-True ($script:VCOwnerPlayDefaultRelease -ceq 'v0.2.2') 'OwnerPlay defaults to v0.2.2'
+$pins = @{
+    'v0.2.1' = @('IndustrialFrontier-0.2.1-se2-4.0.0.3169.zip', '213a99dd39c13b930b744728d68fbbeecaecebe5b4e19c2fa1e4ee214ec61b79')
+    'v0.2.2' = @('IndustrialFrontier-0.2.2-se2-4.0.0.3169.zip', 'df60f8a179fbcc994160af40d88b71d1bd389473ff338e49934cc66d98a929d4') }
+foreach ($tag in 'v0.2.1', 'v0.2.2') {
+    Set-VCOwnerPlayRelease $tag
+    Assert-True ($script:VCOwnerPlayZipName -ceq $pins[$tag][0] -and $script:VCOwnerPlayVersion -ceq $tag.Substring(1)) "OwnerPlay $tag pins its zip name and version"
+    Assert-True ($script:VCOwnerPlayZipSha256 -ceq $pins[$tag][1]) "OwnerPlay $tag pins the published zip SHA-256"
+    Assert-True ($script:VCOwnerPlayZipUrl -ceq ('https://github.com/clanker-boi/industrial-frontier/releases/download/' + $tag + '/' + $pins[$tag][0])) "OwnerPlay $tag downloads only its release asset"
+}
+$refused = $false; try { Set-VCOwnerPlayRelease 'v9.9.9' } catch { $refused = $true }
+Assert-True $refused 'an unknown release tag is refused'
+$refused = $false; try { Set-VCOwnerPlayRelease ('df60f8a179fbcc994160af40d88b71d1bd389473ff338e49934cc66d98a929d4') } catch { $refused = $true }
+Assert-True $refused 'a SHA-256 is not a release tag'
+Assert-True ($driver.Contains("[ValidateSet('v0.2.1', 'v0.2.2')][string]`$Release = 'v0.2.2'")) 'the driver accepts only -Release v0.2.1|v0.2.2 and defaults to v0.2.2'
+Assert-True ($driver -cnotmatch '\[string\]\$(Sha|Hash|ZipSha|PackageSha|ZipUrl|Url)') 'the driver takes no SHA-256 or URL from the command line'
+Set-VCOwnerPlayRelease $script:VCOwnerPlayDefaultRelease
 Assert-True ($driver.Contains("'OwnerPlay' { Invoke-OwnerPlay }")) 'OwnerPlay is wired'
 $ownerFunctions = @('Invoke-OwnerPlay', 'Get-OwnerPlayZip', 'Get-OwnerPlayDecision')
 $owner = ($ownerFunctions | ForEach-Object { (Get-DriverFunction $_).Extent.Text }) -join "`n"
@@ -557,6 +574,13 @@ foreach ($needle in @('Get-SafetyProblems', 'Start-Watchdog $run', 'Connect-Game
         'Get-SE2PlayerLogFacts', 'ownerAppDataUntouched')) {
     Assert-True ($owner.Contains($needle)) "OwnerPlay is missing: $needle"
 }
+# -VerifyOnly: everything up to the launch (package and launch decision), then out; never the launch, the run state or the owner-play folder.
+Assert-True ($driver.Contains('[switch]$VerifyOnly')) 'OwnerPlay has -VerifyOnly'
+$verifyAt = $owner.IndexOf('VERIFY ONLY OK')
+Assert-True ($verifyAt -gt $owner.IndexOf('$decision.CanLaunch') -and $verifyAt -gt $owner.IndexOf('Get-VCOwnerPackageProblems') -and $verifyAt -lt $owner.IndexOf('Copy-SE2LedgerSave') -and $verifyAt -lt $owner.IndexOf('[Diagnostics.Process]::Start($start)') -and $verifyAt -lt $owner.IndexOf('Save-Run $run')) '-VerifyOnly stops after the verification and before the save copy, the run state and the launch'
+Assert-True ($owner.Contains('owner-play-verify') -and $owner.Contains('if ($VerifyOnly) { Join-Path')) '-VerifyOnly extracts outside the owner-play folder'
+
+Assert-True ($owner.Substring($verifyAt, 300).Contains('return')) '-VerifyOnly returns'
 # The SHA-256 check comes before anything is extracted from the zip, and the launch decision before the launch.
 Assert-True ($owner.IndexOf('$zipSha -cne $VCOwnerPlayZipSha256') -lt $owner.IndexOf('Expand-Archive')) 'OwnerPlay verifies the zip before extracting it'
 Assert-True ($owner.IndexOf('$decision.CanLaunch') -lt $owner.IndexOf('[Diagnostics.Process]::Start($start)')) 'OwnerPlay checks the launch decision before the launch'
@@ -568,10 +592,10 @@ Assert-True ($connect.Contains('if (-not $NoMove) { $null = [VcNative]::SetWindo
 $sha = { param([string]$c) ([string]$c * 64).Substring(0, 64) }
 $files = @{ 'IndustrialFrontier.Core.dll' = (& $sha 'a'); 'IndustrialFrontier.SE2.Plugin.dll' = (& $sha 'b'); 'README.txt' = (& $sha 'c'); 'build-info.json' = (& $sha 'd'); 'SHA256SUMS.txt' = (& $sha 'e') }
 $sums = (@('IndustrialFrontier.Core.dll', 'IndustrialFrontier.SE2.Plugin.dll', 'README.txt', 'build-info.json') | ForEach-Object { $files[$_] + '  ' + $_ }) -join "`n"
-$info = [pscustomobject]@{ flavor = 'player'; modVersion = '0.2.1'; files = @([pscustomobject]@{ name = 'IndustrialFrontier.Core.dll'; sha256 = (& $sha 'a') },
+$info = [pscustomobject]@{ flavor = 'player'; modVersion = $script:VCOwnerPlayVersion; files = @([pscustomobject]@{ name = 'IndustrialFrontier.Core.dll'; sha256 = (& $sha 'a') },
         [pscustomobject]@{ name = 'IndustrialFrontier.SE2.Plugin.dll'; sha256 = (& $sha 'b') }) }
 $pin = $script:VCOwnerPlayZipSha256
-Assert-True (@(Get-VCOwnerPackageProblems -ZipSha256 $pin -FileSha256 $files -Sums $sums -BuildInfo $info).Count -eq 0) 'a clean v0.2.1 package passes'
+Assert-True (@(Get-VCOwnerPackageProblems -ZipSha256 $pin -FileSha256 $files -Sums $sums -BuildInfo $info).Count -eq 0) 'a clean pinned-release package passes'
 Assert-True (@(Get-VCOwnerPackageProblems -ZipSha256 (& $sha 'f') -FileSha256 $files -Sums $sums -BuildInfo $info).Count -eq 1) 'another zip is refused'
 $tampered = $files.Clone(); $tampered['IndustrialFrontier.SE2.Plugin.dll'] = (& $sha '9')
 Assert-True (@(Get-VCOwnerPackageProblems -ZipSha256 $pin -FileSha256 $tampered -Sums $sums -BuildInfo $info).Count -eq 2) 'a changed DLL is refused (SHA256SUMS and build-info)'
@@ -592,7 +616,7 @@ Assert-True ((& $stop 0 $false $true) -ceq 'pause file') 'the pause file ends it
 Assert-True ((& $stop 0 $false $false $true) -ceq 'cod process') 'cod ends it'
 Assert-True ((& $stop 0 $false $false $false ($deadline + 1)) -ceq 'deadline') 'the deadline ends it'
 Assert-True ($script:VCOwnerPlayDefaultMinutes -eq 75 -and $driver.Contains('$minutes = if ($MaxMinutesGiven) { $MaxMinutes } else { $VCOwnerPlayDefaultMinutes }')) 'OwnerPlay caps the session at 75 minutes by default'
-Write-Host 'PASS: OwnerPlay launches only the verified v0.2.1 package, sends no input and closes on every signal.'
+Write-Host 'PASS: OwnerPlay launches only a verified pinned package, sends no input and closes on every signal.'
 
 # ---- the Player package policy refuses the visible check's types, flag, files and schema (negative case) ----
 . (Join-Path $repo 'scripts/SE2.PlayerPackage.ps1')
