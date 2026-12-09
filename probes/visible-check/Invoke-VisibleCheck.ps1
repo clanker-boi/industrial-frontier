@@ -1,22 +1,32 @@
 #Requires -Version 7.2
 <#
 .SYNOPSIS
-  Test-only driver for the VISIBLE R01 real-input check (probes/visible-check/README.md).
+  Test-only driver for the visible check (probes/visible-check/README.md): Hidden and Driven step-file runs, R01, OwnerPlay.
 
 .DESCRIPTION
-  Only with the owner's explicit permission for a visible run. Launches the retail game VISIBLY in an isolated -appData
-  under -WorkDir (never the owner's %APPDATA%\SpaceEngineers2), on a disposable copy of a seed save, and sends real
-  keyboard and mouse input to that one window. Reads no pixels at all: no screenshots, no frame or GIF capture, no
-  desktop or window reads. Every verdict comes from the game's own state (the visible probe's visible-state.json:
-  ledger, receipts, port contents, panel control state).
+  Driven and R01 only with the owner's explicit permission for a visible run. Launches the retail game in an isolated
+  -appData under -WorkDir (never the owner's %APPDATA%\SpaceEngineers2), on a disposable copy of a seed save. Driven sends
+  real keyboard and mouse input to that one window; Hidden and OwnerPlay send none. Reads no pixels at all: no
+  screenshots, no frame or GIF capture, no desktop reads. Every verdict comes from the game's own state (the probe's
+  visible-state.json: ledger, receipts, port contents, entities, panel control state).
+
+  A test is a seed save plus, optionally, a step file (schema if-steps/1, probes/scenarios/steps/*.steps.json, checked
+  whole by VisibleCheck.Steps.ps1 before any launch): no new driver or probe code.
 
   Actions:
-    R01Preflight  Checks only (no launch): no SpaceEngineers2 process, no pause file, no cod process, free RAM, no STOP
-                  file, no input that keeps arriving (5 s sample; known relay and jiggler tools named by process name),
-                  the Dev build manifest (Build-SE2Ledger.ps1) against this game, and the seed save.
-    R01           The whole R01 check in one call: fresh run folder, the Dev pair (Plugin + LedgerDriver, Visible spike)
-                  launched visibly on a copy of the VisibleSeed save, then the steps below with real input and a verdict
-                  each, then the game closed. Exit 0 all steps passed, 1 a step failed, 2 refused or aborted.
+    R01Preflight  Checks only (no launch) for Driven and R01: no SpaceEngineers2 process, no pause file, no cod process,
+                  free RAM, no STOP file, no input that keeps arriving (5 s sample; known relay and jiggler tools named by
+                  process name), the Dev build manifest (Build-SE2Ledger.ps1) against this game, the seed save, the step
+                  file (-StepFile, default r01.steps.json) and -ScenarioReport when given.
+    Hidden        The Dev pair (Snapshot spike) launched with -hiddenWindow on a copy of -SeedSave. NO input at all (no
+                  input guard, no busy-input preflight): it runs only the step file's load, request, wait and snapshot
+                  actions with their pass conditions; a step with an input action is reported SKIP. Without -StepFile it
+                  only checks that the world loads (a usable state with a character). Then the game is closed.
+    Driven        The Dev pair (Visible spike) launched visibly (-windowed) on a copy of -SeedSave, then the -StepFile's
+                  steps with real input (the per-input guard, pause and resume below) and a verdict each, then the game
+                  closed.
+    R01           Driven with probes/scenarios/steps/r01.steps.json on the VisibleSeed save: the R01 real-input check.
+                  Hidden, Driven and R01 exit 0 when every step passed, 1 when a step failed, 2 refused or aborted.
     OwnerPlay     B1 owner playtest (OWNER-PLAYTEST.md): the RELEASED v0.2.1 player package (-PlayerPackage, or downloaded
                   from the GitHub release; refused unless its SHA-256 is the published one) launched visibly on a copy of
                   the FlightSeed save (-SeedSave) in an isolated -appData. Sends NO input and never moves or focuses the
@@ -25,12 +35,18 @@
     State        Read-only (-RunDir): the run's owned processes, the foreground window, PAUSED, STOP, the pause file.
     Close         (-RunDir) WM_CLOSE to the run's owned processes, then kill them after -TimeoutSeconds.
     Kill          (-RunDir) kill the run's owned processes now.
-  Watchdog is internal: R01 and OwnerPlay start it hidden right after the launch.
+  Watchdog is internal: Hidden, Driven, R01 and OwnerPlay start it hidden right after the launch.
   The earlier v0.2.0 one-action-per-call tooling (coordinate clicks, keys, text, render-target stills and GIFs) is gone.
 
   Safety:
     - refuses when a SpaceEngineers2 process this run did not start is running, the pause file (-PauseFile, default
       ~\IF-PAUSE) exists, a cod process is running, free RAM is under -MinFreeRamGB (6), or <WorkDir>\STOP exists;
+      Driven and R01 also while input keeps arriving (the only modes that send input);
+    - the pre-launch hold hook: when -PrelaunchHold (default ~\.if-prelaunch-hold.ps1) exists, every launching mode runs
+      it right before the launch in a hidden child PowerShell, for at most 60 s, and refuses the launch on a non-zero exit
+      code or a timeout. The repo ships no hook;
+    - -ScenarioReport <scenario-report.json>: when its ledger.trading is true, Hidden and Driven write
+      {"IFExchangeTrading":true} to <run>\appdata\IndustrialFrontier\settings.json before the launch;
     - owns only what it started: the launcher (pid and start time, written to run.json right at launch) and the
       launcher's SpaceEngineers2 children (the engine, matched by pid and start time once its window appears). Every
       exit after the launch (a failed step, an abort, a refusal, Ctrl+C) closes them (WM_CLOSE, then kill);
@@ -41,12 +57,16 @@
       last one (GetLastInputInfo tick, and the cursor while the panel is open), and for a click or wheel the root
       window under the cursor is the owned window. A failed guard sends nothing more (held keys or buttons get their up
       event only while the game is still the foreground), then the run pauses: <run>\PAUSED, delete it to resume (once);
-    - never takes the foreground (no focus call, foreground lock, thread-input attach or synthetic Alt): at the start and after a
+    - never takes the foreground (no focus call, foreground lock, thread-input attach or synthetic Alt; Driven, R01 and OwnerPlay
+      only. Hidden alone uses the shared SE2.ForegroundGuard.ps1 and the read-only SE2.FocusMonitor.ps1, like
+      Test-SE2Lifecycle, and fails the run on any owned foreground sample): at the start and after a
       resume, when the game is not in front it writes "click the SE2 title bar once" into PAUSED and actions.log, waits
       for the game in front plus 5 s without input, removes that PAUSED itself, and only then takes its input baseline;
     - every pause logs its diagnostics (which test fired, the GetLastInputInfo tick, the driver's last-send tick and
       what it sent, the cursor) to actions.log and <run>\pauses.jsonl;
     - -NotifyCommand (default none) runs on every pause and at the end;
+    - Hidden never arms the input guard: Send-GuardedInput refuses every event without it, and the step plan skips every
+      step with an input action before the run;
     - after a committing click (Confirm, Apply, the trading and untested checkboxes) a pause never redoes the step: it
       waits on the result instead (a receipt that landed during the pause fails the trade step);
     - clicks only allowlisted panel controls (VisibleCheck.Verdicts.ps1), the four tab headers and items of allowlisted
@@ -54,7 +74,7 @@
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('R01Preflight', 'R01', 'OwnerPlay', 'State', 'Close', 'Kill', 'Watchdog')][string]$Action,
+    [Parameter(Mandatory)][ValidateSet('R01Preflight', 'R01', 'Driven', 'Hidden', 'OwnerPlay', 'State', 'Close', 'Kill', 'Watchdog')][string]$Action,
     # Every run folder and the STOP file live here. Outside the repo; no spaces, quotes or shell metacharacters.
     [string]$WorkDir = (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'IndustrialFrontier\visible-check'),
     [string]$Game2Dir = $env:SE2_GAME2_DIR,
@@ -67,13 +87,20 @@ param(
     [string]$LedgerBuildManifest,
     [ValidatePattern('^([0-9a-f]{40})?$')][string]$LedgerSource = '',
     [string]$SeedSave,
+    # Hidden and Driven: the step file (if-steps/1). Driven needs one; R01 uses probes/scenarios/steps/r01.steps.json;
+    # Hidden without one only checks that the world loads.
+    [string]$StepFile,
+    # Hidden and Driven: the scenario case's scenario-report.json; ledger.trading true turns trading on in the run's settings.
+    [string]$ScenarioReport,
+    # Every launching mode: run right before the launch when it exists (hidden, 60 s at most); non-zero exit refuses.
+    [string]$PrelaunchHold = (Join-Path $HOME '.if-prelaunch-hold.ps1'),
     [string]$RunDir,
     [ValidateRange(10, 90)][int]$MaxMinutes = 50,
     # OwnerPlay only: the released v0.2.1 player zip; downloaded from the GitHub release into <WorkDir>\packages when
     # omitted. Either way its SHA-256 must equal the published one ($VCOwnerPlayZipSha256).
     [string]$PlayerPackage,
     [ValidateRange(10, 300)][int]$TimeoutSeconds = 90,
-    # R01 and OwnerPlay: run on every pause and at the end; default none. A script block (or text in braces, '{ ... }')
+    # Hidden, Driven, R01 and OwnerPlay: run on every pause and at the end; default none. A script block (or text in braces, '{ ... }')
     # runs in this process with the arguments event, message and run folder; any other text is a command line for
     # cmd.exe, started hidden so it never takes the foreground. Both see IF_VC_EVENT (pause, warning or end), IF_VC_MESSAGE and
     # IF_VC_RUNDIR. Treat them as untrusted text: the event and message are reduced to [A-Za-z0-9 .,:()_-] and 200
@@ -94,12 +121,16 @@ $Scripts = Join-Path $RepoRoot 'scripts'
 . (Join-Path $Scripts 'SE2.SaveGuard.ps1')
 . (Join-Path $Scripts 'SE2.PreparedBuild.ps1')
 . (Join-Path $Scripts 'SE2.LedgerSmoke.ps1')
+. (Join-Path $Scripts 'SE2.FocusMonitor.ps1')
+. (Join-Path $Scripts 'SE2.ForegroundGuard.ps1')
 . (Join-Path $PSScriptRoot 'VisibleCheck.Verdicts.ps1')
+. (Join-Path $PSScriptRoot 'VisibleCheck.Steps.ps1')
+$StepsDir = Join-Path $RepoRoot 'probes/scenarios/steps'
 
 $WorkDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($WorkDir).TrimEnd('\', '/')
 if ($WorkDir -match '[\s";&|<>%^!]') { Write-Output "REFUSED: -WorkDir must not contain spaces, quotes, semicolons or shell metacharacters (& | < > % ^ !): $WorkDir"; exit 2 }
 if ($WorkDir.StartsWith($RepoRoot, [StringComparison]::OrdinalIgnoreCase)) { Write-Output 'REFUSED: -WorkDir is inside the repo'; exit 2 }
-foreach ($name in 'LedgerBuildManifest', 'SeedSave', 'RunDir') {
+foreach ($name in 'LedgerBuildManifest', 'SeedSave', 'RunDir', 'StepFile', 'ScenarioReport', 'PrelaunchHold') {
     $v = Get-Variable -Name $name -ValueOnly
     if ($v) { Set-Variable -Name $name -Value $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($v) }
 }
@@ -156,6 +187,22 @@ public static class VcNative {
     public static INPUT Release(INPUT i) {
         if (i.type == 1) { i.u.ki.dwFlags |= 2u; return i; }
         return Mouse(0, 0, 0, 4u); }
+    // Hidden runs only: the -hiddenWindow game window has no MainWindowHandle, so WM_CLOSE goes to the owned process's
+    // top-level WinForms windows, found by process id and class name (no title, no pixels).
+    public delegate bool EnumProc(IntPtr h, IntPtr l);
+    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr l);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, System.Text.StringBuilder name, int max);
+    public static int CloseFormsWindows(int pid) {
+        var targets = new System.Collections.Generic.List<IntPtr>();
+        EnumWindows((h, l) => {
+            uint owner; GetWindowThreadProcessId(h, out owner);
+            if (owner == (uint)pid) {
+                var name = new System.Text.StringBuilder(256); GetClassName(h, name, name.Capacity);
+                if (name.ToString().StartsWith("WindowsForms10.Window", StringComparison.Ordinal)) targets.Add(h);
+            }
+            return true; }, IntPtr.Zero);
+        foreach (var w in targets) PostMessage(w, 0x0010, IntPtr.Zero, IntPtr.Zero);
+        return targets.Count; }
 }
 '@
 $null = [VcNative]::SetProcessDpiAwarenessContext([IntPtr]-4)   # per-monitor v2: rects and SendInput in physical pixels
@@ -248,7 +295,11 @@ function Stop-OwnedTree($run, [int]$WaitSeconds, [string]$Why) {
     $tree = @(Get-OwnedTree $run)
     if (-not $tree.Count) { Write-Step "no owned process running ($Why)"; return $true }
     foreach ($p in $tree) {
-        try { $p.Refresh(); if ($p.MainWindowHandle -ne [IntPtr]::Zero) { $null = [VcNative]::PostMessage($p.MainWindowHandle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) } } catch { }
+        try {
+            $p.Refresh()
+            if ($p.MainWindowHandle -ne [IntPtr]::Zero) { $null = [VcNative]::PostMessage($p.MainWindowHandle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) }
+            elseif ([string]$run.mode -ceq 'Hidden') { $null = [VcNative]::CloseFormsWindows($p.Id) }
+        } catch { }
     }
     Write-Step ('{0}: WM_CLOSE to owned pid {1}; waiting up to {2} s' -f $Why, (@($tree | ForEach-Object Id) -join ','), $WaitSeconds)
     $sw = [Diagnostics.Stopwatch]::StartNew()
@@ -282,7 +333,7 @@ $script:Launcher = $null
 function Fail([string]$Text) {
     Write-Step ('REFUSED: ' + $Text)
     Stop-OwnedOnExit 'refused after the launch'
-    if ($Action -cin 'R01', 'OwnerPlay') { Invoke-Notify 'end' ("$Action refused: " + $Text) }
+    if ($Action -cin 'R01', 'Driven', 'Hidden', 'OwnerPlay') { Invoke-Notify 'end' ("$Action refused: " + $Text) }
     exit 2
 }
 
@@ -434,14 +485,16 @@ function Invoke-Notify([string]$Event, [string]$Message) {
 }
 
 # SpaceEngineers2.exe is a launcher: the engine (window, logs, plugins) is its child process. Owns that child.
-function Connect-Game($run, [switch]$NoMove) {
+# -Hidden (the -hiddenWindow launch): the engine is the launcher's SpaceEngineers2 child, with or without a visible window;
+# the window is never moved and no input baseline is taken (a Hidden run sends no input).
+function Connect-Game($run, [switch]$NoMove, [switch]$Hidden) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $engine = $null
     while ($sw.Elapsed.TotalSeconds -lt 300 -and -not $engine) {
         foreach ($k in @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$([int]$run.launcherPid)" | Where-Object Name -like 'SpaceEngineers2*')) {
             $e = Get-Process -Id $k.ProcessId -ErrorAction SilentlyContinue
-            if ($e -and $e.StartTime.ToUniversalTime().Ticks -ge [long]$run.launcherTicks -and $e.MainWindowHandle -ne [IntPtr]::Zero -and
-                [VcNative]::IsWindowVisible($e.MainWindowHandle)) { $engine = $e }
+            if ($e -and $e.StartTime.ToUniversalTime().Ticks -ge [long]$run.launcherTicks -and
+                ($Hidden -or ($e.MainWindowHandle -ne [IntPtr]::Zero -and [VcNative]::IsWindowVisible($e.MainWindowHandle)))) { $engine = $e }
         }
         if (-not $engine) {
             if (Test-Path -LiteralPath $StopFile) { Stop-R01 'STOP file while the game was loading' }
@@ -455,6 +508,7 @@ function Connect-Game($run, [switch]$NoMove) {
     $run.pid = $p.Id; $run.startTicks = $p.StartTime.ToUniversalTime().Ticks
     Save-Run $run
     Write-Step "engine pid $($p.Id)"
+    if ($Hidden) { Write-Step 'hidden window: not moved, no input baseline (this run sends no input)'; return }
     # OwnerPlay leaves the owner's window where the game put it.
     if (-not $NoMove) { $null = [VcNative]::SetWindowPos($p.MainWindowHandle, [IntPtr]::Zero, 0, 0, 0, 0, 0x0001 -bor 0x0004 -bor 0x0010) }   # NOSIZE | NOZORDER | NOACTIVATE
     $cl = Get-Client $p.MainWindowHandle
@@ -489,12 +543,38 @@ function Measure-InputAges {
 # Running input relay or jiggler tools, by process name only.
 function Get-InputToolsRunning { Get-VCInputTools @(Get-Process -ErrorAction SilentlyContinue | ForEach-Object ProcessName) }
 
-function Test-R01Preflight {
+# The step file a Hidden, Driven or R01 run uses: -StepFile, else r01.steps.json for R01 and R01Preflight; $null for Hidden
+# without one (the built-in load check) and for Driven without one (refused).
+function Get-RunStepFile {
+    if ($StepFile) { return $StepFile }
+    if ($Action -cin 'R01', 'R01Preflight') { return (Join-Path $StepsDir 'r01.steps.json') }
+    $null
+}
+
+# The preflight of every Dev run (Hidden, Driven, R01). Driven also refuses while input keeps arriving: it is the only
+# mode that sends input. The step file is checked whole (VisibleCheck.Steps.ps1) before anything launches.
+function Test-R01Preflight([ValidateSet('Driven', 'Hidden')][string]$Mode = 'Driven') {
     $problems = [Collections.Generic.List[string]]::new()
     foreach ($p in @(Get-SafetyProblems)) { $problems.Add($p) }
-    $tools = @(Get-InputToolsRunning)
-    $busy = Get-VCInputBusyProblem -AgesMs (Measure-InputAges) -Tools $tools
-    if ($busy) { $problems.Add($busy) }
+    $tools = @()
+    if ($Mode -ceq 'Driven') {
+        $tools = @(Get-InputToolsRunning)
+        $busy = Get-VCInputBusyProblem -AgesMs (Measure-InputAges) -Tools $tools
+        if ($busy) { $problems.Add($busy) }
+    }
+    $steps = $null
+    $stepPath = Get-RunStepFile
+    if ($Action -ceq 'R01' -and $StepFile) { $problems.Add('-Action R01 runs r01.steps.json; use -Action Driven -StepFile <file> for another step file') }
+    elseif ($stepPath) {
+        try { $steps = [IO.File]::ReadAllText($stepPath) | ConvertFrom-Json } catch { $problems.Add("step file ${stepPath}: not readable JSON ($($_.Exception.Message))") }
+        if ($null -ne $steps) { foreach ($sp in @(Test-VCStepFile $steps)) { $problems.Add('step file: ' + $sp) } }
+    } elseif ($Mode -ceq 'Hidden') { $steps = New-VCLoadOnlySteps; $stepPath = '(built-in load check)' }
+    else { $problems.Add('-StepFile (the step file to drive) missing') }
+    $trading = $false
+    if ($ScenarioReport) {
+        try { $trading = (Get-VCProp (Get-VCProp ([IO.File]::ReadAllText($ScenarioReport) | ConvertFrom-Json) 'ledger') 'trading') -eq $true }
+        catch { $problems.Add("-ScenarioReport ${ScenarioReport}: not readable JSON ($($_.Exception.Message))") }
+    }
     $installation = $null; $identity = $null
     try {
         $installation = Resolve-SE2Installation -Game2Dir $Game2Dir -SteamDir $SteamDir
@@ -510,10 +590,29 @@ function Test-R01Preflight {
         } catch { $problems.Add('Dev build: ' + $_.Exception.Message) }
         finally { Remove-Item -LiteralPath $probeDir -Recurse -Force -ErrorAction SilentlyContinue }
     }
-    if (-not $SeedSave -or -not (Test-Path -LiteralPath $SeedSave -PathType Container)) { $problems.Add('-SeedSave (the VisibleSeed saves\visible-seed folder) missing') }
+    if (-not $SeedSave -or -not (Test-Path -LiteralPath $SeedSave -PathType Container)) { $problems.Add('-SeedSave (the seed save folder, for R01 the VisibleSeed saves\visible-seed) missing') }
     elseif (@(Get-ChildItem -LiteralPath $SeedSave -Recurse -Force -File).Count -eq 0) { $problems.Add('-SeedSave is empty') }
     [pscustomobject]@{ Problems = @($problems); Installation = $installation; Identity = $identity; FreeRamGB = [Math]::Round((Get-FreeRamGB), 1)
-        OwnerNewestWrite = Get-NewestOwnerWrite; InputTools = ($tools -join ', ') }
+        OwnerNewestWrite = Get-NewestOwnerWrite; InputTools = ($tools -join ', '); Steps = $steps; StepFile = $stepPath; ScenarioTrading = $trading }
+}
+
+# The generic pre-launch hold hook, right before every launch (Hidden, Driven, R01, OwnerPlay): when -PrelaunchHold exists
+# it runs in a hidden child PowerShell (this one's executable) for at most $PrelaunchHoldSeconds; a non-zero exit code or
+# a timeout refuses the launch like any preflight problem. Absent: the launch goes on. The repo ships no hook.
+$script:PrelaunchHoldSeconds = 60
+function Invoke-PrelaunchHold {
+    if (-not $PrelaunchHold -or -not (Test-Path -LiteralPath $PrelaunchHold -PathType Leaf)) { Write-Step 'no pre-launch hold hook' ; return }
+    if ($PrelaunchHold.Contains('"')) { Fail "the pre-launch hold hook path has a quote: $PrelaunchHold" }
+    $hold = Start-Process -FilePath (Get-Process -Id $PID).Path -WindowStyle Hidden -PassThru `
+        -ArgumentList ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}"' -f $PrelaunchHold)
+    $null = $hold.Handle   # keeps the exit code readable once it has exited
+    if (-not $hold.WaitForExit($script:PrelaunchHoldSeconds * 1000)) {
+        try { $hold.Kill($true) } catch { }
+        Fail ('the pre-launch hold hook did not finish within {0} s: {1}' -f $script:PrelaunchHoldSeconds, $PrelaunchHold)
+    }
+    $hold.WaitForExit()
+    if ($hold.ExitCode -ne 0) { Fail ('the pre-launch hold hook refused the launch (exit code {0}): {1}' -f $hold.ExitCode, $PrelaunchHold) }
+    Write-Step "pre-launch hold hook passed: $PrelaunchHold"
 }
 
 $script:R = $null
@@ -683,10 +782,11 @@ function Wait-R01State([scriptblock]$Until, [int]$Seconds, [string]$What, [switc
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $last = $null
     while ($sw.Elapsed.TotalSeconds -lt $Seconds) {
-        if ($Loading) { Assert-R01Running } else { $null = Assert-R01Guard }
+        if ($Loading -or $script:R.noInput) { Assert-R01Running } else { $null = Assert-R01Guard }
         $s = Read-R01State
         if ($s -and (Test-VCStateUsable $s) -and [long]$s.seq -gt $script:R.seq) {
             $script:R.seq = [long]$s.seq
+            $script:R.last = $s
             $open = ([string](Get-VCProp $s.ui 'panel') -ceq 'Open')
             if ($open -ne $script:R.panelOpen) {
                 # The game captures or releases the cursor with the panel: the cursor baseline follows (the tick does not).
@@ -846,9 +946,16 @@ function Get-R01SettingsTrading {
     [bool]$v
 }
 
-function Send-R01Request([string]$Op, [long]$Units = 0) {
+# A Dev request (visible-request.json, strict JSON): Seq, Op, Units, plus Target (teleport) or From and To (move-items)
+# only when given, so the R01 requests stay byte for byte as before. The probe answers in server.lastRequestSeq.
+function Send-R01Request([string]$Op, [long]$Units = 0, [string]$Target = '', [string]$From = '', [string]$To = '') {
     $script:R.requestSeq++
-    $body = [ordered]@{ Seq = $script:R.requestSeq; Op = $Op; Units = $Units } | ConvertTo-Json -Compress
+    $script:R.vars['requestSeq'] = [long]$script:R.requestSeq
+    $request = [ordered]@{ Seq = $script:R.requestSeq; Op = $Op; Units = $Units }
+    if ($Target) { $request.Target = $Target }
+    if ($From) { $request.From = $From }
+    if ($To) { $request.To = $To }
+    $body = $request | ConvertTo-Json -Compress
     $tmp = Join-Path $RunDir 'visible-request.json.tmp'
     Set-Content -LiteralPath $tmp -Value $body -NoNewline -Encoding ascii
     Move-Item -LiteralPath $tmp -Destination (Join-Path $RunDir 'visible-request.json') -Force
@@ -869,6 +976,7 @@ function Add-R01Verdict([string]$Step, [string]$How, $Verdict) {
 function Get-R01SellVerdict($Before, $After, $TradeVerdict) {
     if (-not $TradeVerdict.Pass) { return $TradeVerdict }
     $script:R.afterSell = $After
+    $script:R.snaps['afterSell'] = $After   # step files compare with it as snap:afterSell
     $drop = Test-VCBidDroppedVerdict $Before $After $script:VCFoundry
     New-VCVerdict $drop.Pass ($TradeVerdict.Detail + '; ' + $drop.Detail)
 }
@@ -930,12 +1038,14 @@ function Invoke-R01Step([string]$Step, [string]$How, [scriptblock]$Body) {
             if ($null -eq $why) { throw }
             $commit = $script:R.commit
             Enter-R01Pause $why
-            if ($commit) {
+            $next = Get-VCPauseOutcome $commit $redo 3
+            if ($next -ceq 'resume') {
                 Write-R01 "'$($commit.What)' had gone down before the pause: waiting on its result, never clicking it again"
                 $v = Invoke-R01Paused { Resume-R01Commit $commit }
                 Add-R01Verdict $Step $How $v
                 return [bool]$v.Pass
             }
+            if ($next -ceq 'fail') { break }
             Write-R01 'nothing committed yet: redoing the step from fresh state'
         }
     }
@@ -1005,159 +1115,253 @@ function Invoke-R01Trade([string]$Station, [string]$StationPrefix, [string]$Side
     [pscustomobject]@{ Before = $before; After = $after; Verdict = (Test-VCTradeVerdict $before $after $Station $Side $Units) }
 }
 
-function Invoke-R01Check {
-    $units = [long]$script:VCTradeUnits
-    $all = $true
+# =====================================================================================================================
+# The step engine (if-steps/1, VisibleCheck.Steps.ps1, README "Step files"): a data-driven loop over the primitives above,
+# not a second input layer. Every step runs inside Invoke-R01Step (a pause before a committing click redoes it from fresh
+# state; a pause after one waits on that click's result and never clicks again), and every input goes through the same
+# guarded primitives (Invoke-R01Click, Invoke-R01Tab, Send-R01Chord, Select-R01Combo, Set-R01Quantity, Invoke-R01Bind,
+# Invoke-R01Trade), so the per-input guard, the pauses and the PAUSED files are those of every Driven run.
+# =====================================================================================================================
 
-    $loaded = Invoke-R01Step 'load' 'visible-state: Active ledger, no Exchange, trading off, both seeded ports keyed >= 2 km apart, character <= 10 m from the quarry port' {
-        $s = Wait-R01State { param($x) (Get-VCProp $x.server 'characterFound') -eq $true -and $null -ne (Get-VCProp $x.server 'ledgerMode') } 420 'world loaded' -Loading
-        if (-not $s) { Stop-R01 'the world did not load (no visible state with a character in 420 s)' }
-        Wait-R01Ready 'start'
-        $null = Assert-R01Guard
-        Test-VCLoadVerdict (Get-R01Fresh)
+# The load: the world loaded (a usable state with a character), before any input and before the input baseline; a Driven
+# run then waits for the game in front and quiet input (Wait-R01Ready). A Hidden run sends no input: no baseline.
+function Invoke-StepLoad([int]$LoadSeconds = 420) {
+    $s = Wait-R01State { param($x) (Get-VCProp $x.server 'characterFound') -eq $true -and $null -ne (Get-VCProp $x.server 'ledgerMode') } $LoadSeconds 'world loaded' -Loading
+    if (-not $s) { Stop-R01 "the world did not load (no visible state with a character in $LoadSeconds s)" }
+    if ($script:R.noInput) { return }
+    Wait-R01Ready 'start'
+    $null = Assert-R01Guard
+}
+
+# The condition context (VisibleCheck.Steps.ps1 Test-VCConditions) for a state.
+function New-StepContext($State) {
+    @{ State = $State; Before = $script:R.before; Snaps = $script:R.snaps; Vars = $script:R.vars; Ran = $script:R.ran
+        SettingsTrading = { Get-R01SettingsTrading } }
+}
+
+function Get-StepValue($Value) {
+    $r = Resolve-VCStepValue $Value (New-StepContext $script:R.last)
+    if (-not $r.Ok) { Stop-R01 ('step file value: ' + $r.Why) }
+    $r.Value
+}
+
+# Conditions judged on a fresh state (unless, a tab's until).
+function Test-StepConditions($Conditions) {
+    $fresh = Get-R01Fresh 'a fresh state for a step condition'
+    [bool](Test-VCConditions $Conditions (New-StepContext $fresh)).Pass
+}
+
+# A sleep that keeps the guards running (Driven) or the stop conditions (Hidden).
+function Invoke-StepSleep([double]$SleepSeconds) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while ($clock.Elapsed.TotalSeconds -lt $SleepSeconds) {
+        if ($script:R.noInput) { Assert-R01Running } else { $null = Assert-R01Guard }
+        Start-Sleep -Milliseconds 250
     }
-    # Not the seed (wrong ports, Exchange already set up...): nothing below would mean anything.
-    if (-not $loaded) { return $false }
+}
 
-    $all = (Invoke-R01Step 'open-panel' 'Ctrl+Shift+I; ui.panel = Open on the top level' {
-        $s = Get-R01Fresh
-        if ([string](Get-VCProp $s.ui 'panel') -cne 'Open') { Send-R01Chord 'Ctrl+Shift+I' }
-        $o = Wait-R01State { param($x) (Test-VCPanelVerdict $x $true).Pass } 15 'panel open'
-        Test-VCPanelVerdict $(if ($o) { $o } else { Get-R01Fresh }) $true
-    }) -and $all
-    if (-not $script:R.panelOpen) { return $false }
+function Add-StepRecord($Verdict) { $script:R.stepRecords.Add($Verdict) }
 
-    $paused = Invoke-R01Paused { (Get-VCProp (Get-R01Fresh).server 'commandsPaused') -eq $true }
-    if ($paused) {
-        $script:R.allowedUntested = $true
-        $all = (Invoke-R01Step 'allow-untested' 'Settings > Allow on untested build; server commandsPaused = false' {
-            if (-not (Invoke-R01Tab 'Settings')) { return New-VCVerdict $false 'Settings tab' }
-            $c = Get-VCControl (Get-R01Fresh) 'IfPanelAllowUntested'
-            if ((Get-VCProp $c 'checked') -ne $true) { $null = Invoke-R01Click 'IfPanelAllowUntested' @{ Kind = 'untested'; Expected = $true } }
-            $o = Wait-R01State { param($x) (Get-VCProp $x.server 'commandsPaused') -eq $false } 15 'commands resumed'
-            New-VCVerdict ([bool]$o) ('commandsPaused ' + (Get-VCProp $(if ($o) { $o } else { Get-R01Fresh }).server 'commandsPaused'))
-        }) -and $all
+function Get-StepFailVerdict($StepAction, [string]$Default) {
+    $fd = Get-VCStepField $StepAction 'failDetail'
+    New-VCVerdict $false $(if ($fd) { [string]$fd } else { $Default })
+}
+
+# One action. Returns $null to go on, or a failing verdict that ends the step (a required action that failed, a failed
+# bind or trade). required (default true) false: a failure is ignored. unless: skipped when its conditions hold.
+function Invoke-StepAction($StepAction) {
+    $type = [string](Get-VCStepField $StepAction 'type')
+    $mustPass = (Get-VCStepField $StepAction 'required') -ne $false
+    # The plan already skips every input step in Hidden; this is the last stop before any input primitive.
+    if ($script:R.noInput -and $script:VCStepInputActions -ccontains $type) { Stop-R01 "input action '$type' in a run that sends no input" }
+    if ((Test-VCStepHas $StepAction 'unless') -and (Test-StepConditions (Get-VCStepRaw $StepAction 'unless').Value)) {
+        Write-R01 "$type not needed (its unless conditions hold)"
+        return $null
     }
-
-    $all = (Invoke-R01Step 'trading-on' 'Settings > Frontier Exchange trading checkbox; checkbox, session setting and settings.json all true' {
-        if (-not (Invoke-R01Tab 'Settings')) { return New-VCVerdict $false 'Settings tab' }
-        $c = Get-VCControl (Get-R01Fresh) 'IfPanelExchangeTrading'
-        if ((Get-VCProp $c 'checked') -ne $true) { $null = Invoke-R01Click 'IfPanelExchangeTrading' @{ Kind = 'trading'; Expected = $true } }
-        $o = Wait-R01State { param($x) (Test-VCTradingVerdict $x $true (Get-R01SettingsTrading)).Pass } 15 'trading on'
-        Test-VCTradingVerdict $(if ($o) { $o } else { Get-R01Fresh }) $true (Get-R01SettingsTrading)
-    }) -and $all
-
-    $all = (Invoke-R01Step 'setup' 'Exchange > Set up Exchange > Apply; server exchange = true, no bindings, not paused' {
-        if (-not (Invoke-R01Tab 'Exchange')) { return New-VCVerdict $false 'Exchange tab' }
-        if ((Get-VCProp (Get-R01Fresh).server 'exchange') -ne $true) {
-            if (-not (Wait-R01State { param($x) Test-VCClickable (Get-VCControl $x 'IfPanelExchangeSetUp') } 20 'Set up shown')) { return New-VCVerdict $false 'Set up Exchange not shown' }
-            # Set up only offers (OfferSetUp); Apply commits.
-            if (-not (Invoke-R01Click 'IfPanelExchangeSetUp')) { return New-VCVerdict $false 'Set up click' }
-            if (-not (Wait-R01State { param($x) Test-VCClickable (Get-VCControl $x 'IfPanelExchangeApplyBind') } 10 'Apply shown')) { return New-VCVerdict $false 'Apply not shown' }
-            if (-not (Invoke-R01Click 'IfPanelExchangeApplyBind' @{ Kind = 'setup' })) { return New-VCVerdict $false 'Apply click' }
+    $done = $true
+    switch ($type) {
+        'load' { Invoke-StepLoad $(if (Test-VCStepHas $StepAction 'seconds') { [int](Get-VCStepField $StepAction 'seconds') } else { 420 }) }
+        'chord' { Send-R01Chord ((@(Get-VCStepList $StepAction 'keys') | ForEach-Object { [string]$_ }) -join '+') }
+        'click' { $done = Invoke-R01Click ([string](Get-VCStepField $StepAction 'control')) (ConvertTo-VCCommit (Get-VCStepField $StepAction 'commit')) }
+        'tab' {
+            $headers = @(Get-VCStepList $StepAction 'header')
+            $tabUntil = (Get-VCStepRaw $StepAction 'until').Value
+            $done = $false
+            foreach ($header in $headers) {
+                if (-not (Invoke-R01Tab ([string]$header))) { continue }
+                if ($null -eq $tabUntil -or (Test-StepConditions $tabUntil)) {
+                    $done = $true
+                    if ($headers.Count -gt 1) { Add-StepRecord (New-VCVerdict $true "$header tab") }
+                    break
+                }
+            }
         }
-        $o = Wait-R01State { param($x) (Test-VCSetUpVerdict $x).Pass } 30 'Exchange set up'
-        Test-VCSetUpVerdict $(if ($o) { $o } else { Get-R01Fresh })
-    }) -and $all
-
-    $all = (Invoke-R01Step 'bind-quarry' 'Exchange > bind station Quarry, the candidate row at the probe-measured distance, Bind port > Apply; server binding = the seeded quarry port key' {
-        if ((Test-VCBindVerdict (Get-R01Fresh) $script:VCQuarry).Pass) { return Test-VCBindVerdict (Get-R01Fresh) $script:VCQuarry }
-        Invoke-R01Bind $script:VCQuarry 'Quarry' $false
-    }) -and $all
-
-    $all = (Invoke-R01Step 'buy-quarry' "Exchange order Quarry / Buy / $units, Preview, Confirm; new Applied Buy receipt, credits -total, quarry port ore +$units, quarry stock -$units" {
-        (Invoke-R01Trade $script:VCQuarry 'Quarry' 'Buy' $units).Verdict
-    }) -and $all
-
-    $all = (Invoke-R01Step 'haul' "Dev haul stand-in request (the player would carry the ore): quarry port ore -$units, foundry port ore +$units" {
-        $before = Get-R01Fresh
-        $after = Send-R01Request 'haul' $units
-        if (-not $after) { return New-VCVerdict $false 'haul request not handled' }
-        Test-VCHaulVerdict $before (Get-R01Fresh) $units $script:R.requestSeq
-    }) -and $all
-
-    $all = (Invoke-R01Step 'teleport-foundry' "Dev teleport request (2.3 km); character <= $($script:VCNearPortMeters) m from the foundry port" {
-        $after = Send-R01Request 'teleport-foundry'
-        if (-not $after) { return New-VCVerdict $false 'teleport request not handled' }
-        Test-VCNearPortVerdict (Get-R01Fresh) $script:VCFoundry $script:R.requestSeq
-    }) -and $all
-
-    $all = (Invoke-R01Step 'bind-foundry' 'Exchange > bind station Foundry (Refresh list), candidate at the probe-measured distance, Bind port > Apply; both bindings = the seeded keys, ports >= 2 km apart' {
-        if (-not (Test-VCBindVerdict (Get-R01Fresh) $script:VCFoundry).Pass) {
-            $null = Invoke-R01Tab 'Exchange'
-            $null = Invoke-R01Click 'IfPanelExchangeRefreshBind'
-            $v = Invoke-R01Bind $script:VCFoundry 'Foundry' $true
+        'select' {
+            $control = [string](Get-VCStepField $StepAction 'control')
+            $index = -1
+            if (Test-VCStepHas $StepAction 'index') { $index = [int](Get-VCStepField $StepAction 'index') }
+            else {
+                $fresh = Get-R01Fresh "$control items"
+                $items = @(Get-VCProp (Get-VCControl $fresh $control) 'items')
+                if (Test-VCStepHas $StepAction 'item') { $index = Find-VCItemIndex $items ([string](Get-VCStepField $StepAction 'item')) }
+                else {
+                    $meters = Get-VCProp (Get-VCPort $fresh ([string](Get-VCStepField $StepAction 'nearest'))) 'fromCharacterMeters'
+                    $index = if ($null -ne $meters) { Find-VCCandidateIndex $items ([double]$meters) } else { -1 }
+                }
+            }
+            $done = $index -ge 0 -and (Select-R01Combo $control $index)
+        }
+        'quantity' { $done = Set-R01Quantity ([long](Get-StepValue (Get-VCStepField $StepAction 'units'))) }
+        'digits' {
+            $digits = [string](Get-StepValue (Get-VCStepField $StepAction 'text'))
+            $null = Assert-R01Guard
+            Send-Digits $digits
+            Start-Sleep -Milliseconds 150
+            Confirm-R01Armed
+            Write-R01 "typed $digits"
+        }
+        'wheel' {
+            $notches = [int](Get-VCStepField $StepAction 'notches')
+            $pt = $null
+            if ((Get-VCStepField $StepAction 'move') -ne $false) {
+                $fresh = Get-R01Fresh
+                $pt = Get-R01ClientPoint @(Get-VCProp (Get-VCProp $fresh.ui 'scroll') 'box') $fresh
+                if (-not $pt) { $done = $false; break }
+            }
+            $null = Assert-R01Guard
+            if ($pt) { Send-MoveTo $pt }
+            Send-WheelNotches $notches
+            Start-Sleep -Milliseconds 400
+            Confirm-R01Armed
+            Write-R01 "wheel $notches"
+        }
+        'request' {
+            $units = if (Test-VCStepHas $StepAction 'units') { [long](Get-StepValue (Get-VCStepField $StepAction 'units')) } else { [long]0 }
+            $answer = Send-R01Request ([string](Get-VCStepField $StepAction 'op')) $units ([string](Get-StepValue (Get-VCStepField $StepAction 'target'))) `
+                ([string](Get-StepValue (Get-VCStepField $StepAction 'from'))) ([string](Get-StepValue (Get-VCStepField $StepAction 'to')))
+            $done = $null -ne $answer
+        }
+        'wait' {
+            $waitSeconds = [double](Get-VCStepField $StepAction 'seconds')
+            $waitUntil = (Get-VCStepRaw $StepAction 'until').Value
+            if ($null -eq $waitUntil) { Invoke-StepSleep $waitSeconds; break }
+            $label = [string](Get-VCStepField $StepAction 'label')
+            $hit = Wait-R01State { param($x) (Test-VCConditions $waitUntil (New-StepContext $x)).Pass } ([int][Math]::Ceiling($waitSeconds)) $(if ($label) { $label } else { 'a wait condition' })
+            $judged = Test-VCConditions $waitUntil (New-StepContext $(if ($hit) { $hit } else { Get-R01Fresh }))
+            if ((Get-VCStepField $StepAction 'check') -eq $true) {
+                # A checked wait is one part of the step's verdict; the step goes on either way.
+                Add-StepRecord (New-VCVerdict $judged.Pass ($(if ($label) { $label + ' ' } else { '' }) + $judged.Detail))
+                break
+            }
+            $done = [bool]$judged.Pass
+        }
+        'snapshot' {
+            $name = [string](Get-VCStepField $StepAction 'as')
+            $script:R.snaps[$name] = Get-R01Fresh "snapshot $name"
+            Write-R01 "snapshot $name (seq $($script:R.snaps[$name].seq))"
+        }
+        'bind' {
+            $v = Invoke-R01Bind ([string](Get-VCStepField $StepAction 'station')) ([string](Get-VCStepField $StepAction 'prefix')) ((Get-VCStepField $StepAction 'both') -eq $true)
             if (-not $v.Pass) { return $v }
+            Add-StepRecord $v
         }
-        Test-VCBothBoundVerdict (Get-R01Fresh)
-    }) -and $all
-
-    $all = (Invoke-R01Step 'sell-foundry' "Exchange order Foundry / Sell / $units, Preview, Confirm; new Applied Sell receipt, credits +total, foundry port ore -$units, foundry stock +$units, foundry bid lower" {
-        $t = Invoke-R01Trade $script:VCFoundry 'Foundry' 'Sell' $units
-        Get-R01SellVerdict $t.Before $t.After $t.Verdict
-    }) -and $all
-
-    $all = (Invoke-R01Step 'bid-recovers' 'wait for the next economy tick; tick advanced and the foundry bid rose above its post-sale value' {
-        if (-not $script:R.afterSell) { return New-VCVerdict $false 'no sale to compare' }
-        $period = [double](Get-VCProp $script:R.afterSell.server 'periodMs')
-        $wait = [int][Math]::Min(400, [Math]::Max(60, 2 * $period / 1000 + 30))
-        $o = Wait-R01State { param($x) (Test-VCBidRecoveryVerdict $script:R.afterSell $x $script:VCFoundry).Pass } $wait 'an economy tick'
-        Test-VCBidRecoveryVerdict $script:R.afterSell $(if ($o) { $o } else { Get-R01Fresh }) $script:VCFoundry
-    }) -and $all
-
-    $all = (Invoke-R01Step 'wheel' 'mouse wheel over the open tab: 3 notches down raise the scroll offset, 3 up lower it' {
-        $tab = $null
-        foreach ($t in 'Exchange', 'Diagnostics', 'Ledger', 'Settings') {
-            if (-not (Invoke-R01Tab $t)) { continue }
-            $sc = Get-VCProp (Get-R01Fresh).ui 'scroll'
-            if ($sc -and [double](Get-VCProp $sc 'extentHeight') -gt [double](Get-VCProp $sc 'viewportHeight') + 40) { $tab = $t; break }
+        'trade' {
+            $side = [string](Get-VCStepField $StepAction 'side')
+            $t = Invoke-R01Trade ([string](Get-VCStepField $StepAction 'station')) ([string](Get-VCStepField $StepAction 'prefix')) $side ([long](Get-StepValue (Get-VCStepField $StepAction 'units')))
+            $v = if ($side -ceq 'Sell') { Get-R01SellVerdict $t.Before $t.After $t.Verdict } else { $t.Verdict }
+            if (-not $v.Pass) { return $v }
+            Add-StepRecord $v
         }
-        if (-not $tab) { return New-VCVerdict $false 'no tab overflows its viewport at this window size' }
-        $s = Get-R01Fresh
-        $pt = Get-R01ClientPoint @(Get-VCProp (Get-VCProp $s.ui 'scroll') 'box') $s
-        if (-not $pt) { return New-VCVerdict $false 'no scroll viewer point' }
-        $null = Assert-R01Guard; Send-MoveTo $pt; Send-WheelNotches 10; Start-Sleep -Milliseconds 400; Confirm-R01Armed
-        $top = Get-R01Fresh 'scrolled to top'
-        $null = Assert-R01Guard; Send-WheelNotches -3; Start-Sleep -Milliseconds 400; Confirm-R01Armed
-        $down = Wait-R01State { param($x) (Test-VCWheelVerdict $top $x -1).Pass } 6 'offset increased'
-        $vd = Test-VCWheelVerdict $top $(if ($down) { $down } else { Get-R01Fresh }) -1
-        $mid = Get-R01Fresh
-        $null = Assert-R01Guard; Send-WheelNotches 3; Start-Sleep -Milliseconds 400; Confirm-R01Armed
-        $up = Wait-R01State { param($x) (Test-VCWheelVerdict $mid $x 1).Pass } 6 'offset decreased'
-        $vu = Test-VCWheelVerdict $mid $(if ($up) { $up } else { Get-R01Fresh }) 1
-        New-VCVerdict ($vd.Pass -and $vu.Pass) ("$tab tab: down " + $vd.Detail + '; up ' + $vu.Detail)
-    }) -and $all
-
-    $all = (Invoke-R01Step 'trading-off' 'Settings > Frontier Exchange trading checkbox off; checkbox, session setting and settings.json all false' {
-        if (-not (Invoke-R01Tab 'Settings')) { return New-VCVerdict $false 'Settings tab' }
-        $c = Get-VCControl (Get-R01Fresh) 'IfPanelExchangeTrading'
-        if ((Get-VCProp $c 'checked') -ne $false) { $null = Invoke-R01Click 'IfPanelExchangeTrading' @{ Kind = 'trading'; Expected = $false } }
-        $o = Wait-R01State { param($x) (Test-VCTradingVerdict $x $false (Get-R01SettingsTrading)).Pass } 15 'trading off'
-        Test-VCTradingVerdict $(if ($o) { $o } else { Get-R01Fresh }) $false (Get-R01SettingsTrading)
-    }) -and $all
-
-    if ($script:R.allowedUntested) {
-        $all = (Invoke-R01Step 'untested-off' 'Settings > Allow on untested build unchecked again; the checkbox reads unchecked' {
-            if (-not (Invoke-R01Tab 'Settings')) { return New-VCVerdict $false 'Settings tab' }
-            $c = Get-VCControl (Get-R01Fresh) 'IfPanelAllowUntested'
-            if ((Get-VCProp $c 'checked') -eq $true) { $null = Invoke-R01Click 'IfPanelAllowUntested' @{ Kind = 'untested'; Expected = $false } }
-            $o = Wait-R01State { param($x) (Get-VCProp (Get-VCControl $x 'IfPanelAllowUntested') 'checked') -eq $false } 15 'untested off'
-            New-VCVerdict ([bool]$o) ('allow-untested checkbox ' + $(if ($o) { 'unchecked' } else { 'still checked' }))
-        }) -and $all
+        'group' {
+            foreach ($child in @(Get-VCStepList $StepAction 'actions')) {
+                $childFail = Invoke-StepAction $child
+                if ($null -ne $childFail) { return $childFail }
+            }
+        }
+        default { Stop-R01 "unknown action '$type'" }
     }
+    if ($done -or -not $mustPass) { return $null }
+    Get-StepFailVerdict $StepAction "$type failed"
+}
 
-    $all = (Invoke-R01Step 'close-panel' 'the panel Close button; ui.panel = Closed and the screen disposed' {
-        if ($script:R.panelOpen) { $null = Invoke-R01Click 'IfLedgerClose' }
-        $o = Wait-R01State { param($x) (Test-VCPanelVerdict $x $false).Pass } 10 'panel closed'
-        Test-VCPanelVerdict $(if ($o) { $o } else { Get-R01Fresh }) $false
-    }) -and $all
+# One step's body (inside Invoke-R01Step, so it may run again after a pause before any commit): the before state when the
+# step compares with it, the actions, then the pass conditions (waited on for timeoutSeconds, else judged on a fresh state).
+function Invoke-StepBody($StepDef) {
+    $script:R.stepRecords = [Collections.Generic.List[object]]::new()
+    $script:R.before = $null
+    if (Test-VCStepUsesBefore $StepDef) { $script:R.before = Get-R01Fresh 'the state before the step' }
+    foreach ($stepAction in @(Get-VCStepActions $StepDef)) {
+        $failed = Invoke-StepAction $stepAction
+        if ($null -ne $failed) { return $failed }
+    }
+    $records = @($script:R.stepRecords)
+    $recordsPass = @($records | Where-Object { -not $_.Pass }).Count -eq 0
+    if (-not (Test-VCStepHas $StepDef 'pass')) {
+        if ($records.Count -eq 0) { return New-VCVerdict $true 'actions done' }
+        return New-VCVerdict $recordsPass (($records | ForEach-Object { [string]$_.Detail }) -join '; ')
+    }
+    $stepPass = (Get-VCStepRaw $StepDef 'pass').Value
+    $waitFor = Get-VCStepTimeout $StepDef (New-StepContext $script:R.last)
+    $judgedOn = $null
+    if ($waitFor -gt 0) { $judgedOn = Wait-R01State { param($x) (Test-VCConditions $stepPass (New-StepContext $x)).Pass } $waitFor 'the step pass conditions' }
+    if (-not $judgedOn) { $judgedOn = Get-R01Fresh 'the state to judge the step on' }
+    $v = Test-VCConditions $stepPass (New-StepContext $judgedOn)
+    $detail = [string]$v.Detail
+    foreach ($r in @($records | Where-Object { -not $_.Pass })) { $detail += '; ' + [string]$r.Detail }
+    New-VCVerdict ($v.Pass -and $recordsPass) $detail
+}
+
+# Every step of the plan in order. Hidden: a step with an input action is reported SKIP and not run. when / skipIf are
+# judged on a fresh state (only when they read one); stopOnFail ends the run on a failed step; stopUnless ends it when its
+# conditions do not hold on the last state read. Returns $true when every step that ran passed.
+function Invoke-StepRun($Doc, [string]$Mode) {
+    $all = $true
+    foreach ($entry in @(Get-VCStepPlan $Doc $Mode)) {
+        $stepDef = $entry.Step
+        $id = $entry.Id
+        if (-not $entry.Run) {
+            Write-R01 "SKIP $id ($($entry.Skip))"
+            $script:R.skipped.Add([pscustomobject][ordered]@{ step = $id; skipped = $entry.Skip })
+            continue
+        }
+        $stepWhen = (Get-VCStepRaw $stepDef 'when').Value
+        $stepSkipIf = (Get-VCStepRaw $stepDef 'skipIf').Value
+        if ($null -ne $stepWhen -or $null -ne $stepSkipIf) {
+            $gate = Invoke-R01Paused {
+                $gateState = if ((Test-VCConditionsNeedState $stepWhen) -or (Test-VCConditionsNeedState $stepSkipIf)) { Get-R01Fresh 'a fresh state for when / skipIf' } else { $script:R.last }
+                $gateContext = New-StepContext $gateState
+                ($null -eq $stepWhen -or (Test-VCConditions $stepWhen $gateContext).Pass) -and ($null -eq $stepSkipIf -or -not (Test-VCConditions $stepSkipIf $gateContext).Pass)
+            }
+            if (-not $gate) { Write-R01 "---- $id not needed (when / skipIf)"; continue }
+        }
+        $script:R.ran[$id] = $true
+        $title = Expand-VCStepText ([string](Get-VCStepField $stepDef 'title')) $script:R.vars
+        $passed = Invoke-R01Step $id $title { Invoke-StepBody $stepDef }
+        $all = $passed -and $all
+        if (Test-VCStepHas $stepDef 'snapshotAs') {
+            $snapName = [string](Get-VCStepField $stepDef 'snapshotAs')
+            $script:R.snaps[$snapName] = Invoke-R01Paused { Get-R01Fresh "snapshot $snapName" }
+        }
+        if (-not $passed -and (Get-VCStepField $stepDef 'stopOnFail') -eq $true) { Write-R01 "$id failed: stopOnFail ends the run"; return $false }
+        $stepStop = (Get-VCStepRaw $stepDef 'stopUnless').Value
+        if ($null -ne $stepStop -and -not (Test-VCConditions $stepStop (New-StepContext $script:R.last)).Pass) {
+            Write-R01 "$id`: stopUnless does not hold, nothing below would mean anything"
+            return $false
+        }
+    }
     $all
 }
 
-function Invoke-R01 {
-    $pf = Test-R01Preflight
+# Hidden, Driven and R01: one Dev run. Driven (and R01, Driven with r01.steps.json) launches visibly with the Visible spike
+# and sends real input under the per-input guard; Hidden launches with -hiddenWindow and the Snapshot spike, never arms the
+# input guard and runs only the steps without input.
+function Invoke-DevRun([ValidateSet('Driven', 'Hidden')][string]$Mode) {
+    $driven = $Mode -ceq 'Driven'
+    $label = if ($Action -ceq 'R01') { 'R01' } else { $Mode }
+    $pf = Test-R01Preflight -Mode $Mode
     if ($pf.Problems.Count) { Fail ($pf.Problems -join '; ') }
     $installation = $pf.Installation
+    $steps = $pf.Steps
     $runId = [Guid]::NewGuid().ToString('N')
     $script:RunDir = Join-Path $WorkDir ('artifacts\se2-playtests\' + $runId)
     $appData = Join-Path $RunDir 'appdata'
@@ -1171,17 +1375,30 @@ function Invoke-R01 {
     $null = Copy-SE2LedgerSmokeBuild -ManifestPath $LedgerBuildManifest -ExpectedSource $LedgerSource -GameIdentity $pf.Identity -Destination $deploy
     $save = 'IF-R00-' + $runId
     $null = Copy-SE2LedgerSave -Source $SeedSave -Destination (Join-Path $appData ('AppData\SaveGames\' + $save))
+    if ($pf.ScenarioTrading) {
+        # The scenario case was generated with trading on: the run's own (isolated) settings say so before the launch.
+        $settingsDir = Join-Path $appData 'IndustrialFrontier'
+        $null = New-Item -ItemType Directory -Path $settingsDir -Force
+        Set-Content -LiteralPath (Join-Path $settingsDir 'settings.json') -Value '{"IFExchangeTrading":true}' -Encoding ascii -NoNewline
+        Write-Step 'scenario report: ledger.trading true, IFExchangeTrading true in the run settings'
+    }
     $probePath = Join-Path $RunDir 'ledger-probe.json'
-    New-SE2LedgerProbe -RunId $runId -Spike Visible | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $probePath -Encoding ascii
+    $probe = if ($driven) { New-SE2LedgerProbe -RunId $runId -Spike Visible } else { New-SE2LedgerProbe -RunId $runId -Spike Snapshot }
+    $probe | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $probePath -Encoding ascii
+    if (Test-Path -LiteralPath $pf.StepFile -PathType Leaf) { Copy-Item -LiteralPath $pf.StepFile -Destination (Join-Path $RunDir 'steps.json') }
     $deadline = [DateTime]::UtcNow.AddMinutes($MaxMinutes)
-    $run = @{ mode = 'R01'; runId = $runId; appData = $appData; save = $save; deadlineTicks = $deadline.Ticks; deadlineUtc = $deadline.ToString('u')
-        ownerNewestBefore = $pf.OwnerNewestWrite; ledgerSource = $LedgerSource; game = $pf.Identity; launches = @()
+    $run = @{ mode = $label; runId = $runId; appData = $appData; save = $save; deadlineTicks = $deadline.Ticks; deadlineUtc = $deadline.ToString('u')
+        ownerNewestBefore = $pf.OwnerNewestWrite; ledgerSource = $LedgerSource; game = $pf.Identity; launches = @(); stepFile = $pf.StepFile
         launcherPid = 0; launcherTicks = 0; pid = 0; startTicks = 0; watchdogPid = 0 }
     Save-Run $run
-    Write-Step "run folder $RunDir (deadline $($run.deadlineUtc))"
+    Write-Step "run folder $RunDir (deadline $($run.deadlineUtc)); steps $($pf.StepFile)"
 
-    $arguments = @('-allowMultiple', '-nosplash', '-windowed', '-forceDisableCrashReporting', ('-start:' + $save), ('-appData:' + $appData),
-        ('-plugins:' + (Join-Path $deploy 'IndustrialFrontier.SE2.Plugin.dll') + ';' + (Join-Path $deploy 'IndustrialFrontier.SE2.LedgerDriver.dll')))
+    $plugins = '-plugins:' + (Join-Path $deploy 'IndustrialFrontier.SE2.Plugin.dll') + ';' + (Join-Path $deploy 'IndustrialFrontier.SE2.LedgerDriver.dll')
+    if ($driven) {
+        $arguments = @('-allowMultiple', '-nosplash', '-windowed', '-forceDisableCrashReporting', ('-start:' + $save), ('-appData:' + $appData), $plugins)
+    } else {
+        $arguments = @('-allowMultiple', '-hiddenWindow', '-nosplash', '-windowed', '-forceDisableCrashReporting', ('-start:' + $save), ('-appData:' + $appData), $plugins)
+    }
     if (@($arguments | Where-Object { $_.Contains('"') }).Count) { Fail 'quote in launch arguments' }
     $start = [Diagnostics.ProcessStartInfo]::new()
     $start.FileName = Join-Path $installation.Game2Dir 'SpaceEngineers2.exe'
@@ -1197,29 +1414,41 @@ function Invoke-R01 {
     $start.EnvironmentVariables['SteamGameId'] = '1133870'
     $start.EnvironmentVariables['IF_R00_LOG_DIR'] = Join-Path $RunDir 'plugin-logs'
     $start.EnvironmentVariables['IF_R00_LEDGER_CONFIG'] = $probePath
-    $start.EnvironmentVariables['IF_R00_LEDGER_VISIBLE'] = '1'
+    if ($driven) { $start.EnvironmentVariables['IF_R00_LEDGER_VISIBLE'] = '1' }
 
     $script:R = @{ run = $run; seq = 0; panelOpen = $false; requestSeq = 0; evidenceIndex = 0; lastText = $null; lastTimeout = $null
-        verdicts = [Collections.Generic.List[object]]::new(); afterSell = $null; allowedUntested = $false; commit = $null }
+        verdicts = [Collections.Generic.List[object]]::new(); afterSell = $null; allowedUntested = $false; commit = $null
+        noInput = -not $driven; vars = (New-VCStepVars $steps); snaps = @{}; ran = @{}; before = $null; last = $null
+        stepRecords = [Collections.Generic.List[object]]::new(); skipped = [Collections.Generic.List[object]]::new() }
     $outcome = 2; $aborted = $null
     $clock = [Diagnostics.Stopwatch]::StartNew()
+    Invoke-PrelaunchHold
+    # Hidden only: read-only foreground sampling plus the shared foreground guard (see SE2.FocusMonitor.ps1, SE2.ForegroundGuard.ps1).
+    $focusMonitor = $null; $foregroundGuard = $null; $foregroundLock = $null; $foregroundRecord = $null; $focusRaw = $null
+    $ownedFocusPids = [Collections.Generic.HashSet[int]]::new()
     try {
         # From the launch on, every way out (return, throw, exit, Ctrl+C) passes the finally below.
         $script:OwnedRun = $run          # the in-memory record is what every exit path stops (run.json is a copy)
+        if (-not $driven) {
+            $focusMonitor = Start-SE2FocusMonitor
+            $foregroundGuard = Start-SE2ForegroundGuard -Exclude @(Get-ForeignSE2 | ForEach-Object { [int]$_.Id })
+            $foregroundLock = Lock-SE2Foreground $foregroundGuard
+        }
         $launcher = [Diagnostics.Process]::Start($start)
         $script:Launcher = $launcher     # a handle to this very process: usable even before its start time is known
         $script:OwnsGame = $true
         $run.launcherPid = $launcher.Id
+        if ($focusMonitor) { $null = $ownedFocusPids.Add($launcher.Id); $focusMonitor.AddOwned($launcher.Id); if ($foregroundGuard) { $foregroundGuard.AddOwned($launcher.Id) } }
         $run.launcherTicks = $launcher.StartTime.ToUniversalTime().Ticks
         $run.launches += , @{ launcherPid = $launcher.Id; launcherTicks = $run.launcherTicks; args = $arguments }
         Save-Run $run
         Write-Step ("started launcher pid {0}: {1}" -f $launcher.Id, ($arguments -join ' '))
         try {
             Start-Watchdog $run
-            Connect-Game $run
+            if ($driven) { Connect-Game $run } else { Connect-Game $run -Hidden }
             $script:R.run = $run
-            $script:InputGuard = { param($i, $c) Assert-R01InputGuard $i $c }
-            $ok = Invoke-R01Check
+            if ($driven) { $script:InputGuard = { param($i, $c) Assert-R01InputGuard $i $c } }
+            $ok = Invoke-StepRun $steps $Mode
             $outcome = if ($ok) { 0 } else { 1 }
         } catch {
             $msg = $_.Exception.Message
@@ -1228,6 +1457,12 @@ function Invoke-R01 {
                 else { 'driver error: ' + $msg + ' @ ' + $_.InvocationInfo.PositionMessage }
             Write-R01 "ABORTED: $aborted"
             $outcome = 2
+        }
+        # Hidden: the engine (and any other owned child) joins the owned set before the close, for the guard and the summary.
+        if ($focusMonitor) {
+            foreach ($o in @(Get-OwnedTree $run)) {
+                if ($ownedFocusPids.Add([int]$o.Id)) { $focusMonitor.AddOwned([int]$o.Id); if ($foregroundGuard) { $foregroundGuard.AddOwned([int]$o.Id) } }
+            }
         }
         # Close the game (also after an abort), then the last verdict.
         $script:InputGuard = $null
@@ -1240,20 +1475,41 @@ function Invoke-R01 {
         }
     } finally {
         Stop-OwnedOnExit 'the driver is exiting'
+        # Both threads stop on every path, after the owned processes were stopped.
+        if ($focusMonitor -or $foregroundGuard) {
+            $foregroundRecord = Stop-SE2ForegroundGuard $foregroundGuard $foregroundLock
+            if ($focusMonitor) { $focusRaw = Stop-SE2FocusMonitor $focusMonitor }
+        }
+    }
+    $focus = $null; $focusViolation = $null
+    if ($focusRaw) {
+        $focus = Get-SE2FocusSummary -Events $focusRaw.events -SampleCount $focusRaw.sampleCount -OwnedPids @($ownedFocusPids) `
+            -IntervalMs $focusRaw.intervalMs -LiveOwnedSamples $focusRaw.liveOwnedSamples `
+            -GuardOwnedDetections $foregroundRecord['foregroundGuardOwnedDetections'] -EventsTruncated:$focusRaw.eventsTruncated
+        $focusViolation = Get-SE2FocusViolationMessage $focus
+        if ($focusViolation) { Write-R01 $focusViolation; $outcome = 1 }
     }
     $obs = Join-Path $RunDir 'ledger-observations.jsonl'
     $now = Get-NewestOwnerWrite
-    $summary = [ordered]@{ runId = $runId; outcome = @('pass', 'fail', 'aborted')[$outcome]; aborted = $aborted; minutes = [Math]::Round($clock.Elapsed.TotalMinutes, 1)
-        steps = @($script:R.verdicts); ownerAppDataUntouched = ($now -eq $run.ownerNewestBefore)
+    $resultFile = Join-Path $RunDir ($label.ToLowerInvariant() + '-result.json')
+    $summary = [ordered]@{ runId = $runId; mode = $label; stepFile = $pf.StepFile; outcome = @('pass', 'fail', 'aborted')[$outcome]; aborted = $aborted
+        minutes = [Math]::Round($clock.Elapsed.TotalMinutes, 1); steps = @($script:R.verdicts); skipped = @($script:R.skipped)
+        ownerAppDataUntouched = ($now -eq $run.ownerNewestBefore)
         probeErrors = @(Get-Content -LiteralPath $obs -ErrorAction SilentlyContinue | Where-Object { $_ -match '"errorType":"[^"]' } | Select-Object -Last 20) }
-    $summary | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $RunDir 'r01-result.json') -Encoding utf8
+    if ($focusRaw) {
+        $summary['focus'] = $focus; $summary['focusDetail'] = Get-SE2FocusDetail $focusRaw; $summary['foregroundGuard'] = $foregroundRecord
+        $summary['focusViolation'] = $focusViolation
+    }
+    $summary | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $resultFile -Encoding utf8
     Write-Output ''
     foreach ($v in $script:R.verdicts) { Write-Output ('{0,-5} {1,-18} {2}' -f $(if ($v.pass) { 'PASS' } else { 'FAIL' }), $v.step, $v.detail) }
-    Write-Output ('R01 {0} in {1} min; owner %APPDATA%\SpaceEngineers2 {2}; result {3}' -f $summary.outcome.ToUpperInvariant(), $summary.minutes,
-        $(if ($summary.ownerAppDataUntouched) { 'untouched' } else { 'CHANGED' }), (Join-Path $RunDir 'r01-result.json'))
+    foreach ($k in $script:R.skipped) { Write-Output ('{0,-5} {1,-18} {2}' -f 'SKIP', $k.step, $k.skipped) }
+    Write-Output ('{0} {1} in {2} min; owner %APPDATA%\SpaceEngineers2 {3}; result {4}' -f $label, $summary.outcome.ToUpperInvariant(), $summary.minutes,
+        $(if ($summary.ownerAppDataUntouched) { 'untouched' } else { 'CHANGED' }), $resultFile)
     $passed = @($script:R.verdicts | Where-Object { $_.pass }).Count
-    Invoke-Notify 'end' ('R01 {0}: {1}/{2} steps passed in {3} min{4}' -f $summary.outcome.ToUpperInvariant(), $passed, @($script:R.verdicts).Count, $summary.minutes,
-        $(if ($aborted) { '; aborted: ' + $aborted } else { '' }))
+    $skippedNote = if (@($script:R.skipped).Count) { '; {0} skipped' -f @($script:R.skipped).Count } else { '' }
+    Invoke-Notify 'end' ('{0} {1}: {2}/{3} steps passed in {4} min{5}{6}' -f $label, $summary.outcome.ToUpperInvariant(), $passed, @($script:R.verdicts).Count, $summary.minutes,
+        $skippedNote, $(if ($aborted) { '; aborted: ' + $aborted } else { '' }))
     exit $outcome
 }
 
@@ -1355,6 +1611,7 @@ function Invoke-OwnerPlay {
 
     $why = $null
     $clock = [Diagnostics.Stopwatch]::StartNew()
+    Invoke-PrelaunchHold
     try {
         $script:OwnedRun = $run
         $launcher = [Diagnostics.Process]::Start($start)
@@ -1411,14 +1668,16 @@ function Invoke-OwnerPlay {
 
 switch ($Action) {
     'R01Preflight' {
-        $pf = Test-R01Preflight
+        $pf = Test-R01Preflight -Mode Driven
         $pf | Select-Object Problems, @{ n = 'Game2Dir'; e = { if ($_.Installation) { $_.Installation.Game2Dir } } },
-            @{ n = 'SteamBuildId'; e = { if ($_.Installation) { $_.Installation.SteamBuildId } } }, FreeRamGB, OwnerNewestWrite, InputTools |
+            @{ n = 'SteamBuildId'; e = { if ($_.Installation) { $_.Installation.SteamBuildId } } }, FreeRamGB, OwnerNewestWrite, InputTools, StepFile |
             Format-List | Out-String -Width 400 | Write-Output
         if ($pf.Problems.Count) { exit 2 }
         Write-Output 'R01 PREFLIGHT OK'
     }
-    'R01' { Invoke-R01 }
+    'R01' { Invoke-DevRun 'Driven' }
+    'Driven' { Invoke-DevRun 'Driven' }
+    'Hidden' { Invoke-DevRun 'Hidden' }
     'OwnerPlay' { Invoke-OwnerPlay }
     'State' {
         $run = Read-Run

@@ -1,0 +1,222 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/clanker-boi/industrial-frontier/probes/scenarios/steps/steps.schema.json",
+  "title": "if-steps/1: a step file for probes/visible-check/Invoke-VisibleCheck.ps1 (Hidden, Driven, R01)",
+  "description": "The shape of a step file. VisibleCheck.Steps.ps1 (Test-VCStepFile) is the authority and checks more than this schema can: the click allowlist, the commit kind of a committing click, path and reference syntax, known variables, snapshots and step ids, and the load rule (the first action of the first step is load, and load appears nowhere else).",
+  "type": "object",
+  "required": [ "schema", "name", "steps" ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "if-steps/1" },
+    "name": { "type": "string", "minLength": 1 },
+    "description": { "type": "string" },
+    "vars": {
+      "type": "object",
+      "description": "Variables, used as \"$name\" in values and titles. requestSeq is reserved (the last Dev request's Seq).",
+      "propertyNames": { "pattern": "^[A-Za-z_][A-Za-z0-9_]*$", "not": { "const": "requestSeq" } },
+      "additionalProperties": { "type": [ "number", "string", "boolean" ] }
+    },
+    "steps": { "type": "array", "minItems": 1, "maxItems": 64, "items": { "$ref": "#/$defs/step" } }
+  },
+  "$defs": {
+    "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,47}$" },
+    "name": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,47}$" },
+    "var": { "type": "string", "pattern": "^\\$[A-Za-z_][A-Za-z0-9_]*$" },
+    "entity": { "type": "string", "pattern": "^(IF-(VR|SC)-[A-Za-z0-9_-]{1,64}|\\$[A-Za-z_][A-Za-z0-9_]*)$" },
+    "station": { "enum": [ "quarry", "foundry" ] },
+    "tab": { "enum": [ "Ledger", "Exchange", "Diagnostics", "Settings" ] },
+    "path": {
+      "type": "string",
+      "description": "Dotted members ([A-Za-z0-9_-]), [n] indexes (negative from the end), ['any name'] members and [key=value] / [key='value'] selectors, e.g. ui.controls[name=IfPanelAllowUntested].checked or server.entities['IF-VR-QP'].ore.",
+      "pattern": "^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+|\\[-?[0-9]+\\]|\\['[^']+'\\]|\\[[A-Za-z0-9_]+=('[^']*'|[A-Za-z0-9_.-]+)\\])*$"
+    },
+    "ref": { "type": "string", "pattern": "^(before:|now:|snap:[A-Za-z][A-Za-z0-9_-]{0,47}:).+$" },
+    "from": { "type": "string", "pattern": "^(before|snap:[A-Za-z][A-Za-z0-9_-]{0,47})$" },
+    "valueObject": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ref": { "$ref": "#/$defs/ref" },
+        "var": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+        "scale": { "type": "number" },
+        "offset": { "type": "number" },
+        "neg": { "type": "boolean" }
+      },
+      "oneOf": [ { "required": [ "ref" ] }, { "required": [ "var" ] } ]
+    },
+    "value": {
+      "description": "A literal, \"$var\", { ref | var, scale, offset, neg }, or a list of those (in, range).",
+      "anyOf": [
+        { "type": [ "null", "boolean", "number", "string" ] },
+        { "$ref": "#/$defs/valueObject" },
+        { "type": "array", "items": { "anyOf": [ { "type": [ "null", "boolean", "number", "string" ] }, { "$ref": "#/$defs/valueObject" } ] } }
+      ]
+    },
+    "comparison": {
+      "type": "object",
+      "required": [ "path", "op" ],
+      "additionalProperties": false,
+      "properties": {
+        "path": { "$ref": "#/$defs/path" },
+        "op": { "enum": [ "eq", "ne", "gt", "ge", "lt", "le", "in", "range", "delta", "exists" ] },
+        "value": { "$ref": "#/$defs/value" },
+        "tolerance": { "type": "number" },
+        "cmp": { "enum": [ "eq", "ge", "le", "gt", "lt" ] },
+        "from": { "$ref": "#/$defs/from" },
+        "what": { "type": "string" }
+      }
+    },
+    "verdict": {
+      "type": "object",
+      "required": [ "verdict" ],
+      "additionalProperties": false,
+      "properties": {
+        "verdict": { "enum": [ "Usable", "Load", "Panel", "Trading", "SetUp", "Bind", "BothBound", "Trade", "Haul", "NearPort", "BidDropped", "BidRecovery", "Wheel", "Clickable" ] },
+        "open": { "$ref": "#/$defs/value" },
+        "expected": { "$ref": "#/$defs/value" },
+        "station": { "anyOf": [ { "$ref": "#/$defs/station" }, { "$ref": "#/$defs/var" } ] },
+        "side": { "$ref": "#/$defs/value" },
+        "units": { "$ref": "#/$defs/value" },
+        "direction": { "$ref": "#/$defs/value" },
+        "control": { "$ref": "#/$defs/value" },
+        "from": { "$ref": "#/$defs/from" }
+      }
+    },
+    "ranStep": {
+      "type": "object",
+      "required": [ "ranStep" ],
+      "additionalProperties": false,
+      "properties": { "ranStep": { "$ref": "#/$defs/id" } }
+    },
+    "conditions": {
+      "type": "array",
+      "items": { "anyOf": [ { "$ref": "#/$defs/comparison" }, { "$ref": "#/$defs/verdict" }, { "$ref": "#/$defs/ranStep" } ] }
+    },
+    "units": { "anyOf": [ { "type": "integer" }, { "$ref": "#/$defs/var" } ] },
+    "actionCommon": {
+      "type": "object",
+      "properties": {
+        "unless": { "$ref": "#/$defs/conditions" },
+        "required": { "type": "boolean" },
+        "failDetail": { "type": "string" }
+      }
+    },
+    "action": {
+      "type": "object",
+      "required": [ "type" ],
+      "$ref": "#/$defs/actionCommon",
+      "oneOf": [
+        { "properties": { "type": { "const": "load" }, "seconds": { "type": "integer", "minimum": 30, "maximum": 900 } } },
+        { "properties": { "type": { "const": "chord" }, "keys": { "type": "array", "items": { "type": "string" } } }, "required": [ "keys" ] },
+        {
+          "properties": {
+            "type": { "const": "click" },
+            "control": { "type": "string" },
+            "commit": {
+              "type": "object",
+              "required": [ "kind" ],
+              "additionalProperties": false,
+              "properties": { "kind": { "enum": [ "trading", "untested", "setup", "bind" ] }, "expected": { "type": "boolean" }, "station": { "$ref": "#/$defs/station" }, "both": { "type": "boolean" } }
+            }
+          },
+          "required": [ "control" ]
+        },
+        {
+          "properties": {
+            "type": { "const": "tab" },
+            "header": { "anyOf": [ { "$ref": "#/$defs/tab" }, { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/tab" } } ] },
+            "until": { "$ref": "#/$defs/conditions" }
+          },
+          "required": [ "header" ]
+        },
+        {
+          "properties": {
+            "type": { "const": "select" },
+            "control": { "enum": [ "IfPanelExchangeBindStation", "IfPanelExchangeBindCandidate", "IfPanelExchangeStation", "IfPanelExchangeSide" ] },
+            "item": { "type": "string", "minLength": 1 },
+            "index": { "type": "integer", "minimum": 0, "maximum": 99 },
+            "nearest": { "$ref": "#/$defs/station" }
+          },
+          "required": [ "control" ]
+        },
+        { "properties": { "type": { "const": "quantity" }, "units": { "$ref": "#/$defs/units" } }, "required": [ "units" ] },
+        { "properties": { "type": { "const": "digits" }, "text": { "type": "string", "pattern": "^([0-9]{1,6}|\\$[A-Za-z_][A-Za-z0-9_]*)$" } }, "required": [ "text" ] },
+        { "properties": { "type": { "const": "wheel" }, "notches": { "type": "integer", "minimum": -20, "maximum": 20, "not": { "const": 0 } }, "move": { "type": "boolean" } }, "required": [ "notches" ] },
+        {
+          "properties": {
+            "type": { "const": "request" },
+            "op": { "enum": [ "teleport-quarry", "teleport-foundry", "haul", "teleport", "move-items" ] },
+            "units": { "$ref": "#/$defs/units" },
+            "target": { "$ref": "#/$defs/entity" },
+            "from": { "$ref": "#/$defs/entity" },
+            "to": { "$ref": "#/$defs/entity" }
+          },
+          "required": [ "op" ]
+        },
+        {
+          "properties": {
+            "type": { "const": "wait" },
+            "seconds": { "type": "number", "minimum": 0.1, "maximum": 900 },
+            "until": { "$ref": "#/$defs/conditions" },
+            "check": { "type": "boolean" },
+            "label": { "type": "string" }
+          },
+          "required": [ "seconds" ]
+        },
+        { "properties": { "type": { "const": "snapshot" }, "as": { "$ref": "#/$defs/name" } }, "required": [ "as" ] },
+        {
+          "properties": { "type": { "const": "bind" }, "station": { "$ref": "#/$defs/station" }, "prefix": { "type": "string", "minLength": 1 }, "both": { "type": "boolean" } },
+          "required": [ "station", "prefix" ]
+        },
+        {
+          "properties": {
+            "type": { "const": "trade" },
+            "station": { "$ref": "#/$defs/station" },
+            "prefix": { "type": "string", "minLength": 1 },
+            "side": { "enum": [ "Buy", "Sell" ] },
+            "units": { "$ref": "#/$defs/units" }
+          },
+          "required": [ "station", "prefix", "side", "units" ]
+        },
+        { "properties": { "type": { "const": "group" }, "actions": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/action" } } }, "required": [ "actions" ] }
+      ],
+      "unevaluatedProperties": false
+    },
+    "timeout": {
+      "anyOf": [
+        { "type": "number", "minimum": 0, "maximum": 900 },
+        {
+          "type": "object",
+          "required": [ "from", "max" ],
+          "additionalProperties": false,
+          "properties": {
+            "from": { "$ref": "#/$defs/ref" },
+            "scale": { "type": "number" },
+            "add": { "type": "number" },
+            "min": { "type": "number" },
+            "max": { "type": "number", "maximum": 900 }
+          }
+        }
+      ]
+    },
+    "step": {
+      "type": "object",
+      "required": [ "id", "title" ],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "title": { "type": "string", "minLength": 1 },
+        "action": { "$ref": "#/$defs/action" },
+        "actions": { "type": "array", "items": { "$ref": "#/$defs/action" } },
+        "pass": { "$ref": "#/$defs/conditions" },
+        "timeoutSeconds": { "$ref": "#/$defs/timeout" },
+        "when": { "$ref": "#/$defs/conditions" },
+        "skipIf": { "$ref": "#/$defs/conditions" },
+        "snapshotAs": { "$ref": "#/$defs/name" },
+        "stopOnFail": { "type": "boolean" },
+        "stopUnless": { "$ref": "#/$defs/conditions" }
+      },
+      "oneOf": [ { "required": [ "action" ] }, { "required": [ "actions" ] } ]
+    }
+  }
+}

@@ -1,8 +1,85 @@
 # Visible hands-on checks (test-only)
 
-Real game, visible, real panel, real keyboard and mouse. This folder holds the tooling for the R01 real-input check. None
-of it is in the solution, the Player package or the release gate; CI runs only its policy test. No Harmony, no
-reflection. It runs only with the owner's explicit permission for a visible run, and never drives a game it did not start.
+Real game, real panel, and (Driven and R01 only) real keyboard and mouse. This folder holds the tooling for the hidden
+scenario checks, the R01 real-input check and the B1 owner playtest. None of it is in the solution, the Player package or
+the release gate; CI runs only its policy and step-file tests. No Harmony, no reflection. A visible run (Driven, R01) runs
+only with the owner's explicit permission, and the driver never drives a game it did not start.
+
+## Modes
+
+A test is a seed save plus, optionally, a step file (`probes/scenarios/steps/*.steps.json`, below). Adding a test needs no
+new driver or probe code. Every mode shares the refusals, the watchdog, the isolated `-appData`, `-NotifyCommand` and
+the pre-launch hold hook (Safety).
+
+| Action | Window | Input | Steps | Result file |
+|---|---|---|---|---|
+| `Hidden` | `-hiddenWindow`, Snapshot spike | none at all: no input guard, no busy-input check | load, request, wait and snapshot steps of `-StepFile`; a step with any input action is reported `SKIP <id> (input action in Hidden mode)`. Without `-StepFile`: only that the world loads (a usable state with a character) | `hidden-result.json` |
+| `Driven` | `-windowed`, Visible spike | real, guarded (Safety) | every step of `-StepFile` (required) | `driven-result.json` |
+| `R01` | as Driven | as Driven | `r01.steps.json` (an explicit `-StepFile` is refused) | `r01-result.json` |
+| `R01Preflight` | no launch | none | the Driven checks only, including the busy-input sample and the step file | none |
+| `OwnerPlay` | normal window, released player package | none (the owner plays) | none | `owner-play-result.json` |
+
+Exact commands (PowerShell 7; `<manifest>` is `ledger-build-info.json` from `Build-SE2Ledger.ps1`, `<rev>` the revision
+it was built from; `-Game2Dir` may be left out when `SE2_GAME2_DIR` is set or Steam's library list finds the game):
+
+```powershell
+# Hidden: the haul smoke test on the VisibleSeed save, no window, no input.
+pwsh probes/visible-check/Invoke-VisibleCheck.ps1 -Action Hidden -LedgerBuildManifest <manifest> -LedgerSource <rev> `
+    -SeedSave <seed folder> -StepFile probes/scenarios/steps/haul-smoke.steps.json
+# Hidden: load only (no -StepFile).
+pwsh probes/visible-check/Invoke-VisibleCheck.ps1 -Action Hidden -LedgerBuildManifest <manifest> -LedgerSource <rev> `
+    -SeedSave <seed folder>
+# Driven: any step file, visible, real input (owner's permission).
+pwsh probes/visible-check/Invoke-VisibleCheck.ps1 -Action Driven -LedgerBuildManifest <manifest> -LedgerSource <rev> `
+    -SeedSave <seed folder> -StepFile <file.steps.json>
+# R01 preflight, then R01 (owner's permission).
+pwsh probes/visible-check/Invoke-VisibleCheck.ps1 -Action R01Preflight -LedgerBuildManifest <manifest> -LedgerSource <rev> `
+    -SeedSave <seed folder>
+pwsh probes/visible-check/Invoke-VisibleCheck.ps1 -Action R01 -LedgerBuildManifest <manifest> -LedgerSource <rev> `
+    -SeedSave <seed folder>
+# OwnerPlay (OWNER-PLAYTEST.md).
+pwsh probes/visible-check/Invoke-VisibleCheck.ps1 -Action OwnerPlay -SeedSave <FlightSeed folder>
+```
+
+Add `-ScenarioReport <scenario-report.json>` to Hidden or Driven to start from a scenario case's settings: when its
+`ledger.trading` is true, the run writes `{"IFExchangeTrading":true}` to `<appdata>\IndustrialFrontier\settings.json`
+before the launch. Exit code for Hidden, Driven and R01: 0 every step that ran passed, 1 a step failed, 2 refused or
+aborted. Skipped steps are listed (`SKIP`), counted in the end message ("N skipped") and recorded under `skipped` in the
+result file, which also names the `mode` and the `stepFile`; the run folder keeps a copy as `steps.json`.
+
+## Step files (if-steps/1)
+
+`probes/scenarios/steps/steps.schema.json` (JSON Schema 2020-12) describes the shape; `VisibleCheck.Steps.ps1`
+(`Test-VCStepFile`) is the authority and checks the whole file before any launch. `tests/scripts/Test-ScenarioSteps.ps1`
+runs both on the shipped files. Shipped: `r01.steps.json` (the R01 check, 15 counted steps with game-exit) and
+`haul-smoke.steps.json` (teleport to the quarry port, a refused move from the empty port, teleport to the foundry port).
+
+```json
+{ "schema": "if-steps/1", "name": "...", "vars": { "units": 30 },
+  "steps": [ { "id": "load", "title": "...", "actions": [ { "type": "load" } ], "pass": [ { "verdict": "Load" } ], "stopOnFail": true },
+             { "id": "haul", "title": "Haul $units ore", "actions": [ { "type": "request", "op": "haul", "units": "$units" } ],
+               "pass": [ { "verdict": "Haul", "units": "$units" } ] } ] }
+```
+
+- A step: `id`, `title`, `action` or `actions`, and optional `pass` (conditions, retried up to `timeoutSeconds`: a number
+  or `{from, scale, add, min, max}` computed from a state value), `when` / `skipIf` (judged on a fresh state),
+  `snapshotAs`, `stopOnFail`, `stopUnless`. The first action of the first step is `load` (`seconds`, default 420), and
+  only there.
+- Actions without input (Hidden runs these): `load`; `request` with `op` `teleport-quarry`, `teleport-foundry`, `haul`
+  (`units`), `teleport` (`target`, a debug name such as `IF-VR-QP`) or `move-items` (`from`, `to`, `units`); `wait`
+  (`seconds`, optional `until`, `check`, `label`); `snapshot` (`as`).
+- Input actions (Driven only): `chord` (Ctrl+Shift+I, Ctrl+A, Enter, Up, Down), `click` (allowlisted controls only; a
+  committing control needs `commit` with its kind: `trading` or `untested` with `expected`, `setup`, `bind`), `tab`
+  (`header`, or a list tried in turn with `until`), `select` (`item`, `index` or `nearest`), `quantity`, `digits`, `wheel`
+  (`notches`, `move`), `bind`, `trade` (Preview and Confirm; Confirm is clicked only here), `group`. Any action takes
+  `unless`, `required` (default true) and `failDetail`.
+- Conditions: `{path, op, value}` with `op` one of eq, ne, gt, ge, lt, le, in, range, delta (against `before` or
+  `snap:<name>`, with `cmp`), exists; `{verdict: ...}` for a named verdict of `VisibleCheck.Verdicts.ps1`; `{ranStep: id}`.
+  Paths: `server.quarryPort.ore`, `server.list[-1]`, `server.entities['IF-VR-QP'].ore`, `ui.controls[name=X].checked`.
+  Values: literals, `"$var"` (`$requestSeq` is the last Dev request's seq), or `{ref: "before:|now:|snap:<name>:<path>",
+  scale, offset, neg}`.
+- A pause in a step redoes it from fresh state until something committing was clicked; after that it resumes on that
+  click's result, never clicking twice (Safety).
 The earlier v0.2.0 one-action-per-call tooling (coordinate clicks, keys, text, and the render-target still and GIF capture
 plugin) was removed: nothing here takes or reads a picture.
 
@@ -40,11 +117,15 @@ character's distance to each port, and the panel's own controls: names, boxes, c
 
 - `src/IndustrialFrontier.SE2.LedgerDriver/LedgerVisibleProbe.Dev.cs` and `LedgerVisibleUi.Dev.cs` (Dev build only, guarded
   by `LedgerVisibleGuardTests` and the Player package policy): the `VisibleSeed` spike builds the seed (W4's placement); the
-  `Visible` spike publishes `visible-state.json` and handles the three Dev requests in `visible-request.json`.
-- `Invoke-VisibleCheck.ps1 -Action R01`: the whole check in one call. `VisibleCheck.Verdicts.ps1`: its pure verdicts, the
-  click allowlist and the pins the contract test keeps equal to the probe's constants.
+  `Visible` spike publishes `visible-state.json` and handles the Dev requests in `visible-request.json`; the `Snapshot`
+  spike (Hidden, a hidden window) publishes the same file and takes the same requests.
+- `Invoke-VisibleCheck.ps1 -Action R01`: the whole check in one call; `Hidden` and `Driven` run any step file the same
+  way. `VisibleCheck.Verdicts.ps1`: its pure verdicts, the click allowlist and the pins the contract test keeps equal to
+  the probe's constants. `VisibleCheck.Steps.ps1`: the step-file validator, plan, conditions and values (pure).
+- `probes/scenarios/steps/`: the step files and their schema.
 - `tests/scripts/Test-VisibleCheckPolicy.ps1`: no personal paths, no capture APIs, the safety checks present, the verdicts
-  on synthetic states (PowerShell 7 and 5.1).
+  on synthetic states. `tests/scripts/Test-ScenarioSteps.ps1`: the step files, validation, paths, operators, references,
+  the redo/resume rule and the Hidden plan (both PowerShell 7 and 5.1).
 
 ### Running it
 
@@ -68,6 +149,8 @@ pwsh probes/visible-check/Invoke-VisibleCheck.ps1 -Action R01 -Game2Dir <Game2 f
 passed; 1: a step failed; 2: refused or aborted.
 
 ### Steps and verdicts
+
+The steps below are `probes/scenarios/steps/r01.steps.json`.
 
 | Step | Input | Verdict (from visible-state.json) |
 |---|---|---|
@@ -96,7 +179,13 @@ Enter. Controls below the fold are scrolled into view with the wheel first.
 
 - Refuses to start when a SpaceEngineers2 process is already running, the pause file (`-PauseFile`, default `~\IF-PAUSE`)
   exists, a `cod` process is running, free RAM is under 6 GB (`-MinFreeRamGB`), or `<WorkDir>\STOP` exists.
-- R01 (and R01Preflight) also refuses while input keeps arriving: it samples the age of the newest input for 5 s, and
+- Before every launch (Hidden, Driven, R01, OwnerPlay) the pre-launch hold hook runs when its file exists: `-PrelaunchHold`,
+  default `~\.if-prelaunch-hold.ps1`, in a hidden child PowerShell, for at most 60 s. A non-zero exit code or a timeout
+  refuses the launch (exit 2); no file, no hold. The repo ships no hook; use it for a machine-local "not now" check.
+- Hidden never arms the input guard and has no input primitives in its path: an input action in its step file is
+  reported SKIP and never runs, and it does not sample input before the launch. The game window is never moved or
+  focused; it is closed with WM_CLOSE to its hidden window, then a kill.
+- Driven and R01 (and R01Preflight) also refuse while input keeps arriving: it samples the age of the newest input for 5 s, and
   if it never reached 3 s, something is sending input (hands on the keyboard, an input relay, a jiggler). The refusal and
   the preflight's `InputTools` line name running relay and jiggler tools by process name (Deskflow, Synergy, Barrier,
   Input Leap, mouse jigglers). A relay that is only running is not refused; one that keeps sending input is.
@@ -134,7 +223,7 @@ Enter. Controls below the fold are scrolled into view with the wheel first.
 - Reads no pixels: no screenshots, no frame capture, no desktop or window reads. The owner's `%APPDATA%\SpaceEngineers2`
   is never used; the result records whether its newest write changed.
 - `-Action State`, `Close` and `Kill` (with `-RunDir`) show, close or kill a run's owned processes and nothing else.
-- `-NotifyCommand` (R01 and OwnerPlay; default none) runs on every pause, at the end, and (OwnerPlay) 5 minutes before
+- `-NotifyCommand` (Hidden, Driven, R01 and OwnerPlay; default none) runs on every pause, at the end, and (OwnerPlay) 5 minutes before
   the cap. A script block, or text in braces, runs in its own runspace with the arguments event, message and run folder.
   Any other text is a command line for `cmd.exe`, started in a hidden window so it never takes the foreground. Both see
   `IF_VC_EVENT` (`pause`, `warning` or `end`), `IF_VC_MESSAGE` and `IF_VC_RUNDIR`. Treat these as untrusted text: the
@@ -145,7 +234,8 @@ Enter. Controls below the fold are scrolled into view with the wheel first.
 ### Where files go
 
 Everything goes under `-WorkDir` (default `%LOCALAPPDATA%\IndustrialFrontier\visible-check`; no spaces, never inside the
-repo): `STOP`, and one `artifacts\se2-playtests\<run>\` per R01 check with `appdata\`, `deploy\`, `ledger-probe.json`,
-`visible-state.json`, `ledger-observations.jsonl`, `evidence\` (a state snapshot per step), `verdicts.json`,
-`r01-result.json`, `actions.log`, `pauses.jsonl` (only after a human-input pause), `watchdog.log` and `run.json`.
+repo): `STOP`, and one `artifacts\se2-playtests\<run>\` per Hidden, Driven or R01 run with `appdata\`, `deploy\`,
+`ledger-probe.json`, `steps.json` (the step file used), `visible-state.json`, `ledger-observations.jsonl`, `evidence\` (a
+state snapshot per step), `verdicts.json`, `hidden-result.json` / `driven-result.json` / `r01-result.json`, `actions.log`,
+`pauses.jsonl` (only after a human-input pause), `watchdog.log` and `run.json`.
 

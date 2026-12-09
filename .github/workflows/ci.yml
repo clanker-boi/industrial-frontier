@@ -54,6 +54,7 @@ jobs:
           ./tests/scripts/Test-EconomyTickPolicy.ps1
           ./tests/scripts/Test-VisibleCheckPolicy.ps1
           ./tests/scripts/Test-Scenario.ps1
+          ./tests/scripts/Test-ScenarioSteps.ps1
           ./tests/scripts/Test-LedgerPerformancePolicy.ps1
           ./tests/scripts/Test-LedgerFixturePolicy.ps1
           ./tests/scripts/Test-UninstalledLoadPolicy.ps1
@@ -89,6 +90,7 @@ jobs:
           ./tests/scripts/Test-EconomyTickPolicy.ps1
           ./tests/scripts/Test-VisibleCheckPolicy.ps1
           ./tests/scripts/Test-Scenario.ps1
+          ./tests/scripts/Test-ScenarioSteps.ps1
           ./tests/scripts/Test-LedgerPerformancePolicy.ps1
           ./tests/scripts/Test-LedgerFixturePolicy.ps1
           ./tests/scripts/Test-UninstalledLoadPolicy.ps1

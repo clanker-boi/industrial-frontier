@@ -1,0 +1,63 @@
+{
+  "schema": "if-steps/1",
+  "name": "haul-smoke",
+  "description": "Hidden-mode example over the VisibleSeed save (Invoke-VisibleCheck.ps1 -Action Hidden -StepFile this file). No input: Dev requests and state checks only. Both seeded ports are EMPTY, so a 1-unit move-items from the quarry port must be refused and change no ore count. The launcher closes the game afterwards (game-exit).",
+  "vars": { "nearMeters": 10, "minSeparationMeters": 2000 },
+  "steps": [
+    {
+      "id": "load",
+      "title": "the seed loads: Active ledger, a character, both ports found and keyed, the port scan not truncated",
+      "actions": [ { "type": "load", "seconds": 420 } ],
+      "pass": [
+        { "verdict": "Usable" },
+        { "path": "server.characterFound", "op": "eq", "value": true },
+        { "path": "server.ledgerMode", "op": "eq", "value": "Active" },
+        { "path": "server.quarryPort.found", "op": "eq", "value": true },
+        { "path": "server.quarryPort.key", "op": "exists" },
+        { "path": "server.foundryPort.found", "op": "eq", "value": true },
+        { "path": "server.foundryPort.key", "op": "exists" },
+        { "path": "server.scanTruncated", "op": "eq", "value": false },
+        { "path": "server.entities.IF-VR-QP", "op": "exists" },
+        { "path": "server.entities.IF-VR-FP", "op": "exists" }
+      ],
+      "stopOnFail": true
+    },
+    {
+      "id": "teleport-quarry-port",
+      "title": "Dev teleport request to IF-VR-QP; the character is within $nearMeters m of it",
+      "actions": [ { "type": "request", "op": "teleport", "target": "IF-VR-QP", "failDetail": "teleport request not handled" } ],
+      "pass": [
+        { "path": "server.lastRequestSeq", "op": "eq", "value": "$requestSeq" },
+        { "path": "server.lastRequest.error", "op": "eq", "value": null },
+        { "path": "server.entities['IF-VR-QP'].fromCharacterMeters", "op": "le", "value": "$nearMeters" },
+        { "path": "server.character.found", "op": "eq", "value": true }
+      ],
+      "timeoutSeconds": 10
+    },
+    {
+      "id": "move-from-empty-port",
+      "title": "Dev move-items of 1 iron ore from the EMPTY quarry port to the foundry port: refused (lastRequest.error), no ore count changes",
+      "actions": [ { "type": "request", "op": "move-items", "from": "IF-VR-QP", "to": "IF-VR-FP", "units": 1, "failDetail": "move-items request not handled" } ],
+      "pass": [
+        { "path": "server.lastRequestSeq", "op": "eq", "value": "$requestSeq" },
+        { "path": "server.lastRequest.error", "op": "ne", "value": null, "what": "move-items refused" },
+        { "path": "server.quarryPort.ore", "op": "delta", "value": 0 },
+        { "path": "server.foundryPort.ore", "op": "delta", "value": 0 },
+        { "path": "server.entities['IF-VR-QP'].ore", "op": "delta", "value": 0 },
+        { "path": "server.entities['IF-VR-FP'].ore", "op": "delta", "value": 0 }
+      ]
+    },
+    {
+      "id": "teleport-foundry-port",
+      "title": "Dev teleport request to IF-VR-FP; the character is within $nearMeters m of it and at least $minSeparationMeters m from the quarry port",
+      "actions": [ { "type": "request", "op": "teleport", "target": "IF-VR-FP", "failDetail": "teleport request not handled" } ],
+      "pass": [
+        { "path": "server.lastRequestSeq", "op": "eq", "value": "$requestSeq" },
+        { "path": "server.lastRequest.error", "op": "eq", "value": null },
+        { "path": "server.entities['IF-VR-FP'].fromCharacterMeters", "op": "le", "value": "$nearMeters" },
+        { "path": "server.entities['IF-VR-QP'].fromCharacterMeters", "op": "ge", "value": "$minSeparationMeters" }
+      ],
+      "timeoutSeconds": 10
+    }
+  ]
+}

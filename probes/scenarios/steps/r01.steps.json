@@ -1,0 +1,160 @@
+{
+  "schema": "if-steps/1",
+  "name": "r01",
+  "description": "The R01 real-input check on the VisibleSeed save (Invoke-VisibleCheck.ps1 -Action R01, or -Action Driven -StepFile this file). Trading on, Exchange set up, both ports bound with the panel's bind flow, a Buy at the Quarry and a Sell at the Foundry with Preview and Confirm, the bid falling and recovering, the wheel, trading off. haul and teleport-foundry are Dev requests, not input. The launcher adds game-exit.",
+  "vars": { "units": 30 },
+  "steps": [
+    {
+      "id": "load",
+      "title": "visible-state: Active ledger, no Exchange, trading off, both seeded ports keyed >= 2 km apart, character <= 10 m from the quarry port",
+      "actions": [ { "type": "load", "seconds": 420 } ],
+      "pass": [ { "verdict": "Load" } ],
+      "stopOnFail": true
+    },
+    {
+      "id": "open-panel",
+      "title": "Ctrl+Shift+I; ui.panel = Open on the top level",
+      "actions": [
+        { "type": "chord", "keys": [ "Ctrl", "Shift", "I" ], "unless": [ { "path": "ui.panel", "op": "eq", "value": "Open" } ] }
+      ],
+      "pass": [ { "verdict": "Panel", "open": true } ],
+      "timeoutSeconds": 15,
+      "stopUnless": [ { "path": "ui.panel", "op": "eq", "value": "Open" } ]
+    },
+    {
+      "id": "allow-untested",
+      "title": "Settings > Allow on untested build; server commandsPaused = false",
+      "when": [ { "path": "server.commandsPaused", "op": "eq", "value": true } ],
+      "actions": [
+        { "type": "tab", "header": "Settings", "failDetail": "Settings tab" },
+        { "type": "click", "control": "IfPanelAllowUntested", "required": false, "commit": { "kind": "untested", "expected": true },
+          "unless": [ { "path": "ui.controls[name=IfPanelAllowUntested].checked", "op": "eq", "value": true } ] }
+      ],
+      "pass": [ { "path": "server.commandsPaused", "op": "eq", "value": false } ],
+      "timeoutSeconds": 15
+    },
+    {
+      "id": "trading-on",
+      "title": "Settings > Frontier Exchange trading checkbox; checkbox, session setting and settings.json all true",
+      "actions": [
+        { "type": "tab", "header": "Settings", "failDetail": "Settings tab" },
+        { "type": "click", "control": "IfPanelExchangeTrading", "required": false, "commit": { "kind": "trading", "expected": true },
+          "unless": [ { "path": "ui.controls[name=IfPanelExchangeTrading].checked", "op": "eq", "value": true } ] }
+      ],
+      "pass": [ { "verdict": "Trading", "expected": true } ],
+      "timeoutSeconds": 15
+    },
+    {
+      "id": "setup",
+      "title": "Exchange > Set up Exchange > Apply; server exchange = true, no bindings, not paused",
+      "actions": [
+        { "type": "tab", "header": "Exchange", "failDetail": "Exchange tab" },
+        { "type": "group", "unless": [ { "path": "server.exchange", "op": "eq", "value": true } ], "actions": [
+          { "type": "wait", "seconds": 20, "until": [ { "verdict": "Clickable", "control": "IfPanelExchangeSetUp" } ], "failDetail": "Set up Exchange not shown" },
+          { "type": "click", "control": "IfPanelExchangeSetUp", "failDetail": "Set up click" },
+          { "type": "wait", "seconds": 10, "until": [ { "verdict": "Clickable", "control": "IfPanelExchangeApplyBind" } ], "failDetail": "Apply not shown" },
+          { "type": "click", "control": "IfPanelExchangeApplyBind", "commit": { "kind": "setup" }, "failDetail": "Apply click" }
+        ] }
+      ],
+      "pass": [ { "verdict": "SetUp" } ],
+      "timeoutSeconds": 30
+    },
+    {
+      "id": "bind-quarry",
+      "title": "Exchange > bind station Quarry, the candidate row at the probe-measured distance, Bind port > Apply; server binding = the seeded quarry port key",
+      "actions": [
+        { "type": "bind", "station": "quarry", "prefix": "Quarry", "both": false, "unless": [ { "verdict": "Bind", "station": "quarry" } ] }
+      ],
+      "pass": [ { "verdict": "Bind", "station": "quarry" } ]
+    },
+    {
+      "id": "buy-quarry",
+      "title": "Exchange order Quarry / Buy / $units, Preview, Confirm; new Applied Buy receipt, credits -total, quarry port ore +$units, quarry stock -$units",
+      "actions": [ { "type": "trade", "station": "quarry", "prefix": "Quarry", "side": "Buy", "units": "$units" } ]
+    },
+    {
+      "id": "haul",
+      "title": "Dev haul stand-in request (the player would carry the ore): quarry port ore -$units, foundry port ore +$units",
+      "actions": [ { "type": "request", "op": "haul", "units": "$units", "failDetail": "haul request not handled" } ],
+      "pass": [ { "verdict": "Haul", "units": "$units" } ]
+    },
+    {
+      "id": "teleport-foundry",
+      "title": "Dev teleport request (2.3 km); character <= 10 m from the foundry port",
+      "actions": [ { "type": "request", "op": "teleport-foundry", "failDetail": "teleport request not handled" } ],
+      "pass": [ { "verdict": "NearPort", "station": "foundry" } ]
+    },
+    {
+      "id": "bind-foundry",
+      "title": "Exchange > bind station Foundry (Refresh list), candidate at the probe-measured distance, Bind port > Apply; both bindings = the seeded keys, ports >= 2 km apart",
+      "actions": [
+        { "type": "group", "unless": [ { "verdict": "Bind", "station": "foundry" } ], "actions": [
+          { "type": "tab", "header": "Exchange", "required": false },
+          { "type": "click", "control": "IfPanelExchangeRefreshBind", "required": false },
+          { "type": "bind", "station": "foundry", "prefix": "Foundry", "both": true }
+        ] }
+      ],
+      "pass": [ { "verdict": "BothBound" } ]
+    },
+    {
+      "id": "sell-foundry",
+      "title": "Exchange order Foundry / Sell / $units, Preview, Confirm; new Applied Sell receipt, credits +total, foundry port ore -$units, foundry stock +$units, foundry bid lower",
+      "actions": [ { "type": "trade", "station": "foundry", "prefix": "Foundry", "side": "Sell", "units": "$units" } ]
+    },
+    {
+      "id": "bid-recovers",
+      "title": "wait for the next economy tick; tick advanced and the foundry bid rose above its post-sale value",
+      "actions": [],
+      "pass": [ { "verdict": "BidRecovery", "station": "foundry", "from": "snap:afterSell" } ],
+      "timeoutSeconds": { "from": "snap:afterSell:server.periodMs", "scale": 0.002, "add": 30, "min": 60, "max": 400 }
+    },
+    {
+      "id": "wheel",
+      "title": "mouse wheel over the open tab: 3 notches down raise the scroll offset, 3 up lower it",
+      "actions": [
+        { "type": "tab", "header": [ "Exchange", "Diagnostics", "Ledger", "Settings" ],
+          "until": [ { "path": "ui.scroll.extentHeight", "op": "gt", "value": { "ref": "now:ui.scroll.viewportHeight", "offset": 40 } } ],
+          "failDetail": "no tab overflows its viewport at this window size" },
+        { "type": "wheel", "notches": 10, "failDetail": "no scroll viewer point" },
+        { "type": "snapshot", "as": "top" },
+        { "type": "wheel", "notches": -3, "move": false },
+        { "type": "wait", "seconds": 6, "until": [ { "verdict": "Wheel", "from": "snap:top", "direction": -1 } ], "check": true, "label": "down" },
+        { "type": "snapshot", "as": "mid" },
+        { "type": "wheel", "notches": 3, "move": false },
+        { "type": "wait", "seconds": 6, "until": [ { "verdict": "Wheel", "from": "snap:mid", "direction": 1 } ], "check": true, "label": "up" }
+      ]
+    },
+    {
+      "id": "trading-off",
+      "title": "Settings > Frontier Exchange trading checkbox off; checkbox, session setting and settings.json all false",
+      "actions": [
+        { "type": "tab", "header": "Settings", "failDetail": "Settings tab" },
+        { "type": "click", "control": "IfPanelExchangeTrading", "required": false, "commit": { "kind": "trading", "expected": false },
+          "unless": [ { "path": "ui.controls[name=IfPanelExchangeTrading].checked", "op": "eq", "value": false } ] }
+      ],
+      "pass": [ { "verdict": "Trading", "expected": false } ],
+      "timeoutSeconds": 15
+    },
+    {
+      "id": "untested-off",
+      "title": "Settings > Allow on untested build unchecked again; the checkbox reads unchecked",
+      "when": [ { "ranStep": "allow-untested" } ],
+      "actions": [
+        { "type": "tab", "header": "Settings", "failDetail": "Settings tab" },
+        { "type": "click", "control": "IfPanelAllowUntested", "required": false, "commit": { "kind": "untested", "expected": false },
+          "unless": [ { "path": "ui.controls[name=IfPanelAllowUntested].checked", "op": "ne", "value": true } ] }
+      ],
+      "pass": [ { "path": "ui.controls[name=IfPanelAllowUntested].checked", "op": "eq", "value": false } ],
+      "timeoutSeconds": 15
+    },
+    {
+      "id": "close-panel",
+      "title": "the panel Close button; ui.panel = Closed and the screen disposed",
+      "actions": [
+        { "type": "click", "control": "IfLedgerClose", "required": false, "unless": [ { "path": "ui.panel", "op": "ne", "value": "Open" } ] }
+      ],
+      "pass": [ { "verdict": "Panel", "open": false } ],
+      "timeoutSeconds": 10
+    }
+  ]
+}
