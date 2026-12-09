@@ -37,7 +37,7 @@ namespace IndustrialFrontier.SE2.Plugin;
 
 public sealed partial class LedgerSessionComponent
 {
-    private SettleClockStarter? settleClock;
+    private volatile SettleClockStarter? settleClock;
 
     // At load: start the settle clock now; if the game time is not readable yet, the economy tick retries (RetrySettleClock)
     // and so does the first survey. The one failure line goes to the Verbose log.

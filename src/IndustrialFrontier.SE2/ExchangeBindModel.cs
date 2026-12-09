@@ -339,6 +339,8 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
         if (input.Ledger is not { Exchange: not null } ledger || SelectedStation is not { } station || survey?.Candidates is not { } listed)
         {
             Candidates = [];
+            Hidden = [];
+            HiddenExpanded = false;
             SelectedPortKey = null;
             return;
         }

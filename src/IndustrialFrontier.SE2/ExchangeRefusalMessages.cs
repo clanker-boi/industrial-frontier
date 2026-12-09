@@ -104,7 +104,8 @@ public static class ExchangeRefusalMessages
         PortBindRefusal.OtherPortMissing => "the other station's port could not be checked",
         PortBindRefusal.AlreadyBound => "already a station's port",
         PortBindRefusal.AlreadyThisPort => "already this station's port",
-        PortBindRefusal.CurrentPortNotEmpty or PortBindRefusal.CurrentPortUnknown => "this station's current port is not empty",
+        PortBindRefusal.CurrentPortNotEmpty => "this station's current port is not empty",
+        PortBindRefusal.CurrentPortUnknown => "this station's current port could not be checked",
         PortBindRefusal.CandidateMissing or PortBindRefusal.InvalidFacts => "could not be checked",
         _ => "cannot be a port right now"
     };
