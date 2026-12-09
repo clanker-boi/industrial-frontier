@@ -23,11 +23,11 @@ A scenario that needs a hands-on check with the visible driver also gets a step 
    reads the loaded world and records the same facts. The check copy is never saved.
 4. The generic gates (`Get-SE2ScenarioGates`) run over the check's `scenarioVerify` record, together with the build phase
    facts (`Get-SE2ScenarioBuildFacts`).
-5. The build save is copied to `saves/<name>-seed`. `scenario-report.json` is written beside it, in the same `saves` folder.
+5. The build save is copied to `saves/<name>-seed`. `<name>-scenario-report.json` is written beside it, in the same `saves` folder.
    Both are kept even when a gate fails, so the failure can be read. The case still fails.
 
 All of it lands under the case's own run folder in `artifacts/se2-playtests/<runId>/`. The seed is at
-`saves/<name>-seed` and the report at `saves/scenario-report.json`.
+`saves/<name>-seed` and the report at `saves/<name>-scenario-report.json`.
 
 ## The scenario format
 
@@ -159,7 +159,7 @@ Check-launch gates from the loaded save (the `scenarioVerify` record):
 - `connector:<block>:unconnected`: a declared connector reads as not connected in the loaded world.
 - `port:<block>:keyed`: a declared port has an Exchange key.
 - `port:<block>:isolated`: an `isolated` station's port reads Isolated after the settle window.
-- `inventory:<block>`: the seeded inventory reads back. Only `IronOre` is counted; other items pass without a count.
+- `inventory:<block>`: the seeded IronOre count reads back exactly.
 - `cargo:<block>:empty`: a cargo block with no seed has no stacks.
 - `ship:<name>:roles`: a ship has every role it needs (cockpit, battery, gyroscope, connector, cargo) and six thrust directions.
 - `ship:<name>:cargoReachesConnector`: cargo can reach the connector on the conveyor network.
@@ -175,7 +175,7 @@ Check-launch gates from the loaded save (the `scenarioVerify` record):
 - `ledger:bindings`: the bound stations and keys match the declared bindings exactly.
 
 The case passes only when the build has no failures and every gate passes. The failed gate ids are listed in the case's
-`failure` field and in `scenario-report.json`.
+`failure` field and in `<name>-scenario-report.json`.
 
 ## Running
 
@@ -211,7 +211,7 @@ example `r01.steps.json`). A new scenario that needs a visible step adds a step 
 ## Limits and gaps
 
 - Ships come from templates only. Stock ships and blueprint ships are not supported.
-- `IronOre` is the only item the gates count. Other inventory seeds are placed, but their amounts are not checked.
+- Only `IronOre` inventory seeds are allowed for now: the gates count only IronOre, so a scenario with any other seed item is refused.
 - Trading is per run. `trading: true` writes `IFExchangeTrading` into that run's `settings.json` in the isolated appData.
   Nothing is carried over between runs.
 - A bind needs `settleSeconds` of 65 or more, because the host has a 60 second settle window.

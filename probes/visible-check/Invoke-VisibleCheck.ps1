@@ -58,15 +58,16 @@
       window under the cursor is the owned window. A failed guard sends nothing more (held keys or buttons get their up
       event only while the game is still the foreground), then the run pauses: <run>\PAUSED, delete it to resume (once);
     - never takes the foreground (no focus call, foreground lock, thread-input attach or synthetic Alt; Driven, R01 and OwnerPlay
-      only. Hidden alone uses the shared SE2.ForegroundGuard.ps1 and the read-only SE2.FocusMonitor.ps1, like
-      Test-SE2Lifecycle, and fails the run on any owned foreground sample): at the start and after a
+      only. Hidden takes no guard and no lock either: it only detects, with the read-only SE2.FocusMonitor.ps1, and
+      stops the run (outcome 1) as soon as the game takes the foreground, and again at the end): at the start and after a
       resume, when the game is not in front it writes "click the SE2 title bar once" into PAUSED and actions.log, waits
       for the game in front plus 5 s without input, removes that PAUSED itself, and only then takes its input baseline;
     - every pause logs its diagnostics (which test fired, the GetLastInputInfo tick, the driver's last-send tick and
       what it sent, the cursor) to actions.log and <run>\pauses.jsonl;
     - -NotifyCommand (default none) runs on every pause and at the end;
     - Hidden never arms the input guard: Send-GuardedInput refuses every event without it, and the step plan skips every
-      step with an input action before the run;
+      step with an input action before the run. Hidden also needs at least one judged step that was not skipped (it ran
+      and has pass conditions), or the run fails: nothing was proven;
     - after a committing click (Confirm, Apply, the trading and untested checkboxes) a pause never redoes the step: it
       waits on the result instead (a receipt that landed during the pause fails the trade step);
     - clicks only allowlisted panel controls (VisibleCheck.Verdicts.ps1), the four tab headers and items of allowlisted
@@ -122,7 +123,6 @@ $Scripts = Join-Path $RepoRoot 'scripts'
 . (Join-Path $Scripts 'SE2.PreparedBuild.ps1')
 . (Join-Path $Scripts 'SE2.LedgerSmoke.ps1')
 . (Join-Path $Scripts 'SE2.FocusMonitor.ps1')
-. (Join-Path $Scripts 'SE2.ForegroundGuard.ps1')
 . (Join-Path $PSScriptRoot 'VisibleCheck.Verdicts.ps1')
 . (Join-Path $PSScriptRoot 'VisibleCheck.Steps.ps1')
 $StepsDir = Join-Path $RepoRoot 'probes/scenarios/steps'
@@ -311,6 +311,11 @@ function Stop-OwnedTree($run, [int]$WaitSeconds, [string]$Why) {
     $false
 }
 
+# taskkill /T /F on one pid: that process and its children only (the .NET tree-kill overload is missing in Windows PowerShell 5.1).
+function Stop-ProcessTree([int]$ProcessId) {
+    Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\taskkill.exe') -ArgumentList ('/T /F /PID {0}' -f $ProcessId) -WindowStyle Hidden -Wait
+}
+
 # Set once the launcher has started: from then on every exit path stops the owned tree.
 $script:OwnsGame = $false
 function Stop-OwnedOnExit([string]$Why) {
@@ -324,7 +329,7 @@ function Stop-OwnedOnExit([string]$Why) {
     else { Write-Step "no run record to stop the owned processes from ($Why)" }
     # Last resort: the launcher's own handle, when its start time never reached the record (the tree goes with it).
     if ($script:Launcher) {
-        try { if (-not $script:Launcher.HasExited) { $script:Launcher.Kill($true); Write-Step "killed the launcher tree by handle (pid $($script:Launcher.Id))" } }
+        try { if (-not $script:Launcher.HasExited) { Stop-ProcessTree $script:Launcher.Id; Write-Step "killed the launcher tree by handle (pid $($script:Launcher.Id))" } }
         catch { Write-Step "could not kill the launcher by handle: $($_.Exception.Message)" }
     }
 }
@@ -603,11 +608,14 @@ $script:PrelaunchHoldSeconds = 60
 function Invoke-PrelaunchHold {
     if (-not $PrelaunchHold -or -not (Test-Path -LiteralPath $PrelaunchHold -PathType Leaf)) { Write-Step 'no pre-launch hold hook' ; return }
     if ($PrelaunchHold.Contains('"')) { Fail "the pre-launch hold hook path has a quote: $PrelaunchHold" }
-    $hold = Start-Process -FilePath (Get-Process -Id $PID).Path -WindowStyle Hidden -PassThru `
-        -ArgumentList ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}"' -f $PrelaunchHold)
+    try {
+        $hold = Start-Process -FilePath (Get-Process -Id $PID).Path -WindowStyle Hidden -PassThru `
+            -ArgumentList ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}"' -f $PrelaunchHold)
+    } catch { Fail ('the pre-launch hold hook could not be started ({0}): {1}' -f $_.Exception.Message, $PrelaunchHold) }
+    if (-not $hold) { Fail ('the pre-launch hold hook could not be started: ' + $PrelaunchHold) }
     $null = $hold.Handle   # keeps the exit code readable once it has exited
     if (-not $hold.WaitForExit($script:PrelaunchHoldSeconds * 1000)) {
-        try { $hold.Kill($true) } catch { }
+        try { Stop-ProcessTree $hold.Id } catch { }
         Fail ('the pre-launch hold hook did not finish within {0} s: {1}' -f $script:PrelaunchHoldSeconds, $PrelaunchHold)
     }
     $hold.WaitForExit()
@@ -629,7 +637,10 @@ function Assert-R01Running {
     if (Test-CodRunning) { Stop-R01 'a cod process started' }
     if ([DateTime]::UtcNow.Ticks -gt [long]$script:R.run.deadlineTicks) { Stop-R01 'deadline passed' }
     if (-not (Get-OwnedProcess $script:R.run)) { Stop-R01 'the game exited' }
+    # Hidden only: the read-only focus monitor saw the game in the foreground. Fails the run (outcome 1), no focus tricks.
+    if ($script:FocusWatch -and $script:FocusWatch.LiveOwnedSamples -gt 0) { throw 'VC-FOCUS: the game took the foreground (focus monitor)' }
 }
+$script:FocusWatch = $null
 
 function Get-R01Window {
     $p = Get-OwnedProcess $script:R.run
@@ -880,7 +891,10 @@ function Invoke-R01Tab([string]$Header) {
     [bool](Wait-R01State { param($x) [string](Get-VCProp $x.ui 'openTab') -ceq $Header } 10 "tab $Header open")
 }
 
-function Send-R01Chord([string]$Chord) {
+# Enter, Up and Down move or press whatever has the keyboard focus, and after a committing click that is the button
+# itself: they are sent only by Select-R01Combo while its popup reads open (-ComboOpen), never by a step file.
+function Send-R01Chord([string]$Chord, [switch]$ComboOpen) {
+    if ($script:VCComboOnlyChords -ccontains $Chord -and -not $ComboOpen) { throw "refused: $Chord is sent only inside an open combo" }
     $null = Assert-R01Guard
     Send-Chord $Chord
     Start-Sleep -Milliseconds 150
@@ -913,8 +927,8 @@ function Select-R01Combo([string]$ControlName, [int]$Index) {
             $from = [int](Get-VCProp $oc 'selectedIndex')
             $presses = if ($from -lt 0) { $Index + 1 } else { $Index - $from }
             $key = if ($presses -ge 0) { 'Down' } else { 'Up' }
-            for ($i = 0; $i -lt [Math]::Abs($presses); $i++) { Send-R01Chord $key }
-            Send-R01Chord 'Enter'
+            for ($i = 0; $i -lt [Math]::Abs($presses); $i++) { Send-R01Chord $key -ComboOpen }
+            Send-R01Chord 'Enter' -ComboOpen
         }
         if (Wait-R01State { param($x) [int](Get-VCProp (Get-VCControl $x $ControlName) 'selectedIndex') -eq $Index -and
                 (Get-VCProp (Get-VCControl $x $ControlName) 'open') -ne $true } 8 "$ControlName item $Index") { return $true }
@@ -958,6 +972,12 @@ function Send-R01Request([string]$Op, [long]$Units = 0, [string]$Target = '', [s
     $body = $request | ConvertTo-Json -Compress
     $tmp = Join-Path $RunDir 'visible-request.json.tmp'
     Set-Content -LiteralPath $tmp -Value $body -NoNewline -Encoding ascii
+    # A world-changing request commits once its file is out (the engine decides which ops do, never the step file): a
+    # pause after this waits on lastRequestSeq and never sends it again, so items are never moved twice.
+    if ($script:VCStepCommittingRequestOps -ccontains $Op) {
+        $script:R.commit = @{ Kind = 'request'; What = "request $($script:R.requestSeq) ($Op)"; Seq = [long]$script:R.requestSeq; Op = $Op
+            Left = [int]$script:R.actionsLeft; StepDef = $script:R.stepDef }
+    }
     Move-Item -LiteralPath $tmp -Destination (Join-Path $RunDir 'visible-request.json') -Force
     Write-R01 "request $body"
     $seq = $script:R.requestSeq
@@ -985,6 +1005,21 @@ function Get-R01SellVerdict($Before, $After, $TradeVerdict) {
 function Resume-R01Commit($Commit) {
     $note = " (resumed after a pause; $($Commit.What) not clicked again)"
     switch ($Commit.Kind) {
+        'request' {
+            $note = " (resumed after a pause; $($Commit.What) not sent again)"
+            $seq = [long]$Commit.Seq
+            $handled = Wait-R01State { param($x) [long](Get-VCProp $x.server 'lastRequestSeq') -ge $seq } 30 "request $seq handled (resumed)"
+            if (-not $handled) { return New-VCVerdict $false ("$($Commit.What) went out before the pause and was not handled within 30 s of resuming" + $note) }
+            if ([int]$Commit.Left -gt 0) { return New-VCVerdict $false ("$($Commit.What) was handled, but the step's $($Commit.Left) later action(s) were not run after the pause" + $note) }
+            $stepDef = $Commit.StepDef
+            if ($null -eq $stepDef -or -not (Test-VCStepHas $stepDef 'pass')) { return New-VCVerdict $true ("$($Commit.What) handled" + $note) }
+            $stepPass = (Get-VCStepRaw $stepDef 'pass').Value
+            $waitFor = Get-VCStepTimeout $stepDef (New-StepContext $handled)
+            $judgedOn = if ($waitFor -gt 0) { Wait-R01State { param($x) (Test-VCConditions $stepPass (New-StepContext $x)).Pass } $waitFor 'the step pass conditions (resumed)' } else { $null }
+            if (-not $judgedOn) { $judgedOn = Get-R01Fresh 'the state to judge the resumed step on' }
+            $v = Test-VCConditions $stepPass (New-StepContext $judgedOn)
+            return New-VCVerdict $v.Pass ([string]$v.Detail + $note)
+        }
         'receipt' {
             $now = Get-R01Fresh 'receipts after the pause'
             $count = [int](Get-VCProp $now.server 'receiptCount')
@@ -1289,9 +1324,12 @@ function Invoke-StepAction($StepAction) {
 function Invoke-StepBody($StepDef) {
     $script:R.stepRecords = [Collections.Generic.List[object]]::new()
     $script:R.before = $null
+    $script:R.stepDef = $StepDef
     if (Test-VCStepUsesBefore $StepDef) { $script:R.before = Get-R01Fresh 'the state before the step' }
-    foreach ($stepAction in @(Get-VCStepActions $StepDef)) {
-        $failed = Invoke-StepAction $stepAction
+    $stepActions = @(Get-VCStepActions $StepDef)
+    for ($a = 0; $a -lt $stepActions.Count; $a++) {
+        $script:R.actionsLeft = $stepActions.Count - $a - 1
+        $failed = Invoke-StepAction $stepActions[$a]
         if ($null -ne $failed) { return $failed }
     }
     $records = @($script:R.stepRecords)
@@ -1423,22 +1461,21 @@ function Invoke-DevRun([ValidateSet('Driven', 'Hidden')][string]$Mode) {
     $outcome = 2; $aborted = $null
     $clock = [Diagnostics.Stopwatch]::StartNew()
     Invoke-PrelaunchHold
-    # Hidden only: read-only foreground sampling plus the shared foreground guard (see SE2.FocusMonitor.ps1, SE2.ForegroundGuard.ps1).
-    $focusMonitor = $null; $foregroundGuard = $null; $foregroundLock = $null; $foregroundRecord = $null; $focusRaw = $null
+    # Hidden only: read-only foreground sampling, detection only (see SE2.FocusMonitor.ps1). No guard, no lock.
+    $focusMonitor = $null; $focusRaw = $null; $focusStop = $null
     $ownedFocusPids = [Collections.Generic.HashSet[int]]::new()
     try {
         # From the launch on, every way out (return, throw, exit, Ctrl+C) passes the finally below.
         $script:OwnedRun = $run          # the in-memory record is what every exit path stops (run.json is a copy)
         if (-not $driven) {
             $focusMonitor = Start-SE2FocusMonitor
-            $foregroundGuard = Start-SE2ForegroundGuard -Exclude @(Get-ForeignSE2 | ForEach-Object { [int]$_.Id })
-            $foregroundLock = Lock-SE2Foreground $foregroundGuard
+            $script:FocusWatch = $focusMonitor
         }
         $launcher = [Diagnostics.Process]::Start($start)
         $script:Launcher = $launcher     # a handle to this very process: usable even before its start time is known
         $script:OwnsGame = $true
         $run.launcherPid = $launcher.Id
-        if ($focusMonitor) { $null = $ownedFocusPids.Add($launcher.Id); $focusMonitor.AddOwned($launcher.Id); if ($foregroundGuard) { $foregroundGuard.AddOwned($launcher.Id) } }
+        if ($focusMonitor) { $null = $ownedFocusPids.Add($launcher.Id); $focusMonitor.AddOwned($launcher.Id) }
         $run.launcherTicks = $launcher.StartTime.ToUniversalTime().Ticks
         $run.launches += , @{ launcherPid = $launcher.Id; launcherTicks = $run.launcherTicks; args = $arguments }
         Save-Run $run
@@ -1449,19 +1486,26 @@ function Invoke-DevRun([ValidateSet('Driven', 'Hidden')][string]$Mode) {
             $script:R.run = $run
             if ($driven) { $script:InputGuard = { param($i, $c) Assert-R01InputGuard $i $c } }
             $ok = Invoke-StepRun $steps $Mode
+            if ($ok -and -not $driven) {
+                $judged = Get-VCStepJudgedCount (Get-VCStepPlan $steps $Mode) $script:R.ran
+                if ($judged -eq 0) {
+                    Write-R01 'FAIL: Hidden judged no step: every step was skipped or none has pass conditions, so nothing was proven'
+                    $ok = $false
+                }
+            }
             $outcome = if ($ok) { 0 } else { 1 }
         } catch {
             $msg = $_.Exception.Message
-            $aborted = if ($msg.StartsWith('VC-ABORT: ')) { $msg.Substring(10) }
+            if ($msg.StartsWith('VC-FOCUS: ')) { $focusStop = $msg.Substring(10); Write-R01 ('FAIL: ' + $focusStop); $outcome = 1 }
+            else { $aborted = if ($msg.StartsWith('VC-ABORT: ')) { $msg.Substring(10) }
                 elseif ($msg.StartsWith('VC-PAUSE: ')) { 'paused outside a step: ' + $msg.Substring(10) }
-                else { 'driver error: ' + $msg + ' @ ' + $_.InvocationInfo.PositionMessage }
-            Write-R01 "ABORTED: $aborted"
-            $outcome = 2
+                else { 'driver error: ' + $msg + ' @ ' + $_.InvocationInfo.PositionMessage } }
+            if ($aborted) { Write-R01 "ABORTED: $aborted"; $outcome = 2 }
         }
         # Hidden: the engine (and any other owned child) joins the owned set before the close, for the guard and the summary.
         if ($focusMonitor) {
             foreach ($o in @(Get-OwnedTree $run)) {
-                if ($ownedFocusPids.Add([int]$o.Id)) { $focusMonitor.AddOwned([int]$o.Id); if ($foregroundGuard) { $foregroundGuard.AddOwned([int]$o.Id) } }
+                if ($ownedFocusPids.Add([int]$o.Id)) { $focusMonitor.AddOwned([int]$o.Id) }
             }
         }
         # Close the game (also after an abort), then the last verdict.
@@ -1476,16 +1520,14 @@ function Invoke-DevRun([ValidateSet('Driven', 'Hidden')][string]$Mode) {
     } finally {
         Stop-OwnedOnExit 'the driver is exiting'
         # Both threads stop on every path, after the owned processes were stopped.
-        if ($focusMonitor -or $foregroundGuard) {
-            $foregroundRecord = Stop-SE2ForegroundGuard $foregroundGuard $foregroundLock
-            if ($focusMonitor) { $focusRaw = Stop-SE2FocusMonitor $focusMonitor }
-        }
+        $script:FocusWatch = $null
+        if ($focusMonitor) { $focusRaw = Stop-SE2FocusMonitor $focusMonitor }
     }
     $focus = $null; $focusViolation = $null
     if ($focusRaw) {
         $focus = Get-SE2FocusSummary -Events $focusRaw.events -SampleCount $focusRaw.sampleCount -OwnedPids @($ownedFocusPids) `
             -IntervalMs $focusRaw.intervalMs -LiveOwnedSamples $focusRaw.liveOwnedSamples `
-            -GuardOwnedDetections $foregroundRecord['foregroundGuardOwnedDetections'] -EventsTruncated:$focusRaw.eventsTruncated
+            -EventsTruncated:$focusRaw.eventsTruncated
         $focusViolation = Get-SE2FocusViolationMessage $focus
         if ($focusViolation) { Write-R01 $focusViolation; $outcome = 1 }
     }
@@ -1497,8 +1539,8 @@ function Invoke-DevRun([ValidateSet('Driven', 'Hidden')][string]$Mode) {
         ownerAppDataUntouched = ($now -eq $run.ownerNewestBefore)
         probeErrors = @(Get-Content -LiteralPath $obs -ErrorAction SilentlyContinue | Where-Object { $_ -match '"errorType":"[^"]' } | Select-Object -Last 20) }
     if ($focusRaw) {
-        $summary['focus'] = $focus; $summary['focusDetail'] = Get-SE2FocusDetail $focusRaw; $summary['foregroundGuard'] = $foregroundRecord
-        $summary['focusViolation'] = $focusViolation
+        $summary['focus'] = $focus; $summary['focusDetail'] = Get-SE2FocusDetail $focusRaw;
+        $summary['focusViolation'] = $focusViolation; $summary['focusStop'] = $focusStop
     }
     $summary | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $resultFile -Encoding utf8
     Write-Output ''

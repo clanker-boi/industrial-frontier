@@ -71,6 +71,16 @@ foreach ($t in 'chord', 'click', 'tab', 'select', 'quantity', 'digits', 'wheel',
 Assert-True ((Test-VCStepNeedsInput (ConvertTo-Obj '{"actions":[{"type":"request","op":"haul","units":1},{"type":"wait","seconds":1},{"type":"snapshot","as":"a"}]}')) -eq $false) 'request, wait and snapshot need no input'
 Write-Host 'PASS: Hidden runs only load, request, wait and snapshot steps.'
 
+# ---- Hidden judges at least one step ----
+$jdoc = ConvertTo-Obj '{"schema":"if-steps/1","name":"j","steps":[{"id":"load","title":"t","actions":[{"type":"load"}],"pass":[{"verdict":"Usable"}]},{"id":"nopass","title":"t","actions":[{"type":"wait","seconds":1}]},{"id":"gated","title":"t","actions":[],"when":[{"ranStep":"load"}],"pass":[{"verdict":"Usable"}]}]}'
+$jplan = @(Get-VCStepPlan $jdoc 'Hidden')
+Assert-True ((Get-VCStepJudgedCount $jplan @{ load = $true }) -eq 1 -and (Get-VCStepJudgedCount $jplan @{ load = $true; gated = $true }) -eq 2) 'a step that ran with pass conditions is judged'
+Assert-True ((Get-VCStepJudgedCount $jplan @{ nopass = $true }) -eq 0) 'a step without pass conditions judges nothing'
+Assert-True ((Get-VCStepJudgedCount $jplan @{}) -eq 0) 'steps skipped by when / skipIf (never ran) judge nothing'
+Assert-True ((Get-VCStepJudgedCount @(Get-VCStepPlan $r01 'Hidden') @{}) -eq 0) 'nothing ran: nothing judged'
+Assert-True ((Get-VCStepJudgedCount @(Get-VCStepPlan $r01 'Hidden') @{ load = $true; 'open-panel' = $true }) -eq 1) 'an input step skipped in Hidden is never judged (open-panel), load is'
+Write-Host 'PASS: the Hidden judged-step count.'
+
 # ---- validation: the bad cases ----
 function New-Doc([string]$StepsJson, [string]$Vars = '{}') {
     ConvertTo-Obj ('{"schema":"if-steps/1","name":"bad","vars":' + $Vars + ',"steps":[{"id":"load","title":"load","actions":[{"type":"load"}]},' + $StepsJson + ']}')
@@ -81,10 +91,23 @@ function Assert-Refused([string]$StepsJson, [string]$Expect, [string]$Vars = '{}
 }
 Assert-True (@(Get-Problems (New-Doc '{"id":"ok","title":"t","actions":[{"type":"wait","seconds":1}]}')).Count -eq 0) 'a minimal file is valid'
 Assert-Refused '{"id":"a","title":"t","actions":[{"type":"press"}]}' "unknown action 'press'"
+# Enter, Up and Down would press or move whatever holds the focus (after a committing click: that button): combo-only.
+foreach ($k in @('["Enter"]', '["Up"]', '["Down"]')) {
+    Assert-Refused ('{"id":"a","title":"t","actions":[{"type":"chord","keys":' + $k + '}]}') 'is sent only inside an open combo'
+}
+Assert-True (@(Get-Problems (New-Doc '{"id":"ok","title":"t","actions":[{"type":"chord","keys":["Ctrl","Shift","I"]}]}')).Count -eq 0) 'the panel chord stays allowed'
 Assert-Refused '{"id":"a","title":"t","actions":[{"type":"click","control":"IfLedgerAdvance"}]}' "'IfLedgerAdvance' is not an allowlisted control"
 Assert-Refused '{"id":"a","title":"t","actions":[{"type":"click","control":"IfLedgerInitialize"}]}' 'not an allowlisted control'
 Assert-Refused '{"id":"a","title":"t","actions":[{"type":"request","op":"explode"}]}' "unknown request op 'explode'"
 Assert-Refused '{"id":"a","title":"t","actions":[],"pass":[{"path":"server.tick","op":"approx","value":1}]}' "unknown operator 'approx'"
+# An empty condition list would pass without judging anything.
+foreach ($n in @('pass', 'when', 'skipIf', 'stopUnless')) {
+    Assert-Refused ('{"id":"a","title":"t","actions":[{"type":"wait","seconds":1}],"' + $n + '":[]}') ("a.${n}: $n is an empty list")
+}
+Assert-Refused '{"id":"a","title":"t","actions":[{"type":"wait","seconds":1,"until":[]}]}' 'until is an empty list'
+Assert-Refused '{"id":"a","title":"t","actions":[{"type":"wait","seconds":1,"unless":[]}]}' 'unless is an empty list'
+Assert-Refused '{"id":"a","title":"t","actions":[],"pass":[{"path":"server.x","op":"absent","value":true}]}' 'absent takes no value'
+Assert-True (@(Get-Problems (New-Doc '{"id":"ok","title":"t","actions":[],"pass":[{"path":"server.x","op":"absent"}]}')).Count -eq 0) 'absent is a valid operator'
 Assert-Refused '{"id":"a","title":"t","actions":[],"pass":[{"verdict":"Magic"}]}' "unknown verdict 'Magic'"
 Assert-Refused '{"id":"a","title":"t","actions":[],"pass":[{"verdict":"Bind"}]}' "verdict Bind needs 'station'"
 Assert-Refused '{"id":"a","title":"t","actions":[],"pass":[{"verdict":"Bind","station":"moon"}]}' "unknown station 'moon'"
@@ -168,6 +191,10 @@ $cases = @(
     @('{"path":"server.ore","op":"delta","value":0,"from":"snap:absent"}', $false),
     @('{"path":"server.ore","op":"exists"}', $true), @('{"path":"server.nope","op":"exists"}', $false),
     @('{"path":"server.none","op":"exists"}', $false), @('{"path":"server.nope","op":"exists","value":false}', $true),
+    @('{"path":"server.nope","op":"ne","value":5}', $false), @('{"path":"server.nope","op":"eq","value":null}', $false),
+    @('{"path":"server.nope","op":"in","value":[null]}', $false), @('{"path":"server.nope","op":"range","value":[0,9]}', $false),
+    @('{"path":"server.nope","op":"absent"}', $true), @('{"path":"server.ore","op":"absent"}', $false),
+    @('{"path":"server.none","op":"absent"}', $false), @('{"path":"server.none","op":"in","value":[null]}', $true),
     @('{"path":"server.ore","op":"eq","value":{"var":"units","offset":10}}', $true), @('{"path":"server.ore","op":"delta","value":"$units"}', $true),
     @('{"path":"server.name","op":"eq","value":"$name"}', $true), @('{"path":"server.ore","op":"eq","value":"$ghost"}', $false),
     @('{"path":"server.ore","op":"eq","value":{"ref":"before:server.ore","scale":4}}', $true),
@@ -226,6 +253,10 @@ Assert-True ($null -eq (ConvertTo-VCCommit $null)) 'no commit'
 # The redo/resume rule (Invoke-R01Step): a commit always resumes; without one a step is redone at most 3 times.
 Assert-True ((Get-VCPauseOutcome @{ Kind = 'setup' } 0) -ceq 'resume') 'a pause after a commit resumes'
 Assert-True ((Get-VCPauseOutcome @{ Kind = 'receipt' } 3 3) -ceq 'resume') 'even after redos, a commit resumes and never redoes'
+Assert-True ((Get-VCPauseOutcome @{ Kind = 'request'; Seq = 4; Op = 'move-items' } 0) -ceq 'resume') 'a pause after a world-changing request resumes and never resends it'
+Assert-True ((@($script:VCStepCommittingRequestOps | Sort-Object) -join ',') -ceq (@($script:VCStepRequestOps | Sort-Object) -join ',')) 'every request op changes the world, so every one commits'
+Assert-True (@($script:VCStepActionFields['request']) -cnotcontains 'commit') 'a step file cannot say whether a request commits'
+Assert-Refused '{"id":"a","title":"t","actions":[{"type":"request","op":"haul","units":1,"commit":{"kind":"bind"}}]}' "action request has no field 'commit'"
 Assert-True ((Get-VCPauseOutcome $null 0) -ceq 'redo' -and (Get-VCPauseOutcome $null 2 3) -ceq 'redo') 'a pause before any commit redoes'
 Assert-True ((Get-VCPauseOutcome $null 3 3) -ceq 'fail') 'paused too often fails'
 Write-Host 'PASS: before states, computed timeouts, commits and the redo/resume rule.'

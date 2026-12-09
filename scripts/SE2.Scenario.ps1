@@ -7,7 +7,7 @@ $script:SE2ScenarioSchema = 'if-scenario/1'
 $script:SE2ScenarioPlanSchema = 'if-scenario-plan/1'
 $script:SE2ScenarioReportSchema = 'if-scenario-report/1'
 $script:SE2ScenarioPlanName = 'scenario-plan.json'
-$script:SE2ScenarioReportName = 'scenario-report.json'
+$script:SE2ScenarioReportSuffix = '-scenario-report.json'
 $script:SE2ScenarioNamePattern = '^[A-Za-z0-9]{1,24}$'
 $script:SE2ScenarioStationPattern = '^[a-z][a-z0-9-]{0,31}$'
 $script:SE2ScenarioFilePattern = '^[a-z][a-z0-9-]{0,47}$'
@@ -25,6 +25,24 @@ function Get-SE2ScenarioMember($Object, [string]$Name, $Default = $null) {
     $property = $Object.PSObject.Properties[$Name]
     if ($null -eq $property -or $null -eq $property.Value) { return $Default }
     return $property.Value
+}
+
+# The report's file name: one per scenario, so two scenarios' reports never overwrite each other in saves/.
+function Get-SE2ScenarioReportName([string]$ScenarioName) { $ScenarioName + $script:SE2ScenarioReportSuffix }
+
+# An explicit JSON null for a present member is a mistake, not the default: refuse it, naming the member.
+function Assert-SE2ScenarioNoNulls($Value, [string]$Where) {
+    if ($Value -is [Management.Automation.PSCustomObject]) {
+        foreach ($property in $Value.PSObject.Properties) {
+            Assert-SE2Scenario ($null -ne $property.Value) "$Where.$($property.Name) is null"
+            Assert-SE2ScenarioNoNulls $property.Value "$Where.$($property.Name)"
+        }
+    } elseif ($Value -is [Array]) {
+        for ($i = 0; $i -lt $Value.Count; $i++) {
+            Assert-SE2Scenario ($null -ne $Value[$i]) "$Where[$i] is null"
+            Assert-SE2ScenarioNoNulls $Value[$i] "$Where[$i]"
+        }
+    }
 }
 
 function Assert-SE2ScenarioKeys($Object, [string[]]$Allowed, [string]$Where) {
@@ -125,6 +143,7 @@ function Read-SE2Scenario([string]$Path, $Library = $null) {
 
 function ConvertTo-SE2Scenario($File, $Library) {
     Assert-SE2ScenarioKeys $File @('$schema', 'schema', 'name', 'description', 'world', 'prefix', 'settleSeconds', 'ledger', 'stations', 'ships', 'pads', 'character', 'inventory', 'gates') 'the scenario'
+    Assert-SE2ScenarioNoNulls $File 'the scenario'
     Assert-SE2Scenario ([string](Get-SE2ScenarioMember $File 'schema' '') -ceq $script:SE2ScenarioSchema) "schema must be $($script:SE2ScenarioSchema)"
     $name = [string](Get-SE2ScenarioMember $File 'name' '')
     Assert-SE2Scenario ($name -cmatch $script:SE2ScenarioFilePattern) "name must match $($script:SE2ScenarioFilePattern)"
@@ -265,6 +284,7 @@ function ConvertTo-SE2Scenario($File, $Library) {
         $station = [string](Get-SE2ScenarioMember $b 'station' '')
         Assert-SE2Scenario ($station -cmatch $script:SE2ScenarioStationPattern) "binding station '$station'"
         $port = Get-SE2ScenarioName $b 'port' $null 'binding'
+        Assert-SE2Scenario ($null -ne $port) 'a binding needs a port'
         Assert-SE2Scenario ($names[$port] -ceq 'port') "binding port '$port' must name a station's port"
         [ordered]@{ station = $station; block = $port }
     })
@@ -281,8 +301,10 @@ function ConvertTo-SE2Scenario($File, $Library) {
     $inventory = @(foreach ($d in @(Get-SE2ScenarioMember $File 'inventory' @())) {
         Assert-SE2ScenarioKeys $d @('block', 'item', 'units') 'an inventory seed'
         $block = Get-SE2ScenarioName $d 'block' $null 'inventory'
+        Assert-SE2Scenario ($null -ne $block) 'an inventory seed needs a block'
         Assert-SE2Scenario ($names.ContainsKey($block) -and $names[$block] -cne 'grid') "inventory block '$block' must name a block"
         $item = [string](Get-SE2ScenarioMember $d 'item' '')
+        Assert-SE2Scenario ($item -ceq 'IronOre') "inventory item '$item': only IronOre is gated for now"
         Assert-SE2Scenario ($Library.items.ContainsKey($item)) "inventory item '$item' (blocks.json items: $(@($Library.items.Keys | Sort-Object) -join ', '))"
         $units = Get-SE2ScenarioNumber $d 'units' 0 0 100000 'inventory'
         Assert-SE2Scenario ($units -gt 0) 'inventory units must be above 0'
@@ -415,7 +437,7 @@ function Get-SE2ScenarioGates($Scenario, $Verify, $Build = $null) {
             if ($seeded.ContainsKey($b.name)) {
                 $seed = $seeded[$b.name]
                 $ore = Get-SE2ScenarioMember $f 'ore' $null
-                $pass = $seed.itemName -cne 'IronOre' -or ($null -ne $ore -and [decimal]$ore -eq [decimal]$seed.units)
+                $pass = ($null -ne $ore -and [decimal]$ore -eq [decimal]$seed.units)
                 & $add ('inventory:' + $b.name) $pass ([ordered]@{ item = $seed.itemName; units = $seed.units; ironOre = $ore })
             } elseif ($b.role -ceq 'cargo') {
                 & $add ('cargo:' + $b.name + ':empty') ((Get-SE2ScenarioMember $f 'stacks' $null) -eq 0) (Get-SE2ScenarioMember $f 'stacks' $null)

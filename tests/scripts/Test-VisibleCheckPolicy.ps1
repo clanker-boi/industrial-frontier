@@ -148,17 +148,24 @@ foreach ($focus in @('SetForegroundWindow', 'LockSetForegroundWindow', 'AllowSet
         'SetActiveWindow', 'SetFocus', 'SwitchToThisWindow', 'ShowWindow', 'ForegroundLockTimeout')) {
     Assert-True (-not $driver.Contains($focus)) "the visible driver must not use $focus"
 }
-# The only foreground machinery: the shared guard and the read-only monitor, started only in the Hidden branch of Invoke-DevRun.
+# No foreground guard, no lock: Hidden only detects, with the read-only monitor, started in the Hidden branch before the launch.
+foreach ($gone in @('Start-SE2ForegroundGuard', 'Lock-SE2Foreground', 'Stop-SE2ForegroundGuard', 'SE2.ForegroundGuard.ps1', 'SetForegroundWindow', 'LockSetForegroundWindow', 'AttachThreadInput')) {
+    Assert-True (-not $driver.Contains($gone)) "Invoke-VisibleCheck must not contain $gone"
+}
 $devRun = (Get-DriverFunction 'Invoke-DevRun').Extent.Text
 $hiddenBlockAt = $devRun.IndexOf('if (-not $driven) {')
 $processStartAt = $devRun.IndexOf('[Diagnostics.Process]::Start($start)')
-foreach ($call in @('Start-SE2ForegroundGuard', 'Lock-SE2Foreground', 'Start-SE2FocusMonitor')) {
-    Assert-True ([regex]::Matches($driver, [regex]::Escape($call)).Count -eq 1) "$call appears exactly once in the driver"
-    $callAt = $devRun.IndexOf($call)
-    Assert-True ($hiddenBlockAt -gt 0 -and $callAt -gt $hiddenBlockAt -and $callAt -lt $processStartAt) "$call runs only in the if (-not `$driven) block, before the process starts"
-}
-Assert-True ($devRun.Contains('Stop-SE2ForegroundGuard') -and $devRun.Contains('Stop-SE2FocusMonitor') -and $devRun.IndexOf('Stop-SE2FocusMonitor') -gt $devRun.IndexOf('Stop-OwnedOnExit')) 'both stop after the owned processes, in the finally'
-Assert-True ($devRun.Contains('Get-SE2FocusViolationMessage') -and $devRun.Contains("`$summary['foregroundGuard']") -and $devRun.Contains('$outcome = 1')) 'an owned foreground sample fails the run and the result records focus and foregroundGuard'
+Assert-True ([regex]::Matches($driver, [regex]::Escape('Start-SE2FocusMonitor')).Count -eq 1) 'Start-SE2FocusMonitor appears exactly once in the driver'
+$monitorAt = $devRun.IndexOf('Start-SE2FocusMonitor')
+Assert-True ($hiddenBlockAt -gt 0 -and $monitorAt -gt $hiddenBlockAt -and $monitorAt -lt $processStartAt) 'the focus monitor starts only in the if (-not $driven) block, before the process starts'
+Assert-True ($devRun.Contains('Stop-SE2FocusMonitor') -and $devRun.IndexOf('Stop-SE2FocusMonitor') -gt $devRun.IndexOf('Stop-OwnedOnExit')) 'the monitor stops after the owned processes, in the finally'
+Assert-True ($devRun.Contains('Get-SE2FocusViolationMessage') -and $devRun.Contains('$outcome = 1') -and $devRun.Contains("`$summary['focus']") -and -not $devRun.Contains('foregroundGuard')) 'an owned foreground sample fails the run and the result records focus, with no foregroundGuard'
+# The monitor is also read during the run: the game taking the foreground stops the run with outcome 1.
+$running = (Get-DriverFunction 'Assert-R01Running').Extent.Text
+Assert-True ($running.Contains('$script:FocusWatch.LiveOwnedSamples -gt 0') -and $running.Contains("VC-FOCUS: ")) 'the running check reads the focus monitor and stops on an owned foreground sample'
+Assert-True ($devRun.Contains('$script:FocusWatch = $focusMonitor') -and $devRun.Contains("StartsWith('VC-FOCUS: ')") -and $devRun.Contains('$outcome = 1')) 'a live focus violation ends the run with outcome 1'
+# Hidden needs one judged step that was not skipped.
+Assert-True ($devRun.Contains('Get-VCStepJudgedCount (Get-VCStepPlan $steps $Mode) $script:R.ran') -and $devRun.Contains('Hidden judged no step')) 'Hidden fails when no step was judged'
 $hiddenArgs = [regex]::Match($devRun, "@\('-allowMultiple', '-hiddenWindow'[^\r\n]*\)").Value
 Assert-True ($hiddenArgs.Contains("'-hiddenWindow', '-nosplash', '-windowed'")) 'the Hidden launch has -hiddenWindow and -windowed, in the lifecycle order'
 Assert-True ($devRun -match '(?s)if \(\$driven\) \{\s*\$arguments = @\(''-allowMultiple'', ''-nosplash'', ''-windowed'', ''-forceDisableCrashReporting''') 'the Driven launch is unchanged'
@@ -268,7 +275,9 @@ Assert-True ((Get-DriverFunction 'Fail').Extent.Text.Contains('Stop-OwnedOnExit'
 # The exit path stops from the in-memory record (run.json may be stale), and kills the launcher by handle as a last resort.
 $onExit = (Get-DriverFunction 'Stop-OwnedOnExit').Extent.Text
 Assert-True ($onExit.Contains('$run = if ($script:OwnedRun) { $script:OwnedRun } else { Read-RunOrNull }')) 'stop from the in-memory run record first'
-Assert-True ($onExit.Contains('$script:Launcher.Kill($true)')) 'the launcher handle is the last resort'
+Assert-True ($onExit.Contains('Stop-ProcessTree $script:Launcher.Id')) 'the launcher handle is the last resort'
+Assert-True ($driver -notmatch '\.Kill\(\$true\)') 'no Process.Kill($true): it does not exist in Windows PowerShell 5.1'
+Assert-True ((Get-DriverFunction 'Stop-ProcessTree').Extent.Text.Contains('taskkill.exe') -and $driver.Contains('/T /F /PID')) 'a process tree is killed with taskkill /T /F /PID'
 Assert-True ($r01.IndexOf('$script:OwnedRun = $run') -ge 0 -and $r01.IndexOf('$script:OwnedRun = $run') -lt $r01.IndexOf('$launcher = [Diagnostics.Process]::Start($start)')) 'the in-memory record is armed before the launch'
 Assert-True ($r01.Contains('$script:Launcher = $launcher')) 'the launcher handle is kept'
 # run.json: replaced with retries; read with full sharing.
@@ -334,14 +343,27 @@ foreach ($launching in 'Invoke-DevRun', 'Invoke-OwnerPlay') {
 }
 Assert-True ($driver.Contains("[string]`$PrelaunchHold = (Join-Path `$HOME '.if-prelaunch-hold.ps1')") -and $driver.Contains('$script:PrelaunchHoldSeconds = 60')) 'the hold hook defaults to ~\.if-prelaunch-hold.ps1, 60 s'
 $hold = (Get-DriverFunction 'Invoke-PrelaunchHold').Extent.Text
-foreach ($needle in @('-WindowStyle Hidden -PassThru', 'if (-not $hold.WaitForExit($script:PrelaunchHoldSeconds * 1000)) {', '$hold.Kill($true)', 'Fail (''the pre-launch hold hook did not finish',
+foreach ($needle in @('-WindowStyle Hidden -PassThru', 'if (-not $hold.WaitForExit($script:PrelaunchHoldSeconds * 1000)) {', 'Stop-ProcessTree $hold.Id', 'Fail (''the pre-launch hold hook did not finish', 'Fail (''the pre-launch hold hook could not be started',
         'if ($hold.ExitCode -ne 0) { Fail (', "Write-Step 'no pre-launch hold hook' ; return")) {
     Assert-True ($hold.Contains($needle)) "the hold hook misses: $needle"
 }
 # The step file's chords are exactly the keys the driver can send.
 $keyMapAst = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -ceq '$KeyMap' }, $true))[0]
 $keyNames = @($keyMapAst.Right.Expression.KeyValuePairs | ForEach-Object { $_.Item1.Value })
-Assert-True ((@($keyNames | Sort-Object) -join ',') -ceq (@($script:VCStepChords | Sort-Object) -join ',')) ('step chords match the driver key map: ' + ($keyNames -join ','))
+Assert-True ((@($keyNames | Sort-Object) -join ',') -ceq (@(@($script:VCStepChords) + @($script:VCComboOnlyChords) | Sort-Object) -join ',')) ('step and combo-only chords together match the driver key map: ' + ($keyNames -join ','))
+Assert-True (@($script:VCStepChords | Where-Object { $_ -cin 'Enter', 'Up', 'Down' }).Count -eq 0) 'a step file may never send Enter, Up or Down'
+Assert-True ($driver.Contains('if ($script:VCComboOnlyChords -ccontains $Chord -and -not $ComboOpen) { throw')) 'Send-R01Chord refuses combo-only keys without -ComboOpen'
+$comboOpenUses = @([regex]::Matches($driver, 'Send-R01Chord [^\r\n]*-ComboOpen')).Count
+$selectBody = [regex]::Match($driver, '(?s)function Select-R01Combo.*?\r?\n}\r?\n').Value
+Assert-True ($comboOpenUses -eq 2 -and @([regex]::Matches($selectBody, '-ComboOpen')).Count -eq 2 -and $selectBody.Contains("Wait-R01State { param(`$x) (Get-VCProp (Get-VCControl `$x `$ControlName) 'open') -eq `$true }")) 'only Select-R01Combo sends combo-only keys, after its popup reads open'
+# A world-changing request is a commit: Send-R01Request marks it before the request file goes out, and the resume waits
+# on lastRequestSeq without ever calling Send-R01Request again (items are never moved twice).
+$sendBody = [regex]::Match($driver, '(?s)function Send-R01Request.*?\r?\n}\r?\n').Value
+$markAt = $sendBody.IndexOf('if ($script:VCStepCommittingRequestOps -ccontains $Op) {')
+Assert-True ($markAt -ge 0 -and $markAt -lt $sendBody.IndexOf('Move-Item -LiteralPath $tmp') -and $sendBody.Contains("Kind = 'request'")) 'Send-R01Request marks a world-changing request as a commit before the file goes out'
+$resumeBody = [regex]::Match($driver, '(?s)function Resume-R01Commit.*?\r?\n}\r?\n').Value
+$requestCase = [regex]::Match($resumeBody, "(?s)'request' \{.*?\r?\n        \}\r?\n").Value
+Assert-True ($requestCase.Contains("'lastRequestSeq') -ge `$seq") -and -not $requestCase.Contains('Send-R01Request') -and -not $resumeBody.Contains('Send-R01Request')) 'the resume of a request waits on lastRequestSeq and never resends'
 Assert-True ($driver.Contains("Copy-SE2LedgerSmokeBuild -ManifestPath `$LedgerBuildManifest")) 'the R01 run uses the hash-pinned Dev build'
 # Clicks go only through the allowlist; no driver code clicks a named control any other way.
 Assert-True ($driver.Contains('if (-not (Test-VCClickName $ControlName)) { throw')) 'clicks must check the allowlist'

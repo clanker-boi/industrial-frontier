@@ -7,11 +7,18 @@
 # PowerShell 5.1 and 7 compatible, ASCII only.
 
 $script:VCStepSchema = 'if-steps/1'
-# The chords a step may send: exactly the launcher's $KeyMap (Test-VisibleCheckPolicy keeps the two equal).
-$script:VCStepChords = @('Ctrl+Shift+I', 'Ctrl+A', 'Enter', 'Up', 'Down')
+# The chords a step may send. Enter, Up and Down are combo-only: after a committing click the keyboard focus stays on
+# that button, so a step's Enter would press it again (a second commit past the allowlist and the commit flag). Only
+# Select-R01Combo sends them, while its popup reads open. Together the two lists are exactly the launcher's $KeyMap
+# (Test-VisibleCheckPolicy keeps them equal).
+$script:VCStepChords = @('Ctrl+Shift+I', 'Ctrl+A')
+$script:VCComboOnlyChords = @('Enter', 'Up', 'Down')
 $script:VCStepTabs = @('Ledger', 'Exchange', 'Diagnostics', 'Settings')
 $script:VCStepCombos = @('IfPanelExchangeBindStation', 'IfPanelExchangeBindCandidate', 'IfPanelExchangeStation', 'IfPanelExchangeSide')
 $script:VCStepRequestOps = @('teleport-quarry', 'teleport-foundry', 'haul', 'teleport', 'move-items')
+# Request ops that change the world: each commits once its request file is out (Send-R01Request), so a pause after it
+# resumes by waiting on lastRequestSeq and never sends it again. Decided here, never by the step file.
+$script:VCStepCommittingRequestOps = @('teleport-quarry', 'teleport-foundry', 'haul', 'teleport', 'move-items')
 $script:VCStepEntityPattern = '^IF-(VR|SC)-[A-Za-z0-9_-]{1,64}$'
 $script:VCStepIdPattern = '^[a-z0-9][a-z0-9-]{0,47}$'
 $script:VCStepNamePattern = '^[A-Za-z][A-Za-z0-9_-]{0,47}$'
@@ -30,7 +37,7 @@ $script:VCStepActionFields = @{
 $script:VCStepCommonActionFields = @('type', 'unless', 'required', 'failDetail')
 $script:VCStepStepFields = @('id', 'title', 'action', 'actions', 'pass', 'timeoutSeconds', 'when', 'skipIf', 'snapshotAs', 'stopOnFail', 'stopUnless')
 $script:VCStepTopFields = @('schema', 'name', 'description', 'vars', 'steps')
-$script:VCStepOps = @('eq', 'ne', 'gt', 'ge', 'lt', 'le', 'in', 'range', 'delta', 'exists')
+$script:VCStepOps = @('eq', 'ne', 'gt', 'ge', 'lt', 'le', 'in', 'range', 'delta', 'exists', 'absent')
 $script:VCStepDeltaCmps = @('eq', 'ge', 'le', 'gt', 'lt')
 $script:VCStepComparisonFields = @('path', 'op', 'value', 'tolerance', 'cmp', 'from', 'what')
 # A click on one of these commits (Resume-R01Commit kinds): the step file must say which kind, so a pause after the button
@@ -260,6 +267,12 @@ function Test-VCStepComparison($Cond, $Context) {
         $has = $r.Found -and $null -ne $actual
         return New-VCVerdict ($has -eq $want) ('{0} exists {1} (actual {2})' -f $label, (Format-VCStepValue $want), $(if ($has) { 'present' } else { 'absent' }))
     }
+    if ($op -ceq 'absent') {
+        return New-VCVerdict (-not $r.Found) ('{0} absent (actual {1})' -f $label, $(if ($r.Found) { 'present' } else { 'absent' }))
+    }
+    # Only exists and absent judge presence. Every other operator needs the path to be there: ne 5, eq null and in [null]
+    # must not pass on a path that is missing (a probe that never published the field).
+    if (-not $r.Found) { return New-VCVerdict $false ('{0} {1}: the path is absent' -f $label, $op) }
     $rv = Resolve-VCStepValue (Get-VCStepField $Cond 'value') $Context
     if (-not $rv.Ok) { return New-VCVerdict $false ('{0}: {1}' -f $label, $rv.Why) }
     $want = $rv.Value
@@ -412,6 +425,18 @@ function Get-VCStepPlan($Doc, [ValidateSet('Driven', 'Hidden')][string]$Mode) {
     return $plan
 }
 
+# How many steps of a Hidden run were really judged: planned to run, ran (their when / skipIf did not skip them) and carry
+# pass conditions. $Ran is the run's step id -> true table. A Hidden run with none judged proves nothing and fails.
+function Get-VCStepJudgedCount($Plan, $Ran) {
+    $n = 0
+    foreach ($e in @($Plan)) {
+        if (-not $e.Run -or -not $Ran.ContainsKey($e.Id)) { continue }
+        $pass = (Get-VCStepRaw $e.Step 'pass').Value
+        if ($null -ne $pass -and @($pass).Count -gt 0) { $n++ }
+    }
+    return $n
+}
+
 # The steps that always count (no when/skipIf); a run reports them plus any conditional step that ran, plus game-exit.
 function Get-VCStepCountedIds($Doc) {
     @(@(Get-VCStepList $Doc 'steps') | Where-Object { -not (Test-VCStepHas $_ 'when') -and -not (Test-VCStepHas $_ 'skipIf') } |
@@ -529,6 +554,8 @@ function Test-VCStepValueSpec($Value, [string]$Where, $Problems, $Known) {
 
 function Test-VCStepConditionSpec($Raw, [string]$Where, $Problems, $Known) {
     if ($Raw -isnot [System.Collections.IList]) { $Problems.Add("${Where}: must be a list of conditions"); return }
+    # An empty list would count as a pass without judging anything.
+    if (@($Raw).Count -eq 0) { $Problems.Add("${Where}: $(($Where -split '\.')[-1]) is an empty list"); return }
     $i = 0
     foreach ($c in $Raw) {
         $w = "$Where[$i]"; $i++
@@ -557,7 +584,8 @@ function Test-VCStepConditionSpec($Raw, [string]$Where, $Problems, $Known) {
             $op = [string](Get-VCStepField $c 'op')
             if ($script:VCStepOps -cnotcontains $op) { $Problems.Add("${w}: unknown operator '$op'"); continue }
             $value = (Get-VCStepRaw $c 'value').Value
-            if ($op -ceq 'exists') { if ((Test-VCStepHas $c 'value') -and $value -isnot [bool]) { $Problems.Add("${w}: exists takes true or false") } }
+            if ($op -ceq 'absent') { if (Test-VCStepHas $c 'value') { $Problems.Add("${w}: absent takes no value") } }
+            elseif ($op -ceq 'exists') { if ((Test-VCStepHas $c 'value') -and $value -isnot [bool]) { $Problems.Add("${w}: exists takes true or false") } }
             elseif (-not (Test-VCStepHas $c 'value')) { $Problems.Add("${w}: $op needs a value") }
             else {
                 Test-VCStepValueSpec $value "$w.value" $Problems $Known
@@ -603,7 +631,8 @@ function Test-VCStepAction($Action, [string]$Where, $Problems, $Known, [int]$Dep
         'chord' {
             $keys = (Get-VCStepRaw $Action 'keys').Value
             $chord = if ($keys -is [System.Collections.IList]) { (@($keys) | ForEach-Object { [string]$_ }) -join '+' } else { '' }
-            if ($script:VCStepChords -cnotcontains $chord) { $Problems.Add("${Where}: keys must be one of the chords $($script:VCStepChords -join ', ') (as a list), not '$chord'") }
+            if ($script:VCComboOnlyChords -ccontains $chord) { $Problems.Add("${Where}: $chord is sent only inside an open combo (use select), never as a step chord") }
+            elseif ($script:VCStepChords -cnotcontains $chord) { $Problems.Add("${Where}: keys must be one of the chords $($script:VCStepChords -join ', ') (as a list), not '$chord'") }
         }
         'click' {
             $control = [string](Get-VCStepField $Action 'control')

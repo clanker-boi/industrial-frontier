@@ -82,7 +82,15 @@ Assert-Refused (New-Case ',"settleSeconds":65,"ledger":{"exchange":true,"binding
 Assert-Refused (New-Case ',"character":{"seat":"AP"}') 'cockpit' $library
 Assert-Refused (New-Case ',"inventory":[{"block":"AP","item":"Gold","units":5}]') "inventory item 'Gold'" $library
 Assert-Refused (New-Case ',"inventory":[{"block":"AP","item":"IronOre","units":0}]') 'above 0' $library
-Assert-Refused (New-Case ',"pads":[{"name":"D","levelWith":"A"}]') 'levelWith must name a ship' $library
+Assert-Refused (New-Case ',"inventory":[{"block":"AP","item":"IronIngot","units":5}]') 'only IronOre is gated' $library
+Assert-Refused (New-Case ',"inventory":[{"item":"IronOre","units":5}]') 'needs a block' $library
+Assert-Refused (New-Case ',"ledger":{"exchange":true,"bindings":[{"station":"quarry"}]}') 'needs a port' $library
+Assert-Refused ($base.Replace('{"name":"B"', '{"name":"B","anchor":null').Replace('"anchor":"A",', '').Replace('%EXTRA%', '')) 'anchor is null' $library
+Assert-Refused (New-Case ',"character":{"seat":null}') 'character.seat is null' $library
+Assert-Refused (New-Case ',"settleSeconds":null') 'settleSeconds is null' $library
+Assert-Refused (New-Case ',"gates":{"distances":[{"to":"AP","max":5}]}') "distance gate from ''" $library
+Assert-Refused (New-Case ',"gates":{"distances":[{"from":"","to":"AP","max":5}]}') "distance gate from ''" $library
+Assert-True ((Get-SE2ScenarioReportName 'flight-seed') -ceq 'flight-seed-scenario-report.json') 'the report file is <name>-scenario-report.json'Assert-Refused (New-Case ',"pads":[{"name":"D","levelWith":"A"}]') 'levelWith must name a ship' $library
 Assert-Refused (New-Case ',"gates":{"distances":[{"from":"AP","to":"Nowhere","max":5}]}') "'Nowhere'" $library
 Assert-Refused (New-Case ',"gates":{"distances":[{"from":"AP","to":"BP"}]}') 'min or max' $library
 Assert-Refused (New-Case ',"settleSeconds":65,"ledger":{"exchange":true,"bindings":[{"station":"quarry","port":"AP"}]}') 'EmptyWorld has no voxels' $library
@@ -204,8 +212,8 @@ try {
     Assert-True ($null -eq (Write-SE2ScenarioSettings $flight $tmp)) 'no settings file when trading is off'
     $settings = Write-SE2ScenarioSettings $depot $tmp
     Assert-True ((Get-Content -LiteralPath $settings -Raw).Trim() -ceq '{"IFExchangeTrading":true}') 'trading on writes the run''s own settings.json'
-    $null = Write-SE2ScenarioReport $report (Join-Path $tmp 'scenario-report.json')
-    Assert-True (((Get-Content -LiteralPath (Join-Path $tmp 'scenario-report.json') -Raw) | ConvertFrom-Json).passed -eq $true) 'the report round-trips'
+    $null = Write-SE2ScenarioReport $report (Join-Path $tmp (Get-SE2ScenarioReportName 'flight-seed'))
+    Assert-True (((Get-Content -LiteralPath (Join-Path $tmp (Get-SE2ScenarioReportName 'flight-seed')) -Raw) | ConvertFrom-Json).passed -eq $true) 'the report round-trips'
 } finally { Remove-Item -LiteralPath $tmp -Recurse -Force }
 Write-Host 'PASS: build facts, the plan file, the settings file and scenario-report.json.'
 

@@ -51,7 +51,7 @@
         "type": "object", "additionalProperties": false, "required": ["block", "item", "units"],
         "properties": {
           "block": { "$ref": "#/$defs/name" },
-          "item": { "type": "string", "description": "A name from blocks.json items." },
+          "item": { "type": "string", "const": "IronOre", "description": "Only IronOre is allowed for now (the only item the gates count); any other item is refused." },
           "units": { "type": "number", "exclusiveMinimum": 0, "maximum": 100000 }
         }
       }

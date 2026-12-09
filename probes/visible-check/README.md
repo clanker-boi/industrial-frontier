@@ -74,7 +74,11 @@ runs both on the shipped files. Shipped: `r01.steps.json` (the R01 check, 15 cou
   (`notches`, `move`), `bind`, `trade` (Preview and Confirm; Confirm is clicked only here), `group`. Any action takes
   `unless`, `required` (default true) and `failDetail`.
 - Conditions: `{path, op, value}` with `op` one of eq, ne, gt, ge, lt, le, in, range, delta (against `before` or
-  `snap:<name>`, with `cmp`), exists; `{verdict: ...}` for a named verdict of `VisibleCheck.Verdicts.ps1`; `{ranStep: id}`.
+  `snap:<name>`, with `cmp`), exists, absent. Only `exists` and `absent` judge presence: every other operator (eq, ne, in,
+  gt, ...) fails when the path is missing, so `ne 5`, `eq null` and `in [null]` never pass on a field the probe did not
+  publish. `absent` passes only when the path is not found and takes no value. Any condition list (`pass`, `when`,
+  `skipIf`, `stopUnless`, `unless`, a wait's `until`) must hold at least one condition: an empty list is refused at
+  validation. `{verdict: ...}` for a named verdict of `VisibleCheck.Verdicts.ps1`; `{ranStep: id}`.
   Paths: `server.quarryPort.ore`, `server.list[-1]`, `server.entities['IF-VR-QP'].ore`, `ui.controls[name=X].checked`.
   Values: literals, `"$var"` (`$requestSeq` is the last Dev request's seq), or `{ref: "before:|now:|snap:<name>:<path>",
   scale, offset, neg}`.
@@ -184,7 +188,11 @@ Enter. Controls below the fold are scrolled into view with the wheel first.
   refuses the launch (exit 2); no file, no hold. The repo ships no hook; use it for a machine-local "not now" check.
 - Hidden never arms the input guard and has no input primitives in its path: an input action in its step file is
   reported SKIP and never runs, and it does not sample input before the launch. The game window is never moved or
-  focused; it is closed with WM_CLOSE to its hidden window, then a kill.
+  focused; it is closed with WM_CLOSE to its hidden window, then a kill. It needs at least one judged step that was not
+  skipped (a step that ran and has `pass` conditions); if every step was skipped or none was judged the run fails
+  (outcome 1) rather than reporting a pass that proved nothing. It uses detection only, no foreground guard or lock:
+  the read-only focus monitor (`SE2.FocusMonitor.ps1`) stops the run with outcome 1 as soon as the game takes the
+  foreground, and the end-of-run focus verdict (`focus`, `focusViolation`, `focusStop` in `hidden-result.json`) fails it too.
 - Driven and R01 (and R01Preflight) also refuse while input keeps arriving: it samples the age of the newest input for 5 s, and
   if it never reached 3 s, something is sending input (hands on the keyboard, an input relay, a jiggler). The refusal and
   the preflight's `InputTools` line name running relay and jiggler tools by process name (Deskflow, Synergy, Barrier,

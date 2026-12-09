@@ -62,7 +62,7 @@ param(
     # (Invoke-VisibleCheck.ps1 -Action OwnerPlay, which launches the released Player package and sends no input).
     # Scenario (probes/scenarios/README.md) builds -ScenarioFile into a save in a fresh disposable world with the Dev pair
     # (Scenario spike), loads a COPY of that save (ScenarioCheck spike, never saved), runs the generic gates over what the
-    # check read, copies the seed to saves/<scenario>-seed and writes scenario-report.json beside it. Hidden, never in the
+    # check read, copies the seed to saves/<scenario>-seed and writes <name>-scenario-report.json beside it. Hidden, never in the
     # default set. A new test is a scenario file (plus, for the visible driver, a step file), not new driver code.
     [ValidateSet('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad', 'Rollback', 'DebugPanel', 'UiProbe', 'LedgerPanel', 'Performance', 'Mutation', 'PhysicalRoundtrip', 'Untouched', 'NeverInitialized', 'Withheld', 'LateDeclare', 'PlayerFresh', 'EnableFlow', 'V1Load', 'CompatPause', 'V2InV1', 'PlayerLateDeclare', 'PanelVisual', 'PanelInput', 'Spikes', 'AnchoredPort', 'EconomyTick', 'W1b', 'W2', 'W3', 'W4', 'PlayerExchange', 'VisibleSeed', 'FlightSeed', 'Scenario')][string[]]$LedgerCase = @('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'),
     [switch]$LedgerDebug,
@@ -1669,7 +1669,7 @@ if ($Mode -eq 'Ledger') {
                 $case['seedSaveName'] = $save
                 $case['seedSaveDir'] = $seedDir
                 $report = New-SE2ScenarioReport $scenario $ScenarioFile $gates $(if ($verify.Count) { $verify[0] } else { $null }) $case.runIds $seedDir
-                $case['scenarioReport'] = Write-SE2ScenarioReport $report (Join-Path (Split-Path -Parent $seedDir) $script:SE2ScenarioReportName)
+                $case['scenarioReport'] = Write-SE2ScenarioReport $report (Join-Path (Split-Path -Parent $seedDir) (Get-SE2ScenarioReportName $scenario.name))
                 $case['gates'] = $gates
                 Write-Host "Ledger case Scenario ($($scenario.name)): seed save $seedDir"
                 Write-Host "Ledger case Scenario ($($scenario.name)): report $($case.scenarioReport)"

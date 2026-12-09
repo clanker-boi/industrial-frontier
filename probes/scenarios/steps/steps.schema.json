@@ -58,7 +58,7 @@
       "additionalProperties": false,
       "properties": {
         "path": { "$ref": "#/$defs/path" },
-        "op": { "enum": [ "eq", "ne", "gt", "ge", "lt", "le", "in", "range", "delta", "exists" ] },
+        "op": { "enum": [ "eq", "ne", "gt", "ge", "lt", "le", "in", "range", "delta", "exists", "absent" ] },
         "value": { "$ref": "#/$defs/value" },
         "tolerance": { "type": "number" },
         "cmp": { "enum": [ "eq", "ge", "le", "gt", "lt" ] },
