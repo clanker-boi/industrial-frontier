@@ -1640,7 +1640,7 @@ if ($Mode -eq 'Ledger') {
                 $probe = $(if ($scenario.ledger.active) { New-SE2LedgerProbe -RunId $runId -Initialize -SaveName $save -Spike 'Scenario' }
                     else { New-SE2LedgerProbe -RunId $runId -SaveName $save -Spike 'Scenario' })
                 $read = Invoke-SE2LedgerLaunch 'scenario-build' $probe ('-startContent:' + $scenario.world) '"phase":"(save(Completed|Failed)|spikeFailed|ledgerFailed)"' `
-                    @{ MinWorldSeconds = 30; CloseCapSeconds = 600; LaunchTimeoutSeconds = 500 }
+                    @{ MinWorldSeconds = 30; CloseCapSeconds = 540; LaunchTimeoutSeconds = 500 }
                 $gate = @(& $gateLaunch $read $true)
                 $buildFacts = Get-SE2ScenarioBuildFacts $scenario $read.Events
                 $read.Check['scenarioBuild'] = $buildFacts
@@ -1656,7 +1656,7 @@ if ($Mode -eq 'Ledger') {
                 $null = Write-SE2ScenarioPlan $scenario $root
                 $null = Write-SE2ScenarioSettings $scenario $appData
                 $read = Invoke-SE2LedgerLaunch 'scenario-check' (New-SE2LedgerProbe -RunId $runId -Spike 'ScenarioCheck') ('-start:' + $checkSave) `
-                    '"phase":"(spikeDone|spikeFailed|ledgerFailed)"' @{ MinWorldSeconds = 30; CloseCapSeconds = 600; LaunchTimeoutSeconds = 500 }
+                    '"phase":"(spikeDone|spikeFailed|ledgerFailed)"' @{ MinWorldSeconds = 30; CloseCapSeconds = 540; LaunchTimeoutSeconds = 500 }
                 $gate = @(& $gateLaunch $read $false)
                 $verify = @($read.Events | Where-Object { [string](Get-SE2EventValue $_ 'phase') -ceq 'scenarioVerify' } | Select-Object -Last 1)
                 $gates = @(Get-SE2ScenarioGates $scenario $(if ($verify.Count) { $verify[0] } else { $null }) $buildFacts)
