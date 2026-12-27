@@ -39,6 +39,7 @@ public sealed class LedgerPanelScreen : ScreenView
     private readonly TextBlock exchangeAccess = Field("IfPanelExchangeAccess");
     private readonly TextBlock exchangeQuote = Field("IfPanelExchangeQuote");
     private readonly TextBlock exchangeCargo = Field("IfPanelExchangeCargo");
+    private readonly TextBlock exchangePriceWarning = Field("IfPanelExchangePriceWarning");
     private readonly TextBlock exchangeFeedback = Field("IfPanelExchangeFeedback");
     private readonly ComboBox exchangeStation = new() { Name = "IfPanelExchangeStation" };
     private readonly ComboBox exchangeSide = new()
@@ -172,6 +173,7 @@ public sealed class LedgerPanelScreen : ScreenView
             RoutingStrategies.Tunnel, handledEventsToo: true);
         AddHandler(InputElement.PointerPressedEvent, (_, _) => confirmGesture.PointerDown(),
             RoutingStrategies.Tunnel, handledEventsToo: true);
+        exchangeConfirm.LostFocus += (_, _) => confirmGesture.FocusLost();
         exchangeConfirm.Click += (_, _) => model?.ConfirmExchange(confirmGesture.StartedAt);
         exchangeEditor.Children.Add(Heading("Station"));
         exchangeEditor.Children.Add(exchangeStation);
@@ -279,7 +281,7 @@ public sealed class LedgerPanelScreen : ScreenView
                             Name = LedgerPanelView.ExchangeExperimentalName, TextWrapping = TextWrapping.Wrap,
                             Text = LedgerPanelView.ExchangeExperimentalText
                         },
-                        exchangeAccess, exchangeBoard, exchangeEditor, exchangeQuote, exchangeCargo, Buttons(exchangeConfirm), exchangeFeedback,
+                        exchangeAccess, exchangeBoard, exchangeEditor, exchangeQuote, exchangeCargo, exchangePriceWarning, Buttons(exchangeConfirm), exchangeFeedback,
                         acknowledgement, acknowledgementFeedback, bindSection,
                         Heading("Recent receipts"), exchangeReceipts
                     }
@@ -365,6 +367,9 @@ public sealed class LedgerPanelScreen : ScreenView
         }
     }
 
+    /// <summary>A press that begins now, for a click raised without a pointer or key (the Dev panel driver).</summary>
+    internal void PressNow() => confirmGesture.PointerDown();
+
     internal void ApplyExchange(ExchangeTabModel exchange)
     {
         applying = true;
@@ -397,10 +402,12 @@ public sealed class LedgerPanelScreen : ScreenView
 
             var quote = exchange.Quote;
             exchangeCargo.Text = quote?.CargoText ?? string.Empty;
+            exchangePriceWarning.Text = exchange.PriceWarning ?? string.Empty;
+            exchangePriceWarning.IsVisible = exchange.PriceWarning is not null;
             exchangeQuote.Text = string.Join(Environment.NewLine,
                 new[]
                     {
-                        quote?.ConfirmText ?? quote?.QuoteText, quote?.Notice, exchange.LimitChange?.Text, exchange.PriceWarning,
+                        quote?.ConfirmText ?? quote?.QuoteText, quote?.Notice, exchange.LimitChange?.Text,
                         quote?.Refusal,
                         quote is null && exchange.CanEdit && exchange.Quantity.Length == 0 ? LedgerPanelView.ExchangeEnterQuantity : null
                     }

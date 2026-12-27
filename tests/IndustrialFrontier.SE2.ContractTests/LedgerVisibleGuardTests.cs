@@ -301,6 +301,7 @@ public sealed class LedgerVisibleGuardTests
         Assert.Single(Regex.Matches(driver, @"RaiseEvent\("));
         // The double click is two clicks in the one UI action.
         Assert.Contains("for (var click = op == \"panel-click\" ? 1 : 2; click > 0; click--)", driver, StringComparison.Ordinal);
+        Assert.Matches(@"screen\.PressNow\(\);[^\n]*\n\s*button\.RaiseEvent", driver);
         // Outside the hidden run the request is answered with an error, never silently dropped.
         Assert.Contains("if (cfg.Spike != LedgerDriverConfig.SpikeSnapshot) detail[\"error\"] = \"SnapshotOnly\";", Probe(), StringComparison.Ordinal);
         var controls = Regex.Matches(driver, @"""(If\w+)""").Select(m => m.Groups[1].Value).ToArray();

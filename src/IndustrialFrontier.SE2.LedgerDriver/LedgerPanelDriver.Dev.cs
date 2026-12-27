@@ -80,7 +80,10 @@ internal static class LedgerPanelDriver
             // A double click is both clicks in this one UI action: the second reaches the model even though the first
             // already disabled the button, so the model's own gate is what stops a second order.
             for (var click = op == "panel-click" ? 1 : 2; click > 0; click--)
+            {
+                screen.PressNow(); // the price guard judges a press by when it began
                 button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            }
             return null;
         }
         return "Refused";

@@ -50,11 +50,29 @@
     },
     {
       "id": "buy",
-      "title": "a double click on Buy: one Applied receipt for 10, port ore +10, quarry stock -10, credits -total; the form empties",
+      "title": "a double click on Buy",
       "actions": [
+        { "type": "snapshot", "as": "pre" },
+        { "type": "request", "op": "panel-double-click", "target": "IfPanelExchangeConfirm" },
+        { "type": "wait", "seconds": 5 }
+      ],
+      "stopOnFail": true
+    },
+    {
+      "id": "buy-new-price",
+      "title": "only if the form shows a price warning (an economy tick raised the price): after the delay, a double click on Buy again",
+      "when": [ { "path": "ui.controls[name=IfPanelExchangePriceWarning].visible", "op": "eq", "value": true } ],
+      "actions": [
+        { "type": "wait", "seconds": 2 },
         { "type": "snapshot", "as": "pre" },
         { "type": "request", "op": "panel-double-click", "target": "IfPanelExchangeConfirm" }
       ],
+      "stopOnFail": true
+    },
+    {
+      "id": "bought",
+      "title": "one Applied receipt for 10, port ore +10, quarry stock -10, credits -total; the form empties",
+      "actions": [ { "type": "wait", "seconds": 1 } ],
       "pass": [
         { "path": "server.receiptCount", "op": "eq", "value": 1 },
         { "path": "server.receipts[-1].outcome", "op": "eq", "value": "Applied" },

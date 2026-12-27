@@ -71,7 +71,9 @@ foreach ($name in 'bound-depot-buy', 'bound-depot-overfill') {
 }
 $doubles = @(Get-VCStepList (Read-Doc 'bound-depot-buy.steps.json') 'steps' | ForEach-Object { Get-VCStepAllActions $_ } |
     Where-Object { [string](Get-VCStepField $_ 'op') -ceq 'panel-double-click' })
-Assert-True ($doubles.Count -eq 1) 'bound-depot-buy double-clicks Buy in one request'
+Assert-True ($doubles.Count -eq 2) 'bound-depot-buy double-clicks Buy in one request'
+$retry = @(Get-VCStepList (Read-Doc 'bound-depot-buy.steps.json') 'steps' | Where-Object { [string](Get-VCStepField $_ 'id') -ceq 'buy-new-price' })
+Assert-True ($retry.Count -eq 1 -and ((Get-VCStepRaw $retry[0] 'when').Value | ConvertTo-Json -Compress) -clike '*IfPanelExchangePriceWarning*.visible*') 'Buy is pressed again only when the form shows the price warning'
 Assert-True ((@($smoke.steps | ForEach-Object { $_.id }) -join ',') -ceq 'load,teleport-quarry-port,move-from-empty-port,teleport-foundry-port') 'haul-smoke steps'
 $req = @(foreach ($st in @($smoke.steps)) { foreach ($a in @(Get-VCStepAllActions $st)) { if ($a.type -ceq 'request') { '{0}:{1}{2}{3}' -f $a.op, (Get-VCStepField $a 'target'), (Get-VCStepField $a 'from'), (Get-VCStepField $a 'to') } } })
 Assert-True (($req -join ',') -ceq 'teleport:IF-VR-QP,move-items:IF-VR-QPIF-VR-FP,teleport:IF-VR-FP') ('haul-smoke requests: ' + ($req -join ','))

@@ -100,6 +100,10 @@ public sealed class LedgerPanelLayoutTests
     }
 
     [Fact]
+    public void TheConfirmButtonLosingFocusReleasesHeldKeys() =>
+        Assert.Contains("exchangeConfirm.LostFocus += (_, _) => confirmGesture.FocusLost();", Screen, StringComparison.Ordinal);
+
+    [Fact]
     public void NoControlUsesAFixedWidthOrHeightExceptThePanelWidth()
     {
         var fixedSizes = Regex.Matches(Screen, @"(?<![\w.])(Width|Height)\s*=\s*([^,\r\n}]+)").Select(m => m.Value.Trim()).ToArray();

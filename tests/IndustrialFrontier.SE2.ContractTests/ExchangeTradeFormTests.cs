@@ -277,6 +277,46 @@ public sealed class ExchangeTradeFormTests
         Assert.Equal(next.LimitTotal, form.Model.BeginConfirm(press.StartedAt)?.Order.LimitTotal);
     }
 
+    [Fact]
+    public void AKeyUpMissedWhenFocusLeftDoesNotSwallowTheNextPress()
+    {
+        const int enter = 13;
+        var now = 10_000L;
+        var press = new ConfirmGesture(() => now);
+        press.KeyDown(enter); // confirms; the button disables, focus leaves and the release is never seen
+        press.FocusLost();
+
+        now += 5_000;
+        press.KeyDown(enter);
+
+        Assert.Equal(now, press.StartedAt);
+    }
+
+    [Fact]
+    public void AKeyStillHeldWhenFocusLeftIsNotANewPress()
+    {
+        const int enter = 13;
+        var now = 10_000L;
+        var press = new ConfirmGesture(() => now);
+        press.KeyDown(enter);
+        press.FocusLost();
+
+        now += 1_000; // the longest delay before the first repeat
+        press.KeyDown(enter);
+        for (var repeat = 0; repeat < 100; repeat++)
+        {
+            now += repeat % 2 == 0 ? 33 : 400;
+            press.KeyDown(enter);
+            if (repeat == 50) press.FocusLost();
+        }
+        Assert.Equal(10_000L, press.StartedAt);
+
+        press.KeyUp(enter);
+        now += 10;
+        press.KeyDown(enter);
+        Assert.Equal(now, press.StartedAt);
+    }
+
     [Theory]
     [InlineData(TradeSide.Buy, 200)]
     [InlineData(TradeSide.Sell, 400)]
