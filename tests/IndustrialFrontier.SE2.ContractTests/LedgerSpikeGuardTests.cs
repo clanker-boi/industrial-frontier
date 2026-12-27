@@ -106,6 +106,44 @@ public sealed class LedgerSpikeGuardTests
     }
 
     [Fact]
+    public void SpawnSpikeFollowsTheSurveyAndVerifyRules()
+    {
+        var run = Guid.NewGuid();
+        var own = "-start:IF-R00-" + run.ToString("N");
+        bool Valid(string start, string spike, bool initialize = false) =>
+            LedgerDriverConfig.IsValidSpike(["-hiddenWindow", start], spike, run, 0, false, initialize, null, null, null, false, false, null);
+        Assert.True(Valid(LedgerDriverConfig.FixtureContentStart, LedgerDriverConfig.SpikeSpawnSurvey));
+        Assert.True(Valid(own, LedgerDriverConfig.SpikeSpawnVerify));
+        Assert.False(Valid(own, LedgerDriverConfig.SpikeSpawnSurvey));
+        Assert.False(Valid(LedgerDriverConfig.FixtureContentStart, LedgerDriverConfig.SpikeSpawnVerify));
+        Assert.False(Valid(LedgerDriverConfig.FixtureContentStart, LedgerDriverConfig.SpikeSpawnSurvey, initialize: true));
+        Assert.True(LedgerDriverConfig.IsValidSpikeSave(LedgerDriverConfig.SpikeSpawnSurvey, "IF-R00-x"));
+        Assert.False(LedgerDriverConfig.IsValidSpikeSave(LedgerDriverConfig.SpikeSpawnVerify, "IF-R00-x"));
+    }
+
+    [Fact]
+    public void SpawnProbeWritesOnlyInItsSurveyGuardedRegion()
+    {
+        var probe = File.ReadAllText(Path.Combine(Repo(), "src", "IndustrialFrontier.SE2.LedgerDriver", "LedgerSpawnProbe.Dev.cs"));
+        Assert.DoesNotMatch(new Regex(@"HarmonyLib|System\.Reflection|BindingFlags|GetField\(|GetMethod\(|Activator\.|SaveGame|Steam|HttpClient|Socket"), probe);
+        Assert.DoesNotMatch(new Regex(@"GridsNeedSupport|SetGridMotion\(|AddBlockToGrid\(|new GridBuilder\(|ChangeBuildProgress|AddItem\w*\(|RemoveItem\w*\(|Transfer\w*\(|ModifyCredits"), probe);
+        Assert.Equal(["LedgerSpikeNative.AttachPort(", "LedgerSpikeNative.Deposit(", "LedgerSpikeNative.Grind(", "LedgerSpikeNative.RemoveBlock(", "LedgerSpikeNative.SpawnBlocks("],
+            Regex.Matches(probe, @"(?<!new )LedgerSpikeNative\.\w+\(").Select(m => m.Value).Distinct().Order(StringComparer.Ordinal).ToArray());
+        var start = probe.IndexOf("// ---- SPAWN WRITES", StringComparison.Ordinal);
+        var end = probe.IndexOf("// ---- END SPAWN WRITES", StringComparison.Ordinal);
+        Assert.True(start > 0 && end > start);
+        Assert.DoesNotContain("LedgerSpikeNative.", probe[..start] + probe[end..], StringComparison.Ordinal);
+        // Each of the six writing members checks for the survey first.
+        Assert.Equal(6, Regex.Matches(probe[start..end], @"if \(!Survey\b").Count);
+        // 2 s ticks: the crates placed last still get the engine's worst-case anchor test plus the margin.
+        int Value(string name) => Regex.Match(probe, name + @" = ([\d +]+);").Groups[1].Value.Split('+').Sum(int.Parse);
+        Assert.True(2 * Value("WindowTicks") >= Value("AnchorTestWorstSeconds") + Value("AnchorTestMarginSeconds"));
+        // The grinder's call lives in the native wrapper only.
+        var native = File.ReadAllText(Path.Combine(Repo(), "src", "IndustrialFrontier.SE2.LedgerDriver", "LedgerSpikeNative.Dev.cs"));
+        Assert.Single(Regex.Matches(native, @"block\.ChangeBuildProgress\("));
+    }
+
+    [Fact]
     public void W1bSpikeFollowsTheSurveyAndVerifyRules()
     {
         var run = Guid.NewGuid();

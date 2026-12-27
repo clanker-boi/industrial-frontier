@@ -615,6 +615,7 @@ internal static class LedgerSpikeProbes
         server is null ? null
             : LedgerDriverConfig.IsAnchorSpike(cfg.Spike) ? new LedgerAnchorProbe(cfg, server, done)
             : LedgerDriverConfig.IsW1bSpike(cfg.Spike) ? new LedgerW1bProbe(cfg, server, done)
+            : LedgerDriverConfig.IsSpawnSpike(cfg.Spike) ? new LedgerSpawnProbe(cfg, server, done)
             : new LedgerSpikeProbe(cfg, server, done);
 #endif
 }
