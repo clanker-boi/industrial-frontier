@@ -242,12 +242,11 @@ public sealed class LedgerVisibleGuardTests
         // The B1 ship and dock pads spawn only in FlightSeed: SpawnFlight checks Flight too, and is called only behind it.
         Assert.Contains("if (!Survey || !Flight) return;", probe, StringComparison.Ordinal);
         Assert.Single(Regex.Matches(probe, @"if \(Flight\) SpawnFlight\("));
-        // Visible covers the windowed Visible run and the hidden Snapshot run (the same state file and requests); only the
-        // windowed run reads the panel.
+        // Visible covers the windowed Visible run and the hidden Snapshot run (the same state file and requests); both read
+        // the panel.
         Assert.Contains("private bool Visible => LedgerDriverConfig.IsStateSpike(cfg.Spike);", probe, StringComparison.Ordinal);
-        Assert.Contains("private bool Watched => cfg.Spike == LedgerDriverConfig.SpikeVisible;", probe, StringComparison.Ordinal);
-        Assert.Contains("if (Watched) ui.Observe();", probe, StringComparison.Ordinal);
-        Assert.Contains("if (Watched) ui.Read(panel => Write(panel));", probe, StringComparison.Ordinal);
+        Assert.Contains("if (Visible) ui.Observe();", probe, StringComparison.Ordinal);
+        Assert.Contains("if (Visible) ui.Read(panel => Write(panel));", probe, StringComparison.Ordinal);
         foreach (Match write in Regex.Matches(probe, @"(LedgerSpikeNative|DevCharacterPlacement)\.\w+\("))
             Assert.True(write.Index > start && write.Index < end || write.Index > visibleStart && write.Index < visibleEnd, write.Value);
         Assert.Single(Regex.Matches(probe[start..end], @"DevCharacterPlacement\.Teleport\("));
@@ -286,8 +285,30 @@ public sealed class LedgerVisibleGuardTests
         var handle = ProbeSourceScan.Method(masked, "HandleRequest").Body(probe);
         Assert.Contains("if (request is null || request.Seq <= lastRequestSeq) return;", handle, StringComparison.Ordinal);
         Assert.Contains("UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow", probe, StringComparison.Ordinal);
-        Assert.Equal(["\"dump-port-facts\"", "\"haul\"", "\"move-items\"", "\"teleport\"", "\"teleport-foundry\"", "\"teleport-quarry\""],
+        Assert.Equal(["\"dump-port-facts\"", "\"haul\"", "\"move-items\"", "\"panel-click\"", "\"panel-double-click\"", "\"panel-open\"", "\"panel-set\"",
+                "\"panel-tab\"", "\"teleport\"", "\"teleport-foundry\"", "\"teleport-quarry\""],
             Regex.Matches(handle, @"case (""[\w-]+""):").Select(m => m.Groups[1].Value).Order(StringComparer.Ordinal).ToArray());
+    }
+
+    [Fact]
+    public void ThePanelDriverRunsOnlyInTheHiddenRunAndOnlyPressesTheOrderForm()
+    {
+        var driver = File.ReadAllText(Path.Combine(Repo(), "src", "IndustrialFrontier.SE2.LedgerDriver", "LedgerPanelDriver.Dev.cs"));
+        // The first statement: nothing at all happens outside the hidden Snapshot spike (never where a trade must be a real click).
+        Assert.Equal("if(cfg.Spike!=LedgerDriverConfig.SpikeSnapshot)return",
+            ProbeSourceScan.Method(ProbeSourceScan.Mask(driver), "Run").FirstStatement);
+        Assert.Contains("if (!control.IsEffectivelyEnabled || !control.IsEffectivelyVisible) return \"NotUsable\";", driver, StringComparison.Ordinal);
+        Assert.Single(Regex.Matches(driver, @"RaiseEvent\("));
+        // The double click is two clicks in the one UI action.
+        Assert.Contains("for (var click = op == \"panel-click\" ? 1 : 2; click > 0; click--)", driver, StringComparison.Ordinal);
+        Assert.Matches(@"screen\.PressNow\(\);[^\n]*\n\s*button\.RaiseEvent", driver);
+        // Outside the hidden run the request is answered with an error, never silently dropped.
+        Assert.Contains("if (cfg.Spike != LedgerDriverConfig.SpikeSnapshot) detail[\"error\"] = \"SnapshotOnly\";", Probe(), StringComparison.Ordinal);
+        var controls = Regex.Matches(driver, @"""(If\w+)""").Select(m => m.Groups[1].Value).ToArray();
+        Assert.All(controls, name => Assert.StartsWith("IfPanelExchange", name));
+        Assert.DoesNotContain(controls, name => Regex.IsMatch(name, "Acknowledge|Enable|SetUp|Bind|Initialize|Advance"));
+        Assert.DoesNotMatch(new Regex(@"ExchangeHost|\.Submit\w*\(|StationOrder|LedgerCommandContext|ApplyStationTrade|\.Focus\(|SaveSettings|File\.|Directory\."),
+            ProbeSourceScan.Mask(driver));
     }
 
     [Fact]
@@ -299,7 +320,7 @@ public sealed class LedgerVisibleGuardTests
         var policy = File.ReadAllText(Path.Combine(root, "scripts", "SE2.PlayerPackage.ps1"));
         var types = Regex.Match(policy, @"\$script:IFForbiddenTypes = '([^']+)'");
         Assert.True(types.Success);
-        foreach (var type in new[] { "LedgerVisibleProbe", "LedgerVisibleProbes", "LedgerVisibleUi" })
+        foreach (var type in new[] { "LedgerVisibleProbe", "LedgerVisibleProbes", "LedgerVisibleUi", "LedgerPanelDriver" })
             Assert.Matches(new Regex(types.Groups[1].Value), type);
         Assert.DoesNotMatch(new Regex(types.Groups[1].Value), "LedgerVisibleProbeX");
         var strings = Regex.Match(policy, @"\$script:IFForbiddenStrings = '([^']+)'");

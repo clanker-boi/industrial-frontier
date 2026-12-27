@@ -38,6 +38,8 @@ public sealed class LedgerPanelScreen : ScreenView
     private readonly TextBlock exchangeReceipts = Field(LedgerPanelView.ExchangeReceiptsName);
     private readonly TextBlock exchangeAccess = Field("IfPanelExchangeAccess");
     private readonly TextBlock exchangeQuote = Field("IfPanelExchangeQuote");
+    private readonly TextBlock exchangeCargo = Field("IfPanelExchangeCargo");
+    private readonly TextBlock exchangePriceWarning = Field("IfPanelExchangePriceWarning");
     private readonly TextBlock exchangeFeedback = Field("IfPanelExchangeFeedback");
     private readonly ComboBox exchangeStation = new() { Name = "IfPanelExchangeStation" };
     private readonly ComboBox exchangeSide = new()
@@ -46,10 +48,15 @@ public sealed class LedgerPanelScreen : ScreenView
     };
     private readonly TextBox exchangeQuantity = new()
     {
-        Name = "IfPanelExchangeQuantity", MaxLength = 20, Text = "1"
+        Name = LedgerPanelView.ExchangeQuantityName, MaxLength = 20, Watermark = "Whole units"
     };
-    private readonly Button exchangePreview = ActionButton(LedgerPanelView.ExchangePreviewName, LedgerPanelView.ExchangePreviewLabel);
-    private readonly Button exchangeConfirm = ActionButton(LedgerPanelView.ExchangeConfirmName, LedgerPanelView.ExchangeConfirmLabel);
+    private readonly Button exchangeMax = ActionButton(LedgerPanelView.ExchangeMaxName, LedgerPanelView.ExchangeMaxLabel);
+    private readonly (Button Button, long Units)[] exchangePresets = LedgerPanelView.ExchangePresets
+        .Select(units => (ActionButton(LedgerPanelView.ExchangePresetName(units), LedgerPanelView.ExchangePresetLabel(units)),
+            units)).ToArray();
+    private readonly Button exchangeConfirm = ActionButton(LedgerPanelView.ExchangeConfirmName, LedgerPanelView.ExchangeBuyLabel);
+    private int renderedQuantity = -1;
+    private readonly ConfirmGesture confirmGesture = new();
     private readonly StackPanel exchangeEditor = new() { Spacing = 6, IsVisible = false };
     private readonly StackPanel acknowledgement = new() { Spacing = 6, IsVisible = false };
     private readonly ComboBox uncertainOrder = new() { Name = "IfPanelExchangeUncertainOrder" };
@@ -146,22 +153,35 @@ public sealed class LedgerPanelScreen : ScreenView
             combo.DropDownOpened += (_, _) => CloseIfLocked(combo);
         exchangeStation.SelectionChanged += (_, _) => { if (!RevertLocked(exchangeStation)) ExchangeEdited(); };
         exchangeSide.SelectionChanged += (_, _) => { if (!RevertLocked(exchangeSide)) ExchangeEdited(); };
-        exchangeQuantity.TextChanged += (_, _) => ExchangeEdited();
-        exchangePreview.Click += (_, _) =>
+        // The property change, not TextChanged: it is raised inside the set, so the applying guard covers our own writes.
+        exchangeQuantity.PropertyChanged += (_, e) => { if (e.Property == TextBox.TextProperty) ExchangeEdited(); };
+        exchangeMax.Click += (_, _) =>
         {
-            var index = exchangeStation.SelectedIndex;
-            if (index >= 0 && index < exchangeRows.Count)
-                model?.PreviewExchange(exchangeRows[index].Station.Id,
-                    exchangeSide.SelectedIndex == 1 ? TradeSide.Sell : TradeSide.Buy, exchangeQuantity.Text);
+            if (OrderForm() is { } order) model?.ChooseMaxExchange(order.StationId, order.Side);
         };
-        exchangeConfirm.Click += (_, _) => model?.ConfirmExchange();
+        foreach (var (button, units) in exchangePresets)
+            button.Click += (_, _) =>
+            {
+                if (OrderForm() is { } order) model?.ChooseExchange(order.StationId, order.Side, units);
+            };
+        // Tunnelled from the screen, handled or not, so the press is timed before any button sees it.
+        AddHandler(InputElement.KeyDownEvent, (_, e) =>
+        {
+            if (e.Key is Key.Enter or Key.Space) confirmGesture.KeyDown((int)e.Key);
+        }, RoutingStrategies.Tunnel, handledEventsToo: true);
+        AddHandler(InputElement.KeyUpEvent, (_, e) => confirmGesture.KeyUp((int)e.Key),
+            RoutingStrategies.Tunnel, handledEventsToo: true);
+        AddHandler(InputElement.PointerPressedEvent, (_, _) => confirmGesture.PointerDown(),
+            RoutingStrategies.Tunnel, handledEventsToo: true);
+        exchangeConfirm.LostFocus += (_, _) => confirmGesture.FocusLost();
+        exchangeConfirm.Click += (_, _) => model?.ConfirmExchange(confirmGesture.StartedAt);
         exchangeEditor.Children.Add(Heading("Station"));
         exchangeEditor.Children.Add(exchangeStation);
         exchangeEditor.Children.Add(Heading("Order side"));
         exchangeEditor.Children.Add(exchangeSide);
         exchangeEditor.Children.Add(Heading("Whole units"));
         exchangeEditor.Children.Add(exchangeQuantity);
-        exchangeEditor.Children.Add(Buttons(exchangePreview, exchangeConfirm));
+        exchangeEditor.Children.Add(Buttons([exchangeMax, .. exchangePresets.Select(preset => preset.Button)]));
 
         uncertainOrder.SelectionChanged += (_, _) =>
         {
@@ -261,7 +281,7 @@ public sealed class LedgerPanelScreen : ScreenView
                             Name = LedgerPanelView.ExchangeExperimentalName, TextWrapping = TextWrapping.Wrap,
                             Text = LedgerPanelView.ExchangeExperimentalText
                         },
-                        exchangeAccess, exchangeBoard, exchangeEditor, exchangeQuote, exchangeFeedback,
+                        exchangeAccess, exchangeBoard, exchangeEditor, exchangeQuote, exchangeCargo, exchangePriceWarning, Buttons(exchangeConfirm), exchangeFeedback,
                         acknowledgement, acknowledgementFeedback, bindSection,
                         Heading("Recent receipts"), exchangeReceipts
                     }
@@ -347,6 +367,9 @@ public sealed class LedgerPanelScreen : ScreenView
         }
     }
 
+    /// <summary>A press that begins now, for a click raised without a pointer or key (the Dev panel driver).</summary>
+    internal void PressNow() => confirmGesture.PointerDown();
+
     internal void ApplyExchange(ExchangeTabModel exchange)
     {
         applying = true;
@@ -357,15 +380,37 @@ public sealed class LedgerPanelScreen : ScreenView
             exchangeAccess.Text = exchange.ReadOnlyReason ?? string.Empty;
             exchangeAccess.IsVisible = exchange.ReadOnlyReason is not null;
             exchangeEditor.IsVisible = exchange.ReadOnlyReason is null;
+            // The lists show the model's station and side (a held order's own), never a fresh screen's defaults.
+            // Before Lock, which remembers the selection it holds.
+            for (var index = 0; index < exchangeRows.Count; index++)
+                if (exchangeRows[index].Station.Id == exchange.StationId) exchangeStation.SelectedIndex = index;
+            if (exchange.StationId.Length > 0) exchangeSide.SelectedIndex = exchange.Side == TradeSide.Sell ? 1 : 0;
             Lock(exchangeStation, !exchange.CanEdit);
             Lock(exchangeSide, !exchange.CanEdit);
             exchangeQuantity.IsEnabled = exchange.CanEdit;
-            exchangePreview.IsEnabled = exchange.CanEdit && exchangeStation.SelectedIndex >= 0;
+            if (renderedQuantity != exchange.QuantityVersion)
+            {
+                renderedQuantity = exchange.QuantityVersion;
+                exchangeQuantity.Text = exchange.Quantity;
+            }
+            exchangeMax.IsEnabled = exchange.CanEdit && exchangeStation.SelectedIndex >= 0;
+            foreach (var (button, _) in exchangePresets) button.IsEnabled = exchangeMax.IsEnabled;
             exchangeConfirm.IsEnabled = exchange.CanConfirm;
+            exchangeConfirm.IsVisible = exchange.ReadOnlyReason is null;
+            if (exchangeConfirm.Content is TextBlock confirmLabel)
+                confirmLabel.Text = exchange.Side == TradeSide.Sell ? LedgerPanelView.ExchangeSellLabel : LedgerPanelView.ExchangeBuyLabel;
 
             var quote = exchange.Quote;
+            exchangeCargo.Text = quote?.CargoText ?? string.Empty;
+            exchangePriceWarning.Text = exchange.PriceWarning ?? string.Empty;
+            exchangePriceWarning.IsVisible = exchange.PriceWarning is not null;
             exchangeQuote.Text = string.Join(Environment.NewLine,
-                new[] { quote?.ConfirmText ?? quote?.QuoteText, quote?.Notice, exchange.LimitChange?.Text, quote?.Refusal }
+                new[]
+                    {
+                        quote?.ConfirmText ?? quote?.QuoteText, quote?.Notice, exchange.LimitChange?.Text,
+                        quote?.Refusal,
+                        quote is null && exchange.CanEdit && exchange.Quantity.Length == 0 ? LedgerPanelView.ExchangeEnterQuantity : null
+                    }
                     .Where(text => !string.IsNullOrWhiteSpace(text)));
             exchangeFeedback.Text = exchange.LastDiagnostics is { } traded
                 ? exchange.Status + Environment.NewLine + "Reason: " + traded.Code : exchange.Status;
@@ -535,9 +580,19 @@ public sealed class LedgerPanelScreen : ScreenView
         return true;
     }
 
+    private (string StationId, TradeSide Side)? OrderForm()
+    {
+        var index = exchangeStation.SelectedIndex;
+        return index >= 0 && index < exchangeRows.Count
+            ? (exchangeRows[index].Station.Id, exchangeSide.SelectedIndex == 1 ? TradeSide.Sell : TradeSide.Buy)
+            : null;
+    }
+
+    // The live preview: every change of station, side or quantity reprices the order. Nothing runs per frame.
     private void ExchangeEdited()
     {
-        if (!applying) model?.EditExchange();
+        if (!applying && OrderForm() is { } order)
+            model?.PreviewExchange(order.StationId, order.Side, exchangeQuantity.Text);
     }
 
     internal bool WasDisposed => Volatile.Read(ref wasDisposed) != 0;
@@ -738,6 +793,7 @@ internal sealed class LedgerPanelViewModel : ScreenViewModel
     {
         screen = view;
         screen.Apply(displayed);
+        exchange.Open();
         screen.ApplyExchange(exchange);
         screen.ApplyBinding(binding, CanCopyDiagnostics, copyStatus);
     }
@@ -831,13 +887,6 @@ internal sealed class LedgerPanelViewModel : ScreenViewModel
         if (!IsClosing) actions.SetExchangeTrading(enabled);
     }
 
-    internal void EditExchange()
-    {
-        if (IsClosing) return;
-        exchange.Edit();
-        screen?.ApplyExchange(exchange);
-    }
-
     internal void PreviewExchange(string stationId, TradeSide side, string? quantity)
     {
         if (IsClosing) return;
@@ -845,10 +894,24 @@ internal sealed class LedgerPanelViewModel : ScreenViewModel
         screen?.ApplyExchange(exchange);
     }
 
-    internal void ConfirmExchange()
+    internal void ChooseExchange(string stationId, TradeSide side, long units)
     {
         if (IsClosing) return;
-        var confirmation = exchange.BeginConfirm();
+        exchange.Choose(stationId, side, units, NewNonce());
+        screen?.ApplyExchange(exchange);
+    }
+
+    internal void ChooseMaxExchange(string stationId, TradeSide side)
+    {
+        if (IsClosing) return;
+        exchange.ChooseMax(stationId, side, NewNonce());
+        screen?.ApplyExchange(exchange);
+    }
+
+    internal void ConfirmExchange(long pressedAt)
+    {
+        if (IsClosing) return;
+        var confirmation = exchange.BeginConfirm(pressedAt);
         screen?.ApplyExchange(exchange);
         if (confirmation is not null) actions.SubmitExchange(this, confirmation);
     }

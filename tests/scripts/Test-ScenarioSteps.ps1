@@ -61,6 +61,19 @@ Assert-True (@($plan | Where-Object { -not $_.Run -and $_.Skip -cne 'input actio
 Assert-True (@(Get-VCStepPlan $r01 'Driven' | Where-Object { -not $_.Run }).Count -eq 0) 'Driven runs every step'
 $smoke = Read-Doc 'haul-smoke.steps.json'
 Assert-True (@(Get-VCStepPlan $smoke 'Hidden' | Where-Object { -not $_.Run }).Count -eq 0) 'haul-smoke needs no input'
+foreach ($name in 'bound-depot-buy', 'bound-depot-overfill') {
+    $panel = Read-Doc "$name.steps.json"
+    Assert-True (@(Get-VCStepModeProblems $panel 'Hidden').Count -eq 0 -and @(Get-VCStepPlan $panel 'Hidden' | Where-Object { -not $_.Run }).Count -eq 0) "$name runs whole in Hidden mode"
+    Assert-True (@(Get-VCStepModeProblems $panel 'Driven').Count -gt 0) "$name names panel requests a Driven run refuses"
+    $planned = $false
+    try { $null = Get-VCStepPlan $panel 'Driven'; $planned = $true } catch { Assert-True ($_.Exception.Message -clike '*only in the Hidden run*') "the Driven plan of $name says why" }
+    Assert-True (-not $planned) "a Driven plan of $name is refused"
+}
+$doubles = @(Get-VCStepList (Read-Doc 'bound-depot-buy.steps.json') 'steps' | ForEach-Object { Get-VCStepAllActions $_ } |
+    Where-Object { [string](Get-VCStepField $_ 'op') -ceq 'panel-double-click' })
+Assert-True ($doubles.Count -eq 2) 'bound-depot-buy double-clicks Buy in one request'
+$retry = @(Get-VCStepList (Read-Doc 'bound-depot-buy.steps.json') 'steps' | Where-Object { [string](Get-VCStepField $_ 'id') -ceq 'buy-new-price' })
+Assert-True ($retry.Count -eq 1 -and ((Get-VCStepRaw $retry[0] 'when').Value | ConvertTo-Json -Compress) -clike '*IfPanelExchangePriceWarning*.visible*') 'Buy is pressed again only when the form shows the price warning'
 Assert-True ((@($smoke.steps | ForEach-Object { $_.id }) -join ',') -ceq 'load,teleport-quarry-port,move-from-empty-port,teleport-foundry-port') 'haul-smoke steps'
 $req = @(foreach ($st in @($smoke.steps)) { foreach ($a in @(Get-VCStepAllActions $st)) { if ($a.type -ceq 'request') { '{0}:{1}{2}{3}' -f $a.op, (Get-VCStepField $a 'target'), (Get-VCStepField $a 'from'), (Get-VCStepField $a 'to') } } })
 Assert-True (($req -join ',') -ceq 'teleport:IF-VR-QP,move-items:IF-VR-QPIF-VR-FP,teleport:IF-VR-FP') ('haul-smoke requests: ' + ($req -join ','))
@@ -116,7 +129,7 @@ Assert-Refused '{"id":"a","title":"t","bogus":1,"actions":[]}' "unknown step fie
 Assert-Refused '{"id":"a","title":"t","actions":[{"type":"click","control":"IfPanelExchangeTrading"}]}' 'commits: it needs commit'
 Assert-Refused '{"id":"a","title":"t","actions":[{"type":"click","control":"IfPanelExchangeTrading","commit":{"kind":"setup"}}]}' "not 'setup'"
 Assert-Refused '{"id":"a","title":"t","actions":[{"type":"click","control":"IfPanelExchangeTrading","commit":{"kind":"trading"}}]}' 'needs expected true or false'
-Assert-Refused '{"id":"a","title":"t","actions":[{"type":"click","control":"IfPanelExchangePreview","commit":{"kind":"trading","expected":true}}]}' 'does not commit'
+Assert-Refused '{"id":"a","title":"t","actions":[{"type":"click","control":"IfPanelExchangeBind","commit":{"kind":"trading","expected":true}}]}' 'does not commit'
 Assert-Refused '{"id":"a","title":"t","actions":[{"type":"click","control":"IfPanelExchangeConfirm"}]}' 'clicked only by the trade action'
 Assert-Refused '{"id":"a","title":"t","actions":[{"type":"chord","keys":["Alt","F4"]}]}' 'keys must be one of the chords'
 Assert-Refused '{"id":"a","title":"t","actions":[{"type":"tab","header":"Secrets"}]}' "unknown tab 'Secrets'"
@@ -254,7 +267,7 @@ Assert-True ($null -eq (ConvertTo-VCCommit $null)) 'no commit'
 Assert-True ((Get-VCPauseOutcome @{ Kind = 'setup' } 0) -ceq 'resume') 'a pause after a commit resumes'
 Assert-True ((Get-VCPauseOutcome @{ Kind = 'receipt' } 3 3) -ceq 'resume') 'even after redos, a commit resumes and never redoes'
 Assert-True ((Get-VCPauseOutcome @{ Kind = 'request'; Seq = 4; Op = 'move-items' } 0) -ceq 'resume') 'a pause after a world-changing request resumes and never resends it'
-Assert-True ((@($script:VCStepCommittingRequestOps | Sort-Object) -join ',') -ceq (@($script:VCStepRequestOps | Where-Object { $_ -cne 'dump-port-facts' } | Sort-Object) -join ',')) 'every request op but the read-only dump-port-facts changes the world, so every one of those commits'
+Assert-True ((@($script:VCStepCommittingRequestOps | Sort-Object) -join ',') -ceq (@($script:VCStepRequestOps | Where-Object { $_ -cnotin 'dump-port-facts', 'panel-open', 'panel-tab', 'panel-set' } | Sort-Object) -join ',')) 'every request op that can change the world commits (panel-click may trade; the read-only dump and the form-only panel ops do not)'
 Assert-True ($script:VCStepRequestOps -ccontains 'dump-port-facts' -and $script:VCStepCommittingRequestOps -cnotcontains 'dump-port-facts') 'dump-port-facts is a read-only request: allowed, never a commit'
 Assert-True (@($script:VCStepActionFields['request']) -cnotcontains 'commit') 'a step file cannot say whether a request commits'
 Assert-Refused '{"id":"a","title":"t","actions":[{"type":"request","op":"haul","units":1,"commit":{"kind":"bind"}}]}' "action request has no field 'commit'"

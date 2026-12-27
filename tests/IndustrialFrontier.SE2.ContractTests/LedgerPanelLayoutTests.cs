@@ -69,7 +69,11 @@ public sealed class LedgerPanelLayoutTests
         // The only Button is constructed inside ActionButton; every Button field comes from ActionButton.
         Assert.Contains("private static Button ActionButton(string name, string label) => new()", Screen);
         Assert.DoesNotMatch(@"\bnew\s+Button\b|\bButton\s+\w+\s*=\s*new\b", Screen);
-        Assert.Equal(23, Regex.Matches(Screen, @"\bActionButton\(").Count); // twenty-two buttons and the helper itself
+        // Twenty-two field calls, the one call that makes each quantity preset, and the helper itself.
+        Assert.Equal(24, Regex.Matches(Screen, @"\bActionButton\(").Count);
+        Assert.Contains("ActionButton(LedgerPanelView.ExchangePresetName(units), LedgerPanelView.ExchangePresetLabel(units))", Screen);
+        Assert.All(LedgerPanelView.ExchangePresets,
+            units => Assert.Contains(LedgerPanelView.ExchangePresetLabel(units), LedgerPanelView.ButtonLabels));
         var calls = Regex.Matches(Screen, @"=\s*ActionButton\(([^,()]+),\s*([^()]+?)\)");
         Assert.Equal(22, calls.Count);
         var listed = LedgerPanelView.ButtonLabels.ToHashSet(StringComparer.Ordinal);
@@ -84,6 +88,20 @@ public sealed class LedgerPanelLayoutTests
         // Button text is never assigned directly (it would bypass the padding, wrapping and width cap).
         Assert.DoesNotMatch(@"\bContent\s*=\s*""", Screen);
     }
+
+    [Fact]
+    public void AnAttachingScreenTakesStationAndSideFromTheModelBeforeLockingTheLists()
+    {
+        var station = Screen.IndexOf("if (exchangeRows[index].Station.Id == exchange.StationId) exchangeStation.SelectedIndex = index;", StringComparison.Ordinal);
+        var side = Screen.IndexOf("exchangeSide.SelectedIndex = exchange.Side == TradeSide.Sell ? 1 : 0;", StringComparison.Ordinal);
+        var locked = Screen.IndexOf("Lock(exchangeStation, !exchange.CanEdit);", StringComparison.Ordinal);
+        Assert.True(station > 0 && side > station && locked > side);
+        Assert.Matches(@"exchange\.Open\(\);\s+screen\.ApplyExchange\(exchange\);", Screen);
+    }
+
+    [Fact]
+    public void TheConfirmButtonLosingFocusReleasesHeldKeys() =>
+        Assert.Contains("exchangeConfirm.LostFocus += (_, _) => confirmGesture.FocusLost();", Screen, StringComparison.Ordinal);
 
     [Fact]
     public void NoControlUsesAFixedWidthOrHeightExceptThePanelWidth()

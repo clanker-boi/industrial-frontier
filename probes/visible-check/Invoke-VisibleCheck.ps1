@@ -578,7 +578,8 @@ function Test-R01Preflight([ValidateSet('Driven', 'Hidden')][string]$Mode = 'Dri
     if ($Action -ceq 'R01' -and $StepFile) { $problems.Add('-Action R01 runs r01.steps.json; use -Action Driven -StepFile <file> for another step file') }
     elseif ($stepPath) {
         try { $steps = [IO.File]::ReadAllText($stepPath) | ConvertFrom-Json } catch { $problems.Add("step file ${stepPath}: not readable JSON ($($_.Exception.Message))") }
-        if ($null -ne $steps) { foreach ($sp in @(Test-VCStepFile $steps)) { $problems.Add('step file: ' + $sp) } }
+        if ($null -ne $steps) { foreach ($sp in @(Test-VCStepFile $steps)) { $problems.Add('step file: ' + $sp) }
+            foreach ($sp in @(Get-VCStepModeProblems $steps $Mode)) { $problems.Add('step file: ' + $sp) } }
     } elseif ($Mode -ceq 'Hidden') { $steps = New-VCLoadOnlySteps; $stepPath = '(built-in load check)' }
     else { $problems.Add('-StepFile (the step file to drive) missing') }
     $trading = $false
@@ -1128,7 +1129,7 @@ function Invoke-R01Bind([string]$Station, [string]$StationPrefix, [bool]$Both) {
     Test-VCBindVerdict $after $Station
 }
 
-# One panel order: station, side, quantity, Preview, Confirm. Returns @{ Before; After; Verdict }.
+# One panel order: station, side, quantity (the preview is live), then Buy or Sell (IfPanelExchangeConfirm). Returns @{ Before; After; Verdict }.
 function Invoke-R01Trade([string]$Station, [string]$StationPrefix, [string]$Side, [long]$Units) {
     $fail = { param($why) [pscustomobject]@{ Before = $null; After = $null; Verdict = (New-VCVerdict $false $why) } }
     if (-not (Invoke-R01Tab 'Exchange')) { return & $fail 'Exchange tab' }
@@ -1142,8 +1143,7 @@ function Invoke-R01Trade([string]$Station, [string]$StationPrefix, [string]$Side
     $sideIndex = Find-VCItemIndex @(Get-VCProp (Get-VCControl (Get-R01Fresh) 'IfPanelExchangeSide') 'items') $Side
     if ($sideIndex -lt 0 -or -not (Select-R01Combo 'IfPanelExchangeSide' $sideIndex)) { return & $fail "could not select $Side" }
     if (-not (Set-R01Quantity $Units)) { return & $fail 'could not type the quantity' }
-    if (-not (Invoke-R01Click 'IfPanelExchangePreview')) { return & $fail 'Preview click' }
-    if (-not (Wait-R01State { param($x) Test-VCClickable (Get-VCControl $x 'IfPanelExchangeConfirm') } 15 'Confirm enabled')) { return & $fail 'Confirm not enabled after Preview' }
+    if (-not (Wait-R01State { param($x) Test-VCClickable (Get-VCControl $x 'IfPanelExchangeConfirm') } 15 'Confirm enabled')) { return & $fail 'Confirm not enabled after typing the quantity' }
     $before = Get-R01Fresh 'before Confirm'
     Save-R01Evidence ("before-$Side-$Station".ToLowerInvariant())
     $count = [int](Get-VCProp $before.server 'receiptCount')

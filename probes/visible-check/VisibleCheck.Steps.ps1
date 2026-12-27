@@ -15,10 +15,19 @@ $script:VCStepChords = @('Ctrl+Shift+I', 'Ctrl+A')
 $script:VCComboOnlyChords = @('Enter', 'Up', 'Down')
 $script:VCStepTabs = @('Ledger', 'Exchange', 'Diagnostics', 'Settings')
 $script:VCStepCombos = @('IfPanelExchangeBindStation', 'IfPanelExchangeBindCandidate', 'IfPanelExchangeStation', 'IfPanelExchangeSide')
-$script:VCStepRequestOps = @('teleport-quarry', 'teleport-foundry', 'haul', 'teleport', 'move-items', 'dump-port-facts')
+$script:VCStepRequestOps = @('teleport-quarry', 'teleport-foundry', 'haul', 'teleport', 'move-items', 'dump-port-facts',
+    'panel-open', 'panel-tab', 'panel-set', 'panel-click', 'panel-double-click')
+# The order-form controls the panel-* requests may name (the Dev driver refuses anything else; hidden Snapshot run only).
+$script:VCStepPanelTargets = @{
+    'panel-tab' = @('Exchange')
+    'panel-set' = @('IfPanelExchangeStation', 'IfPanelExchangeSide', 'IfPanelExchangeQuantity')
+    'panel-click' = @('IfPanelExchangeMax', 'IfPanelExchangeQty1', 'IfPanelExchangeQty10', 'IfPanelExchangeQty100',
+        'IfPanelExchangeQty1000', 'IfPanelExchangeConfirm')
+    'panel-double-click' = @('IfPanelExchangeConfirm')
+}
 # Request ops that change the world: each commits once its request file is out (Send-R01Request), so a pause after it
 # resumes by waiting on lastRequestSeq and never sends it again. Decided here, never by the step file.
-$script:VCStepCommittingRequestOps = @('teleport-quarry', 'teleport-foundry', 'haul', 'teleport', 'move-items')
+$script:VCStepCommittingRequestOps = @('teleport-quarry', 'teleport-foundry', 'haul', 'teleport', 'move-items', 'panel-click', 'panel-double-click')
 $script:VCStepEntityPattern = '^IF-(VR|SC)-[A-Za-z0-9_-]{1,64}$'
 $script:VCStepIdPattern = '^[a-z0-9][a-z0-9-]{0,47}$'
 $script:VCStepNamePattern = '^[A-Za-z][A-Za-z0-9_-]{0,47}$'
@@ -413,9 +422,25 @@ function Test-VCStepNeedsInput($Step) {
     return $false
 }
 
+# Problems a step file has in this mode only. panel-* requests work the panel without input, which only the Hidden
+# (Snapshot) run accepts: in a Driven run every trade is a real click.
+function Get-VCStepModeProblems($Doc, [ValidateSet('Driven', 'Hidden')][string]$Mode) {
+    if ($Mode -ceq 'Hidden') { return @() }
+    foreach ($s in @(Get-VCStepList $Doc 'steps')) {
+        foreach ($a in @(Get-VCStepAllActions $s)) {
+            $op = [string](Get-VCStepField $a 'op')
+            if ([string](Get-VCStepField $a 'type') -ceq 'request' -and $op -clike 'panel-*') {
+                "step $(Get-VCStepField $s 'id'): request $op runs only in the Hidden run"
+            }
+        }
+    }
+}
+
 # Which steps run in this mode: Hidden skips every step with an input action. Driven runs them all (when/skipIf are
 # judged at run time).
 function Get-VCStepPlan($Doc, [ValidateSet('Driven', 'Hidden')][string]$Mode) {
+    $refused = @(Get-VCStepModeProblems $Doc $Mode)
+    if ($refused.Count) { throw ($refused -join '; ') }
     $plan = @()
     foreach ($s in @(Get-VCStepList $Doc 'steps')) {
         $skip = $null
@@ -680,12 +705,18 @@ function Test-VCStepAction($Action, [string]$Where, $Problems, $Known, [int]$Dep
         'request' {
             $op = [string](Get-VCStepField $Action 'op')
             if ($script:VCStepRequestOps -cnotcontains $op) { $Problems.Add("${Where}: unknown request op '$op'"); break }
-            $need = switch ($op) { 'haul' { @('units') } 'teleport' { @('target') } 'move-items' { @('from', 'to', 'units') } default { @() } }
+            $need = switch ($op) { 'haul' { @('units') } 'teleport' { @('target') } 'move-items' { @('from', 'to', 'units') }
+                { $_ -cin 'panel-tab', 'panel-click', 'panel-double-click' } { @('target') } 'panel-set' { @('target', 'to') } default { @() } }
             foreach ($n in 'units', 'target', 'from', 'to') {
                 if ($need -ccontains $n -and -not (& $has $n)) { $Problems.Add("${Where}: request $op needs $n") }
                 if ($need -cnotcontains $n -and (& $has $n)) { $Problems.Add("${Where}: request $op takes no $n") }
             }
             if ($need -ccontains 'units' -and (& $has 'units')) { Test-VCStepNumberField $Action 'units' $Where $Problems $Known 0 100000 -Integer -AllowVar }
+            if ($script:VCStepPanelTargets.ContainsKey($op)) {
+                if ((& $has 'target') -and $script:VCStepPanelTargets[$op] -cnotcontains [string](Get-VCStepField $Action 'target')) { $Problems.Add("${Where}: request $op cannot name '$(Get-VCStepField $Action 'target')'") }
+                if ($need -ccontains 'to' -and (& $has 'to') -and (Get-VCStepField $Action 'to') -isnot [string]) { $Problems.Add("${Where}: request $op needs text in to") }
+                break
+            }
             foreach ($n in 'target', 'from', 'to') { if ($need -ccontains $n -and (& $has $n)) { Test-VCStepEntityField $Action $n $Where $Problems $Known } }
         }
         'wait' {

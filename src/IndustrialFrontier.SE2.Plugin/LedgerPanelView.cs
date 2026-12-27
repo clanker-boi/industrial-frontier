@@ -58,7 +58,8 @@ internal static class LedgerPanelView
         "turning it off stops trading at once and keeps your receipts.";
     public const string ExchangeBoardName = "IfPanelExchangeBoard";
     public const string ExchangeReceiptsName = "IfPanelExchangeReceipts";
-    public const string ExchangePreviewName = "IfPanelExchangePreview";
+    public const string ExchangeQuantityName = "IfPanelExchangeQuantity";
+    public const string ExchangeMaxName = "IfPanelExchangeMax";
     public const string ExchangeConfirmName = "IfPanelExchangeConfirm";
     public const string ExchangeAcknowledgeName = "IfPanelExchangeAcknowledge";
     public const string ExchangeSaveReportName = "IfPanelExchangeSaveReport";
@@ -86,8 +87,15 @@ internal static class LedgerPanelView
     public const string EnableConfirmLabel = "Enable and reload";
     public const string EnableCancelLabel = "Cancel";
     public const string SaveReportLabel = "Save bug report";
-    public const string ExchangePreviewLabel = "Preview";
-    public const string ExchangeConfirmLabel = "Confirm order";
+    public const string ExchangeMaxLabel = "Max";
+    public const string ExchangeBuyLabel = "Buy";
+    public const string ExchangeSellLabel = "Sell";
+    public const string ExchangeEnterQuantity = "Enter a quantity, or choose Max or a preset.";
+    public static readonly IReadOnlyList<long> ExchangePresets = [1, 10, 100, 1_000];
+    public static string ExchangePresetLabel(long units) =>
+        units.ToString("N0", System.Globalization.CultureInfo.InvariantCulture);
+    public static string ExchangePresetName(long units) =>
+        "IfPanelExchangeQty" + units.ToString(System.Globalization.CultureInfo.InvariantCulture);
     public const string ExchangeAcknowledgeLabel = "Acknowledge";
     public const string ExchangeReviewAcknowledgementLabel = "Continue";
     public const string ExchangeConfirmAcknowledgementLabel = "Confirm";
@@ -101,9 +109,10 @@ internal static class LedgerPanelView
 
     public static IReadOnlyList<string> ButtonLabels { get; } =
         [InitializeLabel, AdvanceLabel, CloseLabel, EnableLabel, EnableConfirmLabel, EnableCancelLabel, SaveReportLabel,
-            ExchangePreviewLabel, ExchangeConfirmLabel, ExchangeAcknowledgeLabel, ExchangeReviewAcknowledgementLabel,
+            ExchangeMaxLabel, ExchangeBuyLabel, ExchangeSellLabel, ExchangeAcknowledgeLabel, ExchangeReviewAcknowledgementLabel,
             ExchangeConfirmAcknowledgementLabel, ExchangeSetUpLabel, ExchangeBindLabel, ExchangeRebindLabel, ExchangeApplyBindLabel,
-            ExchangeRefreshBindLabel, ExchangeCopyDiagnosticsLabel, ExchangeWhyLabel];
+            ExchangeRefreshBindLabel, ExchangeCopyDiagnosticsLabel, ExchangeWhyLabel,
+            .. ExchangePresets.Select(ExchangePresetLabel)];
 
     /// <summary>The Diagnostics tab's headline lines: mode, revision, stored schema, payload size, world id, reason.</summary>
     public static string DiagnosticsSummary(LedgerDiagnosticsView view)

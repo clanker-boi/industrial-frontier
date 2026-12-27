@@ -18,7 +18,7 @@ namespace IndustrialFrontier.SE2.LedgerDriver;
 /// control, and every named panel control (IfPanel*, IfLedger*): its type, box in top-level DIPs, visibility, enabled and
 /// hit-test state, whether it is inside the open tab's viewport, and its text, check state or combo state (selected index,
 /// items, drop-down open, item boxes). It never changes a control, raises an event, focuses, scrolls or selects anything:
-/// the external driver's real mouse and keyboard do that. No ledger, no world, no render target.
+/// the external driver's real mouse and keyboard do that (or, in the hidden run only, LedgerPanelDriver). No ledger, no world, no render target.
 /// </summary>
 internal sealed class LedgerVisibleUi : IDisposable
 {
@@ -47,6 +47,9 @@ internal sealed class LedgerVisibleUi : IDisposable
         manager.OnScreenCreated += onCreated;
         screens = manager;
     }
+
+    /// <summary>The newest panel screen seen, open or not (the hidden run's LedgerPanelDriver).</summary>
+    internal LedgerPanelScreen? Panel => Volatile.Read(ref panel);
 
     /// <summary>Posts one read to the UI thread; <paramref name="then"/> runs there with the facts.</summary>
     public void Read(Action<Dictionary<string, object?>> then)
@@ -180,9 +183,9 @@ internal sealed class LedgerVisibleUi : IDisposable
 
     private static string Label(Control control) => string.IsNullOrEmpty(control.Name) ? control.GetType().Name : control.Name;
 
-    private static string? Header(TabItem item) => item.Header as string ?? (item.Header as TextBlock)?.Text;
+    internal static string? Header(TabItem item) => item.Header as string ?? (item.Header as TextBlock)?.Text;
 
-    private static string? ItemText(object? item) => item switch
+    internal static string? ItemText(object? item) => item switch
     {
         ComboBoxItem container => ContentText(container.Content),
         _ => ContentText(item)
