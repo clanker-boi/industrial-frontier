@@ -195,8 +195,9 @@ internal static class LedgerEnable
     private static void DefaultTradingOn(Guid world, Action<string> report) => PlayerDiagnostics.QueueSettingsChange(() =>
     {
         var saved = PlayerDiagnostics.DefaultExchangeTradingOn(world);
-        report(saved ? "Enable: Exchange trading defaults to on for this world."
-            : "Enable: settings.json not written; Exchange trading stays off until turned on in Settings.");
+        report(saved && PlayerDiagnostics.Settings.ExchangeTradingFor(world)
+            ? "Enable: Exchange trading is on for this world."
+            : "Enable: Exchange trading stays off until turned on in Settings.");
     }, report);
 
     private static void SaveFinal(Session server, bool initialized, Action<string> report) =>

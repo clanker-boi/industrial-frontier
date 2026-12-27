@@ -167,8 +167,9 @@ public sealed record PlayerSettings(
     /// <summary>The newest entries are kept; a world that drops off goes back to off.</summary>
     public const int MaxTradingDefaultWorlds = 256;
 
-    /// <summary>The saved trading choice: null while the player (or a hand edit) never wrote one. A value that is
-    /// not a literal true, or a file that exists but cannot be read, counts as a saved "off".</summary>
+    /// <summary>The saved trading choice: null while the player (or a hand edit) never wrote one; a written value
+    /// that is not a literal true counts as "off". A file that cannot be read also gives null, with no listed world,
+    /// so trading is off; <see cref="TryReadTrading"/> reads it again before the Enable flow lists a world.</summary>
     public bool? ExchangeTradingChoice { get; init; }
 
     /// <summary>The saved choice as a flag (false while never written). Gates use
@@ -212,6 +213,16 @@ public sealed record PlayerSettings(
             ExchangeTradingChoice = TradingChoice(document),
             TradingDefaultWorlds = TradingWorlds(document)
         };
+    }
+
+    /// <summary>The saved trading keys as the file holds them now. False when the file exists but cannot be read.</summary>
+    public static bool TryReadTrading(IDiagnosticsFileSystem files, DiagnosticsPaths paths,
+        out bool? choice, out IReadOnlyList<Guid> worlds)
+    {
+        var document = SettingsFile.TryRead(files, paths);
+        choice = TradingChoice(document);
+        worlds = TradingWorlds(document);
+        return document is not null || !files.FileExists(paths.Settings);
     }
 
     // An unreadable file has no document: no choice and no listed world, so trading is off.

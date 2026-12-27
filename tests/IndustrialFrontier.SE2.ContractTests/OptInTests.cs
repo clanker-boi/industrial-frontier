@@ -388,6 +388,28 @@ public sealed class LedgerEnableEngineTests : IDisposable
     }
 
     [Theory]
+    [InlineData("""{"IFExchangeTrading":false}""", false)]
+    [InlineData("""{"IFExchangeTrading":true}""", true)]
+    [InlineData("""{"IFExchangeTradingWorlds":["11111111-1111-1111-1111-111111111111"]}""", true)]
+    public void AFileUnreadableAtLaunchIsReadAgainBeforeAWorldIsListed(string repaired, bool expected)
+    {
+        var file = PlayerDiagnostics.Paths!.Settings;
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        File.WriteAllText(file, "{ hand edit");
+        PlayerDiagnostics.Settings = PlayerSettings.LoadForLaunch(PhysicalDiagnosticsFileSystem.Instance, PlayerDiagnostics.Paths);
+        File.WriteAllText(file, repaired); // fixed by hand during the session
+        Assert.True(LedgerEnable.TryStart(scene, log.Add));
+        Frames();
+
+        var stored = Stored();
+        Assert.Equal(expected, PlayerDiagnostics.ExchangeTrading);
+        Assert.Equal(expected, stored.ExchangeTradingFor(World()));
+        Assert.Contains(World(), stored.TradingDefaultWorlds);
+        if (repaired.Contains("11111111")) // the file's earlier entry is kept, not replaced by the launch's empty list
+            Assert.Contains(new Guid("11111111-1111-1111-1111-111111111111"), stored.TradingDefaultWorlds);
+    }
+
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public void ASavedTradingChoiceSurvivesAFreshEnable(bool choice)

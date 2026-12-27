@@ -171,12 +171,18 @@ internal static class PlayerDiagnostics
     internal static bool ExchangeTrading => Settings.ExchangeTradingFor(LedgerRuntime.LiveWorld);
 
     /// <summary>R02: trading defaults to on in a world the Enable flow just initialized. A saved choice still wins.
-    /// It takes effect only once stored: an unreadable settings.json (which may say false) keeps trading off.</summary>
+    /// The file is read again first (it may have been unreadable at launch): a saved "off" wins, and an unreadable
+    /// file or a failed write keeps trading off.</summary>
     internal static bool DefaultExchangeTradingOn(Guid world)
     {
-        var updated = Settings.WithTradingDefaultWorld(world);
-        if (!PlayerSettings.SaveTradingDefaultWorlds(PhysicalDiagnosticsFileSystem.Instance, Paths ?? DefaultPaths(),
-                updated.TradingDefaultWorlds)) return false;
+        var files = PhysicalDiagnosticsFileSystem.Instance;
+        var paths = Paths ?? DefaultPaths();
+        if (!PlayerSettings.TryReadTrading(files, paths, out var stored, out var worlds)) return false;
+        // "Off" from either side wins: the file's, or this session's when its write failed.
+        var choice = Settings.ExchangeTradingChoice == false ? false : stored ?? Settings.ExchangeTradingChoice;
+        Settings = Settings with { ExchangeTradingChoice = choice };
+        var updated = (Settings with { TradingDefaultWorlds = worlds }).WithTradingDefaultWorld(world);
+        if (!PlayerSettings.SaveTradingDefaultWorlds(files, paths, updated.TradingDefaultWorlds)) return false;
         Settings = updated;
         return true;
     }

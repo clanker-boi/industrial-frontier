@@ -54,8 +54,8 @@ internal static class LedgerPanelView
         "for simulated Industrial Frontier credits (not Space Engineers credits). Single player only. Keep a backup of your save.";
     public const string ExchangeTradingText = "Lets an enabled world trade iron ore at the Frontier Exchange through a " +
         "cargo container you bind as its port. Prices and credits are simulated and belong to Industrial Frontier only; " +
-        "items in the port really move. Single player only. Experimental: keep a backup of your saves. Until you change " +
-        "this box, it is on in worlds you turn Industrial Frontier on in and off in worlds enabled earlier. Turning it " +
+        "items in the port really move. Single player only. Experimental: keep a backup of your saves. Ticking or " +
+        "unticking this box applies to every world, including ones enabled earlier. Turning it " +
         "off stops trading at once and keeps your receipts.";
     public const string ExchangeBoardName = "IfPanelExchangeBoard";
     public const string ExchangeReceiptsName = "IfPanelExchangeReceipts";
