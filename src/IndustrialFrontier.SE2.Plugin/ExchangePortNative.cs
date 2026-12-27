@@ -83,6 +83,8 @@ internal sealed class RetailExchangePortProvider : IExchangePortProvider
 
     public PortConveyorFacts? ConveyorFacts(Session server, string portKey) => ExchangePorts.ConveyorFactsFor(World(server), portKey);
 
+    public PortStatus? StatusFor(Session server, string portKey) => ExchangePorts.StatusFor(World(server), portKey);
+
     /// <summary>
     /// Starts the settle window's clock for this session (called through <see cref="SettleClockStarter"/> when the ledger
     /// session loads, and again on later ticks), so the window is measured from the load, not from the first time the panel
@@ -105,6 +107,9 @@ internal sealed class ExchangePortNative(Session server, SessionAgeClock clock) 
 
     // Bounds the walk over one container's own conveyor nodes (a block has a handful); past it the answer is unknown.
     private const int MaxOwnNodes = 256;
+
+    // Bounds the other blocks named or counted beside a linked container.
+    private const int MaxLinkedBlocks = 32;
 
     public bool OnServerScene() => !server.IsUnloading && server.Scene.IsCurrentThreadDCS();
 
@@ -280,8 +285,47 @@ internal sealed class ExchangePortNative(Session server, SessionAgeClock clock) 
             try { linked = PhysicallyLinked(handle); }
             catch (Exception ex) when (ex is not OutOfMemoryException) { }
         }
+        PortLinkedBlocks? blocks = null;
+        if (linked == true)
+        {
+            try { blocks = LinkedBlocks(inventory); }
+            catch (Exception ex) when (ex is not OutOfMemoryException) { }
+        }
         return new PortConveyorFacts(true, registered, systems, conveyor.HasConnectedSystems,
-            registered ? RawReach(inventory, ExchangePorts.ReachCap) : null, linked);
+            registered ? RawReach(inventory, ExchangePorts.ReachCap) : null, linked, blocks);
+    }
+
+    // Display only (no decision reads it): the names of the other blocks that own a node one built edge away from the
+    // container's own nodes, the same walk as PhysicallyLinked. A plain conveyor tube owns no node (it is part of the
+    // edge), so the name is the block at the end of the run. Cross-grid links are left to the docked-ship words.
+    private static PortLinkedBlocks? LinkedBlocks(InventoryComponent inventory)
+    {
+        var graph = inventory.ConveyorSystem!.ConveyorGraph;
+        var start = graph.GetNodeByInventory(inventory);
+        DEntity own = graph.GetNode(start).Owner;
+        var visited = new HashSet<int> { start };
+        var pending = new Queue<int>();
+        pending.Enqueue(start);
+        var others = new List<DEntity>();
+        while (pending.Count > 0 && others.Count < MaxLinkedBlocks)
+            foreach (var (other, edge) in graph.GetNode(pending.Dequeue()).Edges)
+            {
+                if (edge.Multiplicity <= 0) continue;
+                var owner = graph.GetNode(other).Owner;
+                if (!owner.Equals(own))
+                {
+                    if (!others.Contains(owner)) others.Add(owner);
+                }
+                else if (visited.Count < MaxOwnNodes && visited.Add(other)) pending.Enqueue(other);
+            }
+        return PortLinkedBlocks.From(others.Select(owner => BlockName(inventory, owner)));
+    }
+
+    private static string? BlockName(InventoryComponent inventory, DEntity owner)
+    {
+        if (Entity.TryGetFromDataEntity((inventory.Entity.Scene, owner)) is not { } block) return null;
+        return block.TryGetLocalizedDisplayName() is { Length: > 0 } name
+            ? name : block.TryGet<CubeBlockComponent>()?.Definition.LocalizableBlockTypeDisplayName.EvaluateText();
     }
 
     public bool? IsLootGenerated(object handle) => Inventory(handle).IsLootGenerated;

@@ -13,7 +13,10 @@ public static class ExchangeRefusalMessages
     public const string PendingRecovery = "The ledger has an operation pending recovery. Save a bug report and do not place another order.";
     public const string PricesUpdated = "Exchange prices may have changed. Review the new quote and confirm it again.";
     public const string OutOfStock = "The station is out of stock. Stations only restock when players sell to them: sell to it first or buy from another station.";
-    public const string ConveyorSettling = "Checking conveyor connections… (about a minute after loading). The list updates on its own.";
+    // R02 section 4.5: what is wrong, then what to do.
+    public const string CrateNotStatic = "This crate is on a ship. Ports must be on a station grid. Build the crate on your station.";
+    public const string CrateIsLoot = "This is a found loot crate. Build your own cargo crate for the port.";
+    public const string CrateTooFar = "Walk closer. You must be within 50 m of the crate.";
     public const string OrderAlreadyRecorded = "This order already has a receipt. Check recent receipts for its outcome.";
 
     private const string Unknown = "The Exchange could not complete the order. Check recent receipts and refresh the Exchange.";
@@ -69,12 +72,12 @@ public static class ExchangeRefusalMessages
         LedgerCommandRefusal.NativeEffectInProgress => "Another trade is in progress. Wait for it to finish, then review a new quote.",
         LedgerCommandRefusal.ExchangeAlreadySetUp => "This world's Exchange is already set up. Refresh the Exchange.",
         LedgerCommandRefusal.PortFactsUnknown => PortUnavailable,
-        LedgerCommandRefusal.PortNotStatic => "Choose a container on a static grid for this station's port.",
-        LedgerCommandRefusal.PortNotIsolated => "The port must be isolated from other inventory writers. Check the container and its connections.",
-        LedgerCommandRefusal.PortTooClose => "Choose a port at least 2 km from the other station ports.",
+        LedgerCommandRefusal.PortNotStatic => CrateNotStatic,
+        LedgerCommandRefusal.PortNotIsolated => PortStatusText.LinkedUnreadable,
+        LedgerCommandRefusal.PortTooClose => TooClose(null),
         LedgerCommandRefusal.OtherPortMissing => "Another station's port could not be found. Restore its binding before choosing this port.",
-        LedgerCommandRefusal.PortNotEmpty => "Empty the current port before binding a different container.",
-        LedgerCommandRefusal.PortAlreadyBound => "That container is already bound to a station. Choose a different port.",
+        LedgerCommandRefusal.PortNotEmpty => CurrentPortNotEmpty(null, null),
+        LedgerCommandRefusal.PortAlreadyBound => AlreadyBound(null),
         // R01 N1e: "Acknowledge and resume" on a station with no unacknowledged Uncertain trade.
         LedgerCommandRefusal.StationNotQuarantined => "This station has no Uncertain trade to acknowledge. Refresh the Exchange.",
         // R01 N1 binding: the bind-time rules refused the container (detail: the PortBindRefusal name).
@@ -120,22 +123,38 @@ public static class ExchangeRefusalMessages
         PortBindRefusal.StationNotBound => "This station has no port yet. Use Bind to choose one.",
         PortBindRefusal.BindingChanged => "The station's port changed. Review the station again before rebinding.",
         PortBindRefusal.AlreadyThisPort => "That container is already this station's port.",
-        PortBindRefusal.AlreadyBound => ForLedger(LedgerCommandRefusal.PortAlreadyBound),
-        PortBindRefusal.NotStatic => ForLedger(LedgerCommandRefusal.PortNotStatic),
+        PortBindRefusal.AlreadyBound => AlreadyBound(null),
+        PortBindRefusal.NotStatic => CrateNotStatic,
         PortBindRefusal.NotCargoBlock => "Only cargo containers can be ports. Choose a cargo container.",
         PortBindRefusal.StaticUnknown => "The Exchange could not confirm the container is on a static grid. Choose another container.",
         PortBindRefusal.CargoBlockUnknown => "The Exchange could not confirm this is a cargo container. Choose another container.",
-        PortBindRefusal.LootContainer => "Loot containers cannot be ports. Choose a cargo container you built.",
+        PortBindRefusal.LootContainer => CrateIsLoot,
         PortBindRefusal.LootUnknown => "The Exchange could not confirm this is not a loot container. Choose another cargo container.",
-        PortBindRefusal.ConveyorConnected => "Disconnect every conveyor from the container. A port must have no conveyor connections.",
-        PortBindRefusal.ConveyorUnknown => "The Exchange could not confirm the container has no conveyor connections. Choose another container.",
-        PortBindRefusal.TooFar => ForLedger(LedgerCommandRefusal.PortTooFar),
+        // Without the crate's facts (a server refusal): the generic status words. The bind list uses the facts.
+        PortBindRefusal.ConveyorConnected => PortStatusText.ForCandidate(new(PortStatusKind.Paused, PortStatusReason.Linked)),
+        PortBindRefusal.ConveyorUnknown => PortStatusText.ForCandidate(new(PortStatusKind.Unknown, PortStatusReason.Unreadable)),
+        PortBindRefusal.TooFar => CrateTooFar,
         PortBindRefusal.OtherPortMissing => ForLedger(LedgerCommandRefusal.OtherPortMissing),
         PortBindRefusal.TooClose => ForLedger(LedgerCommandRefusal.PortTooClose),
-        PortBindRefusal.CurrentPortNotEmpty => ForLedger(LedgerCommandRefusal.PortNotEmpty),
+        PortBindRefusal.CurrentPortNotEmpty => CurrentPortNotEmpty(null, null),
         PortBindRefusal.CurrentPortUnknown => "The Exchange could not confirm the current port is empty or missing. Empty it and refresh the list.",
         _ => PortIneligible
     };
+
+    /// <summary>"Another station's port is 1.2 km away." Rounded down, so it never reads as far enough.</summary>
+    public static string TooClose(double? meters) => (meters switch
+    {
+        >= 0 and < 1_000 => FormattableString.Invariant($"Another station's port is {Math.Floor(meters.Value):0} m away."),
+        >= 1_000 and < double.PositiveInfinity => FormattableString.Invariant($"Another station's port is {Math.Floor(meters.Value / 100) / 10:0.0} km away."),
+        _ => "Another station's port is too close."
+    }) + " Ports must be at least 2 km apart.";
+
+    public static string AlreadyBound(string? stationName) => string.IsNullOrWhiteSpace(stationName)
+        ? "This crate is already a station's port." : $"This crate is already the port for {stationName}.";
+
+    public static string CurrentPortNotEmpty(string? stationName, string? crateName) =>
+        "Empty " + (string.IsNullOrWhiteSpace(stationName) ? "the" : stationName + "'s") + " current port" +
+        (string.IsNullOrWhiteSpace(crateName) ? "" : $" ({crateName})") + " first, then switch.";
 
     /// <summary>Use the typed port refusal from the trade result when available.</summary>
     public static string? ForTrade(StationTradeResult result) => result.Refusal == LedgerCommandRefusal.PortRejected
@@ -148,7 +167,9 @@ public static class ExchangeRefusalMessages
         PortRefusal.Unavailable or PortRefusal.InvalidObservation => PortUnavailable,
         PortRefusal.WrongPort => PortBindingChanged,
         PortRefusal.NotServerScene => "The port must be checked by the world host.",
-        PortRefusal.WritersUnknown or PortRefusal.NotIsolated => ForLedger(LedgerCommandRefusal.PortNotIsolated),
+        // The board's words (PortStatus.cs). A trade refusal carries no link names; the board row under it does.
+        PortRefusal.WritersUnknown => PortStatusText.Unreadable,
+        PortRefusal.NotIsolated => PortStatusText.LinkedUnreadable,
         PortRefusal.ItemUnknown => "The port could not identify the Exchange commodity. Check the station setup.",
         PortRefusal.NotStackable => "The selected item cannot stack. Choose a supported commodity.",
         PortRefusal.Divisible or PortRefusal.FractionalQuantity => "The port could not verify the quantity for this commodity. Check the port contents and review a new quote.",

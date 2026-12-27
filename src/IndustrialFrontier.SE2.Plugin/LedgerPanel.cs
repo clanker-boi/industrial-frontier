@@ -370,8 +370,9 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
         };
         var generation = state?.SessionGeneration ?? Guid.Empty;
         var ports = CaptureExchangePorts(snapshot?.Ledger, generation);
+        var statuses = CaptureExchangeStatuses(snapshot?.Ledger, generation);
         var exchangeInput = new ExchangeTabInput(snapshot?.Ledger, generation, ports, settings.IFExchangeTrading,
-            exchange.IsTradingAvailable, exchangeBlocked);
+            exchange.IsTradingAvailable, exchangeBlocked, statuses);
         var bindInput = new ExchangeBindInput(snapshot?.Ledger, generation,
             settings.IFExchangeTrading && BindViewOpen() ? CaptureBindCandidates(snapshot?.Ledger, generation) : null,
             settings.IFExchangeTrading, binder.IsBindingAvailable, exchangeBlocked);
@@ -417,6 +418,27 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
             if (!exchangeReadErrorLogged)
             {
                 report($"Exchange port observations unavailable ({ex.GetType().Name}).");
+                exchangeReadErrorLogged = true;
+            }
+            return [];
+        }
+    }
+
+    // After CaptureExchangePorts, which queues the refresh both are measured in.
+    private IReadOnlyList<ExchangePortStatus> CaptureExchangeStatuses(WorldLedger? ledger, Guid generation)
+    {
+        if (ledger?.Exchange is null || generation == Guid.Empty) return [];
+        try
+        {
+            var statuses = exchange.CapturePortStatuses(ledger, generation);
+            var previous = lastPresentation?.Exchange.Statuses;
+            return previous is not null && previous.SequenceEqual(statuses) ? previous : statuses;
+        }
+        catch (Exception ex)
+        {
+            if (!exchangeReadErrorLogged)
+            {
+                report($"Exchange port statuses unavailable ({ex.GetType().Name}).");
                 exchangeReadErrorLogged = true;
             }
             return [];

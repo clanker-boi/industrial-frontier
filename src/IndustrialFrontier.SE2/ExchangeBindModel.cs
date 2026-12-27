@@ -53,6 +53,10 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
     /// <summary>The first minute after loading: conveyor facts are not settled, so no container can be confirmed yet.</summary>
     public bool Settling => Visible && !SetUpRequired && Survey is { Settling: true };
 
+    /// <summary>"Checking connections… Ready in 34 s.", counted down from the survey's session age and the list's age.</summary>
+    public string SettlingText => PortStatusText.Checking(Survey is { SettleWindowSeconds: { } window, SessionAgeSeconds: { } age }
+        ? Math.Max(1, (int)Math.Ceiling(window - age - input.Survey!.AgeSeconds)) : null);
+
     /// <summary>The one small line above the read-only list, or empty when nothing is hidden.</summary>
     public string HiddenSummary => Hidden.Count == 0 ? string.Empty : Hidden.Count == 1
         ? "1 nearby container can't be a port."
@@ -353,9 +357,9 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
                 var distance = double.IsFinite(c.DistanceMeters) ? FormattableString.Invariant($"{c.DistanceMeters:N0} m") : "distance unknown";
                 var name = $"{Label(c.DisplayName, "Container")} · {distance}";
                 return new ExchangeBindRow(c.PortKey, $"{name} · {PortBindRules.ContentsLabel(c.Contents)} · eligible", verdict.Eligible,
-                    verdict.Eligible ? null : ExchangeRefusalMessages.ForBind(verdict.Refusal),
+                    verdict.Eligible ? null : Words(verdict.Refusal, c, station, survey),
                     verdict.Eligible ? null : verdict.Diagnostics,
-                    verdict.Eligible ? null : ExchangeRefusalMessages.PlainBindReason(verdict.Refusal)) { };
+                    verdict.Eligible ? null : PlainWords(verdict.Refusal, c, station, survey));
             }).ToArray();
         Candidates = rows.Where(r => r.Eligible).ToArray();
         // While settling every container reads "unknown": show the settle message, not a list of refusals.
@@ -364,6 +368,31 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
         if (Hidden.Count == 0) HiddenExpanded = false;
         if (SelectedCandidate is null) SelectedPortKey = null;
     }
+
+    // The one message for a refusal, with what the survey knows: the crate's links, the other port's distance, the names.
+    private string? Words(PortBindRefusal refusal, PortBindCandidate candidate, ExchangeBindStation station, PortBindSurvey survey) =>
+        refusal switch
+        {
+            PortBindRefusal.ConveyorConnected or PortBindRefusal.ConveyorUnknown => PortStatusText.ForCandidate(PortStatus.From(
+                PortStatusFacts.From(refusal == PortBindRefusal.ConveyorConnected ? PortWriters.Shared : PortWriters.Unknown,
+                    candidate.Conveyor, settling: false, secondsLeft: null))),
+            PortBindRefusal.TooClose => ExchangeRefusalMessages.TooClose((candidate.BoundPortDistances ?? new Dictionary<string, double?>())
+                .Where(d => d.Key != station.PortKey && d.Value is < PortBindFacts.MinPortSeparationMeters)
+                .Select(d => d.Value).DefaultIfEmpty(null).Min()),
+            PortBindRefusal.AlreadyBound => ExchangeRefusalMessages.AlreadyBound(
+                Stations.FirstOrDefault(s => s.PortKey == candidate.PortKey)?.Name),
+            // The current port's name is only known when it is one of the nearby containers.
+            PortBindRefusal.CurrentPortNotEmpty => ExchangeRefusalMessages.CurrentPortNotEmpty(station.Name,
+                survey.Find(station.PortKey)?.DisplayName is { } crate ? Label(crate, "container") : null),
+            _ => ExchangeRefusalMessages.ForBind(refusal)
+        };
+
+    // The "Why?" list's line: the full words where section 4.5 has them, else the short reason.
+    private string PlainWords(PortBindRefusal refusal, PortBindCandidate candidate, ExchangeBindStation station, PortBindSurvey survey) =>
+        refusal is PortBindRefusal.NotStatic or PortBindRefusal.LootContainer or PortBindRefusal.TooClose or
+            PortBindRefusal.AlreadyBound or PortBindRefusal.TooFar or PortBindRefusal.CurrentPortNotEmpty or
+            PortBindRefusal.ConveyorConnected or PortBindRefusal.ConveyorUnknown
+            ? Words(refusal, candidate, station, survey)! : ExchangeRefusalMessages.PlainBindReason(refusal);
 
     private string NameOf(string portKey) =>
         Survey?.Find(portKey) is { } candidate ? Label(candidate.DisplayName, "the container") : "the container";

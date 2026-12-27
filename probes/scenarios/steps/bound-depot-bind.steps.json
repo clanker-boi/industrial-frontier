@@ -16,6 +16,17 @@
       "stopOnFail": true
     },
     {
+      "id": "checking",
+      "title": "before the settle window passes, IF-SC-AP reads Checking with the seconds left",
+      "actions": [ { "type": "request", "op": "dump-port-facts", "failDetail": "dump request not handled" } ],
+      "pass": [
+        { "path": "server.lastRequestSeq", "op": "eq", "value": "$requestSeq" },
+        { "path": "server.portFacts.containers[block='IF-SC-AP'].status", "op": "eq", "value": "Checking" },
+        { "path": "server.portFacts.containers[block='IF-SC-AP'].statusSecondsLeft", "op": "range", "value": [ 1, 60 ] }
+      ],
+      "timeoutSeconds": 20
+    },
+    {
       "id": "settle",
       "title": "70 s after load the settle window has passed",
       "actions": [
@@ -31,12 +42,13 @@
     },
     {
       "id": "conveyor-facts",
-      "title": "IF-SC-AP: registered, no links, and not refused for its conveyor",
+      "title": "IF-SC-AP: registered, no links, Ready, and not refused for its conveyor",
       "actions": [],
       "pass": [
         { "path": "server.portFacts.containers[block='IF-SC-AP'].conveyor.registered", "op": "eq", "value": true },
         { "path": "server.portFacts.containers[block='IF-SC-AP'].conveyor.hasConnectedSystems", "op": "eq", "value": false },
-        { "path": "server.portFacts.containers[block='IF-SC-AP'].bindVerdict", "op": "ne", "value": "ConveyorUnknown" }
+        { "path": "server.portFacts.containers[block='IF-SC-AP'].bindVerdict", "op": "ne", "value": "ConveyorUnknown" },
+        { "path": "server.portFacts.containers[block='IF-SC-AP'].status", "op": "eq", "value": "Ready" }
       ],
       "timeoutSeconds": 10
     }

@@ -171,6 +171,30 @@ public static class ExchangePorts
         catch (Exception ex) when (ex is not OutOfMemoryException) { return null; }
     }
 
+    /// <summary>
+    /// The player-facing status of one bound port (PortStatus.cs), read only; no decision reads it. Null off the server
+    /// scene or when the key could not be looked up at all. Never throws.
+    /// </summary>
+    public static PortStatus? StatusFor(IExchangePortWorld world, string portKey)
+    {
+        ArgumentNullException.ThrowIfNull(world);
+        try
+        {
+            if (!world.OnServerScene()) return null;
+            var resolved = Resolve(world, portKey);
+            var settling = StillSettling(world);
+            double? left = settling && Safe(() => world.SessionAge()) is { } age ? (SettleWindow - age).TotalSeconds : null;
+            if (resolved.Missing) return PortStatus.From(new(PortWriters.Unknown, Missing: true));
+            if (resolved.Slot is not { } slot)
+                return PortStatus.From(new(PortWriters.Unknown, Settling: settling, SettleSecondsLeft: left,
+                    NotStationary: resolved is { Matches: 1, GridStatic: false }, Duplicate: resolved.Matches > 1));
+            var writers = Isolation(world, slot.Handle);
+            var conveyor = writers == PortWriters.Isolated ? null : Safe(() => world.ConveyorFacts(slot.Handle));
+            return PortStatus.From(PortStatusFacts.From(writers, conveyor, settling, left));
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return null; }
+    }
+
     /// <summary>Bounds of every native scan. The grid walk is the whole scene's grid list (W1b: 79 grids).</summary>
     public const int MaxGrids = 512;
 
@@ -202,7 +226,7 @@ public static class ExchangePorts
     /// port that is still there but no longer usable (its grid turned dynamic or unread), a truncated scan, or a grid
     /// that may not have streamed in yet is Unknown, never Missing.
     /// </summary>
-    public sealed record Resolution(PortSlot? Slot, int Matches, bool Complete, bool Settled = true)
+    public sealed record Resolution(PortSlot? Slot, int Matches, bool Complete, bool Settled = true, bool? GridStatic = null)
     {
         public bool Missing => Complete && Settled && Matches == 0;
     }
@@ -226,7 +250,8 @@ public static class ExchangePorts
         var matches = scan.Slots.Where(s => s is not null && string.Equals(s.Key, portKey, StringComparison.Ordinal)).Take(2).ToArray();
         var complete = !scan.Truncated;
         var slot = complete && matches.Length == 1 && matches[0].GridStatic == true ? matches[0] : null;
-        return new(slot, matches.Length, complete, complete && matches.Length == 0 ? Settled(world) : true);
+        return new(slot, matches.Length, complete, complete && matches.Length == 0 ? Settled(world) : true,
+            matches.Length == 1 ? matches[0].GridStatic : null);
     }
 
     /// <summary>The binding-scoped port for one key, or null when no container answers to it exactly once.</summary>

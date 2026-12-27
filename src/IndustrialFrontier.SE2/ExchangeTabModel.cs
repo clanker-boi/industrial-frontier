@@ -4,7 +4,8 @@ using IndustrialFrontier.Core;
 namespace IndustrialFrontier.SE2;
 
 internal sealed record ExchangeTabInput(WorldLedger? Ledger, Guid SessionGeneration,
-    IReadOnlyList<ExchangePortView> Ports, bool TradingEnabled, bool TradingAvailable, LedgerCommandRefusal Blocked)
+    IReadOnlyList<ExchangePortView> Ports, bool TradingEnabled, bool TradingAvailable, LedgerCommandRefusal Blocked,
+    IReadOnlyList<ExchangePortStatus>? Statuses = null)
 {
     internal static readonly ExchangeTabInput Empty = new(null, Guid.Empty, [], false, false, LedgerCommandRefusal.NotReady);
 }
@@ -97,7 +98,7 @@ internal sealed class ExchangeTabModel(Func<long>? milliseconds = null)
             market = updated.Ledger is { } next ? MarketBoard.View(next.State) : null;
         input = updated;
         Board = updated.Ledger is { } ledger && market is not null
-            ? ExchangePanelView.Format(ledger, updated.Ports, market, PortsNotRead(updated)) : null;
+            ? ExchangePanelView.Format(ledger, updated.Ports, market, PortsNotRead(updated), updated.Statuses) : null;
         if (updated.Ledger is { Mode: WorldLedgerMode.Quarantined, Exchange.Receipts: { } journal })
         {
             var stations = Board?.Rows.ToDictionary(row => row.Station.Id, row => row.Station.Name, StringComparer.Ordinal);

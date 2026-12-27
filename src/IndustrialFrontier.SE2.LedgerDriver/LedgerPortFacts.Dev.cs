@@ -89,6 +89,15 @@ internal static class LedgerPortFacts
                         ["reachable"] = conveyor.Reachable,
                         ["physicallyLinked"] = conveyor.PhysicallyLinked
                     };
+                    fact["linkedBlocks"] = conveyor?.Linked?.Names;
+                    fact["linkedBlocksMore"] = conveyor?.Linked?.More;
+                    // The product's status for this key (its own settle clock), and the panel's words for it.
+                    var status = key is null ? null : Safe(() => provider.StatusFor(server, key));
+                    fact["status"] = status?.Kind.ToString();
+                    fact["statusReason"] = status?.Reason.ToString();
+                    fact["statusSecondsLeft"] = status?.SecondsLeft;
+                    fact["statusText"] = status is null ? null
+                        : exchange?.Ports.Any(x => x.PortKey == key) == true ? PortStatusText.ForPort(status) : PortStatusText.ForCandidate(status);
                     fact["graph"] = Graph(inventory);
                     fact["reachableNative"] = Safe(() => world.ReachableInventories(inventory, ExchangePorts.ReachCap));
                     fact["boundTo"] = exchange?.Ports.FirstOrDefault(x => x.PortKey == key)?.StationId;

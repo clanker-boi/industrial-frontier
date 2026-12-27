@@ -1,0 +1,34 @@
+{
+  "schema": "if-steps/1",
+  "name": "crate-linked-tube",
+  "description": "Hidden-mode check on a crate-linked-tube seed. No input. After the settle window the linked crate IF-SC-BP reads Paused with the name of the block it is linked to, and the unlinked port IF-SC-AP reads Ready. The launcher adds game-exit.",
+  "steps": [
+    {
+      "id": "load",
+      "title": "the seed loads: Active ledger, a character, the port dump present",
+      "actions": [ { "type": "load", "seconds": 420 } ],
+      "pass": [
+        { "path": "server.characterFound", "op": "eq", "value": true },
+        { "path": "server.portFacts.schema", "op": "eq", "value": "if-port-facts/1" }
+      ],
+      "stopOnFail": true
+    },
+    {
+      "id": "linked",
+      "title": "70 s after load: the linked crate is Paused and names its link",
+      "actions": [
+        { "type": "wait", "seconds": 70 },
+        { "type": "request", "op": "dump-port-facts", "failDetail": "dump request not handled" }
+      ],
+      "pass": [
+        { "path": "server.lastRequestSeq", "op": "eq", "value": "$requestSeq" },
+        { "path": "server.portFacts.containers[block='IF-SC-BP'].conveyor.physicallyLinked", "op": "eq", "value": true },
+        { "path": "server.portFacts.containers[block='IF-SC-BP'].status", "op": "eq", "value": "Paused" },
+        { "path": "server.portFacts.containers[block='IF-SC-BP'].statusReason", "op": "eq", "value": "Linked" },
+        { "path": "server.portFacts.containers[block='IF-SC-BP'].linkedBlocks[0]", "op": "exists" },
+        { "path": "server.portFacts.containers[block='IF-SC-AP'].status", "op": "eq", "value": "Ready" }
+      ],
+      "timeoutSeconds": 20
+    }
+  ]
+}

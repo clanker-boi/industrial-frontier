@@ -610,7 +610,7 @@ public sealed class ExchangeBindingTests
         Assert.Equal("2 nearby containers can't be ports.", panel.Model.HiddenSummary);
         Assert.Equal(string.Empty, panel.Model.HiddenText); // collapsed until "Why?"
         panel.Model.ToggleHidden();
-        Assert.Contains("linked to another conveyor system", panel.Model.HiddenText);
+        Assert.Contains(ExchangeRefusalMessages.ForBind(PortBindRefusal.ConveyorConnected)!, panel.Model.HiddenText);
         Assert.Contains("could not confirm it is not a loot container", panel.Model.HiddenText);
         Assert.Contains("5 m", panel.Model.HiddenText);
         Assert.NotEmpty(panel.Model.CopyableDiagnostics);
@@ -672,7 +672,7 @@ public sealed class ExchangeBindingTests
         Assert.Empty(panel.Model.Candidates); // refused containers are never pickable
         var row = Assert.Single(panel.Model.Hidden);
         Assert.False(row.Eligible);
-        Assert.Equal(ExchangeRefusalMessages.ForBind(PortBindRefusal.CurrentPortNotEmpty), row.Refusal);
+        Assert.StartsWith("Empty Quarry Exchange's current port", row.Refusal);
         panel.Model.SelectCandidate(NewKey);
         Assert.False(panel.Model.CanRebind);
         panel.Model.OfferBind();
@@ -870,14 +870,14 @@ public sealed class ExchangeBindingTests
         Assert.Empty(panel.Model.Candidates);
         Assert.Empty(panel.Model.Hidden);
         Assert.Equal(string.Empty, panel.Model.HiddenSummary);
-        Assert.StartsWith("Checking conveyor connections… (about a minute after loading)", ExchangeRefusalMessages.ConveyorSettling);
+        Assert.StartsWith("Checking connections…", panel.Model.SettlingText);
 
         // Settled and still unknown: hidden with the plain reason, not pickable.
         panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort) with { ConveyorConnected = null });
         panel.Refresh();
         Assert.False(panel.Model.Settling);
         Assert.Empty(panel.Model.Candidates);
-        Assert.Equal("could not confirm it has no conveyor connections", Assert.Single(panel.Model.Hidden).PlainReason);
+        Assert.Equal(ExchangeRefusalMessages.ForBind(PortBindRefusal.ConveyorUnknown), Assert.Single(panel.Model.Hidden).PlainReason);
         Assert.Equal(ExchangeRefusalMessages.ForBind(PortBindRefusal.ConveyorUnknown), panel.Model.Hidden[0].Refusal);
         // Connected while settling: still the settle state (no list of refusals yet).
         panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort) with { ConveyorConnected = true }) with { Settling = true };
