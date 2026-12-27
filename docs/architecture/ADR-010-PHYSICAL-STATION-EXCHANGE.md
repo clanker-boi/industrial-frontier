@@ -474,9 +474,53 @@ not one.
   drain a station and sell into the higher bid on demand. In the Player
   build it is hidden, disabled and ignored.
 
+## Amendment 8: R01 end state (v0.2.2 and v0.2.3)
+
+December 9, 2026 decisions, recorded at R01 close-out. They cover PRs #108 to
+#113. The ledger schema (v3) and the port rules of decision 4 and amendments
+1, 4 and 6 are unchanged.
+
+- **The bind list shows only containers that would bind now** (PR #109).
+  Owner decision, signed lan-mail REF 20261209-0212, 0002-user: "if I can't
+  choose them, they should not be in the list". This replaces the panel list
+  of amendment 4, which showed every container with its eligibility. Refused
+  containers are hidden behind "N nearby containers can't be ports." with a
+  "Why?" list (container, distance, plain reason). While the settle window
+  runs, the panel shows that it is checking conveyor connections. The check
+  at bind time on the server scene stays the authority. A larger setup and
+  bind redesign is left for later.
+- **The settle clock starts when the ledger session finishes loading**
+  (PR #109), not at the first survey. Before this, the first bind after a
+  load saw age 0 and was refused `ConveyorUnknown` for a further full window.
+  If game time cannot be read at load, the clock starts on a later economy
+  tick or survey (`SettleClockStarter`). The window stays about 60 s, so a
+  bind or trade in the first minute after a load still refuses.
+- **Refusals carry their facts** (PR #109). Every refused bind or trade has a
+  reason code and the raw port facts behind it (`PortRefusalDiagnostics`).
+  The panel shows "Reason: <code>" and a "Copy diagnostics" button that
+  writes to the clipboard only, with no paths and no account data. Verbose
+  logging adds one rate-limited line per port check and bind decision. A full
+  port-facts dump is Dev only.
+- **Each release is retargeted to one game build** (PR #112).
+  `release/se2-reference.json` pins the Steam build and game version, and the
+  release build takes `IF.TestedOnGame` and `IF.BuiltAgainstGame` from it. A
+  release lists as tested only the build its pin names, and is retested on
+  that build. v0.2.3 is the v0.2.2 mod code on game 4.1.1.84 (Steam
+  27207783). A build Steam no longer offers is not listed. Stub tags are never
+  moved.
+- **Agents may publish the reference stubs** (PR #112), including the push,
+  with the owner's go-ahead for each game update. Owner decision, signed
+  lan-mail REF 20261209-0321-if-steam-updated-se2-to-4-1-1-84-today-b,
+  message 0004. The script's protections (private-repository check,
+  metadata-only stubs, immutable tags) and the owner's approval of the
+  `release` environment are unchanged.
+
 ## Not decided here
 
-- Whether S7 or S8 replaces or supplements binding (decision 1).
+- Whether S7 or S8 replaces or supplements binding (decision 1). For R01 the
+  owner kept binding (December 7, see the
+  [wrap-up plan](../releases/R01-WRAPUP.md)): S8 is an R02 candidate and S7
+  credits are deferred.
 - Multiplayer attribution and permission facts beyond the `AccountId` field
   (ADR-009).
 - More than one commodity, more than two stations, native currency.

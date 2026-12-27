@@ -1,5 +1,11 @@
 # R01 W1 spike window: S1 to S5, S7 and S8
 
+*Close-out note (December 27): R01 is complete. The W1 to W4 numbers below
+were measured on build 26536832. After the game moved to 4.1.1.84, W3 (nine of
+ten; the v2 world load was not run) and W4 (eight of eight) were rerun; see the
+[v0.2.3 notes](../releases/v0.2.3-NOTES.md). "Next" and "re-check" lines below
+describe the day they were written.*
+
 Status: **done.** The static part, the probes and one hidden batch (three
 launches, all clean) are complete. Verdicts are under "Results". Spike S6 (PERF-002) is
 not in W1. It runs in W3 with the full journal.

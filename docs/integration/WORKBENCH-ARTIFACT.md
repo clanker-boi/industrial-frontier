@@ -47,7 +47,7 @@ All gameplay commands accept an optional GUID; `replay <guid>` reuses a receipt
 without spending or advancing time. Save/load retains the rival and access state.
 Full mechanic: docs/mechanics/TERR-001-PREVIEW.md in the source repository.
 
-## Station exchange (R01 groundwork)
+## Station exchange (headless model of R01)
 
 ```sh
 dotnet IndustrialFrontier.Workbench.dll --exchange-demo

@@ -1,5 +1,8 @@
 # EDGE-003 - reviewed local observations
 
+*Historical result. DEV-002, R00 and R01 were completed later; see
+[R00](../releases/R00.md) and [R01](../releases/R01.md#r01-complete).*
+
 Reported December 2, 2026 by the PC agent. This is a sanitized review of its report,
 not game execution by the cloud agent. Full report:
 [issue #2 comment 7357809277](https://github.com/clanker-boi/industrial-frontier/issues/2#issuecomment-7357809277).

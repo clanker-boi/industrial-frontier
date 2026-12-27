@@ -1,6 +1,24 @@
-# Industrial Frontier — DEV-003 native marker compile checkpoint
+# Industrial Frontier — living status
 
-## Test tooling: generic scenarios and step files (draft PR), December 8
+## Current checkpoint: R01 complete, December 27
+
+R01 (Frontier Exchange) is closed. The latest release is
+[v0.2.3](releases/v0.2.3-NOTES.md), built and tested for game 4.1.1.84 (Steam
+27207783). The [R01 completion note](releases/R01.md#r01-complete) has what
+shipped, the tests and the known limits.
+
+**Open.**
+
+- The owner's flying playtest on the released package.
+- R02 planning: the port isolation rule, simpler binding and set-up, then the
+  [First Claim](../DESIGN.md#7-playable-release-roadmap) slice.
+- The owner's polish list, deliberately deferred to the end (see the
+  completion note).
+
+The sections below are the historical log, newest first. Their "next",
+"draft" and "pending" statements were true when written.
+
+## Test tooling: generic scenarios and step files (PR #108), December 8
 
 A new test is a scenario file (`probes/scenarios/*.json`, schema `if-scenario/1`,
 see `probes/scenarios/README.md`) plus optionally a step file
@@ -888,7 +906,7 @@ A subsequent documentation-only commit gets separate CI.
 The chat sandbox has no native game, dotnet or pwsh. Hosted CI
 does NOT prove retail ABI/indexer/actual world save compatibility.
 
-## Exact next actions
+## Next actions as of December 3 (historical)
 
 1. Cloud: inspect all four jobs for the latest PR #29 executable
    SHA; repair failures and update the tested source pin. Keep

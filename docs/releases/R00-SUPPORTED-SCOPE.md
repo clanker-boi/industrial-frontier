@@ -1,5 +1,9 @@
 # R00 supported scope
 
+*Scope of R00 only, as of December 4. The physical proof described as "next"
+below was done (DEV-002). For current scope see the
+[R01 completion note](R01.md#r01-complete).*
+
 R00 is an integration workbench. Retail observations apply to the exact
 source and game builds recorded in the [status log](../STATUS.md). The
 latest panel and save evidence used Steam build 26536832, retail 4.0.0.3169.

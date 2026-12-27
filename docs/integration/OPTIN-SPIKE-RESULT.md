@@ -1,5 +1,8 @@
 # R00.5 phase 3 - per-world opt-in spike
 
+*Historical spike. Per-world opt-in was chosen and implemented in R00.5 phase
+4; see [R00.5](../releases/R00.5-INSTALLABLE.md).*
+
 December 4, 2026. A local hidden retail run on the PC, using disposable worlds
 only. It answers questions (a) to (d) of phase 3 in
 [R00.5-INSTALLABLE](../releases/R00.5-INSTALLABLE.md). This is research only:

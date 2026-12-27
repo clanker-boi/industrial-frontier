@@ -6,13 +6,14 @@ Status: configured source-level contract tests on every PR (not a retail plugin 
 
 GitHub-hosted Windows and Linux runners build the headless solution and compile the actual lifecycle plugin source into a **test-only** assembly against minimal original test doubles based on Keen's publicly documented prototype API. The tests exercise bootstrap handling, dispatch, attach/detach, single-player session discovery, duplicate queue prevention, error recovery and disposal.
 
-Test doubles intentionally do not reproduce actual assembly identities, ABI, engine timing, native dependencies or game behavior. The contract test DLL is not a plugin. Never deploy it. The only downloadable CI build is the standalone workbench. Retail plugin and integration evidence remain separate R00 gates.
+Test doubles intentionally do not reproduce actual assembly identities, ABI, engine timing, native dependencies or game behavior. The contract test DLL is not a plugin. Never deploy it. The only downloadable CI build is the standalone workbench. Retail plugin and integration evidence remain separate from hosted CI.
 
 CI invokes scripts/Test-Headless.ps1 -Publish and executes the actual published workbench DLL. It checks Steam discovery, assembly metadata, stage-path safety and diagnostic summaries against an original synthetic Steam layout using project-owned DLLs. Windows checks PowerShell 5.1 as well as PowerShell 7; Linux checks PowerShell 7. Fixtures never launch a retail executable and are not uploaded.
 
 ## Release builds against reference stubs (release-only route)
 
-Status: implemented (`.github/workflows/release.yml`), waiting on the owner setup in
+Status: in use (`.github/workflows/release.yml`); it built releases v0.1.0 to
+v0.2.3. The one-time setup is recorded in
 [OWNER-SETUP-RELEASE-CI](../releases/OWNER-SETUP-RELEASE-CI.md). Pull requests
 still use only the original doubles above.
 
