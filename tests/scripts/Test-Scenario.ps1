@@ -62,6 +62,12 @@ $bound = $compiled['bound-depot']
 Assert-True ($bound.world -ceq 'SurvivalNOFTUE' -and $bound.entities[0].surface -and $bound.entities[0].isolated) 'bound-depot: on the planet, the quarry station isolated'
 Assert-True ($bound.ledger.exchange -and $bound.ledger.trading -and @($bound.ledger.bindings).Count -eq 1 -and $bound.ledger.bindings[0]['block'] -ceq 'AP' -and $bound.settleSeconds -ge 65) 'bound-depot: Exchange, trading, the quarry port bound after the settle window'
 Assert-True ($bound.character.seat -ceq 'SP' -and @($bound.inventory).Count -eq 1) 'bound-depot: seated, one inventory seed'
+$linkedBind = $compiled['crate-linked-tube-bind']
+$linkedStation = @($linkedBind.entities | Where-Object { $_.name -ceq 'B' })[0]
+Assert-True ($linkedBind.ledger.bindings[0]['block'] -ceq 'BP' -and @($linkedStation.blocks | ForEach-Object { $_.name }) -ccontains 'BS' -and -not $linkedStation.isolated) 'crate-linked-tube-bind: the quarry is bound to the linked crate'
+$rebind = $compiled['rebind-paused-port']
+Assert-True ((@($rebind.ledger.bindings | ForEach-Object { $_['station'] + '=' + $_['block'] }) -join ',') -ceq 'quarry=BP,quarry=AP') 'rebind-paused-port: the linked crate first, then the unlinked one'
+Assert-True (-not @($rebind.inventory | Where-Object { $_.block -ceq 'BP' }).Count) 'rebind-paused-port: the port it leaves is empty'
 Write-Host 'PASS: the VisibleSeed and FlightSeed scenario ports keep the spikes'' names, geometry and order.'
 
 # ---- refusals ----
@@ -183,6 +189,14 @@ $broken = Copy-Verify $dv; $broken.ledger.bindings = @()
 Assert-True ((Get-Failed $bound $broken) -ccontains 'ledger:bindings') 'a missing binding fails'
 $broken = Copy-Verify $dv; $broken.ledger.bindings = @([pscustomobject]@{ station = 'quarry'; key = 'k-BP' })
 Assert-True ((Get-Failed $bound $broken) -ccontains 'ledger:bindings') 'a binding to the wrong port fails'
+# A rebound station must end on its last port, and every declared bind must have been accepted.
+Assert-True ((Get-Failed $rebind $dv) -cnotcontains 'ledger:bindings') 'the last binding of a rebound station is the expected one'
+$broken = Copy-Verify $dv; $broken.ledger.bindings = @([pscustomobject]@{ station = 'quarry'; key = 'k-BP' })
+Assert-True ((Get-Failed $rebind $broken) -ccontains 'ledger:bindings') 'a station still on its first port fails'
+function New-Bind($ErrorType) { [pscustomobject]@{ phase = 'scenarioBind'; station = 'quarry'; errorType = $ErrorType } }
+Assert-True ($null -eq (Get-SE2ScenarioBuildFacts $rebind @((New-Bind $null), (New-Bind $null)))['bind:quarry']) 'two accepted binds are clean'
+Assert-True ((Get-SE2ScenarioBuildFacts $rebind @((New-Bind $null)))['bind:quarry'] -ceq 'binds 1 of 2') 'a missing rebind is a failure'
+Assert-True ((Get-SE2ScenarioBuildFacts $rebind @((New-Bind 'PortIneligible'), (New-Bind $null)))['bind:quarry'] -ceq 'PortIneligible') 'a refused first bind is a failure'
 $broken = Copy-Verify $dv; $broken.entities[0].blockFacts[0].ore = 0
 Assert-True ((Get-Failed $bound $broken) -ccontains 'inventory:AP') 'a missing inventory seed fails'
 $broken = Copy-Verify $dv; $broken.character.seatedIn = $null

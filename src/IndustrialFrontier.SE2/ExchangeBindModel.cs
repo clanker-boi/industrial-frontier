@@ -32,7 +32,7 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
     private ExchangeSetUpRequest? setUp;
     private PortBindRequest? bind;
     private WorldExchange? offeredExchange; // the Exchange as the panel showed it when the confirmation was offered
-    private string offeredPrompt = string.Empty;
+    private PortStatus? offeredStatus; // the crate's status the bind confirmation was worded for
 
     /// <summary>
     /// Shown when a bind came back stale but the binding state is unchanged (an economy tick or a trade published a
@@ -47,15 +47,18 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
     public IReadOnlyList<ExchangeBindRow> Candidates { get; private set; } = [];
 
     /// <summary>The nearby containers that cannot be ports, each with its reason in plain words. Read-only, never pickable.
-    /// Empty while the conveyor facts are still settling (the settle message is shown instead).</summary>
+    /// Empty while the session is still settling (the settle message is shown instead).</summary>
     public IReadOnlyList<ExchangeBindRow> Hidden { get; private set; } = [];
 
-    /// <summary>The first minute after loading: conveyor facts are not settled, so no container can be confirmed yet.</summary>
+    /// <summary>The first minute after loading: what the host reads about a crate is not trusted yet, so nothing can be bound until then.</summary>
     public bool Settling => Visible && !SetUpRequired && Survey is { Settling: true };
 
     /// <summary>"Checking connections… Ready in 34 s.", counted down from the survey's session age and the list's age.</summary>
-    public string SettlingText => PortStatusText.Checking(Survey is { SettleWindowSeconds: { } window, SessionAgeSeconds: { } age }
-        ? Math.Max(1, (int)Math.Ceiling(window - age - input.Survey!.AgeSeconds)) : null);
+    public string SettlingText => PortStatusText.Checking(SettleSecondsLeft is { } left
+        ? Math.Max(1, (int)Math.Ceiling(left)) : null);
+
+    private double? SettleSecondsLeft => Survey is { SettleWindowSeconds: { } window, SessionAgeSeconds: { } age }
+        ? window - age - input.Survey!.AgeSeconds : null;
 
     /// <summary>The one small line above the read-only list, or empty when nothing is hidden.</summary>
     public string HiddenSummary => Hidden.Count == 0 ? string.Empty : Hidden.Count == 1
@@ -175,7 +178,24 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
                 : "The Exchange changed. Review the port again before confirming.";
             Reset();
         }
+        else if (Stage == ExchangeBindStage.ConfirmBind)
+        {
+            // The confirmation says whether the port will trade. If that changed, it must be read and confirmed again;
+            // if only its details did (another linked block's name), the wording follows.
+            if (SameStatus(offeredStatus, SelectedStatus)) Prompt = BindPrompt();
+            else
+            {
+                Reset();
+                Status = CrateChanged;
+            }
+        }
     }
+
+    private const string CrateChanged = "The crate's connections changed. Review the port again before confirming.";
+
+    private PortStatus? SelectedStatus => Survey?.Find(SelectedPortKey) is { } candidate ? StatusOf(candidate) : null;
+
+    private static bool SameStatus(PortStatus? a, PortStatus? b) => (a?.Kind, a?.Reason) == (b?.Kind, b?.Reason);
 
     public void SelectStation(string? stationId)
     {
@@ -215,11 +235,19 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
         offeredExchange = input.Ledger.Exchange;
         Stage = ExchangeBindStage.ConfirmBind;
         Status = string.Empty;
-        var name = NameOf(candidate.PortKey);
-        Prompt = station.PortKey is null
+        offeredStatus = SelectedStatus;
+        Prompt = BindPrompt();
+    }
+
+    private string BindPrompt()
+    {
+        var station = SelectedStation!;
+        var name = NameOf(SelectedPortKey!);
+        var prompt = station.PortKey is null
             ? $"Bind {name} as the port of {station.Name}? Keep it free of conveyors: trades move iron ore in and out of it."
             : $"Rebind {station.Name} to {name}? The old container is no longer its port; anything in it stays where it is.";
-        offeredPrompt = Prompt;
+        // Bound is not Ready: say so before the player commits (ADR-010 amendment 9).
+        return SelectedStatus is { Kind: not PortStatusKind.Ready } paused ? prompt + " " + PortStatusText.ForPort(paused) : prompt;
     }
 
     public void Cancel()
@@ -282,7 +310,7 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
     {
         if (Stage != ExchangeBindStage.Submitting || !ReferenceEquals(bind, submitted)) return;
         var offered = offeredExchange;
-        var prompt = offeredPrompt;
+        var status = offeredStatus;
         Reset();
         lastRefusal = result is { Accepted: false, Diagnostics: { } refused } ? refused : null;
         // Refused only because a revision (an economy tick or a trade) published between Apply and the server scene, and the panel (refreshed
@@ -291,11 +319,13 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
         if (result is { Refusal: LedgerCommandRefusal.StaleRevision, Accepted: false } && input.Ledger is { } current &&
             current.Revision > submitted.ExpectedRevision && BindingStateUnchanged(offered, current) && Editable &&
             SelectedStationId == submitted.StationId && SelectedPortKey == submitted.PortKey &&
-            SelectedStation?.PortKey == submitted.ReplacesPortKey && SelectedCandidate is { Eligible: true })
+            SelectedStation?.PortKey == submitted.ReplacesPortKey && SelectedCandidate is { Eligible: true } &&
+            SameStatus(status, SelectedStatus))
         {
             bind = submitted with { ExpectedRevision = current.Revision };
             offeredExchange = offered;
-            offeredPrompt = Prompt = prompt;
+            offeredStatus = status;
+            Prompt = BindPrompt();
             Stage = ExchangeBindStage.ConfirmBind;
             Status = LedgerMovedOn;
             return;
@@ -318,7 +348,7 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
         setUp = null;
         bind = null;
         offeredExchange = null;
-        offeredPrompt = string.Empty;
+        offeredStatus = null;
         Stage = ExchangeBindStage.None;
         Prompt = string.Empty;
     }
@@ -356,26 +386,31 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
                 var verdict = PortBindRules.Evaluate(ledger, station.Id, station.PortKey, survey.Find(c.PortKey), survey);
                 var distance = double.IsFinite(c.DistanceMeters) ? FormattableString.Invariant($"{c.DistanceMeters:N0} m") : "distance unknown";
                 var name = $"{Label(c.DisplayName, "Container")} · {distance}";
-                return new ExchangeBindRow(c.PortKey, $"{name} · {PortBindRules.ContentsLabel(c.Contents)} · eligible", verdict.Eligible,
+                return new ExchangeBindRow(c.PortKey, $"{name} · {PortBindRules.ContentsLabel(c.Contents)}" + (verdict.Eligible ? StatusSuffix(c) : ""), verdict.Eligible,
                     verdict.Eligible ? null : Words(verdict.Refusal, c, station, survey),
                     verdict.Eligible ? null : verdict.Diagnostics,
                     verdict.Eligible ? null : PlainWords(verdict.Refusal, c, station, survey));
             }).ToArray();
         Candidates = rows.Where(r => r.Eligible).ToArray();
-        // While settling every container reads "unknown": show the settle message, not a list of refusals.
-        Hidden = survey.Settling ? [] : rows.Where(r => !r.Eligible)
-            .Select(r => r with { Label = r.Label.Replace(" · eligible", string.Empty) }).ToArray();
+        // While settling nothing can be bound: the settle message, not a list of refusals.
+        Hidden = survey.Settling ? [] : rows.Where(r => !r.Eligible).ToArray();
         if (Hidden.Count == 0) HiddenExpanded = false;
         if (SelectedCandidate is null) SelectedPortKey = null;
     }
+
+    // What the crate's status would be as a port, from the survey's own facts. Only asked of a crate that can be bound, so
+    // of a settled survey: it is never "checking".
+    private static PortStatus StatusOf(PortBindCandidate candidate) => PortStatus.From(PortStatusFacts.From(
+        PortBindRules.Writers(candidate), candidate.Conveyor, settling: false, secondsLeft: null));
+
+    // Only a crate that could trade now is "eligible"; the others bind as a paused port.
+    private static string StatusSuffix(PortBindCandidate candidate) =>
+        StatusOf(candidate).Kind == PortStatusKind.Ready ? " · eligible" : " · trading paused";
 
     // The one message for a refusal, with what the survey knows: the crate's links, the other port's distance, the names.
     private string? Words(PortBindRefusal refusal, PortBindCandidate candidate, ExchangeBindStation station, PortBindSurvey survey) =>
         refusal switch
         {
-            PortBindRefusal.ConveyorConnected or PortBindRefusal.ConveyorUnknown => PortStatusText.ForCandidate(PortStatus.From(
-                PortStatusFacts.From(refusal == PortBindRefusal.ConveyorConnected ? PortWriters.Shared : PortWriters.Unknown,
-                    candidate.Conveyor, settling: false, secondsLeft: null))),
             PortBindRefusal.TooClose => ExchangeRefusalMessages.TooClose((candidate.BoundPortDistances ?? new Dictionary<string, double?>())
                 .Where(d => d.Key != station.PortKey && d.Value is < PortBindFacts.MinPortSeparationMeters)
                 .Select(d => d.Value).DefaultIfEmpty(null).Min()),
@@ -390,8 +425,7 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
     // The "Why?" list's line: the full words where section 4.5 has them, else the short reason.
     private string PlainWords(PortBindRefusal refusal, PortBindCandidate candidate, ExchangeBindStation station, PortBindSurvey survey) =>
         refusal is PortBindRefusal.NotStatic or PortBindRefusal.LootContainer or PortBindRefusal.TooClose or
-            PortBindRefusal.AlreadyBound or PortBindRefusal.TooFar or PortBindRefusal.CurrentPortNotEmpty or
-            PortBindRefusal.ConveyorConnected or PortBindRefusal.ConveyorUnknown
+            PortBindRefusal.AlreadyBound or PortBindRefusal.TooFar or PortBindRefusal.CurrentPortNotEmpty
             ? Words(refusal, candidate, station, survey)! : ExchangeRefusalMessages.PlainBindReason(refusal);
 
     private string NameOf(string portKey) =>

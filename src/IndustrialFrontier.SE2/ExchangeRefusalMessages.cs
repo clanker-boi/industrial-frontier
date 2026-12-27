@@ -88,7 +88,9 @@ public static class ExchangeRefusalMessages
 
     /// <summary>Use the typed bind refusal from the bind result when available.</summary>
     public static string? ForBindResult(PortBindResult result) => result.Refusal == LedgerCommandRefusal.PortIneligible
-        ? ForBind(result.BindRefusal) ?? PortIneligible
+        ? result is { BindRefusal: PortBindRefusal.NotSettled, Diagnostics: { Settling: true, SessionAgeSeconds: { } age, SettleWindowSeconds: { } window } }
+            ? PortStatusText.Checking(Math.Max(1, (int)Math.Ceiling(window - age)))
+            : ForBind(result.BindRefusal) ?? PortIneligible
         : ForLedger(result.Refusal, result.Error);
 
     /// <summary>A short plain-words reason a nearby container is not offered as a port (the panel's "Why?" list).</summary>
@@ -100,8 +102,6 @@ public static class ExchangeRefusalMessages
         PortBindRefusal.CargoBlockUnknown => "could not confirm it is a cargo container",
         PortBindRefusal.LootContainer => "a loot container",
         PortBindRefusal.LootUnknown => "could not confirm it is not a loot container",
-        PortBindRefusal.ConveyorConnected => "linked to another conveyor system",
-        PortBindRefusal.ConveyorUnknown => "could not confirm it has no conveyor connections",
         PortBindRefusal.TooFar => "too far away",
         PortBindRefusal.TooClose => "too close to the other station's port",
         PortBindRefusal.OtherPortMissing => "the other station's port could not be checked",
@@ -109,6 +109,7 @@ public static class ExchangeRefusalMessages
         PortBindRefusal.AlreadyThisPort => "already this station's port",
         PortBindRefusal.CurrentPortNotEmpty => "this station's current port is not empty",
         PortBindRefusal.CurrentPortUnknown => "this station's current port could not be checked",
+        PortBindRefusal.NotSettled => "could not confirm the world has finished loading",
         PortBindRefusal.CandidateMissing or PortBindRefusal.InvalidFacts => "could not be checked",
         _ => "cannot be a port right now"
     };
@@ -128,11 +129,9 @@ public static class ExchangeRefusalMessages
         PortBindRefusal.NotCargoBlock => "Only cargo containers can be ports. Choose a cargo container.",
         PortBindRefusal.StaticUnknown => "The Exchange could not confirm the container is on a static grid. Choose another container.",
         PortBindRefusal.CargoBlockUnknown => "The Exchange could not confirm this is a cargo container. Choose another container.",
+        PortBindRefusal.NotSettled => "Still checking connections after loading. Try again in a minute.",
         PortBindRefusal.LootContainer => CrateIsLoot,
         PortBindRefusal.LootUnknown => "The Exchange could not confirm this is not a loot container. Choose another cargo container.",
-        // Without the crate's facts (a server refusal): the generic status words. The bind list uses the facts.
-        PortBindRefusal.ConveyorConnected => PortStatusText.ForCandidate(new(PortStatusKind.Paused, PortStatusReason.Linked)),
-        PortBindRefusal.ConveyorUnknown => PortStatusText.ForCandidate(new(PortStatusKind.Unknown, PortStatusReason.Unreadable)),
         PortBindRefusal.TooFar => CrateTooFar,
         PortBindRefusal.OtherPortMissing => ForLedger(LedgerCommandRefusal.OtherPortMissing),
         PortBindRefusal.TooClose => ForLedger(LedgerCommandRefusal.PortTooClose),

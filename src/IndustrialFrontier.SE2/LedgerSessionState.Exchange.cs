@@ -24,7 +24,8 @@ public enum CurrentPortState
 /// stores none of them; they are used once and dropped (ADR-010 decision 6).
 /// - PortKey binds the facts to the port they describe.
 /// - IsStatic: the container's grid is static (spike S1: bind on static grids only).
-/// - Writers: the isolation verdict (port eligibility rule (a)); only Isolated may bind.
+/// - Writers: the isolation verdict (port eligibility rule (a)), as measured. Any defined verdict may bind (ADR-010
+///   amendment 9); only Isolated trades, and the trade measures that itself.
 /// - PlayerDistanceMeters: from the player's character, or the grid they control, to the port block.
 /// - OtherPortDistances: the distance from this port to each port bound to ANOTHER station, keyed by that port's
 ///   PortKey; a null value (or no entry) means the host could not find that port. Null or empty when no other station
@@ -97,9 +98,10 @@ public sealed partial class LedgerSessionState
     /// Binds a station to a port container (ADR-010 decisions 1 and 6), or rebinds it, at the next revision; the binding
     /// records that revision as BoundAtRevision. Refuses, publishing nothing, when: no Exchange; an unknown station or
     /// an invalid key; the key is already a binding; the facts are missing, name another port (or, for a rebind, another
-    /// current port) or hold an invalid value; the grid is not static; the port is not Isolated (Unknown refuses too); the
-    /// player is over 50 m away; any other station's bound port is missing, or this port is under 2 km from it; or, for a
+    /// current port) or hold an invalid value; the grid is not static; the player is over 50 m away;
+    /// any other station's bound port is missing, or this port is under 2 km from it; or, for a
     /// rebind, the current port is neither empty nor missing. No other station bound: the separation does not apply.
+    /// A port that is not Isolated binds (ADR-010 amendment 9) and is paused: every trade refuses until it reads Isolated.
     /// </summary>
     public LedgerCommandResult BindPort(LedgerCommandContext context, string stationId, string portKey, PortBindFacts? facts) =>
         ExecuteLedger(context, ledger => BindChecks(ledger, stationId, portKey, facts));
@@ -159,7 +161,6 @@ public sealed partial class LedgerSessionState
             others.Any(p => Separation(facts, p) is { } measured && !Distance(measured)))
             return Refusal(LedgerCommandRefusal.PortFactsUnknown);
         if (!facts.IsStatic) return Refusal(LedgerCommandRefusal.PortNotStatic);
-        if (facts.Writers != PortWriters.Isolated) return Refusal(LedgerCommandRefusal.PortNotIsolated);
         if (facts.PlayerDistanceMeters > PortBindFacts.MaxBindDistanceMeters) return Refusal(LedgerCommandRefusal.PortTooFar);
         // Every other station's bound port must be found and at least 2 km away. One missing port refuses, whatever
         // the others measure.

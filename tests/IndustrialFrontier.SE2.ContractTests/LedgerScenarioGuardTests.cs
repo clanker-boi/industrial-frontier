@@ -98,6 +98,8 @@ public sealed class LedgerScenarioGuardTests
         Refused(Plan(Port("A", "AP") + "," + Port("B", "BP", "A", 20000)), "offset");
         Refused(Plan(Port("A-1", "AP")), "entity name");
         Refused(good.Replace("\"settleSeconds\":20", "\"settleSeconds\":301", StringComparison.Ordinal), "settleSeconds");
+        // The same station again is a rebind to another port; the same port twice is refused.
+        Refused(withBinding.Replace("{\"station\":\"quarry\",\"block\":\"AP\"}", "{\"station\":\"quarry\",\"block\":\"AP\"},{\"station\":\"quarry\",\"block\":\"AP\"}", StringComparison.Ordinal), "binding block");
         Refused(withBinding.Replace("\"exchange\":true", "\"exchange\":false", StringComparison.Ordinal), "bindings need the Exchange");
         Refused(withBinding.Replace("\"station\":\"quarry\"", "\"station\":\"Quarry!\"", StringComparison.Ordinal), "binding station");
         Refused(withBinding.Replace("{\"station\":\"quarry\",\"block\":\"AP\"}", "{\"station\":\"quarry\",\"block\":\"ZZ\"}", StringComparison.Ordinal), "binding block");

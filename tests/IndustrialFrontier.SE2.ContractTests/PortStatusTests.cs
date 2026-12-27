@@ -49,7 +49,6 @@ public sealed class PortStatusTests
         var all = Enum.GetValues<PortStatusReason>().Select(r => PortStatusText.ForPort(new(PortStatusKind.Unknown, r))).ToArray();
         Assert.Equal(all.Length, all.Distinct().Count());
         Assert.False(string.IsNullOrWhiteSpace(PortStatusText.ForPort(new(PortStatusKind.Unknown, reason))));
-        Assert.False(string.IsNullOrWhiteSpace(PortStatusText.ForCandidate(new(PortStatusKind.Unknown, reason))));
     }
 
     [Fact]
@@ -117,7 +116,7 @@ public sealed class PortStatusTests
     public void AConnectedGridIsNotCalledADockedShip()
     {
         Assert.Contains("connector, rotor, piston or hinge", PortStatusText.ConnectedGrid);
-        Assert.DoesNotContain("ship", PortStatusText.ForCandidate(new(PortStatusKind.Paused, PortStatusReason.ConnectedGrid)));
+        Assert.DoesNotContain("ship", PortStatusText.ForPort(new(PortStatusKind.Paused, PortStatusReason.ConnectedGrid)));
     }
 
     [Theory]

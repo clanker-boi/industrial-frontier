@@ -518,17 +518,20 @@ public sealed class ExchangePortAdapterTests
         Assert.Equal(PortBindSurvey.MaxCandidateDistanceMeters, world.LastRadius);
         Assert.Equal(ExchangePorts.CargoBlocks.Keys.Order(), world.LastBlockSet!.Order());
         Assert.False(survey.Settling);
+        Assert.True(survey.Settled);
 
         // Within the settle window conveyor facts are unknown and the survey says it is still settling.
         world.Age = ExchangePorts.SettleWindow - TimeSpan.FromSeconds(1);
         var early = ExchangePorts.SurveyBindCandidates(world, Exchange())!;
         Assert.True(early.Settling);
+        Assert.False(early.Settled);
         Assert.Null(early.Candidates[1].ConveyorConnected);
         // An unreadable age never settles, so it is not reported as settling (no endless "checking conveyors"): the
         // conveyor facts stay unknown and the row says so.
         world.Age = null;
         var unreadable = ExchangePorts.SurveyBindCandidates(world, Exchange())!;
         Assert.False(unreadable.Settling);
+        Assert.False(unreadable.Settled);
         Assert.Null(unreadable.Candidates[1].ConveyorConnected);
     }
 
@@ -653,7 +656,7 @@ public sealed class ExchangePortAdapterTests
     }
 
     // Regression (bound-depot, hidden run): the settle window used to start at the FIRST survey (the first look the panel
-    // took), so a bind made a minute after load still saw an age of 0 and was refused ConveyorUnknown. The ledger session
+    // took), so a bind made a minute after load still saw an age of 0 and an unknown conveyor verdict. The ledger session
     // starts the clock at load through ExchangePorts.StartSettleClock. The two worlds below are two readers over the SAME
     // session and clock (as the load-time start and the host's survey are in the plugin).
     private static FakePortWorld ClockedWorld(SessionAgeClock clock, object session, Func<TimeSpan?> gameTime) =>
@@ -677,7 +680,7 @@ public sealed class ExchangePortAdapterTests
         var survey = ExchangePorts.SurveyBindCandidates(surveyor, Exchange())!;
         Assert.False(survey.Settling);
         Assert.True(survey.SessionAgeSeconds >= ExchangePorts.SettleWindow.TotalSeconds);
-        Assert.False(survey.Candidates.Single().ConveyorConnected); // Isolated, so a bind is not refused ConveyorUnknown
+        Assert.False(survey.Candidates.Single().ConveyorConnected); // Isolated, so the port is Ready
         // Without the load-time start the first survey is the start: age 0, settling, conveyor unknown (the old behaviour).
         object other = new();
         var lazy = ClockedWorld(clock, other, () => game);

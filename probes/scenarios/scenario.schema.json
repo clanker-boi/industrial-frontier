@@ -23,6 +23,7 @@
         "trading": { "type": "boolean", "default": false, "description": "IFExchangeTrading in the run's own settings.json." },
         "bindings": {
           "type": "array", "maxItems": 8,
+          "description": "In order. A station listed again is rebound to the later port, which replaces the one it has.",
           "items": {
             "type": "object", "additionalProperties": false, "required": ["station", "port"],
             "properties": {

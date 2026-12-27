@@ -957,6 +957,7 @@ internal sealed class LedgerW2Probe(LedgerDriverConfig cfg, LedgerSessionState s
                 break;
             case 8:
                 Step("listing", () => SurveyListing("afterBuy"));
+                // Refused by the 2 km rule (the quarry's port is beside it), not by its conveyor (ADR-010 amendment 9).
                 linkKey = FindPort(LinkPort)?.Key;
                 Step("bindLinked", () => Bind("bindLinked", Foundry, linkKey));
                 stage = 9;

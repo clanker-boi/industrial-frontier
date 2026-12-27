@@ -837,8 +837,9 @@ function Get-SE2PlayerLogFacts {
 }
 
 # PlayerExchange: the PLAYER plugin's Exchange host on a W2-seeded save. Trading on: the host was built over the retail
-# reader with trading on, and the LAST summary read at least one bound port, every one it read Isolated (after the
-# settle window; a bound port whose container is gone, like the W2 seed's Shared-refusal port, is not read). Trading off:
+# reader with trading on, and the LAST summary read at least one bound port, every one it read Isolated after the
+# settle window (the seed really binds only its isolated port; a bound port may be linked and then reads Shared; a bound
+# port whose container is gone, like the W2 seed's Shared-refusal port, is not read). Trading off:
 # the host says off and no port was ever read. Either way no reader exception or refresh failure was logged.
 function Get-SE2PlayerExchangeFailures {
     param($Player, [switch]$TradingOn)
@@ -1185,17 +1186,18 @@ function Get-SE2W3CaseResults {
     $n['frameBudgetMs'] = $script:SE2W3FrameBudgetMs
     Add-W3Case 'PERF-002' $f $n $(if ($null -eq $Survey) { 'survey gave no summary' } else { $null })
 
-    # Switched-off conveyor: the port reads Shared (never Isolated), and a first bind refuses on the conveyor.
+    # Switched-off conveyor: the port reads Shared (never Isolated), and a first bind beside the
+    # quarry's port refuses on the 2 km rule: a conveyor no longer refuses a bind (ADR-010 amendment 9).
     $f = [System.Collections.Generic.List[string]]::new()
     $n = [ordered]@{ sorterEnabled = (Get-W3 $Survey 'offSorterEnabled'); writers = (Get-W3 $Survey 'offWriters'); reach = (Get-W3 $Survey 'offReach')
         linked = (Get-W3 $Survey 'offLinked'); surveyConveyor = (Get-W3 $Survey 'offSurveyConveyor'); bindRefusal = (Get-W3 $Survey 'bindOff_bindRefusal') }
     if (-not (Test-W3Bool $Survey 'offSorterEnabled' $false)) { $f.Add('sorterNotSwitchedOff') }
     if (-not (Test-W3Text $Survey 'offWriters' @('Shared'))) { $f.Add('offPortNotShared') }
     if (-not (Test-W3Bool $Survey 'offLinked' $true)) { $f.Add('offPortNotLinked') }
-    if (-not (Test-W3Text $Survey 'bindOff_outcome' @('refused')) -or -not (Test-W3Text $Survey 'bindOff_bindRefusal' @('ConveyorConnected'))) { $f.Add('offBindNotRefusedOnConveyor') }
+    if (-not (Test-W3Text $Survey 'bindOff_outcome' @('refused')) -or -not (Test-W3Text $Survey 'bindOff_bindRefusal' @('TooClose'))) { $f.Add('offBindNotRefusedOnDistance') }
     Add-W3Case 'OffConveyor' $f $n $(if ($null -eq $Survey) { 'survey gave no summary' } else { $null })
 
-    # Docked ship: binding a docked port refuses; a bound port that gets docked reads Shared or Unknown and moves nothing.
+    # Docked ship: a rebind to a docked port beside the quarry's port refuses on the 2 km rule; a bound port that gets docked reads Shared or Unknown and moves nothing.
     $f = [System.Collections.Generic.List[string]]::new()
     $n = [ordered]@{ beforeWriters = (Get-W3 $Survey 'dockBeforeWriters'); connected = (Get-W3 $Survey 'dockConnected'); writers = (Get-W3 $Survey 'dockWriters')
         reach = (Get-W3 $Survey 'dockReach'); sellRefusal = (Get-W3 $Survey 'sellDock_refusal'); sellPortRefusal = (Get-W3 $Survey 'sellDock_portRefusal')
@@ -1215,7 +1217,7 @@ function Get-SE2W3CaseResults {
     }
     if (-not (Test-W3Bool $Survey 'dock2Connected' $true)) { $f.Add('ship2NotDocked') }
     if (-not (Test-W3Text $Survey 'rebindDock2_outcome' @('refused')) -or
-        -not (Test-W3Text $Survey 'rebindDock2_bindRefusal' @('ConveyorConnected', 'ConveyorUnknown'))) { $f.Add('dockedBindNotRefused') }
+        -not (Test-W3Text $Survey 'rebindDock2_bindRefusal' @('TooClose'))) { $f.Add('dockedBindNotRefusedOnDistance') }
     Add-W3Case 'Docked' $f $n $(if ($null -eq $Survey) { 'survey gave no summary' } else { $null })
 
     # Presence after death and respawn: never a reading while no live character exists (deadSamples: alive 0); every

@@ -53,7 +53,7 @@ Top level (`probes/scenarios/scenario.schema.json`). Unknown keys are refused at
 `ledger` members: `active` (default true; initializes the ledger from the real fixture market), `exchange` (default false;
 sets the Exchange up through the product ExchangeHost; needs `active`), `trading` (default false; writes
 `IFExchangeTrading` into the run's own `settings.json`), `bindings` (at most 8; each `{ "station", "port" }`; needs
-`exchange`, `settleSeconds` 65 or more, and each station and port used at most once). `station` is a ledger station id
+`exchange`, `settleSeconds` 65 or more, and each port used at most once; a station listed again is rebound to the later port). `station` is a ledger station id
 (lowercase, `^[a-z][a-z0-9-]{0,31}$`). The fixture market has `quarry` and `foundry`.
 
 Station members (`stations[]`):
@@ -147,7 +147,7 @@ Build-phase gates (from the build launch's phase facts; each passes when the pha
   grids off the surface fail here, and the detail names them.
 - `build:deposits`: every inventory seed was deposited without error.
 - `build:setUp`: the Exchange set-up phase is clean (only when `ledger.exchange`).
-- `build:bind:<station>`: each declared binding was made without error.
+- `build:bind:<station>`: each declared binding (and rebind) was made without error.
 - `build:teleport`: the character moves were clean.
 - `build:seat`: the seat phase is clean (only when the character has a `seat`).
 
@@ -173,7 +173,7 @@ Check-launch gates from the loaded save (the `scenarioVerify` record):
 - `character:atSpot`: the character is within `characterMaxMeters` of its declared spot (only with `anchor`, and it is
   measured from the anchor's origin, so the tolerance covers the small gap between origin and site).
 - `ledger:active`, `ledger:exchange`, `ledger:trading`: the ledger's mode, Exchange and trading opt-in match the file.
-- `ledger:bindings`: the bound stations and keys match the declared bindings exactly.
+- `ledger:bindings`: the bound stations and keys match the declared bindings exactly (a rebound station: its last port).
 
 The case passes only when the build has no failures and every gate passes. The failed gate ids are listed in the case's
 `failure` field and in `<name>-scenario-report.json`.
@@ -219,8 +219,14 @@ example `r01.steps.json`). A new scenario that needs a visible step adds a step 
 - Bindings and isolated stations need a planet (`SurvivalNOFTUE`). The game turns a static grid that finds no voxel to
   anchor to into a dynamic one (on by default), and the Exchange binds and reads only ports on static grids. `EmptyWorld`
   has no voxels, so the compiler refuses both there; `space-depot` keeps its ports unbound and `bound-depot` shows a bind.
+- A crate with conveyor links binds as a paused port (ADR-010 amendment 9). `crate-linked-tube-bind` binds one, and its
+  step file removes the linked block (`remove-block`); `rebind-paused-port` rebinds away from one. Neither has been run.
+- No scenario can dock a ship, so `crate-docked-ship-bind` has no file yet. It needs a ship placed with its connector in
+  lock range of a connector on the port's grid (the W3 probe does this for its own fixture), and connect and disconnect
+  requests.
 - `ion-hauler` is unproven in flight. The scenario case's gates cover its build (space-depot).
-- `bound-depot` binds: its hidden run is accepted (v0.2.2 work). It was refused `ConveyorUnknown` because the host's
+- `bound-depot` binds: its hidden run is accepted (v0.2.2 work). It was once refused `ConveyorUnknown` (a refusal
+  that no longer exists, ADR-010 amendment 9) because the host's
   settle clock started at the first survey, not at load. The Dev port-facts dump (`server.portFacts`, schema
   `if-port-facts/1`, `dump-port-facts` request, `steps/bound-depot-bind.steps.json`) shows the container's conveyor
   facts for any hidden run. `visible-seed`, `flight-seed` and the ships' gates are proven.

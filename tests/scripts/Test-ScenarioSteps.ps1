@@ -126,6 +126,7 @@ Assert-Refused '{"id":"a","title":"t","actions":[{"type":"request","op":"telepor
 Assert-Refused '{"id":"a","title":"t","actions":[{"type":"request","op":"teleport","target":"C:Windows"}]}' 'debug name'
 Assert-Refused '{"id":"a","title":"t","actions":[{"type":"request","op":"haul","units":1,"target":"IF-VR-QP"}]}' 'request haul takes no target'
 Assert-Refused '{"id":"a","title":"t","actions":[{"type":"request","op":"move-items","from":"IF-VR-QP","to":"IF-VR-FP"}]}' 'request move-items needs units'
+Assert-Refused '{"id":"a","title":"t","actions":[{"type":"request","op":"remove-block"}]}' 'request remove-block needs target'
 Assert-Refused '{"id":"a","title":"t","actions":[{"type":"load"}]}' 'load is only the first action of the first step'
 Assert-Refused '{"id":"a","title":"t","actions":[{"type":"trade","station":"quarry","prefix":"Q","side":"Buy","units":"$nope"}]}' 'unknown variable $nope'
 Assert-Refused '{"id":"a","title":"t","actions":[],"pass":[{"verdict":"Wheel","direction":1,"from":"snap:never"}]}' 'from must be before or snap'
