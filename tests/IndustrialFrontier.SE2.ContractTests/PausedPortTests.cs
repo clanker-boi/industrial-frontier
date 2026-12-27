@@ -129,7 +129,10 @@ public sealed class PausedPortTests
         Assert.Equal(new PortBinding(Quarry, crate.Key, 2), bound.Binding);
         Assert.Empty(world.Writes); // G4: a bind moves nothing
         Assert.Equal(stacks, crate.Stacks);
-        Assert.Equal(status, ExchangePorts.StatusFor(world, crate.Key)!.Kind);
+        var shown = ExchangePorts.StatusFor(world, crate.Key)!;
+        Assert.Equal(status, shown.Kind);
+        if (state is "docked-ship" or "docked-elsewhere" or "rotor" or "rotor-with-cargo")
+            Assert.Equal(PortStatusReason.ConnectedGrid, shown.Reason); // the panel does not claim a ship
 
         EveryNewTradeRefuses(session, world, crate, refusal);
 

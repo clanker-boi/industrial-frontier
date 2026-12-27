@@ -17,9 +17,9 @@ public sealed class PortStatusTests
         { PortWriters.Shared, 0, false, PortStatusKind.Paused, PortStatusReason.Linked },
         // Something linked is reported at once, even while settling.
         { PortWriters.Shared, 0, true, PortStatusKind.Paused, PortStatusReason.Linked },
-        { PortWriters.Shared, 1, false, PortStatusKind.Paused, PortStatusReason.ShipDocked },
-        { PortWriters.Unknown, 1, false, PortStatusKind.Paused, PortStatusReason.ShipDocked },
-        { PortWriters.Unknown, 1, true, PortStatusKind.Paused, PortStatusReason.ShipDocked },
+        { PortWriters.Shared, 1, false, PortStatusKind.Paused, PortStatusReason.ConnectedGrid },
+        { PortWriters.Unknown, 1, false, PortStatusKind.Paused, PortStatusReason.ConnectedGrid },
+        { PortWriters.Unknown, 1, true, PortStatusKind.Paused, PortStatusReason.ConnectedGrid },
         { PortWriters.Unknown, 0, true, PortStatusKind.Checking, PortStatusReason.Settling },
         { PortWriters.Unknown, 0, false, PortStatusKind.Unknown, PortStatusReason.Unreadable }
     };
@@ -38,7 +38,7 @@ public sealed class PortStatusTests
     [Fact]
     public void AMissingPortWinsOverEveryOtherFact() =>
         Assert.Equal(new PortStatus(PortStatusKind.Missing, PortStatusReason.PortGone),
-            PortStatus.From(new(PortWriters.Shared, Missing: true, Settling: true, ShipDocked: true)));
+            PortStatus.From(new(PortWriters.Shared, Missing: true, Settling: true, ConnectedGrid: true)));
 
     public static TheoryData<PortStatusReason> Reasons => new(Enum.GetValues<PortStatusReason>());
 
@@ -92,7 +92,7 @@ public sealed class PortStatusTests
         Assert.Equal(new PortStatus(PortStatusKind.Paused, PortStatusReason.Linked, Linked: Names("Sorter")),
             ExchangePorts.StatusFor(world, key));
         container.Facts = Facts(connected: 1);
-        Assert.Equal(PortStatusReason.ShipDocked, ExchangePorts.StatusFor(world, key)!.Reason);
+        Assert.Equal(PortStatusReason.ConnectedGrid, ExchangePorts.StatusFor(world, key)!.Reason);
         world.Containers.Clear();
         Assert.Equal(PortStatusKind.Missing, ExchangePorts.StatusFor(world, key)!.Kind);
         world.Age = TimeSpan.FromSeconds(1);
@@ -100,6 +100,63 @@ public sealed class PortStatusTests
         world.OnScene = false;
         Assert.Null(ExchangePorts.StatusFor(world, key));
         Assert.Empty(world.Writes);
+    }
+
+    [Theory]
+    [InlineData(PortWriters.Shared)]
+    [InlineData(PortWriters.Unknown)]
+    public void NamedLinksComeBeforeAConnectedGrid(PortWriters writers)
+    {
+        var status = PortStatus.From(PortStatusFacts.From(writers, Facts(connected: 1, linked: Names("Sorter")), false, null));
+        Assert.Equal(PortStatusReason.Linked, status.Reason);
+        Assert.Contains("Sorter", PortStatusText.ForPort(status));
+    }
+
+    [Fact]
+    public void AConnectedGridIsNotCalledADockedShip()
+    {
+        Assert.Contains("connector, rotor, piston or hinge", PortStatusText.ConnectedGrid);
+        Assert.DoesNotContain("ship", PortStatusText.ForPort(new(PortStatusKind.Paused, PortStatusReason.ConnectedGrid)));
+    }
+
+    [Theory]
+    [InlineData(PortRefusal.WritersUnknown, PortStatusText.Unreadable)]
+    [InlineData(PortRefusal.NotIsolated, PortStatusText.LinkedUnreadable)]
+    public void ATradeRefusalUsesTheStatusWords(PortRefusal refusal, string words) =>
+        Assert.Equal(words, ExchangeRefusalMessages.ForPort(refusal));
+
+    [Fact]
+    public void TheLedgersIsolationRefusalUsesTheStatusWords() =>
+        Assert.Equal(PortStatusText.LinkedUnreadable,
+            ExchangeRefusalMessages.ForLedger(LedgerCommandRefusal.PortNotIsolated));
+
+    [Fact]
+    public void AMovingGridAndADuplicateKeyHaveTheirOwnReasons()
+    {
+        var world = new FakePortWorld { Age = TimeSpan.FromMinutes(5) };
+        var key = world.AddContainer(Grid).Key;
+        world.Containers.Clear();
+        world.AddContainer(Grid, isStatic: false);
+        Assert.Equal(new PortStatus(PortStatusKind.Paused, PortStatusReason.NotStationary), ExchangePorts.StatusFor(world, key));
+        world.Age = TimeSpan.FromSeconds(1);
+        Assert.Equal(PortStatusKind.Checking, ExchangePorts.StatusFor(world, key)!.Kind);
+        world.AddContainer(Grid);
+        Assert.Equal(new PortStatus(PortStatusKind.Paused, PortStatusReason.DuplicateKey), ExchangePorts.StatusFor(world, key));
+        // An unread motion type stays unreadable.
+        world.Containers.Clear();
+        world.Age = TimeSpan.FromMinutes(5);
+        world.AddContainer(Grid, isStatic: null);
+        Assert.Equal(PortStatusReason.Unreadable, ExchangePorts.StatusFor(world, key)!.Reason);
+    }
+
+    [Fact]
+    public void NamesAreCutOnAWholeTextElementAndCarryNoSeparatorOrBidiControls()
+    {
+        var head = new string('x', PortLinkedBlocks.MaxNameLength - 1);
+        Assert.Equal([head], Names(head + "\U0001F600").Names);
+        Assert.Equal([head], Names(head + "e\u0301").Names);
+        Assert.Equal(["a b c d"], Names("a\u2028b\u2029c\u202E\u2066 \u200Fd\u061C").Names);
+        Assert.Null(PortLinkedBlocks.From(["\u202E\u2069"]));
     }
 
     public static TheoryData<PortBindRefusal> BindRefusals =>
