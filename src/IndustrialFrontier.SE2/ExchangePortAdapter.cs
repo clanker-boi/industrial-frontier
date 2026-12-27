@@ -374,8 +374,7 @@ public static class ExchangePorts
                 { Slot: { } slot } => world.Contents(slot.Handle)?.Stacks switch
                 {
                     null => CurrentPortState.Unknown,
-                    // "Nothing there" is only trusted once settled, like Isolated and Missing. Before ADR-010 amendment 9
-                    // the new crate's own Isolated verdict implied that; now this is the check.
+                    // "Nothing there" is only trusted once settled, like Isolated and Missing.
                     { Count: 0 } => Settled(world) ? CurrentPortState.Empty : CurrentPortState.Unknown,
                     _ => CurrentPortState.Occupied
                 },
@@ -404,6 +403,7 @@ public static class ExchangePorts
         return new PortBindSurvey(candidates, states)
         {
             Settling = StillSettling(world),
+            Settled = Settled(world),
             SessionAgeSeconds = age is { } t ? Math.Round(t.TotalSeconds, 1) : null,
             SettleWindowSeconds = SettleWindow.TotalSeconds
         };

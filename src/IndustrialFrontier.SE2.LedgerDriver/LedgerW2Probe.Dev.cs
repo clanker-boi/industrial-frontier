@@ -42,8 +42,8 @@ namespace IndustrialFrontier.SE2.LedgerDriver;
 // W2Survey (a fresh, disposable SurvivalNOFTUE world, LedgerDriverConfig.IsValidSpike, ledger initialized by the driver):
 //   spawns the W2 fixtures (an isolated one-block Cargo150 port, a conveyor-linked pair, three ports linked through a built,
 //   an unbuilt and a damaged conveyor sorter, a port beside a damaged container, and a port on a dynamic grid), moves the
-//   character next to the isolated port, sets up the Exchange, binds the quarry to the isolated port inside the settle
-//   window (accepted, ADR-010 amendment 9; it trades only once settled), waits the window out, buys, sells and retries the buy, checks the trade-time refusals of a
+//   character next to the isolated port, sets up the Exchange, binds the quarry to the isolated port (first inside the
+//   settle window, which must refuse, then after it), buys, sells and retries the buy, checks the trade-time refusals of a
 //   linked and a dynamic-grid port, times the survey per refresh here and next to the largest static grid in the world,
 //   samples presence and the raw link facts, and saves.
 // W2Verify (this run's own save): trades inside the settle window (must refuse WritersUnknown), retries the survey's last
@@ -928,7 +928,7 @@ internal sealed class LedgerW2Probe(LedgerDriverConfig cfg, LedgerSessionState s
                 }
                 isoKey = FindPort(IsoPort)?.Key;
                 Step("listing", () => SurveyListing("settleWindow"));
-                Step("bind", () => Bind("bind", Quarry, isoKey));
+                Step("earlyBind", () => Bind("bindInsideSettleWindow", Quarry, isoKey));
                 stage = 3;
                 break;
             case 3:
@@ -937,7 +937,9 @@ internal sealed class LedgerW2Probe(LedgerDriverConfig cfg, LedgerSessionState s
                 else if (since > SettleGiveUpTicks) { cfg.WriteEvent("w2Timeline", "IsoNeverIsolated", null); stage = 4; }
                 break;
             case 4:
-                stage = 5; // bound inside the settle window already
+                isoKey = FindPort(IsoPort)?.Key;
+                Step("bind", () => Bind("bind", Quarry, isoKey));
+                stage = 5;
                 break;
             case 5:
                 Step("listing", () => SurveyListing("afterBind"));
@@ -955,7 +957,8 @@ internal sealed class LedgerW2Probe(LedgerDriverConfig cfg, LedgerSessionState s
                 break;
             case 8:
                 Step("listing", () => SurveyListing("afterBuy"));
-                linkKey = FindPort(LinkPort)?.Key; // refused by the 2 km rule (the quarry's port is beside it), not by its conveyor
+                // Refused by the 2 km rule (the quarry's port is beside it), not by its conveyor (ADR-010 amendment 9).
+                linkKey = FindPort(LinkPort)?.Key;
                 Step("bindLinked", () => Bind("bindLinked", Foundry, linkKey));
                 stage = 9;
                 break;
@@ -1206,6 +1209,7 @@ internal sealed class LedgerW2Probe(LedgerDriverConfig cfg, LedgerSessionState s
         };
         // Short verdict fields the runner records; the doc entry reads the detail above.
         summary["setUp"] = Field(Result("setUp"), "outcome");
+        summary["bindInsideSettleWindow"] = Field(Result("bindInsideSettleWindow"), "outcome");
         summary["bind"] = Field(Result("bind"), "outcome");
         summary["buy"] = Field(Result("buy"), "outcome");
         summary["sell"] = Field(Result("sell"), "outcome");

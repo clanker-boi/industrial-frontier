@@ -45,11 +45,17 @@ public sealed record PortBindSurvey(IReadOnlyList<PortBindCandidate> Candidates,
     /// <summary>
     /// True while the session is younger than the host's settle window (ExchangePorts.SettleWindow): "nothing connected"
     /// is not trusted yet, so an unlinked container's ConveyorConnected stays unknown until then, and an empty current
-    /// port stays Unknown (no rebind). The panel says it is still checking.
-    /// False when the session's age cannot be read: the panel then
-    /// says the conveyor status is unknown, never an endless check.
+    /// port stays Unknown (no rebind). The panel says it is still checking. False when the session's age cannot be read:
+    /// the panel then says so, never an endless check.
     /// </summary>
     public bool Settling { get; init; }
+
+    /// <summary>
+    /// True only when the session's age read at least the settle window. No bind is allowed otherwise: a grid's static
+    /// state and a container's loot flag are not trusted in a session's first minute, and loot is never read again after
+    /// the bind. Not the opposite of Settling: an unreadable age is neither.
+    /// </summary>
+    public bool Settled { get; init; }
 
     /// <summary>The settle timer: seconds since the host first saw the session (null: unreadable). Diagnostics only; not part of SameFacts.</summary>
     public double? SessionAgeSeconds { get; init; }
@@ -65,7 +71,7 @@ public sealed record PortBindSurvey(IReadOnlyList<PortBindCandidate> Candidates,
     public static bool SameFacts(PortBindSurvey? a, PortBindSurvey? b)
     {
         if (ReferenceEquals(a, b)) return true;
-        if (a is null || b is null || a.Settling != b.Settling || !SameMap(a.BoundPorts, b.BoundPorts)) return false;
+        if (a is null || b is null || a.Settling != b.Settling || a.Settled != b.Settled || !SameMap(a.BoundPorts, b.BoundPorts)) return false;
         if (a.Settling && a.SessionAgeSeconds != b.SessionAgeSeconds) return false;
         if (a.Candidates is null || b.Candidates is null) return a.Candidates is null && b.Candidates is null;
         return a.Candidates.Count == b.Candidates.Count && a.Candidates.Zip(b.Candidates).All(p => SameCandidate(p.First, p.Second));
@@ -130,7 +136,9 @@ public enum PortBindRefusal
     /// <summary>The host cannot tell whether the container's grid is static. Unknown refuses.</summary>
     StaticUnknown,
     /// <summary>D2: the host cannot tell whether the block is a cargo container. Unknown refuses.</summary>
-    CargoBlockUnknown
+    CargoBlockUnknown,
+    /// <summary>The session is younger than the settle window (or its age cannot be read), so the readings are not trusted yet.</summary>
+    NotSettled
 }
 
 /// <summary>The verdict on one candidate for one station. Facts is the N1a fact set BindPort re-checks, when eligible.</summary>
@@ -151,7 +159,7 @@ public static class PortBindRules
     /// bind, else the current port the player saw, for a rebind. The ledger must have an Exchange and know the station
     /// (the session refuses those before this). Checks, in order: the candidate (present, well-formed), the intent
     /// against the binding, the key is not already bound, then D2 (static, a cargo block, not a loot container;
-    /// unknown refuses), D1 (within 50 m), the 2 km separation from every OTHER station's port (a missing one
+    /// unknown refuses), the survey is settled, D1 (within 50 m), the 2 km separation from every OTHER station's port (a missing one
     /// refuses), and D4 for a rebind (the current port is empty or missing; unknown refuses).
     /// Conveyor links are NOT a bind check (ADR-010 amendment 9): the verdict is carried in the facts, and the port trades
     /// only while the trade itself measures it Isolated.
@@ -193,6 +201,8 @@ public static class PortBindRules
             case true: return Refuse(PortBindRefusal.LootContainer);
             case null: return Refuse(PortBindRefusal.LootUnknown);
         }
+        // The readings above are only trusted once settled. The isolation rule used to imply this (ADR-010 amendment 9).
+        if (survey is not { Settled: true }) return Refuse(PortBindRefusal.NotSettled);
         if (candidate.DistanceMeters > PortBindFacts.MaxBindDistanceMeters) return Refuse(PortBindRefusal.TooFar);
 
         var others = exchange.Ports.Where(p => !ReferenceEquals(p, current)).ToArray();

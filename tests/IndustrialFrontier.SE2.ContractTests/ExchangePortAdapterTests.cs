@@ -518,17 +518,20 @@ public sealed class ExchangePortAdapterTests
         Assert.Equal(PortBindSurvey.MaxCandidateDistanceMeters, world.LastRadius);
         Assert.Equal(ExchangePorts.CargoBlocks.Keys.Order(), world.LastBlockSet!.Order());
         Assert.False(survey.Settling);
+        Assert.True(survey.Settled);
 
         // Within the settle window conveyor facts are unknown and the survey says it is still settling.
         world.Age = ExchangePorts.SettleWindow - TimeSpan.FromSeconds(1);
         var early = ExchangePorts.SurveyBindCandidates(world, Exchange())!;
         Assert.True(early.Settling);
+        Assert.False(early.Settled);
         Assert.Null(early.Candidates[1].ConveyorConnected);
         // An unreadable age never settles, so it is not reported as settling (no endless "checking conveyors"): the
         // conveyor facts stay unknown and the row says so.
         world.Age = null;
         var unreadable = ExchangePorts.SurveyBindCandidates(world, Exchange())!;
         Assert.False(unreadable.Settling);
+        Assert.False(unreadable.Settled);
         Assert.Null(unreadable.Candidates[1].ConveyorConnected);
     }
 

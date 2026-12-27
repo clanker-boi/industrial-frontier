@@ -526,7 +526,7 @@ amendments 4 and 6. Being Isolated is a condition of a trade, not of a bind.
 - **A bind no longer asks about conveyor links.** `ConveyorConnected` and
   `ConveyorUnknown` are gone as bind refusals. Such a crate binds, and the
   port's status says why it will not trade: Paused (something is linked),
-  Checking (inside the settle window) or Unknown (the links cannot be read).
+  Checking (after a reload) or Unknown (the links cannot be read).
   Where amendment 6 says a station with a docked ship cannot bind, read
   "cannot trade".
 - **Every other bind refusal stays:** static grid, listed cargo block, no
@@ -537,12 +537,16 @@ amendments 4 and 6. Being Isolated is a condition of a trade, not of a bind.
   at the move, and after it. Otherwise the trade is refused with nothing
   changed, or quarantined if the container may have changed. The binding
   stores no isolation verdict, so a reload starts from Checking again.
-- **"Empty" for a rebind now waits for the settle window itself.** An empty
-  read of the current port in the first 60 s after a load was never proven.
-  It did not matter while the new crate had to be Isolated, because that
-  already needed the window. Without that rule the check has its own gate, so
-  a rebind in the first minute still refuses (`CurrentPortUnknown`), as before.
-  A first bind has no port to empty and is allowed during the window.
+- **Every bind waits for the settle window, now by its own rule**
+  (`NotSettled`). Needing Isolated used to imply it for all but a crate known
+  to be linked. A static or loot reading, or "the old port is empty", in the
+  first 60 s after a load is not proven, and loot is not checked again after
+  the bind. The panel shows "Checking connections… Ready in N s." A linked
+  crate binds once the window ends. If the session's age cannot be read, no
+  bind is allowed.
+- **A confirmation is for the status it shows.** If the crate's status or
+  reason changes while the bind confirmation is open, the player must review
+  and confirm again.
 - **Ready follows the link, not a clock.** Removing the link or undocking
   makes the port Ready on the next read. The settle window runs once a
   session, from load.

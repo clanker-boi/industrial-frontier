@@ -124,11 +124,21 @@ public sealed class PausedPortTests
         var session = Fresh();
         var stacks = crate.Stacks.ToArray();
 
+        // No bind in the session's first minute, whatever the links say: static and loot readings are not trusted yet.
+        var fresh = session.Capture();
+        foreach (var age in new TimeSpan?[] { TimeSpan.Zero, Early, ExchangePorts.SettleWindow - TimeSpan.FromSeconds(1), null })
+        {
+            world.Age = age;
+            Assert.Equal(PortBindRefusal.NotSettled, Bind(session, world, crate.Key).BindRefusal);
+            Assert.Same(fresh, session.Capture());
+        }
+        world.Age = ExchangePorts.SettleWindow; // the window's end is enough, linked or not
         var bound = Bind(session, world, crate.Key);
         Assert.True(bound.Accepted, bound.Error);
         Assert.Equal(new PortBinding(Quarry, crate.Key, 2), bound.Binding);
         Assert.Empty(world.Writes); // G4: a bind moves nothing
         Assert.Equal(stacks, crate.Stacks);
+        Make(state, world, crate); // "settling": the bound port after a reload
         var shown = ExchangePorts.StatusFor(world, crate.Key)!;
         Assert.Equal(status, shown.Kind);
         if (state is "docked-ship" or "docked-elsewhere" or "rotor" or "rotor-with-cargo")
@@ -186,6 +196,15 @@ public sealed class PausedPortTests
         // The old port still holds ore: no rebind, whatever the links say.
         Make(state, world, old);
         var before = session.Capture();
+        if (state == "settling")
+        {
+            // Nothing is decided in the first minute, from an occupied or an empty old port.
+            Assert.Equal(PortBindRefusal.NotSettled, Bind(session, world, next.Key, old.Key).BindRefusal);
+            old.Stacks.Clear();
+            Assert.Equal(PortBindRefusal.NotSettled, Bind(session, world, next.Key, old.Key).BindRefusal);
+            Assert.Same(before, session.Capture());
+            return;
+        }
         var occupied = Bind(session, world, next.Key, old.Key);
         Assert.Equal((LedgerCommandRefusal.PortIneligible, PortBindRefusal.CurrentPortNotEmpty), (occupied.Refusal, occupied.BindRefusal));
         Assert.Same(before, session.Capture());
@@ -195,14 +214,6 @@ public sealed class PausedPortTests
         // The new crate is in the same state.
         Make(state, world, next);
         var rebound = Bind(session, world, next.Key, old.Key);
-        if (state == "settling")
-        {
-            // An "empty" read is not proven yet, exactly as "nothing linked" is not. Before amendment 9 the new crate's own
-            // Isolated verdict carried this check.
-            Assert.Equal((LedgerCommandRefusal.PortIneligible, PortBindRefusal.CurrentPortUnknown), (rebound.Refusal, rebound.BindRefusal));
-            Assert.Same(before, session.Capture());
-            return;
-        }
         Assert.True(rebound.Accepted, rebound.Error);
         Assert.True(rebound.Rebound);
         Assert.Equal(status, ExchangePorts.StatusFor(world, next.Key)!.Kind);
@@ -219,8 +230,8 @@ public sealed class PausedPortTests
     [Fact]
     public void ARebindIsRefusedUntilTheSessionHasSettledEvenToACrateKnownToBeLinked()
     {
-        // The settle clock: "linked" is trusted at once, so before the gate this rebind would have been decided from an
-        // empty read taken seconds after a load.
+        // The settle clock: "linked" is trusted at once, so without the gate this rebind would be decided from an empty
+        // read taken seconds after a load.
         var (world, old) = World(ore: 0);
         var next = Crate(world, 23, ore: 0);
         next.Reach = 1;
@@ -230,15 +241,15 @@ public sealed class PausedPortTests
         foreach (var age in new TimeSpan?[] { TimeSpan.Zero, ExchangePorts.SettleWindow - TimeSpan.FromSeconds(1), null })
         {
             world.Age = age;
-            Assert.Equal(PortBindRefusal.CurrentPortUnknown, Bind(session, world, next.Key, old.Key).BindRefusal);
+            Assert.Equal(PortBindRefusal.NotSettled, Bind(session, world, next.Key, old.Key).BindRefusal);
+            // The survey does not claim the old port is empty either.
+            Assert.Equal(CurrentPortState.Unknown, ExchangePorts.SurveyBindCandidates(world, session.Capture().Ledger!.Exchange!)!.BoundPorts![old.Key]);
             Assert.Same(before, session.Capture());
         }
-        // Ore that is there is trusted at once.
-        world.Age = Early;
+        world.Age = ExchangePorts.SettleWindow;
         old.Stacks.Add(new PortStack(Ore, 1m, false));
         Assert.Equal(PortBindRefusal.CurrentPortNotEmpty, Bind(session, world, next.Key, old.Key).BindRefusal);
         old.Stacks.Clear();
-        world.Age = ExchangePorts.SettleWindow;
         Assert.True(Bind(session, world, next.Key, old.Key).Accepted);
     }
 

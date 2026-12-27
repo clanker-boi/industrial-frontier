@@ -22,10 +22,10 @@ public sealed class ExchangeBindingTests
         new(key, "Cargo " + key, 12, true, true, false, false, [],
             bound.Length == 0 ? null : bound.ToDictionary(b => b.Key, b => b.Meters));
 
-    internal static PortBindSurvey Survey(params PortBindCandidate[] candidates) => new(candidates, null);
+    internal static PortBindSurvey Survey(params PortBindCandidate[] candidates) => new(candidates, null) { Settled = true };
 
     private static PortBindSurvey Survey(IReadOnlyDictionary<string, CurrentPortState> bound, params PortBindCandidate[] candidates) =>
-        new(candidates, bound);
+        new(candidates, bound) { Settled = true };
 
     private static WorldExchange Exchange(params PortBinding[] ports) => WorldExchange.Create(Item) with { Ports = ports };
 
@@ -127,6 +127,29 @@ public sealed class ExchangeBindingTests
         Assert.Equal(50, PortBindSurvey.MaxCandidateDistanceMeters);
     }
 
+    // ADR-010 amendment 9: static and loot readings are not trusted in a session's first minute, and loot is never read again
+    // after the bind, so no bind is decided before the survey is settled. An unreadable age is not settled either.
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(null, false)]
+    [InlineData(null, true)]
+    public void ABindWaitsForTheSettleWindowWhateverTheConveyorSays(bool? connected, bool settling)
+    {
+        var candidate = Candidate(FakePort.QuarryPort) with { ConveyorConnected = connected };
+        var survey = Survey(candidate) with { Settled = false, Settling = settling, SessionAgeSeconds = settling ? 26 : null, SettleWindowSeconds = 60 };
+        Assert.Equal(PortBindRefusal.NotSettled, PortBindRules.Evaluate(Ledger(Exchange()), "quarry", null, candidate, survey).Refusal);
+        Assert.Equal(PortBindRefusal.NotSettled, PortBindRules.Evaluate(Ledger(Exchange()), "quarry", null, candidate, null).Refusal);
+        var session = Session(Ledger(Exchange()));
+        var before = session.Capture();
+        var result = session.BindStationPort(Context(session), "quarry", candidate.PortKey, null, survey);
+        Assert.Equal((LedgerCommandRefusal.PortIneligible, PortBindRefusal.NotSettled), (result.Refusal, result.BindRefusal));
+        Assert.Same(before, session.Capture());
+        Assert.Equal(settling ? "Checking connections… Ready in 34 s." : ExchangeRefusalMessages.ForBind(PortBindRefusal.NotSettled),
+            ExchangeRefusalMessages.ForBindResult(result));
+        Assert.True(session.BindStationPort(Context(session), "quarry", candidate.PortKey, null, Survey(candidate)).Accepted);
+    }
+
     // ADR-010 amendment 9: conveyor links never refuse a bind, and the facts carry the verdict as measured, not assumed.
     [Theory]
     [InlineData(true, PortWriters.Shared)]
@@ -176,9 +199,9 @@ public sealed class ExchangeBindingTests
         Assert.True(verdict.Rebind);
         if (verdict.Eligible) Assert.Equal(state, verdict.Facts!.CurrentPort);
 
-        // No entry for the current port, or no map at all, is unknown and refuses.
+        // No entry for the current port is unknown and refuses; no survey at all is not settled.
         Assert.Equal(PortBindRefusal.CurrentPortUnknown, PortBindRules.Evaluate(ledger, "quarry", FakePort.QuarryPort, candidate, Survey(candidate)).Refusal);
-        Assert.Equal(PortBindRefusal.CurrentPortUnknown, PortBindRules.Evaluate(ledger, "quarry", FakePort.QuarryPort, candidate, null).Refusal);
+        Assert.Equal(PortBindRefusal.NotSettled, PortBindRules.Evaluate(ledger, "quarry", FakePort.QuarryPort, candidate, null).Refusal);
     }
 
     [Fact]
@@ -657,7 +680,7 @@ public sealed class ExchangeBindingTests
 
         // Rebind the quarry once its port is empty.
         panel.Host.Survey = new PortBindSurvey([Candidate(NewKey, (FakePort.FoundryPort, 2_000))],
-            new Dictionary<string, CurrentPortState> { [FakePort.QuarryPort] = CurrentPortState.Empty });
+            new Dictionary<string, CurrentPortState> { [FakePort.QuarryPort] = CurrentPortState.Empty }) { Settled = true };
         panel.Refresh();
         panel.Model.SelectStation("quarry");
         panel.Model.SelectCandidate(NewKey);
@@ -679,7 +702,7 @@ public sealed class ExchangeBindingTests
     {
         var panel = new Panel(Exchange(QuarryBound));
         panel.Host.Survey = new PortBindSurvey([Candidate(NewKey)],
-            new Dictionary<string, CurrentPortState> { [FakePort.QuarryPort] = CurrentPortState.Occupied });
+            new Dictionary<string, CurrentPortState> { [FakePort.QuarryPort] = CurrentPortState.Occupied }) { Settled = true };
         panel.Refresh();
         Assert.Empty(panel.Model.Candidates); // refused containers are never pickable
         var row = Assert.Single(panel.Model.Hidden);
@@ -707,6 +730,42 @@ public sealed class ExchangeBindingTests
         panel.Refresh();
         Assert.Equal(ExchangeBindStage.None, panel.Model.Stage);
         Assert.Equal("The Exchange changed. Review the port again before confirming.", panel.Model.Status);
+        Assert.Null(panel.ApplyBind());
+
+        // A conveyor was connected while confirming: still bindable, but the confirmation no longer says the truth.
+        panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort));
+        panel.Refresh();
+        panel.Model.SelectCandidate(FakePort.QuarryPort);
+        panel.Model.OfferBind();
+        Assert.DoesNotContain("paused", panel.Model.Prompt);
+        PortBindCandidate Linked(string block) => Candidate(FakePort.QuarryPort) with
+        {
+            ConveyorConnected = true, Conveyor = new(true, true, 0, false, 1, true, PortLinkedBlocks.From([block]))
+        };
+        panel.Host.Survey = Survey(Linked("Sorter"));
+        panel.Refresh();
+        Assert.Equal(ExchangeBindStage.None, panel.Model.Stage);
+        Assert.Equal("The crate's connections changed. Review the port again before confirming.", panel.Model.Status);
+        Assert.Null(panel.ApplyBind());
+        // The crate is still selected; the new confirmation says trading is paused, and why.
+        panel.Model.OfferBind();
+        Assert.Equal(ExchangeBindStage.ConfirmBind, panel.Model.Stage);
+        Assert.Contains("Trading paused. This crate is hooked up to Sorter.", panel.Model.Prompt);
+        // Only a detail changed: the wording follows and the confirmation stays.
+        panel.Host.Survey = Survey(Linked("Junction"));
+        panel.Refresh();
+        Assert.Equal(ExchangeBindStage.ConfirmBind, panel.Model.Stage);
+        Assert.Contains("hooked up to Junction.", panel.Model.Prompt);
+        Assert.DoesNotContain("Sorter", panel.Model.Prompt);
+        // Another reason (a connected grid), then no link at all: a fresh confirmation each time.
+        panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort) with { ConveyorConnected = null, Conveyor = new(true, true, 1, true, null, false) });
+        panel.Refresh();
+        Assert.Equal(ExchangeBindStage.None, panel.Model.Stage);
+        panel.Model.OfferBind();
+        Assert.EndsWith(PortStatusText.ConnectedGrid, panel.Model.Prompt);
+        panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort));
+        panel.Refresh();
+        Assert.Equal(ExchangeBindStage.None, panel.Model.Stage);
         Assert.Null(panel.ApplyBind());
 
         // The ledger moved on (another command published) while confirming.
@@ -827,6 +886,26 @@ public sealed class ExchangeBindingTests
     }
 
     [Fact]
+    public void AStaleBindIsNotOfferedAgainAsUnchangedWhenTheCrateWasLinkedMeanwhile()
+    {
+        var panel = new Panel(Exchange());
+        panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort));
+        panel.Refresh();
+        panel.Model.SelectCandidate(FakePort.QuarryPort);
+        panel.Model.OfferBind();
+        Assert.NotNull(panel.ApplyBind());
+        EconomyTick(panel.Host);
+        panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort) with { ConveyorConnected = true });
+        panel.Host.Finish();
+        Assert.Equal(ExchangeBindStage.None, panel.Model.Stage);
+        Assert.Equal("The Exchange changed. Review the port again before confirming.", panel.Model.Status);
+        Assert.Null(panel.ApplyBind());
+        Assert.Single(panel.Host.Submitted);
+        panel.Model.OfferBind();
+        Assert.EndsWith(PortStatusText.LinkedUnreadable, panel.Model.Prompt);
+    }
+
+    [Fact]
     public void ATickStillCancelsTheConfirmationWhenTheBindingsOrPauseChangedToo()
     {
         var panel = new Panel(Exchange());
@@ -875,14 +954,18 @@ public sealed class ExchangeBindingTests
     public void ACrateThatIsNotReadyCanBePickedAndTheConfirmationSaysWhyItWillNotTrade()
     {
         var panel = new Panel(Exchange());
-        panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort) with { ConveyorConnected = null }) with { Settling = true };
+        panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort) with { ConveyorConnected = null }) with
+            { Settled = false, Settling = true, SessionAgeSeconds = 26, SettleWindowSeconds = 60 };
         panel.Refresh();
-        // The settle window: pickable, never called eligible, nothing listed as refused, and the settle message is shown.
+        // The settle window: nothing to pick, nothing listed as refused, and the settle message is shown.
         Assert.True(panel.Model.Settling);
-        Assert.EndsWith(" · checking connections", Assert.Single(panel.Model.Candidates).Label);
+        Assert.Empty(panel.Model.Candidates);
+        panel.Model.SelectCandidate(FakePort.QuarryPort);
+        panel.Model.OfferBind();
+        Assert.Equal(ExchangeBindStage.None, panel.Model.Stage);
         Assert.Empty(panel.Model.Hidden);
         Assert.Equal(string.Empty, panel.Model.HiddenSummary);
-        Assert.StartsWith("Checking connections…", panel.Model.SettlingText);
+        Assert.Equal("Checking connections… Ready in 34 s.", panel.Model.SettlingText);
 
         // Settled and still unknown, or linked: pickable, and the confirmation says that trading is paused and why.
         panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort) with { ConveyorConnected = null });
@@ -911,6 +994,7 @@ public sealed class ExchangeBindingTests
         Assert.DoesNotContain("paused", panel.Model.Prompt);
         Assert.Empty(panel.Model.Hidden);
         Assert.False(PortBindSurvey.SameFacts(Survey() with { Settling = true }, Survey()));
+        Assert.False(PortBindSurvey.SameFacts(Survey() with { Settled = false }, Survey()));
     }
 
     [Fact]
