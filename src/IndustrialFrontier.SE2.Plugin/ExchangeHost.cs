@@ -217,6 +217,7 @@ internal sealed class ExchangeHost : IExchangePanelHost, IExchangeBindHost
         return cached is not null && cached.Epoch == Volatile.Read(ref cacheEpoch) && cached.View == view &&
             cached.Generation == sessionGeneration && cached.Bindings.SequenceEqual(exchange.Ports)
             ? new PortBindSurveyRead(cached.Survey, (int)Math.Clamp((now - cached.MeasuredAt) / 1000, 0, int.MaxValue))
+              { Measurement = cached.MeasuredAt }
             : null;
     }
 

@@ -389,8 +389,7 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
         {
             var read = binder.CaptureBindCandidates(ledger, generation);
             var previous = lastPresentation?.Binding.Survey?.Survey;
-            return read is not null && previous is not null && PortBindSurvey.SameFacts(previous, read.Survey)
-                ? read with { Survey = previous } : read;
+            return read?.Reusing(previous);
         }
         catch (Exception ex)
         {

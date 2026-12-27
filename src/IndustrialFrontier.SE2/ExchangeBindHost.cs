@@ -25,7 +25,15 @@ public sealed record PortBindRequest(Guid SessionGeneration, long ExpectedRevisi
 /// be measured. A null <see cref="PortBindSurveyRead"/> (from CaptureBindCandidates) means no survey was measured yet for
 /// this view, session and bindings: one is pending.
 /// </summary>
-public sealed record PortBindSurveyRead(PortBindSurvey? Survey, int AgeSeconds);
+public sealed record PortBindSurveyRead(PortBindSurvey? Survey, int AgeSeconds)
+{
+    /// <summary>Which completed measurement this is: two with the same facts differ here.</summary>
+    public long Measurement { get; init; }
+
+    /// <summary>Keeps the previous survey object while the facts are unchanged, so the panel's lists stay put.</summary>
+    public PortBindSurveyRead Reusing(PortBindSurvey? previous) =>
+        previous is not null && PortBindSurvey.SameFacts(previous, Survey) ? this with { Survey = previous } : this;
+}
 
 /// <summary>Host seam for Exchange set-up and port binding. Every write runs on the server scene.</summary>
 public interface IExchangeBindHost

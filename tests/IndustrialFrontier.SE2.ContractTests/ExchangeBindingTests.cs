@@ -378,7 +378,7 @@ public sealed class ExchangeBindingTests
         Assert.Contains("binder.SubmitBind(request, maySubmit, completed)", source);
         Assert.DoesNotContain("SubmitSetUp", source); // R02 slice 2: the first bind sets up
         Assert.Empty(System.Text.RegularExpressions.Regex.Matches(source, @"WakeEconomy\b"));
-        Assert.Contains("PortBindSurvey.SameFacts(previous, read.Survey)", source);
+        Assert.Contains("return read?.Reusing(previous);", source);
         // No container scan for a player who has not opted in, nor while the screen's Exchange tab is not shown.
         Assert.Contains("settings.IFExchangeTrading && BindViewOpen() ? CaptureBindCandidates(", source);
         Assert.Single(System.Text.RegularExpressions.Regex.Matches(source, @"\bCaptureBindCandidates\(snapshot"));
@@ -426,7 +426,9 @@ public sealed class ExchangeBindingTests
 
         public LedgerSessionState Session { get; }
         public bool IsBindingAvailable { get; set; } = true;
-        public PortBindSurvey? Survey { get; set; }
+        public PortBindSurvey? Survey { get => survey; set { survey = value; Measurement++; } }
+        private PortBindSurvey? survey;
+        public long Measurement { get; private set; }
         /// <summary>False: no survey measured yet (pending). AgeSeconds: how old the measured one is.</summary>
         public bool Measured { get; set; } = true;
         public int AgeSeconds { get; set; }
@@ -440,7 +442,7 @@ public sealed class ExchangeBindingTests
         public void RequestBindSurvey() { }
 
         public PortBindSurveyRead? CaptureBindCandidates(WorldLedger ledger, Guid sessionGeneration) =>
-            Measured ? new(Survey, AgeSeconds) : null;
+            Measured ? new PortBindSurveyRead(Survey, AgeSeconds) { Measurement = Measurement } : null;
 
         public void SubmitSetUp(ExchangeSetUpRequest request, Func<bool> maySubmit, Action<LedgerCommandResult?> completed) =>
             throw new InvalidOperationException("The panel never sets up on its own.");
@@ -802,6 +804,30 @@ public sealed class ExchangeBindingTests
     }
 
     [Fact]
+    public void AButtonThatTurnsIntoMoveIgnoresThePressAimedAtBind()
+    {
+        var panel = new Panel(Exchange(QuarryBound));
+        panel.Host.Survey = Survey(Candidate(FakePort.FoundryPort, (FakePort.QuarryPort, 2_100)));
+        panel.Refresh();
+        panel.Click();
+        panel.Host.Finish();
+
+        // The next card arrives long after the outcome: the same button now moves the foundry's port.
+        panel.Now += 5_000;
+        var pressed = panel.Now;
+        panel.Now += 100;
+        panel.Host.Survey = Survey(new Dictionary<string, CurrentPortState> { [FakePort.FoundryPort] = CurrentPortState.Empty },
+            Candidate(NewKey, (FakePort.QuarryPort, 2_100)));
+        panel.Refresh();
+        Assert.True(panel.Model.CanRebind);
+        Assert.Null(panel.Click(pressed));
+        panel.Now += ExchangeBindModel.RepeatGuardMilliseconds - 1;
+        Assert.Null(panel.Click());
+        panel.Now++;
+        Assert.NotNull(panel.Click());
+    }
+
+    [Fact]
     public void CratesThatWouldReadTheSameAreNumbered()
     {
         var panel = new Panel(Exchange());
@@ -840,9 +866,9 @@ public sealed class ExchangeBindingTests
         panel.Host.Finish();
 
         // The foundry: 2 km from the quarry's port. Its card is already selected.
-        panel.Later();
         panel.Host.Survey = Survey(Candidate(FakePort.FoundryPort, (FakePort.QuarryPort, 2_100)));
         panel.Refresh();
+        panel.Later(); // a card for another station starts the guard
         Assert.Equal("foundry", panel.Model.SelectedStationId);
         panel.Click();
         panel.Host.Finish();
@@ -854,6 +880,7 @@ public sealed class ExchangeBindingTests
             Candidate(NewKey, (FakePort.FoundryPort, 2_000)));
         panel.Refresh();
         panel.Model.SelectStation("quarry");
+        panel.Later();
         Assert.False(panel.Model.CanBind);
         Assert.True(panel.Model.CanRebind);
         Assert.Contains("Replaces the port of Quarry Exchange. The old crate must be empty first.", panel.Model.CardText);

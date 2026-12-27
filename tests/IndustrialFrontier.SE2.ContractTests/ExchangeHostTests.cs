@@ -887,6 +887,46 @@ public sealed class ExchangeHostTests : IDisposable
     }
 
     [Fact]
+    public void ARemovedCrateLeavesTheCardAfterASecondMeasurementOfUnchangedFacts()
+    {
+        var removed = ExchangeBindingTests.Candidate("port-quarry-2") with { DistanceMeters = 5 };
+        var other = ExchangeBindingTests.Candidate("port-quarry-3") with { DistanceMeters = 9 };
+        provider.Survey = ExchangeBindingTests.Survey(removed, other);
+        Load(WorldExchange.Create(Item)); // no port yet
+        var host = Host();
+        host.SetBindViewOpen(true);
+        var model = new ExchangeBindModel(() => now);
+        PortBindSurvey? previous = null;
+        // As LedgerPanel composes: the host's read, keeping the previous survey object while the facts are unchanged.
+        void Compose()
+        {
+            var read = Tick(host)?.Reusing(previous);
+            previous = read?.Survey;
+            model.Apply(new(State.Capture().Ledger, State.SessionGeneration, read, true, true, LedgerCommandRefusal.None));
+            now += 1_000;
+        }
+
+        Compose();
+        Compose();
+        Assert.Equal("port-quarry-2", model.Card!.PortKey);
+
+        provider.Survey = ExchangeBindingTests.Survey(other);
+        host.RequestBindSurvey();
+        Compose();
+        Compose();
+        var first = previous;
+        Assert.Equal("port-quarry-2", model.Card!.PortKey); // one measurement without it
+        Assert.Contains("Waiting for the next one.", model.CardText);
+
+        host.RequestBindSurvey(); // "Refresh list", standing still: the same facts
+        Compose();
+        Compose();
+        Assert.Same(first, previous);
+        Assert.Equal("port-quarry-3", model.Card!.PortKey);
+        Assert.StartsWith("Cargo port-quarry-2 can no longer be picked.", model.Status);
+    }
+
+    [Fact]
     public void NoSurveyRunsWhileTheBindViewIsClosed()
     {
         provider.Survey = ExchangeBindingTests.Survey(ExchangeBindingTests.Candidate("port-quarry-2"));

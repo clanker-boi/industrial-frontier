@@ -33,7 +33,8 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
     private ExchangeBindRow? held; // the crate on the card: it stays until it cannot be picked, whatever ranks higher
     private string? heldStationId;
     private string? heldPortKey; // the station's port when the card was made
-    private PortBindSurvey? missedIn; // the one listing so far that did not have the held crate
+    private long? missedIn; // the one measurement so far that did not have the held crate
+    private (string Station, bool Move)? shownAction; // what the button last did: a change starts the guard
     private bool stationChosen; // the player picked the station; else the card follows the first station without a port
     private ExchangeBindInput input = ExchangeBindInput.Empty;
     private PortBindRequest? bind;
@@ -198,6 +199,7 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
             Reset();
             lastRefusal = null;
             rearmAt = long.MinValue;
+            shownAction = null;
             stationChosen = false;
             ChooserOpen = false;
             SelectedStationId = null;
@@ -322,7 +324,7 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
 
     // The card keeps its crate. It changes only when the crate is listed and refused, or missing from two listings in a
     // row; then it says so, and a press aimed at the old crate does not count.
-    private void Hold(PortBindSurvey survey, IReadOnlyList<ExchangeBindRow> rows)
+    private void Hold(IReadOnlyList<ExchangeBindRow> rows)
     {
         if (held is null)
         {
@@ -338,8 +340,10 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
         }
         if (rows.All(r => r.PortKey != held.PortKey))
         {
-            missedIn ??= survey;
-            if (ReferenceEquals(missedIn, survey)) return;
+            // Counted per measurement: the panel reuses the survey object while the facts are unchanged.
+            var measurement = input.Survey!.Measurement;
+            missedIn ??= measurement;
+            if (missedIn == measurement) return;
         }
         var old = held.Label.Split(" · ")[0];
         Forget();
@@ -434,7 +438,14 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
         Candidates = Numbered(Candidates);
         // While settling every container can read "unknown": show the settle message, not a list of refusals.
         Hidden = survey.Settling && Candidates.Count == 0 ? [] : rows.Where(r => !r.Eligible).ToArray();
-        if (Stage == ExchangeBindStage.None) Hold(survey, rows);
+        if (Stage == ExchangeBindStage.None) Hold(rows);
+        // Bind turned into move, or the button now acts for another station: a press aimed at the old one does not count.
+        if (Stage == ExchangeBindStage.None && held is not null)
+        {
+            var action = (station.Id, station.PortKey is not null);
+            if (shownAction is { } was && was != action) Rearm();
+            shownAction = action;
+        }
         if (Others == 0) ChooserOpen = false;
     }
 
