@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace IndustrialFrontier.SE2;
 
 // R02 slice 1 (docs/design/R02-PORTS-AND-SETUP.md, sections 4.5 and 5): what a port's conveyor state means for the
@@ -17,14 +19,19 @@ public enum PortStatusReason
     None,
     /// <summary>Paused: built conveyor links to other blocks (their names are in Linked when they could be read).</summary>
     Linked,
-    /// <summary>Paused: a ship is docked to the conveyor network the crate is on.</summary>
-    ShipDocked,
+    /// <summary>Paused: the crate's conveyors are joined to another grid's (a connector, rotor, piston or hinge; which one
+    /// is not told apart).</summary>
+    ConnectedGrid,
     /// <summary>Checking: the post-load settle window is still running.</summary>
     Settling,
     /// <summary>Unknown: the connections could not be read.</summary>
     Unreadable,
     /// <summary>Missing: no container answers to the bound key.</summary>
-    PortGone
+    PortGone,
+    /// <summary>Paused: the one container at the key is on a grid that reads not static.</summary>
+    NotStationary,
+    /// <summary>Paused: more than one container answers to the key.</summary>
+    DuplicateKey
 }
 
 /// <summary>
@@ -53,13 +60,33 @@ public sealed class PortLinkedBlocks : IEquatable<PortLinkedBlocks>
         var more = 0;
         foreach (var raw in blockNames)
         {
-            var name = new string((raw ?? string.Empty).Select(c => char.IsControl(c) ? ' ' : c).ToArray()).Trim();
-            if (name.Length > MaxNameLength) name = name[..MaxNameLength].TrimEnd();
+            var name = Clean(raw);
             if (name.Length == 0 || names.Count >= MaxNames) more++;
             else names.Add(name);
         }
         return names.Count == 0 ? null : new PortLinkedBlocks([.. names], more);
     }
+
+    // Drops bidi controls, turns control and line or paragraph separator characters into spaces, and cuts to
+    // MaxNameLength on a whole text element (never half a surrogate pair or an accented letter).
+    private static string Clean(string? raw)
+    {
+        var safe = new string((raw ?? string.Empty).Where(c => !IsBidiControl(c))
+            .Select(c => char.IsControl(c) || c is '\u2028' or '\u2029' ? ' ' : c).ToArray()).Trim();
+        if (safe.Length <= MaxNameLength) return safe;
+        var elements = StringInfo.GetTextElementEnumerator(safe);
+        var end = 0;
+        while (elements.MoveNext())
+        {
+            var next = elements.ElementIndex + elements.GetTextElement().Length;
+            if (next > MaxNameLength) break;
+            end = next;
+        }
+        return safe[..end].TrimEnd();
+    }
+
+    private static bool IsBidiControl(char c) =>
+        c is '\u061C' or '\u200E' or '\u200F' or (>= '\u202A' and <= '\u202E') or (>= '\u2066' and <= '\u2069');
 
     public bool Equals(PortLinkedBlocks? other) => other is not null && More == other.More && Names.SequenceEqual(other.Names);
 
@@ -73,19 +100,21 @@ public sealed class PortLinkedBlocks : IEquatable<PortLinkedBlocks>
 /// <summary>
 /// What the host read about one container. Writers is the adapter's isolation verdict (ExchangePorts.Isolation).
 /// Missing: the bound key resolves to nothing on a settled, complete scan. Settling: the session is younger than the
-/// settle window; SettleSecondsLeft is what is left of it (null: unreadable). ShipDocked: another grid's conveyor system
-/// is joined to the crate's through a connector. Linked: the names of the blocks on the other end of its links.
+/// settle window; SettleSecondsLeft is what is left of it (null: unreadable). ConnectedGrid: another grid's conveyor system
+/// is joined to the crate's. Linked: the names of the blocks on the other end of its own grid's links. NotStationary,
+/// Duplicate: why the bound key does not resolve to a usable container.
 /// </summary>
 public sealed record PortStatusFacts(PortWriters Writers, bool Missing = false, bool Settling = false,
-    double? SettleSecondsLeft = null, bool ShipDocked = false, PortLinkedBlocks? Linked = null)
+    double? SettleSecondsLeft = null, bool ConnectedGrid = false, PortLinkedBlocks? Linked = null,
+    bool NotStationary = false, bool Duplicate = false)
 {
     /// <summary>
-    /// From the verdict and the raw conveyor facts. A ship counts as docked when the engine reports another grid's conveyor
-    /// system joined to this one (rule 2, or a cross-grid link).
+    /// From the verdict and the raw conveyor facts. ConnectedGrid is the engine's report of another grid's conveyor system
+    /// joined to this one (rule 2, or a cross-grid link); connectors, rotors, pistons and hinges all set it.
     /// </summary>
     public static PortStatusFacts From(PortWriters writers, PortConveyorFacts? conveyor, bool settling, double? secondsLeft) =>
         new(writers, Settling: settling, SettleSecondsLeft: settling ? secondsLeft : null,
-            ShipDocked: writers != PortWriters.Isolated && conveyor is { AnyLinkedSystem: true } or { ConnectedSystems: > 0 },
+            ConnectedGrid: writers != PortWriters.Isolated && conveyor is { AnyLinkedSystem: true } or { ConnectedSystems: > 0 },
             Linked: conveyor?.Linked);
 }
 
@@ -94,16 +123,20 @@ public sealed record PortStatus(PortStatusKind Kind, PortStatusReason Reason, in
     PortLinkedBlocks? Linked = null)
 {
     /// <summary>
-    /// The one mapping from facts to status. A docked ship and a link are facts that are present, so they are reported at
-    /// once; "nothing there" (Ready or Missing) is only trusted after the settle window. A docked ship comes before the
-    /// linked blocks: undocking is the first thing to do, and any link left over is named afterwards.
+    /// The one mapping from facts to status. A duplicate, a link and a connected grid are facts that are present, so they are
+    /// reported at once; "nothing there" (Ready or Missing) and "not stationary" are only trusted after the settle window.
+    /// Named links come before a connected grid: they are certain and say what to remove.
     /// </summary>
     public static PortStatus From(PortStatusFacts facts)
     {
         ArgumentNullException.ThrowIfNull(facts);
         if (facts.Missing) return new(PortStatusKind.Missing, PortStatusReason.PortGone);
+        if (facts.Duplicate) return new(PortStatusKind.Paused, PortStatusReason.DuplicateKey);
+        if (facts.NotStationary && !facts.Settling) return new(PortStatusKind.Paused, PortStatusReason.NotStationary);
         if (facts.Writers == PortWriters.Isolated) return new(PortStatusKind.Ready, PortStatusReason.None);
-        if (facts.ShipDocked) return new(PortStatusKind.Paused, PortStatusReason.ShipDocked);
+        if (facts.Linked is not null)
+            return new(PortStatusKind.Paused, PortStatusReason.Linked, Linked: facts.Linked);
+        if (facts.ConnectedGrid) return new(PortStatusKind.Paused, PortStatusReason.ConnectedGrid);
         if (facts.Writers == PortWriters.Shared)
             return new(PortStatusKind.Paused, PortStatusReason.Linked, Linked: facts.Linked);
         if (facts.Settling)
@@ -116,7 +149,12 @@ public sealed record PortStatus(PortStatusKind Kind, PortStatusReason Reason, in
 /// <summary>The words for a status (section 4.5). Every reason has exactly one message per surface.</summary>
 public static class PortStatusText
 {
-    public const string ShipDocked = "Trading paused. A ship is docked to this station's conveyors. Undock it to trade.";
+    public const string ConnectedGrid =
+        "Trading paused. This station's conveyors are joined to another grid by a connector, rotor, piston or hinge. Undock or detach it to trade.";
+    public const string NotStationary =
+        "Trading paused. The port crate is on a grid that is not stationary. It can trade once that grid is a station again.";
+    public const string DuplicateKey =
+        "Trading paused. Two crates match this port's saved position, as can happen after a grid splits. Grind the extra one to trade.";
     public const string LinkedUnreadable =
         "Trading paused. This crate is connected to other blocks by conveyor. Remove its conveyor connections to trade.";
     public const string Unreadable =
@@ -134,7 +172,9 @@ public static class PortStatusText
             PortStatusReason.Linked => status.Linked is { } linked
                 ? $"Trading paused. This crate is hooked up to {Join(linked)}. Remove or grind {Those(linked)} to trade. Turning {Them(linked)} off is not enough."
                 : LinkedUnreadable,
-            PortStatusReason.ShipDocked => ShipDocked,
+            PortStatusReason.ConnectedGrid => ConnectedGrid,
+            PortStatusReason.NotStationary => NotStationary,
+            PortStatusReason.DuplicateKey => DuplicateKey,
             PortStatusReason.Settling => Checking(status.SecondsLeft),
             PortStatusReason.PortGone => PortGone,
             _ => Unreadable
@@ -153,7 +193,7 @@ public static class PortStatusText
             PortStatusReason.Linked => status.Linked is { } linked
                 ? $"This crate is hooked up to {Join(linked)}. Remove or grind {Those(linked)} to use it as a port. Turning {Them(linked)} off is not enough."
                 : "This crate is connected to other blocks by conveyor. Remove its conveyor connections to use it as a port.",
-            PortStatusReason.ShipDocked => "A ship is docked to this station's conveyors. Undock it to use this crate as a port.",
+            PortStatusReason.ConnectedGrid => "This station's conveyors are joined to another grid by a connector, rotor, piston or hinge. Undock or detach it to use this crate as a port.",
             PortStatusReason.Unreadable => "Can't check this crate's connections. Try a crate with nothing attached.",
             _ => ForPort(status)
         };
