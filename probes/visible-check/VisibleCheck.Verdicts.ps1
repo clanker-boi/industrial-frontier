@@ -181,7 +181,7 @@ function Find-VCItemIndex([object[]]$Items, [string]$Prefix) {
 }
 
 # The bind candidate row for a port (also the first line of the bind card): "<name> <dot> <N> m <dot> <contents> <dot>
-# <status>", <status> being Ready, Paused, Checking or Can't check and <dot> U+00B7 (built from its code point so the file
+# <status>", <status> being eligible, checking connections or trading paused and <dot> U+00B7 (built from its code point so the file
 # stays ASCII for PowerShell 5.1). Matched by its distance (the probe's measured character-to-port distance), so another
 # container nearby is never bound by mistake. -1 none, -2 ambiguous, -3 the matching row has no status (not bindable).
 function Find-VCCandidateIndex([object[]]$Items, [double]$TargetMeters) {
@@ -194,7 +194,7 @@ function Find-VCCandidateIndex([object[]]$Items, [double]$TargetMeters) {
     }
     if ($hits.Count -gt 1) { return -2 }
     if ($hits.Count -eq 0) { return -1 }
-    if ([string]$Items[$hits[0]] -cnotmatch (" {0} (Ready|Paused|Checking|Can't check)$" -f $script:VCDot)) { return -3 }
+    if ([string]$Items[$hits[0]] -cnotmatch (" {0} (eligible|checking connections|trading paused)$" -f $script:VCDot)) { return -3 }
     return $hits[0]
 }
 

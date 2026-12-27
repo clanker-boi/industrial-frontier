@@ -56,18 +56,20 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
     /// </summary>
     public IReadOnlyList<ExchangeBindRow> Candidates { get; private set; } = [];
 
-    /// <summary>The nearby containers that cannot be ports, nearest first, each with its reason in plain words. Read-only,
-    /// never pickable. Empty while nothing is bindable only because the conveyor facts are still settling.</summary>
+    /// <summary>The nearby containers that cannot be ports, each with its reason in plain words. Read-only, never pickable.
+    /// Empty while nothing is bindable only because the session is still settling.</summary>
     public IReadOnlyList<ExchangeBindRow> Hidden { get; private set; } = [];
 
     /// <summary>The first minute after loading, with no container bindable yet.</summary>
     public bool Settling => Visible && Survey is { Settling: true } && Candidates.Count == 0;
 
     /// <summary>"Checking connections… Ready in 34 s.", counted down from the survey's session age and the list's age.</summary>
-    public string SettlingText => PortStatusText.Checking(SecondsLeft is { } left ? Math.Max(1, (int)Math.Ceiling(left)) : null);
+    public string SettlingText => PortStatusText.Checking(SettleSecondsLeft is { } left
+        ? Math.Max(1, (int)Math.Ceiling(left)) : null);
 
-    private double? SecondsLeft => Survey is { SettleWindowSeconds: { } window, SessionAgeSeconds: { } age }
+    private double? SettleSecondsLeft => Survey is { SettleWindowSeconds: { } window, SessionAgeSeconds: { } age }
         ? window - age - input.Survey!.AgeSeconds : null;
+
 
     /// <summary>The container the card shows: the player's choice, else the suggestion. Null when none can be bound.</summary>
     public ExchangeBindRow? Card => SelectedCandidate ?? (Candidates.Count > 0 ? Candidates[0] : null);
@@ -330,37 +332,35 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
                 var verdict = PortBindRules.Evaluate(judged, station.Id, station.PortKey, survey.Find(c.PortKey), survey);
                 var distance = double.IsFinite(c.DistanceMeters) ? FormattableString.Invariant($"{c.DistanceMeters:N0} m") : "distance unknown";
                 var name = $"{Label(c.DisplayName, "Container")} · {distance}";
-                var status = StatusOf(c, survey);
-                return (Candidate: c, Row: new ExchangeBindRow(c.PortKey,
-                    verdict.Eligible ? $"{name} · {PortBindRules.ContentsLabel(c.Contents)} · {StatusWord(status.Kind)}" : name,
-                    verdict.Eligible,
+                return new ExchangeBindRow(c.PortKey, $"{name} · {PortBindRules.ContentsLabel(c.Contents)}" + (verdict.Eligible ? StatusSuffix(c) : ""), verdict.Eligible,
                     verdict.Eligible ? null : Words(verdict.Refusal, c, station, survey),
                     verdict.Eligible ? null : verdict.Diagnostics,
-                    verdict.Eligible ? null : PlainWords(verdict.Refusal, c, station, survey),
-                    status));
+                    verdict.Eligible ? null : PlainWords(verdict.Refusal, c, station, survey));
             }).ToArray();
         // Section 4.4. The list is already nearest first, and these sorts keep that order among equals.
-        Candidates = rows.Where(r => r.Row.Eligible)
-            .OrderByDescending(r => r.Row.Status!.Kind == PortStatusKind.Ready)
-            .ThenByDescending(r => r.Candidate.IsNamed == true)
-            .ThenByDescending(r => r.Candidate.Contents is { Count: 0 })
-            .Select(r => r.Row).ToArray();
-        // While settling every container reads "unknown": show the settle message, not a list of refusals.
-        Hidden = survey.Settling && Candidates.Count == 0 ? [] : rows.Where(r => !r.Row.Eligible).Select(r => r.Row).ToArray();
+        Candidates = rows.Where(r => r.Eligible)
+            .Select(r => r with { Status = StatusOf(survey.Find(r.PortKey)!) })
+            .OrderByDescending(r => r.Status!.Kind == PortStatusKind.Ready)
+            .ThenByDescending(r => survey.Find(r.PortKey)!.IsNamed == true)
+            .ThenByDescending(r => survey.Find(r.PortKey)!.Contents is { Count: 0 })
+            .ToArray();
+        // While settling every container can read "unknown": show the settle message, not a list of refusals.
+        Hidden = survey.Settling && Candidates.Count == 0 ? [] : rows.Where(r => !r.Eligible).ToArray();
         if (SelectedCandidate is null) SelectedPortKey = null;
         if (Candidates.Count < 2) ChooserOpen = false;
     }
 
-    private PortStatus StatusOf(PortBindCandidate candidate, PortBindSurvey survey) => PortStatus.From(PortStatusFacts.From(
-        candidate.ConveyorConnected switch { true => PortWriters.Shared, false => PortWriters.Isolated, _ => PortWriters.Unknown },
-        candidate.Conveyor, survey.Settling, SecondsLeft));
+    // What the crate's status would be as a port, from the survey's own facts.
+    private PortStatus StatusOf(PortBindCandidate candidate) => PortStatus.From(PortStatusFacts.From(
+        candidate.ConveyorConnected switch { true => PortWriters.Shared, false => PortWriters.Isolated, null => PortWriters.Unknown },
+        candidate.Conveyor, Survey is { Settling: true }, SettleSecondsLeft));
 
-    private static string StatusWord(PortStatusKind kind) => kind switch
+    // Only a crate that could trade now is "eligible"; the others bind as a paused port.
+    private string StatusSuffix(PortBindCandidate candidate) => StatusOf(candidate).Kind switch
     {
-        PortStatusKind.Ready => "Ready",
-        PortStatusKind.Paused => "Paused",
-        PortStatusKind.Checking => "Checking",
-        _ => "Can't check"
+        PortStatusKind.Ready => " · eligible",
+        PortStatusKind.Checking => " · checking connections",
+        _ => " · trading paused"
     };
 
     // The one message for a refusal, with what the survey knows: the crate's links, the other port's distance, the names.

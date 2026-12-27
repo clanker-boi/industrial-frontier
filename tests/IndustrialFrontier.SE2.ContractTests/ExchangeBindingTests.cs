@@ -525,7 +525,7 @@ public sealed class ExchangeBindingTests
         Assert.True(panel.Model.SetUpRequired);
         Assert.Equal("quarry", panel.Model.SelectedStationId);
         Assert.Equal(FakePort.QuarryPort, panel.Model.Card!.PortKey);
-        Assert.Equal(string.Join(Environment.NewLine, "Cargo port-quarry · 12 m · empty · Ready", "Port for Quarry Exchange."),
+        Assert.Equal(string.Join(Environment.NewLine, "Cargo port-quarry · 12 m · empty · eligible", "Port for Quarry Exchange."),
             panel.Model.CardText);
         Assert.Equal(string.Empty, panel.Model.ChooseAnotherLabel);
         Assert.Equal(string.Empty, panel.Model.NoneText);
@@ -661,7 +661,7 @@ public sealed class ExchangeBindingTests
 
         panel.Model.SelectCandidate("near-full");
         Assert.False(panel.Model.ChooserOpen);
-        Assert.StartsWith("Cargo near-full · 3 m · 1 stack · Ready", panel.Model.CardText);
+        Assert.StartsWith("Cargo near-full · 3 m · 1 stack · eligible", panel.Model.CardText);
         panel.Refresh();
         Assert.Equal("near-full", panel.Model.Card!.PortKey);
         Assert.Equal("near-full", panel.Click()!.PortKey);
@@ -682,8 +682,8 @@ public sealed class ExchangeBindingTests
         var lines = panel.Model.NoneText.Split(Environment.NewLine);
         Assert.Equal("No crate here can be a port for Quarry Exchange.", lines[0]);
         Assert.Equal(4, lines.Length);
-        Assert.StartsWith("Cargo ship · 5 m: ", lines[1]);
-        Assert.StartsWith("Cargo loot · 8 m: ", lines[2]);
+        Assert.StartsWith("Cargo ship · 5 m · empty: ", lines[1]);
+        Assert.StartsWith("Cargo loot · 8 m · empty: ", lines[2]);
         Assert.Contains("loot crate", lines[2]);
         Assert.NotEmpty(panel.Model.CopyableDiagnostics);
         Assert.Null(panel.Click());

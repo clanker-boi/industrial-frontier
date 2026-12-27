@@ -447,17 +447,17 @@ $d = [string][char]0x00B7
 Assert-True ((Find-VCItemIndex @("Quarry Exchange $d no port", "Foundry Exchange $d no port") 'Foundry') -eq 1) 'station item'
 Assert-True ((Find-VCItemIndex @('Buy', 'Sell') 'Sell') -eq 1) 'side item'
 Assert-True ((Find-VCItemIndex @('Buy', 'Sell') 'Hold') -eq -1) 'missing item'
-$rows = @("Cargo Container $d 4 m $d empty $d Ready", "Cargo Container $d 31 m")
+$rows = @("Cargo Container $d 4 m $d empty $d eligible", "Cargo Container $d 31 m")
 Assert-True ((Find-VCCandidateIndex $rows 4.2) -eq 0) 'candidate by measured distance'
 Assert-True ((Find-VCCandidateIndex $rows 15) -eq -1) 'no row at that distance'
-foreach ($status in 'Ready', 'Paused', 'Checking', "Can't check") {
+foreach ($status in 'eligible', 'checking connections', 'trading paused') {
     Assert-True ((Find-VCCandidateIndex @("A $d 4 m $d 12 Iron Ore $d $status") 4) -eq 0) "status $status parsed"
 }
-Assert-True ((Find-VCCandidateIndex @("A $d 4 m $d empty $d Ready", "B $d 5 m $d empty $d Ready") 4.5) -eq -2) 'ambiguous rows refused'
-Assert-True ((Find-VCCandidateIndex @("A $d 1,204 m $d empty $d Ready") 1203) -eq 0) 'thousands separator parsed'
-Assert-True ((Find-VCCandidateIndex @("Cargo Container $d 4 m $d empty $d eligible") 4) -eq -3) 'a row without a status word is refused'
+Assert-True ((Find-VCCandidateIndex @("A $d 4 m $d empty $d eligible", "B $d 5 m $d empty $d eligible") 4.5) -eq -2) 'ambiguous rows refused'
+Assert-True ((Find-VCCandidateIndex @("A $d 1,204 m $d empty $d eligible") 1203) -eq 0) 'thousands separator parsed'
+Assert-True ((Find-VCCandidateIndex @("Cargo Container $d 4 m $d empty") 4) -eq -3) 'a row without a status word is refused'
 Assert-True ((Find-VCCandidateIndex @('') 4) -eq -1) 'no card, no match'
-Assert-True ((Find-VCCandidateIndex @('Cargo Container - 4 m - empty - Ready') 4) -eq -1) 'only the panel separator counts'
+Assert-True ((Find-VCCandidateIndex @('Cargo Container - 4 m - empty - eligible') 4) -eq -1) 'only the panel separator counts'
 
 # Load.
 Assert-True (Test-VCLoadVerdict (New-State)).Pass 'the seed loads'
