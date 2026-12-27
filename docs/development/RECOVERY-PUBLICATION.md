@@ -6,7 +6,9 @@ only the headless workbench's disk-publication layer, not native game writes.
 See [the lab](../mechanics/RECOVERY-WORKBENCH.md) for its commands and model limits.
 
 LabFilePromotion retries only Windows HRESULT_FROM_WIN32 codes 32, 33 and 1175,
-at most four publication attempts with waits of 25, 50 and 75 milliseconds. Both
+at most seven publication attempts with waits of 25 to 150 milliseconds (525 in
+all; four attempts before the parallel-test failures of 2026-12). The first
+publication of a file (no destination yet) uses the same codes and budget. Both
 old and staged files must still have their original length/SHA256 before each
 attempt. Missing, changed, unreadable or linked files refuse. This does not retry
 a sale, inventory operation, initialization, or an arbitrary failed workflow.

@@ -66,7 +66,9 @@ try {
     Write-Host 'PASS: dirty/false-string/missing/duplicate/extra/changed build evidence and changed bytes refused.'
     $f=New-PreparedFixture
     $outside=Join-Path $base 'outside'; New-Item -ItemType Directory -Path $outside | Out-Null
-    $held=Join-Path $f.Root 'held'; Move-Item -LiteralPath $f.Deploy -Destination $held
+    $held=Join-Path $f.Root 'held'
+    # A scanner holding a just-written file refuses the directory rename for a moment.
+    Invoke-SE2SharingRetry { [IO.Directory]::Move($f.Deploy, $held) }
     if($env:OS -eq 'Windows_NT') { New-Item -ItemType Junction -Path $f.Deploy -Target $outside | Out-Null }
     else { New-Item -ItemType SymbolicLink -Path $f.Deploy -Target $outside | Out-Null }
     try { Refuses-Prepared { Read-PreparedFixture $f } } finally { [IO.Directory]::Delete($f.Deploy) }
@@ -118,11 +120,29 @@ try {
     Write-Host 'PASS: session marker manifest pins kind, source, game identity, no package and the one full DLL hash.'
     $windowSource=Get-Content -LiteralPath (Join-Path $PSScriptRoot '../../scripts/Test-DeviceWindow.ps1') -Raw
     Check-Prepared (-not ($windowSource -match 'File\]::Replace\([^)]*\$null\)')) 'File.Replace receives $null, which PowerShell converts to an empty path.'
+    Check-Prepared ($windowSource.Contains('Publish-SE2File $temporary $reportPath')) 'Checkpoint publication bypasses the bounded retry.'
     $replaceProbe=Join-Path $base 'replace-probe'
     New-Item -ItemType Directory -Path $replaceProbe -Force | Out-Null
-    'old' | Set-Content -LiteralPath (Join-Path $replaceProbe 'target.json')
-    'new' | Set-Content -LiteralPath (Join-Path $replaceProbe 'next.tmp')
-    [IO.File]::Replace((Join-Path $replaceProbe 'next.tmp'), (Join-Path $replaceProbe 'target.json'), [NullString]::Value)
-    Check-Prepared ((Get-Content -LiteralPath (Join-Path $replaceProbe 'target.json') -Raw).Trim() -ceq 'new') 'Checkpoint replace pattern failed.'
+    $target=Join-Path $replaceProbe 'target.json'; $next=Join-Path $replaceProbe 'next.tmp'
+    'old' | Set-Content -LiteralPath $next
+    Publish-SE2File $next $target
+    'new' | Set-Content -LiteralPath $next
+    Publish-SE2File $next $target
+    Check-Prepared ((Get-Content -LiteralPath $target -Raw).Trim() -ceq 'new' -and -not (Test-Path -LiteralPath $next)) 'Checkpoint replace pattern failed.'
+    if($env:OS -eq 'Windows_NT') {
+        # Held briefly: the holder lets go during the first wait.
+        'brief' | Set-Content -LiteralPath $next
+        $state=@{ Waits=0; Holder=[IO.File]::Open($target,'Open','Read','Read') }
+        try { Publish-SE2File $next $target -Wait { param($ms) $state.Waits++; $state.Holder.Dispose(); Start-Sleep -Milliseconds $ms } }
+        finally { $state.Holder.Dispose() }
+        Check-Prepared ($state.Waits -ge 1 -and (Get-Content -LiteralPath $target -Raw).Trim() -ceq 'brief') 'A briefly held destination was not replaced.'
+        # Held past the limit: a clear failure, with both files untouched.
+        'late' | Set-Content -LiteralPath $next
+        $state=@{ Waits=0 }; $failure=$null
+        $holder=[IO.File]::Open($target,'Open','Read','Read')
+        try { Publish-SE2File $next $target -Wait { param($ms) $state.Waits++ } } catch { $failure=$_ } finally { $holder.Dispose() }
+        Check-Prepared ($null -ne $failure -and $state.Waits -eq 6) 'A held destination must fail after the retry budget.'
+        Check-Prepared ((Get-Content -LiteralPath $target -Raw).Trim() -ceq 'brief' -and (Get-Content -LiteralPath $next -Raw).Trim() -ceq 'late') 'A refused replace changed a file.'
+    }
     Write-Host 'PASS: linked deployment rejected; actual launcher reuse and complete reference fingerprint wired.'
 } finally { if(Test-Path -LiteralPath $base) { Remove-Item -LiteralPath $base -Recurse -Force } }

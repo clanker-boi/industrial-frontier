@@ -90,7 +90,7 @@ internal sealed class LabDisk : IDisposable
             Physical(destination);
             publicationStarted = true;
             if (File.Exists(destination)) LabFilePromotion.Replace(temporary, destination, promotion);
-            else File.Move(temporary, destination);
+            else LabFilePromotion.Create(temporary, destination);
             published = true;
             interrupt?.Invoke(LabWriteBoundary.AfterPromote);
         }
