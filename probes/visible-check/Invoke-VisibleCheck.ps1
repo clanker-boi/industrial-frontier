@@ -578,7 +578,8 @@ function Test-R01Preflight([ValidateSet('Driven', 'Hidden')][string]$Mode = 'Dri
     if ($Action -ceq 'R01' -and $StepFile) { $problems.Add('-Action R01 runs r01.steps.json; use -Action Driven -StepFile <file> for another step file') }
     elseif ($stepPath) {
         try { $steps = [IO.File]::ReadAllText($stepPath) | ConvertFrom-Json } catch { $problems.Add("step file ${stepPath}: not readable JSON ($($_.Exception.Message))") }
-        if ($null -ne $steps) { foreach ($sp in @(Test-VCStepFile $steps)) { $problems.Add('step file: ' + $sp) } }
+        if ($null -ne $steps) { foreach ($sp in @(Test-VCStepFile $steps)) { $problems.Add('step file: ' + $sp) }
+            foreach ($sp in @(Get-VCStepModeProblems $steps $Mode)) { $problems.Add('step file: ' + $sp) } }
     } elseif ($Mode -ceq 'Hidden') { $steps = New-VCLoadOnlySteps; $stepPath = '(built-in load check)' }
     else { $problems.Add('-StepFile (the step file to drive) missing') }
     $trading = $false

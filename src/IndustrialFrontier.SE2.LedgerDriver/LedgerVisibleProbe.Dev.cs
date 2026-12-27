@@ -1120,8 +1120,10 @@ internal sealed class LedgerVisibleProbe(LedgerDriverConfig cfg, LedgerSessionSt
             case "panel-tab":
             case "panel-set":
             case "panel-click":
+            case "panel-double-click":
                 detail["target"] = request.Target;
-                LedgerPanelDriver.Run(cfg, ui, request.Seq, request.Op, request.Target, request.To);
+                if (cfg.Spike != LedgerDriverConfig.SpikeSnapshot) detail["error"] = "SnapshotOnly";
+                else LedgerPanelDriver.Run(cfg, ui, request.Seq, request.Op, request.Target, request.To);
                 break;
             default:
                 detail["error"] = "UnknownOp";

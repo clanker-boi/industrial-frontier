@@ -48,7 +48,7 @@
     },
     {
       "id": "too-much",
-      "title": "51 will not fit and cannot be confirmed; pressing Buy anyway trades nothing",
+      "title": "51 will not fit: Buy is disabled, so the driver refuses the press (nothing reaches the model); nothing is traded",
       "actions": [
         { "type": "snapshot", "as": "pre" },
         { "type": "request", "op": "panel-set", "target": "IfPanelExchangeQuantity", "to": "51" },

@@ -44,6 +44,11 @@ public sealed class ExchangeTabModelTests
         Assert.Equal(panel.Revision, fresh.Order.ExpectedRevision);
         Assert.Equal(ObservedUnits, fresh.Order.ExpectedBeforeUnits);
 
+        if (limit.Current > limit.Previous)
+        {
+            Assert.Null(panel.Confirm()); // a press right after the refusal does not accept the worse quote
+            panel.Now += ExchangeTabModel.ConfirmRearmMilliseconds;
+        }
         Assert.Same(fresh, panel.Confirm());
         Assert.Collection(panel.Host.Submitted, first => Assert.Same(original, first), second => Assert.Same(fresh, second));
         panel.Host.Finish(Completed(panel.Receipt(fresh), replayed: false));
@@ -131,7 +136,7 @@ public sealed class ExchangeTabModelTests
         Assert.False(panel.Model.CanConfirm);
         Assert.Null(panel.Confirm());
 
-        panel.Model.Edit();
+        panel.Model.Close();
         panel.Preview();
         Assert.Null(panel.Model.Quote);
         Assert.Empty(panel.Host.Submitted);
@@ -150,7 +155,7 @@ public sealed class ExchangeTabModelTests
 
         panel.Revision++;
         panel.Refresh();
-        panel.Model.Edit();
+        panel.Model.Close();
         panel.Preview();
         Assert.Same(original, panel.Model.Quote?.Confirmation);
         Assert.Single(panel.Host.Submitted);
@@ -176,7 +181,7 @@ public sealed class ExchangeTabModelTests
         Assert.Same(original, panel.Confirm());
         panel.Host.Finish(new StationTradeResult(reason, null, null, null, false, false, null, null, []));
 
-        panel.Model.Edit(); // The plugin also calls this on close.
+        panel.Model.Close(); // The plugin also calls this on close.
         Assert.Contains(ExchangeRefusalMessages.ForLedger(reason)!, panel.Model.Status);
         Assert.False(panel.Model.CanEdit);
         Assert.Same(original, panel.Model.Quote?.Confirmation);

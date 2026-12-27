@@ -70,9 +70,10 @@ runs both on the shipped files. Shipped: `r01.steps.json` (the R01 check, 15 cou
 - Actions without input (Hidden runs these): `load`; `request` with `op` `teleport-quarry`, `teleport-foundry`, `haul`
   (`units`), `teleport` (`target`, a debug name such as `IF-VR-QP`) or `move-items` (`from`, `to`, `units`); `wait`
   (`seconds`, optional `until`, `check`, `label`); `snapshot` (`as`).
-- `request` also takes `panel-open`, `panel-tab` (`target`), `panel-set` (`target`, `to`) and `panel-click` (`target`):
+- `request` also takes `panel-open`, `panel-tab` (`target`), `panel-set` (`target`, `to`) `panel-click` and `panel-double-click` (`target`; two clicks in one UI action):
   in the Hidden (`Snapshot`) run only, the test driver sets and presses the shipped order form's own controls on the UI
-  thread. It sends no input. The `Visible` run refuses them, so a Driven or R01 trade is always a real click.
+  thread. It sends no input. A disabled or hidden control is refused. The `Visible` run answers `SnapshotOnly`, and a
+  Driven or R01 step file that names one is refused before launch, so a trade there is always a real click.
 - Input actions (Driven only): `chord` (Ctrl+Shift+I, Ctrl+A, Enter, Up, Down), `click` (allowlisted controls only; a
   committing control needs `commit` with its kind: `trading` or `untested` with `expected`, `setup`, `bind`), `tab`
   (`header`, or a list tried in turn with `until`), `select` (`item`, `index` or `nearest`), `quantity`, `digits`, `wheel`

@@ -61,6 +61,17 @@ Assert-True (@($plan | Where-Object { -not $_.Run -and $_.Skip -cne 'input actio
 Assert-True (@(Get-VCStepPlan $r01 'Driven' | Where-Object { -not $_.Run }).Count -eq 0) 'Driven runs every step'
 $smoke = Read-Doc 'haul-smoke.steps.json'
 Assert-True (@(Get-VCStepPlan $smoke 'Hidden' | Where-Object { -not $_.Run }).Count -eq 0) 'haul-smoke needs no input'
+foreach ($name in 'bound-depot-buy', 'bound-depot-overfill') {
+    $panel = Read-Doc "$name.steps.json"
+    Assert-True (@(Get-VCStepModeProblems $panel 'Hidden').Count -eq 0 -and @(Get-VCStepPlan $panel 'Hidden' | Where-Object { -not $_.Run }).Count -eq 0) "$name runs whole in Hidden mode"
+    Assert-True (@(Get-VCStepModeProblems $panel 'Driven').Count -gt 0) "$name names panel requests a Driven run refuses"
+    $planned = $false
+    try { $null = Get-VCStepPlan $panel 'Driven'; $planned = $true } catch { Assert-True ($_.Exception.Message -clike '*only in the Hidden run*') "the Driven plan of $name says why" }
+    Assert-True (-not $planned) "a Driven plan of $name is refused"
+}
+$doubles = @(Get-VCStepList (Read-Doc 'bound-depot-buy.steps.json') 'steps' | ForEach-Object { Get-VCStepAllActions $_ } |
+    Where-Object { [string](Get-VCStepField $_ 'op') -ceq 'panel-double-click' })
+Assert-True ($doubles.Count -eq 1) 'bound-depot-buy double-clicks Buy in one request'
 Assert-True ((@($smoke.steps | ForEach-Object { $_.id }) -join ',') -ceq 'load,teleport-quarry-port,move-from-empty-port,teleport-foundry-port') 'haul-smoke steps'
 $req = @(foreach ($st in @($smoke.steps)) { foreach ($a in @(Get-VCStepAllActions $st)) { if ($a.type -ceq 'request') { '{0}:{1}{2}{3}' -f $a.op, (Get-VCStepField $a 'target'), (Get-VCStepField $a 'from'), (Get-VCStepField $a 'to') } } })
 Assert-True (($req -join ',') -ceq 'teleport:IF-VR-QP,move-items:IF-VR-QPIF-VR-FP,teleport:IF-VR-FP') ('haul-smoke requests: ' + ($req -join ','))

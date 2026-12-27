@@ -55,6 +55,7 @@ public sealed class LedgerPanelScreen : ScreenView
             units)).ToArray();
     private readonly Button exchangeConfirm = ActionButton(LedgerPanelView.ExchangeConfirmName, LedgerPanelView.ExchangeBuyLabel);
     private int renderedQuantity = -1;
+    private readonly ConfirmGesture confirmGesture = new();
     private readonly StackPanel exchangeEditor = new() { Spacing = 6, IsVisible = false };
     private readonly StackPanel acknowledgement = new() { Spacing = 6, IsVisible = false };
     private readonly ComboBox uncertainOrder = new() { Name = "IfPanelExchangeUncertainOrder" };
@@ -162,7 +163,16 @@ public sealed class LedgerPanelScreen : ScreenView
             {
                 if (OrderForm() is { } order) model?.ChooseExchange(order.StationId, order.Side, units);
             };
-        exchangeConfirm.Click += (_, _) => model?.ConfirmExchange();
+        // Tunnelled from the screen, handled or not, so the press is timed before any button sees it.
+        AddHandler(InputElement.KeyDownEvent, (_, e) =>
+        {
+            if (e.Key is Key.Enter or Key.Space) confirmGesture.KeyDown((int)e.Key);
+        }, RoutingStrategies.Tunnel, handledEventsToo: true);
+        AddHandler(InputElement.KeyUpEvent, (_, e) => confirmGesture.KeyUp((int)e.Key),
+            RoutingStrategies.Tunnel, handledEventsToo: true);
+        AddHandler(InputElement.PointerPressedEvent, (_, _) => confirmGesture.PointerDown(),
+            RoutingStrategies.Tunnel, handledEventsToo: true);
+        exchangeConfirm.Click += (_, _) => model?.ConfirmExchange(confirmGesture.StartedAt);
         exchangeEditor.Children.Add(Heading("Station"));
         exchangeEditor.Children.Add(exchangeStation);
         exchangeEditor.Children.Add(Heading("Order side"));
@@ -365,6 +375,11 @@ public sealed class LedgerPanelScreen : ScreenView
             exchangeAccess.Text = exchange.ReadOnlyReason ?? string.Empty;
             exchangeAccess.IsVisible = exchange.ReadOnlyReason is not null;
             exchangeEditor.IsVisible = exchange.ReadOnlyReason is null;
+            // The lists show the model's station and side (a held order's own), never a fresh screen's defaults.
+            // Before Lock, which remembers the selection it holds.
+            for (var index = 0; index < exchangeRows.Count; index++)
+                if (exchangeRows[index].Station.Id == exchange.StationId) exchangeStation.SelectedIndex = index;
+            if (exchange.StationId.Length > 0) exchangeSide.SelectedIndex = exchange.Side == TradeSide.Sell ? 1 : 0;
             Lock(exchangeStation, !exchange.CanEdit);
             Lock(exchangeSide, !exchange.CanEdit);
             exchangeQuantity.IsEnabled = exchange.CanEdit;
@@ -385,7 +400,7 @@ public sealed class LedgerPanelScreen : ScreenView
             exchangeQuote.Text = string.Join(Environment.NewLine,
                 new[]
                     {
-                        quote?.ConfirmText ?? quote?.QuoteText, quote?.Notice, exchange.LimitChange?.Text,
+                        quote?.ConfirmText ?? quote?.QuoteText, quote?.Notice, exchange.LimitChange?.Text, exchange.PriceWarning,
                         quote?.Refusal,
                         quote is null && exchange.CanEdit && exchange.Quantity.Length == 0 ? LedgerPanelView.ExchangeEnterQuantity : null
                     }
@@ -771,6 +786,7 @@ internal sealed class LedgerPanelViewModel : ScreenViewModel
     {
         screen = view;
         screen.Apply(displayed);
+        exchange.Open();
         screen.ApplyExchange(exchange);
         screen.ApplyBinding(binding, CanCopyDiagnostics, copyStatus);
     }
@@ -885,10 +901,10 @@ internal sealed class LedgerPanelViewModel : ScreenViewModel
         screen?.ApplyExchange(exchange);
     }
 
-    internal void ConfirmExchange()
+    internal void ConfirmExchange(long pressedAt)
     {
         if (IsClosing) return;
-        var confirmation = exchange.BeginConfirm();
+        var confirmation = exchange.BeginConfirm(pressedAt);
         screen?.ApplyExchange(exchange);
         if (confirmation is not null) actions.SubmitExchange(this, confirmation);
     }

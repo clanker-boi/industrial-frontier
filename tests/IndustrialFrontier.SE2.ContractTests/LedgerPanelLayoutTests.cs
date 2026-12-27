@@ -90,6 +90,16 @@ public sealed class LedgerPanelLayoutTests
     }
 
     [Fact]
+    public void AnAttachingScreenTakesStationAndSideFromTheModelBeforeLockingTheLists()
+    {
+        var station = Screen.IndexOf("if (exchangeRows[index].Station.Id == exchange.StationId) exchangeStation.SelectedIndex = index;", StringComparison.Ordinal);
+        var side = Screen.IndexOf("exchangeSide.SelectedIndex = exchange.Side == TradeSide.Sell ? 1 : 0;", StringComparison.Ordinal);
+        var locked = Screen.IndexOf("Lock(exchangeStation, !exchange.CanEdit);", StringComparison.Ordinal);
+        Assert.True(station > 0 && side > station && locked > side);
+        Assert.Matches(@"exchange\.Open\(\);\s+screen\.ApplyExchange\(exchange\);", Screen);
+    }
+
+    [Fact]
     public void NoControlUsesAFixedWidthOrHeightExceptThePanelWidth()
     {
         var fixedSizes = Regex.Matches(Screen, @"(?<![\w.])(Width|Height)\s*=\s*([^,\r\n}]+)").Select(m => m.Value.Trim()).ToArray();

@@ -285,7 +285,7 @@ public sealed class LedgerVisibleGuardTests
         var handle = ProbeSourceScan.Method(masked, "HandleRequest").Body(probe);
         Assert.Contains("if (request is null || request.Seq <= lastRequestSeq) return;", handle, StringComparison.Ordinal);
         Assert.Contains("UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow", probe, StringComparison.Ordinal);
-        Assert.Equal(["\"dump-port-facts\"", "\"haul\"", "\"move-items\"", "\"panel-click\"", "\"panel-open\"", "\"panel-set\"",
+        Assert.Equal(["\"dump-port-facts\"", "\"haul\"", "\"move-items\"", "\"panel-click\"", "\"panel-double-click\"", "\"panel-open\"", "\"panel-set\"",
                 "\"panel-tab\"", "\"teleport\"", "\"teleport-foundry\"", "\"teleport-quarry\""],
             Regex.Matches(handle, @"case (""[\w-]+""):").Select(m => m.Groups[1].Value).Order(StringComparer.Ordinal).ToArray());
     }
@@ -299,6 +299,10 @@ public sealed class LedgerVisibleGuardTests
             ProbeSourceScan.Method(ProbeSourceScan.Mask(driver), "Run").FirstStatement);
         Assert.Contains("if (!control.IsEffectivelyEnabled || !control.IsEffectivelyVisible) return \"NotUsable\";", driver, StringComparison.Ordinal);
         Assert.Single(Regex.Matches(driver, @"RaiseEvent\("));
+        // The double click is two clicks in the one UI action.
+        Assert.Contains("for (var click = op == \"panel-click\" ? 1 : 2; click > 0; click--)", driver, StringComparison.Ordinal);
+        // Outside the hidden run the request is answered with an error, never silently dropped.
+        Assert.Contains("if (cfg.Spike != LedgerDriverConfig.SpikeSnapshot) detail[\"error\"] = \"SnapshotOnly\";", Probe(), StringComparison.Ordinal);
         var controls = Regex.Matches(driver, @"""(If\w+)""").Select(m => m.Groups[1].Value).ToArray();
         Assert.All(controls, name => Assert.StartsWith("IfPanelExchange", name));
         Assert.DoesNotContain(controls, name => Regex.IsMatch(name, "Acknowledge|Enable|SetUp|Bind|Initialize|Advance"));

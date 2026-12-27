@@ -207,6 +207,188 @@ public sealed class ExchangeTradeFormTests
         Assert.Null(form.Model.Quote);
     }
 
+    // The quarry's stock sets its prices: less stock makes a buy dearer and a sale pay more.
+    private static FrontierState QuarryStock(FrontierState state, long stock) =>
+        state with { Stations = [.. state.Stations.Select(s => s.Id == Station ? s with { Stock = stock } : s)] };
+
+    private static StationTradeResult Refused(LedgerCommandRefusal refusal, PortRefusal port = PortRefusal.None) =>
+        new(refusal, null, null, null, false, false, null, null, [], port);
+
+    private static void Move(Form form, long stock)
+    {
+        form.State = QuarryStock(form.State, stock);
+        form.Revision++;
+        form.Refresh();
+    }
+
+    [Theory]
+    [InlineData(LedgerCommandRefusal.StaleRevision, "double click")]
+    [InlineData(LedgerCommandRefusal.StaleRevision, "held Enter")]
+    [InlineData(LedgerCommandRefusal.StaleRevision, "repeated Enter")]
+    [InlineData(LedgerCommandRefusal.PortRejected, "double click")]
+    [InlineData(LedgerCommandRefusal.PortRejected, "held Enter")]
+    public void ARefusalThatWorsensThePriceIsNotAcceptedByTheSameGesture(LedgerCommandRefusal refusal, string gesture)
+    {
+        const int enter = 13;
+        var now = 10_000L;
+        var press = new ConfirmGesture(() => now);
+        var form = new Form(() => now);
+        form.Type("10");
+        if (gesture == "double click") press.PointerDown();
+        else press.KeyDown(enter);
+        var first = Assert.IsType<ExchangeConfirmation>(form.Model.BeginConfirm(press.StartedAt));
+        if (gesture == "repeated Enter") press.KeyUp(enter);
+
+        Move(form, 200);
+        now += 20;
+        form.Model.Complete(first, Refused(refusal,
+            refusal == LedgerCommandRefusal.PortRejected ? PortRefusal.StaleInventory : PortRefusal.None), 500);
+        var next = form.Model.Quote!.Confirmation!.Order;
+        Assert.True(next.LimitTotal > first.Order.LimitTotal);
+        Assert.Contains(FormattableString.Invariant(
+            $"Price changed from {first.Order.LimitTotal:N2} cr to {next.LimitTotal:N2} cr"), form.Model.PriceWarning);
+        if (refusal == LedgerCommandRefusal.PortRejected)
+            Assert.Contains(FormattableString.Invariant(
+                $"Old price {first.Order.LimitTotal:N2} cr, new price {next.LimitTotal:N2} cr."), form.Model.Status);
+
+        if (gesture == "held Enter")
+            // The key never goes up: auto-repeat clicks long after any delay, and still nothing is submitted.
+            for (var repeat = 0; repeat < 200; repeat++)
+            {
+                now += 33;
+                press.KeyDown(enter);
+                Assert.Null(form.Model.BeginConfirm(press.StartedAt));
+                if (repeat == 100) form.Refresh();
+            }
+        else
+            for (var repeat = 0; repeat < 5; repeat++)
+            {
+                now += 100;
+                if (gesture == "double click") press.PointerDown();
+                else press.KeyDown(enter);
+                Assert.Null(form.Model.BeginConfirm(press.StartedAt));
+                press.KeyUp(enter);
+            }
+
+        // Released, the delay passed, pressed again: the player accepts the shown price.
+        press.KeyUp(enter);
+        now += ExchangeTabModel.ConfirmRearmMilliseconds;
+        press.KeyDown(enter);
+        Assert.Equal(next.LimitTotal, form.Model.BeginConfirm(press.StartedAt)?.Order.LimitTotal);
+    }
+
+    [Theory]
+    [InlineData(TradeSide.Buy, 200)]
+    [InlineData(TradeSide.Sell, 400)]
+    public void ATickThatWorsensTheShownPriceJustBeforeAClickNeedsALaterPress(TradeSide side, long stock)
+    {
+        var now = 10_000L;
+        var form = new Form(() => now);
+        form.Model.Preview(Station, side, "10", 1);
+        var old = form.Model.Quote!.Confirmation!.Order.LimitTotal;
+        now += 5_000;
+
+        var pressed = now; // the button went down before the new price was drawn
+        now += 5;
+        Move(form, stock);
+        var current = form.Model.Quote!.Confirmation!.Order.LimitTotal;
+        Assert.NotEqual(old, current);
+        Assert.Equal(new ExchangeLimitChange(old, current), form.Model.LimitChange);
+        Assert.Contains("again to accept it", form.Model.PriceWarning);
+        Assert.Null(form.Model.BeginConfirm(pressed));
+        now += 100;
+        Assert.Null(form.Model.BeginConfirm()); // too soon to have been read
+
+        now += ExchangeTabModel.ConfirmRearmMilliseconds;
+        Assert.Equal(current, form.Model.BeginConfirm()?.Order.LimitTotal);
+    }
+
+    [Theory]
+    [InlineData(400)] // cheaper for a buy
+    [InlineData(300)] // unchanged
+    public void AnUnchangedOrBetterPriceDoesNotNag(long stock)
+    {
+        var now = 10_000L;
+        var form = new Form(() => now);
+        form.Type("10");
+        Move(form, stock);
+        Assert.Null(form.Model.PriceWarning);
+
+        var first = Assert.IsType<ExchangeConfirmation>(form.Model.BeginConfirm());
+        form.Model.Complete(first, Refused(LedgerCommandRefusal.PortRejected, PortRefusal.StaleInventory), 500);
+        Assert.Null(form.Model.PriceWarning);
+        Assert.NotNull(form.Model.BeginConfirm());
+    }
+
+    [Fact]
+    public void ThePlayersOwnChangeOfQuantityNeedsNoSecondPress()
+    {
+        var form = new Form();
+        form.Type("10");
+        form.Type("20");
+
+        Assert.Null(form.Model.PriceWarning);
+        Assert.NotNull(form.Model.BeginConfirm());
+    }
+
+    [Fact]
+    public void APriceFirstShownAfterTheFactsArriveStillNeedsALaterPress()
+    {
+        var now = 10_000L;
+        var form = new Form(() => now);
+        form.Type("10");
+        var first = Assert.IsType<ExchangeConfirmation>(form.Model.BeginConfirm());
+        form.Model.Complete(first, Refused(LedgerCommandRefusal.StaleRevision), 500);
+        Assert.Null(form.Model.BeginConfirm()); // no new facts yet
+
+        now += 5_000;
+        var pressedBeforeItAppeared = now - 1;
+        Move(form, 200);
+
+        Assert.NotNull(form.Model.Quote?.Confirmation);
+        Assert.Null(form.Model.BeginConfirm(pressedBeforeItAppeared));
+        Assert.Null(form.Model.BeginConfirm());
+        now += ExchangeTabModel.ConfirmRearmMilliseconds;
+        Assert.NotNull(form.Model.BeginConfirm());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AnOrderThatCompletesWithThePanelClosedLeavesNoForm(bool refused)
+    {
+        var form = new Form();
+        form.Model.Preview(Station, TradeSide.Sell, "10", 1);
+        var first = Assert.IsType<ExchangeConfirmation>(form.Model.BeginConfirm());
+        form.Model.Close();
+        form.Model.Complete(first, refused ? Refused(LedgerCommandRefusal.PortRejected, PortRefusal.StaleInventory)
+            : Refused(LedgerCommandRefusal.NotReady), 500);
+        form.Model.Open();
+
+        Assert.Equal(string.Empty, form.Model.Quantity);
+        Assert.Equal(string.Empty, form.Model.StationId);
+        Assert.Null(form.Model.Quote);
+        Assert.Null(form.Model.BeginConfirm());
+        Assert.NotEmpty(form.Model.Status);
+    }
+
+    [Fact]
+    public void AHeldOrderStillNamesItsStationAndSideForAReopenedPanel()
+    {
+        var form = new Form();
+        form.Model.Preview(Station, TradeSide.Sell, "10", 1);
+        var first = Assert.IsType<ExchangeConfirmation>(form.Model.BeginConfirm());
+        form.Model.Close();
+        form.Model.Complete(first, null, 500);
+        form.Model.Open();
+        form.Refresh();
+
+        Assert.Equal(Station, form.Model.StationId);
+        Assert.Equal(TradeSide.Sell, form.Model.Side);
+        Assert.Equal("10", form.Model.Quantity);
+        Assert.Equal(first.Order, form.Model.BeginConfirm()?.Order);
+    }
+
     private static PortObservation Observation(long ore) => new(Port,
         ore == 0 ? [] : [new(Commodity, ore, false)], ore, 16_800, null, null, null,
         new(Commodity, true, false, 1, null, null, true), PortWriters.Isolated, true, MassOnly: true, NoStackLimit: true);
@@ -215,9 +397,9 @@ public sealed class ExchangeTradeFormTests
     {
         private ulong nonce;
 
-        public Form()
+        public Form(Func<long>? clock = null)
         {
-            Model = new(() => 0);
+            Model = new(clock ?? (() => 0));
             Refresh();
         }
 

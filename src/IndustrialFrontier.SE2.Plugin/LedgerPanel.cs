@@ -743,7 +743,7 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
     {
         if (!ReferenceEquals(model, source)) return;
         SetBindView(false);
-        exchangeTab.Edit();
+        exchangeTab.Close();
         exchangeTab.CancelAcknowledgement();
         bindTab.Cancel();
         screenHandle = null;

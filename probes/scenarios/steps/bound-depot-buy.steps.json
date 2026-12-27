@@ -1,7 +1,7 @@
 {
   "schema": "if-steps/1",
   "name": "bound-depot-buy",
-  "description": "Hidden-mode R02 trade form on a bound-depot seed (Invoke-VisibleCheck.ps1 -Action Hidden -StepFile this file -SeedSave <bound-depot seed> -ScenarioReport <its report>). No input: panel-* requests work the shipped form. Typing 10 previews with no Preview action; one Buy applies with exact deltas; a second press does nothing.",
+  "description": "Hidden-mode R02 trade form on a bound-depot seed (Invoke-VisibleCheck.ps1 -Action Hidden -StepFile this file -SeedSave <bound-depot seed> -ScenarioReport <its report>). No input: panel-* requests work the shipped form. Typing 10 previews with no Preview action; a double click on Buy applies one order with exact deltas.",
   "steps": [
     {
       "id": "load",
@@ -50,10 +50,10 @@
     },
     {
       "id": "buy",
-      "title": "one Buy: one Applied receipt for 10, port ore +10, quarry stock -10, credits -total; the form empties",
+      "title": "a double click on Buy: one Applied receipt for 10, port ore +10, quarry stock -10, credits -total; the form empties",
       "actions": [
         { "type": "snapshot", "as": "pre" },
-        { "type": "request", "op": "panel-click", "target": "IfPanelExchangeConfirm" }
+        { "type": "request", "op": "panel-double-click", "target": "IfPanelExchangeConfirm" }
       ],
       "pass": [
         { "path": "server.receiptCount", "op": "eq", "value": 1 },
@@ -71,7 +71,7 @@
     },
     {
       "id": "press-again",
-      "title": "pressing Buy again does nothing: still one receipt, the port unchanged",
+      "title": "later: Buy is disabled, so the driver refuses a further press (nothing reaches the model); still one receipt, the port unchanged",
       "actions": [
         { "type": "request", "op": "panel-click", "target": "IfPanelExchangeConfirm" },
         { "type": "wait", "seconds": 5 }

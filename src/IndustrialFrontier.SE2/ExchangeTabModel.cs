@@ -31,6 +31,17 @@ internal sealed class ExchangeTabModel(Func<long>? milliseconds = null)
     /// </summary>
     internal const long CompletionTimeoutMilliseconds = 30_000;
 
+    /// <summary>
+    /// When the facts replace the shown proposal with a worse limit (an economy tick, or the new proposal after a refused
+    /// order), only a press that begins this long after the new one is shown accepts it, so a click already on its way,
+    /// the second click of a double click or a held key cannot accept a price the player has not read.
+    /// </summary>
+    internal const long ConfirmRearmMilliseconds = 750;
+    private decimal? shown;                    // the limit of the last confirmable proposal on screen (or submitted)
+    private ExchangeLimitChange? worsened;     // from the limit the player last saw as acceptable to the current one
+    private long rearmAt;
+    private bool closed;                       // the panel closed while an order was still held
+
     private readonly Func<long> clock = milliseconds ?? (static () => Environment.TickCount64);
     private long submittedAt;
     private long acknowledgedAt;
@@ -50,6 +61,15 @@ internal sealed class ExchangeTabModel(Func<long>? milliseconds = null)
     public int QuantityVersion { get; private set; }
 
     public TradeSide Side => pending?.Order.Side ?? form.Side;
+
+    /// <summary>The station of the held order or of the form, for the screen's station list; empty when neither.</summary>
+    public string StationId => pending?.Order.StationId ?? form.StationId;
+
+    /// <summary>Old and new limit when the facts made the shown order worse, until the player acts; otherwise null.</summary>
+    public string? PriceWarning => pending is null && worsened is { } change && Quote?.Confirmation?.Order is { } order
+        ? FormattableString.Invariant(
+            $"Price changed from {change.Previous:N2} cr to {change.Current:N2} cr. Press {Verb(order.Side)} again to accept it.")
+        : null;
 
     public ExchangePanelView? Board { get; private set; }
     public ExchangeQuoteView? Quote { get; private set; }
@@ -99,7 +119,8 @@ internal sealed class ExchangeTabModel(Func<long>? milliseconds = null)
             pending = null;
             outcomeUnknown = false;
             Waiting = false;
-            Edit();
+            Reset();
+            Status = string.Empty;
             ResetAcknowledgement();
             AcknowledgementStatus = string.Empty;
         }
@@ -129,17 +150,41 @@ internal sealed class ExchangeTabModel(Func<long>? milliseconds = null)
         }
     }
 
-    /// <summary>Forget the order form (the panel closed, or the world changed). A held order is left alone.</summary>
-    public void Edit()
+    /// <summary>
+    /// The panel closed: forget the order form. A held order is left alone, and its form is forgotten when it completes
+    /// with no panel open.
+    /// </summary>
+    public void Close()
     {
-        if (pending is not null) return;
+        if (pending is not null)
+        {
+            closed = true;
+            return;
+        }
+        Reset();
+        Status = string.Empty;
+    }
+
+    /// <summary>A panel screen attached.</summary>
+    public void Open() => closed = false;
+
+    private void Reset()
+    {
         ClearOrder();
         form = (string.Empty, TradeSide.Buy);
-        Status = string.Empty;
+    }
+
+    // The player chose something (or confirmed): whatever is shown next is theirs, not a change under their hand.
+    private void Acknowledged()
+    {
+        shown = null;
+        worsened = null;
+        rearmAt = 0;
     }
 
     private void ClearOrder()
     {
+        Acknowledged();
         stale = null;
         Quote = null;
         LimitChange = null;
@@ -158,7 +203,11 @@ internal sealed class ExchangeTabModel(Func<long>? milliseconds = null)
         if (!CanEdit) return;
         quantity ??= string.Empty;
         if ((stationId, side) == form && quantity == Quantity && (Quote is not null || stale is not null)) return;
-        if ((stationId, side) != form || quantity != Quantity) stale = null;
+        if ((stationId, side) != form || quantity != Quantity)
+        {
+            stale = null;
+            Acknowledged();
+        }
         form = (stationId, side);
         Quantity = quantity;
         formNonce = nonce;
@@ -175,6 +224,7 @@ internal sealed class ExchangeTabModel(Func<long>? milliseconds = null)
         form = (stationId, side);
         formNonce = nonce;
         stale = null;
+        Acknowledged();
         LimitChange = null;
         Status = string.Empty;
         Requote();
@@ -202,6 +252,32 @@ internal sealed class ExchangeTabModel(Func<long>? milliseconds = null)
 
     // Recompute the proposal from the form and the current facts. Runs when either changes, never per frame.
     private void Requote()
+    {
+        Recompute();
+        // No confirmable proposal (facts awaited, port too far): the last one shown stays the comparison.
+        if (Quote?.Confirmation?.Order is not { } order) return;
+        var limit = order.LimitTotal;
+        if (shown is { } last && limit != last)
+        {
+            if (Worse(order.Side, last, limit))
+            {
+                worsened = new(worsened?.Previous ?? last, limit);
+                rearmAt = clock() + ConfirmRearmMilliseconds;
+            }
+            // Better again: keep the note only while it is still worse than what the player last saw as acceptable.
+            else if (worsened is { } change)
+                worsened = Worse(order.Side, change.Previous, limit) ? change with { Current = limit } : null;
+        }
+        shown = limit;
+        if (worsened is not null) LimitChange = worsened;
+    }
+
+    // A buy's limit is the most to pay; a sell's is the least to receive.
+    private static bool Worse(TradeSide side, decimal from, decimal to) => side == TradeSide.Buy ? to > from : to < from;
+
+    private static string Verb(TradeSide side) => side == TradeSide.Sell ? "Sell" : "Buy";
+
+    private void Recompute()
     {
         if (ReadOnlyReason is not null)
         {
@@ -231,15 +307,22 @@ internal sealed class ExchangeTabModel(Func<long>? milliseconds = null)
             input.SessionGeneration, formNonce, input.Blocked), port);
     }
 
-    public ExchangeConfirmation? BeginConfirm()
+    /// <summary>Submit the shown order, or retry the held one.</summary>
+    /// <param name="pressedAt">When the click or key press began, on this model's clock (null: now).</param>
+    public ExchangeConfirmation? BeginConfirm(long? pressedAt = null)
     {
         if (!CanConfirm) return null;
+        // A held (unknown-outcome) order is the same order again; only a new proposal needs the deliberate press.
+        if (pending is null && (pressedAt ?? clock()) < rearmAt) return null;
         if (pending is null && Quote is { Confirmation: { } proposed } quote)
         {
             Quote = CheckDistance(quote, PortFor(proposed.Order.StationId));
             pending = Quote.Confirmation;
         }
         if (pending is null) return null;
+        worsened = null;
+        rearmAt = 0;
+        shown = pending.Order.LimitTotal;
         Waiting = true;
         submittedAt = clock();
         LastDiagnostics = null;
@@ -250,6 +333,13 @@ internal sealed class ExchangeTabModel(Func<long>? milliseconds = null)
     public void Complete(ExchangeConfirmation submitted, StationTradeResult? result, ulong nonce)
     {
         if (!Waiting || !ReferenceEquals(pending, submitted)) return;
+        Settle(submitted, result, nonce);
+        // Nothing left on screen to agree with: the next panel starts an empty form. The outcome text stays.
+        if (closed && pending is null) Reset();
+    }
+
+    private void Settle(ExchangeConfirmation submitted, StationTradeResult? result, ulong nonce)
+    {
         Waiting = false;
         if (result is null || result.Receipt is { } other && other.Order != submitted.Order ||
             result.Receipt is null && IsUnresolved(result))
@@ -273,6 +363,7 @@ internal sealed class ExchangeTabModel(Func<long>? milliseconds = null)
         {
             formNonce = nonce;
             stale = (submitted, result);
+            shown = submitted.Order.LimitTotal;
             Requote();
             return;
         }
@@ -280,12 +371,19 @@ internal sealed class ExchangeTabModel(Func<long>? milliseconds = null)
         // A recorded order empties the form; a refused one keeps it, previewed again under a new order ID.
         formNonce = nonce;
         if (result.Receipt is not null || result.NativeInvoked) SetQuantityText(string.Empty);
-        else Requote();
+        else
+        {
+            shown = submitted.Order.LimitTotal;
+            Requote();
+        }
 
         if (ExchangeRefusalMessages.ForTrade(result) is { } refusal)
         {
             Status = result.Replayed && result.Receipt is not null
                 ? $"{ExchangeRefusalMessages.OrderAlreadyRecorded} {refusal}" : refusal;
+            if (Quote?.Confirmation?.Order is { } again && again.LimitTotal != submitted.Order.LimitTotal)
+                Status += FormattableString.Invariant(
+                    $" Old price {submitted.Order.LimitTotal:N2} cr, new price {again.LimitTotal:N2} cr.");
             return;
         }
 
