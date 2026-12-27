@@ -621,8 +621,8 @@ public sealed class ExchangeBindingTests
         panel.Host.Finish();
 
         // The card now offers to move the quarry's port to another empty crate: the second click of a double click.
-        panel.Host.Survey = new PortBindSurvey([Candidate(NewKey)],
-            new Dictionary<string, CurrentPortState> { [FakePort.QuarryPort] = CurrentPortState.Empty });
+        panel.Host.Survey = Survey(new Dictionary<string, CurrentPortState> { [FakePort.QuarryPort] = CurrentPortState.Empty },
+            Candidate(NewKey));
         panel.Refresh();
         panel.Model.SelectStation("quarry");
         Assert.True(panel.Model.CanRebind);
@@ -699,8 +699,8 @@ public sealed class ExchangeBindingTests
     public void AStationWhoseOnlyNearbyCrateIsItsPortSaysSo()
     {
         var panel = new Panel(Exchange(QuarryBound, FoundryBound));
-        panel.Host.Survey = new PortBindSurvey([Candidate(FakePort.QuarryPort, (FakePort.FoundryPort, 3_000))],
-            new Dictionary<string, CurrentPortState> { [FakePort.QuarryPort] = CurrentPortState.Empty });
+        panel.Host.Survey = Survey(new Dictionary<string, CurrentPortState> { [FakePort.QuarryPort] = CurrentPortState.Empty },
+            Candidate(FakePort.QuarryPort, (FakePort.FoundryPort, 3_000)));
         panel.Refresh();
         Assert.Equal("Quarry Exchange has its port. Stand near another cargo container to move it.", panel.Model.NoneText);
     }
@@ -823,8 +823,8 @@ public sealed class ExchangeBindingTests
         panel.Host.Finish();
         Assert.StartsWith("Bound Foundry", panel.Model.Status);
         Assert.DoesNotContain("can no longer", panel.Model.Status);
-        panel.Host.Survey = new PortBindSurvey([Candidate(FakePort.FoundryPort, (FakePort.QuarryPort, 2_100))],
-            new Dictionary<string, CurrentPortState> { [FakePort.FoundryPort] = CurrentPortState.Empty });
+        panel.Host.Survey = Survey(new Dictionary<string, CurrentPortState> { [FakePort.FoundryPort] = CurrentPortState.Empty },
+            Candidate(FakePort.FoundryPort, (FakePort.QuarryPort, 2_100)));
         panel.Refresh();
         Assert.Equal("foundry", panel.Model.SelectedStationId);
         Assert.EndsWith("has its port. Stand near another cargo container to move it.", panel.Model.NoneText);
@@ -850,8 +850,8 @@ public sealed class ExchangeBindingTests
 
         // Move the quarry's port once it is empty.
         panel.Later();
-        panel.Host.Survey = new PortBindSurvey([Candidate(NewKey, (FakePort.FoundryPort, 2_000))],
-            new Dictionary<string, CurrentPortState> { [FakePort.QuarryPort] = CurrentPortState.Empty });
+        panel.Host.Survey = Survey(new Dictionary<string, CurrentPortState> { [FakePort.QuarryPort] = CurrentPortState.Empty },
+            Candidate(NewKey, (FakePort.FoundryPort, 2_000)));
         panel.Refresh();
         panel.Model.SelectStation("quarry");
         Assert.False(panel.Model.CanBind);
@@ -868,8 +868,8 @@ public sealed class ExchangeBindingTests
     public void ARebindOfAnOccupiedPortIsListedAsIneligibleAndCannotBeSent()
     {
         var panel = new Panel(Exchange(QuarryBound, FoundryBound));
-        panel.Host.Survey = new PortBindSurvey([Candidate(NewKey, (FakePort.FoundryPort, 3_000))],
-            new Dictionary<string, CurrentPortState> { [FakePort.QuarryPort] = CurrentPortState.Occupied });
+        panel.Host.Survey = Survey(new Dictionary<string, CurrentPortState> { [FakePort.QuarryPort] = CurrentPortState.Occupied },
+            Candidate(NewKey, (FakePort.FoundryPort, 3_000)));
         panel.Refresh();
         Assert.Empty(panel.Model.Candidates); // refused containers are never pickable
         var row = Assert.Single(panel.Model.Hidden);
