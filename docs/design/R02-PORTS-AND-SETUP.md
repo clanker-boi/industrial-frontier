@@ -1,6 +1,7 @@
 # R02 ports and setup (PORT) - isolation rule and a shorter bind flow
 
-December 27, 2026. Status: design proposal. Nothing here is built. No code,
+December 27, 2026. Status: design accepted by the owner (section 6). Nothing
+here is built yet. No code,
 game launch or decompiled game code was used. Every fact about today's
 behaviour comes from this repository at `01b3cd9` (v0.2.3). This document
 covers the Exchange port and setup track of R02. The claim work ("First
@@ -485,7 +486,11 @@ the ledger unchanged on refusal, and the exact deltas on success.
 - Slices 1 and 2 are worth shipping even if question 1 is answered no.
 - Slice 4 does not depend on the others and can go any time after 2.
 
-## 6. Open questions for the owner
+## 6. Owner decisions
+
+**Decided December 27, 2026:** the owner accepted all four recommendations below
+(signed lan-mail REF 20261227-1846-if-r02-design-for-ports-and-setup-pr-114,
+message 0002).
 
 1. **Should a linked crate be bindable, with trading paused until it is
    isolated (rule B, ADR-010 amendment 9)?** *Recommended: yes.* Trading
