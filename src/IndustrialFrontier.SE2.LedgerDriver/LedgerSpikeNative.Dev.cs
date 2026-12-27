@@ -71,11 +71,11 @@ internal static class LedgerSpikeNative
     /// <summary>S8 B: attaches one block to an existing live grid at a cell (0.25 m units, like GridBuilder.AddBlock).
     /// GridBuilder.AddBlockToGrid does no overlap or support check, so the caller picks a free cell touching the grid.
     /// Dev probes only, in a disposable fixture world.</summary>
-    public static void AttachPort(Entity grid, Vector3I cell, PrefabDefinition cargoBlock, string debugName)
+    public static void AttachPort(Entity grid, Vector3I cell, PrefabDefinition cargoBlock, string debugName, IntegerOrientation? orientation = null)
     {
         var block = cargoBlock.Get();
         block.DebugName = debugName;
-        GridBuilder.AddBlockToGrid(grid, cell, IntegerOrientation.Identity, block);
+        GridBuilder.AddBlockToGrid(grid, cell, orientation ?? IntegerOrientation.Identity, block);
     }
 
     /// <summary>R01 W1b-K: one static, rotated grid of several cargo blocks built in ONE GridBuilder pass (so no attach
@@ -126,6 +126,11 @@ internal static class LedgerSpikeNative
     /// instead in that case). A removal that disconnects the grid lets the engine's splitter move the smaller part to a
     /// new grid. Dev probes only, in a disposable fixture world.</summary>
     public static void RemoveBlock(CubeGridComponent grid, CubeBlockComponent block) => grid.RemoveBlock(block);
+
+    /// <summary>R02 spawned-port spike: changes a block's build progress through CubeBlockComponent.ChangeBuildProgress, the call
+    /// the game's grinder makes (it then also hands the player the parts, which this does not). At zero the game itself
+    /// removes the block. Returns the engine's answer. Dev probes only, in a disposable fixture world.</summary>
+    public static string Grind(CubeBlockComponent block, float change) => block.ChangeBuildProgress(change).ToString();
 
     /// <summary>R01 W3: switches a functional block (for example a conveyor sorter) on or off through its public Enabled
     /// property, the toggle the block's terminal sets. Dev probes only, in a disposable fixture world.</summary>

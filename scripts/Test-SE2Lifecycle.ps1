@@ -64,7 +64,7 @@ param(
     # (Scenario spike), loads a COPY of that save (ScenarioCheck spike, never saved), runs the generic gates over what the
     # check read, copies the seed to saves/<scenario>-seed and writes <name>-scenario-report.json beside it. Hidden, never in the
     # default set. A new test is a scenario file (plus, for the visible driver, a step file), not new driver code.
-    [ValidateSet('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad', 'Rollback', 'DebugPanel', 'UiProbe', 'LedgerPanel', 'Performance', 'Mutation', 'PhysicalRoundtrip', 'Untouched', 'NeverInitialized', 'Withheld', 'LateDeclare', 'PlayerFresh', 'EnableFlow', 'V1Load', 'CompatPause', 'V2InV1', 'PlayerLateDeclare', 'PanelVisual', 'PanelInput', 'Spikes', 'AnchoredPort', 'EconomyTick', 'W1b', 'W2', 'W3', 'W4', 'PlayerExchange', 'VisibleSeed', 'FlightSeed', 'Scenario')][string[]]$LedgerCase = @('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'),
+    [ValidateSet('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad', 'Rollback', 'DebugPanel', 'UiProbe', 'LedgerPanel', 'Performance', 'Mutation', 'PhysicalRoundtrip', 'Untouched', 'NeverInitialized', 'Withheld', 'LateDeclare', 'PlayerFresh', 'EnableFlow', 'V1Load', 'CompatPause', 'V2InV1', 'PlayerLateDeclare', 'PanelVisual', 'PanelInput', 'Spikes', 'AnchoredPort', 'EconomyTick', 'W1b', 'W2', 'W3', 'W4', 'PlayerExchange', 'VisibleSeed', 'FlightSeed', 'Scenario', 'SpawnedPort')][string[]]$LedgerCase = @('Roundtrip', 'Transfer', 'FutureVersion', 'Oversize', 'ModAbsent', 'UninstalledLoad'),
     [switch]$LedgerDebug,
     # The Scenario case's scenario file (probes/scenarios/*.json, schema if-scenario/1).
     [string]$ScenarioFile,
@@ -1105,6 +1105,57 @@ if ($Mode -eq 'Ledger') {
                 $copy = @(Invoke-SE2AnchorLaunch 'copy' (New-SE2LedgerProbe -RunId $runId -Spike AnchorVerify) ('-start:' + $copied) `
                     '"phase":"(spikeDone|spikeFailed|ledgerFailed)"' 240)
                 if ($copy.Count) { $case.failure = 'copy: ' + ($copy -join ', ') }
+            }
+        }
+        if ($LedgerCase -contains 'SpawnedPort') {
+            Invoke-SE2LedgerCase 'SpawnedPort' {
+                param($case)
+                # R02 spawned-port spike (docs/integration/R02-SPAWNED-PORT-SPIKE.md), opt-in only: place one-crate static grids on
+                # the terrain of a fresh SurvivalNOFTUE world, treat them as a player might, save; reload; load a copy; then load
+                # a copy with NO plugins (the mod removed). Facts only: the verdicts are read from the observation files.
+                function Invoke-SE2SpawnLaunch([string]$Label, $Probe, [string]$Start, [string]$Close, [int]$Cap) {
+                    $read = Invoke-SE2LedgerLaunch $Label $Probe $Start $Close @{ MinWorldSeconds = 60; CloseCapSeconds = $Cap; LaunchTimeoutSeconds = $Cap + 200 }
+                    $gate = @(Get-SE2LedgerLaunchFailures -Check $read.Check -Events $read.Events -RunId $runId | Where-Object { $_ -cne 'loggedWarningsOrErrors' })
+                    $spikeDone = @($read.Events | Where-Object { [string](Get-SE2EventValue $_ 'phase') -ceq 'spikeDone' } | Select-Object -Last 1)
+                    if (-not $spikeDone.Count) { $gate += 'noSpikeDone' }
+                    elseif ((Get-SE2EventValue $spikeDone[0] 'coversAnchorTest') -ne $true) { $gate += 'spawnWindowShort' }
+                    if ($Probe.Contains('SaveName') -and -not $read.Check.saveContainerOnDisk) { $gate += 'noSave' }
+                    $read.Check['failures'] = @($gate)
+                    $read.Check['spikeStepErrors'] = @($read.Events | Where-Object { [string](Get-SE2EventValue $_ 'phase') -ceq 'spikeStepError' }).Count
+                    $samples = @($read.Events | Where-Object { [string](Get-SE2EventValue $_ 'phase') -ceq 'spawnSample' } | Select-Object -Last 1)
+                    $read.Check['lastSample'] = if ($samples.Count) { Get-SE2EventValue $samples[0] 'crates' } else { $null }
+                    $case.launches += $read.Check
+                    return @($gate)
+                }
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case.runId = $runId
+                $save = 'IF-R00-' + $runId
+                $survey = @(Invoke-SE2SpawnLaunch 'survey' (New-SE2LedgerProbe -RunId $runId -SaveName $save -Spike SpawnSurvey) `
+                    '-startContent:SurvivalNOFTUE' '"phase":"(save(Completed|Failed)|spikeFailed|ledgerFailed)"' 420)
+                if ($survey.Count) { $case.failure = 'survey: ' + ($survey -join ', '); return }
+                $case['saveCopy'] = Copy-SE2LedgerSave -Source (Get-SE2LedgerSaveDir $save) -Destination (Join-Path $root 'saves/survey')
+                $seedCopy = Join-Path $root 'saves/survey'
+                $reload = @(Invoke-SE2SpawnLaunch 'reload' (New-SE2LedgerProbe -RunId $runId -Spike SpawnVerify) ('-start:' + $save) `
+                    '"phase":"(spikeDone|spikeFailed|ledgerFailed)"' 240)
+                if ($reload.Count) { $case.failure = 'reload: ' + ($reload -join ', '); return }
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case['copyRunId'] = $runId
+                $copied = 'IF-R00-' + $runId
+                $null = Copy-SE2LedgerSave -Source $seedCopy -Destination (Get-SE2LedgerSaveDir $copied)
+                $copy = @(Invoke-SE2SpawnLaunch 'copy' (New-SE2LedgerProbe -RunId $runId -Spike SpawnVerify) ('-start:' + $copied) `
+                    '"phase":"(spikeDone|spikeFailed|ledgerFailed)"' 240)
+                if ($copy.Count) { $case.failure = 'copy: ' + ($copy -join ', '); return }
+                # The mod removed: observed only (EDGE-015 predicts a refusal that leaves the save unchanged), as in UninstalledLoad.
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case['uninstalledRunId'] = $runId
+                $removed = 'IF-R00-' + $runId
+                $before = Copy-SE2LedgerSave -Source $seedCopy -Destination (Get-SE2LedgerSaveDir $removed)
+                $plain = Invoke-SE2LedgerLaunch 'uninstalled' $null ('-start:' + $removed) '' @{ Observe = $true
+                    CloseAfterEngineLog = '\[Saving\] Finished (autosave|save) .*: Success|Loading of save .* ended with exception'; CloseCapSeconds = 420
+                    LaunchTimeoutSeconds = 560; NoLoadCloseSeconds = 150 }
+                $result = Select-SE2UninstalledResultSave -SaveGames (Join-Path $appData 'AppData/SaveGames') -LoadedName $removed -Before $before
+                $case['uninstalledSave'] = [ordered]@{ kind = $result.kind; loadedPresent = $result.loadedPresent; loadedDiff = $result.loadedDiff }
+                $case.launches += $plain.Check
             }
         }
         if ($LedgerCase -contains 'W1b') {

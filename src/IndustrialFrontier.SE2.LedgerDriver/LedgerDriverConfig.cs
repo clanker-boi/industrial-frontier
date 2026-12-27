@@ -119,6 +119,9 @@ internal sealed class LedgerDriverConfig
     public const string SpikeW4Copy = "W4Copy";
     public const string SpikeVisibleSeed = "VisibleSeed";
     public const string SpikeVisible = "Visible";
+    /// <summary>R02 spawned-port spike (docs/integration/R02-SPAWNED-PORT-SPIKE.md): the same split as Survey and Verify.</summary>
+    public const string SpikeSpawnSurvey = "SpawnSurvey";
+    public const string SpikeSpawnVerify = "SpawnVerify";
     /// <summary>The B1 owner playtest seed (probes/visible-check/OWNER-PLAYTEST.md): VisibleSeed's two ports, each with a
     /// dock connector, plus one small player-owned ship parked near the quarry port. A survey like VisibleSeed.</summary>
     public const string SpikeFlightSeed = "FlightSeed";
@@ -141,7 +144,8 @@ internal sealed class LedgerDriverConfig
     public const int MaxVisibleStateChars = 1 << 20;
     internal static bool IsSurveySpike(string? spike) =>
         spike is SpikeSurvey or SpikeAnchorSurvey or SpikeW1bSurvey or SpikeW2Survey or SpikeW3Survey or SpikeW4Survey or SpikeVisibleSeed or SpikeFlightSeed or
-        SpikeScenario;
+        SpikeScenario or SpikeSpawnSurvey;
+    internal static bool IsSpawnSpike(string? spike) => spike is SpikeSpawnSurvey or SpikeSpawnVerify;
     internal static bool IsW2Spike(string? spike) => spike is SpikeW2Survey or SpikeW2Verify;
     internal static bool IsW3Spike(string? spike) => spike is SpikeW3Survey or SpikeW3Perf or SpikeW3Kill or SpikeW3Reload;
     internal static bool IsW4Spike(string? spike) => spike is SpikeW4Survey or SpikeW4Copy;
@@ -422,7 +426,8 @@ internal sealed class LedgerDriverConfig
         if (spike is null) return true;
         if (spike is not (SpikeSurvey or SpikeVerify or SpikeAnchorSurvey or SpikeAnchorVerify or SpikeW1bSurvey or SpikeW1bVerify or
                 SpikeW2Survey or SpikeW2Verify or SpikeW3Survey or SpikeW3Perf or SpikeW3Kill or SpikeW3Reload or SpikeW4Survey or SpikeW4Copy or
-                SpikeVisibleSeed or SpikeVisible or SpikeFlightSeed or SpikeScenario or SpikeScenarioCheck or SpikeSnapshot))
+                SpikeVisibleSeed or SpikeVisible or SpikeFlightSeed or SpikeScenario or SpikeScenarioCheck or SpikeSnapshot or
+                SpikeSpawnSurvey or SpikeSpawnVerify))
             return false;
         // Only W2Survey, W3Survey, W4Survey, VisibleSeed and FlightSeed initialize the fresh world's ledger, and they always do;
         // Scenario initializes it exactly when its plan's ledger is Active (the compiler sets Initialize from the plan).
