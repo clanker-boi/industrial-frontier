@@ -93,6 +93,8 @@ foreach ($n in @('DOTNET_ROOT', 'DOTNET_ROOT(x86)', 'DOTNET_ROOT_X64', 'DOTNET_R
 if ($PluginDir) { $start.EnvironmentVariables['IF_FPROBE_LOG_DIR'] = $probeLogs }
 $logs = Join-Path $appData 'Temp/Logs'
 $fhDir = Join-Path $appData 'Temp/FrameHistory'
+. (Join-Path $PSScriptRoot '../../scripts/SE2.HiddenLaunchGate.ps1')
+$null = Assert-SE2HiddenLaunchAllowed -LockHeld $false
 $process = [Diagnostics.Process]::Start($start)
 $owned = [Collections.Generic.HashSet[int]]::new(); $null = $owned.Add($process.Id)
 $foreign = [Collections.Generic.HashSet[int]]::new(); $reporters = [Collections.Generic.HashSet[int]]::new()

@@ -1,6 +1,7 @@
 # Optional retail-only fixture. Own hidden process, fresh data, no external UI automation, no desktop
 # capture; a read-only focus monitor fails any launch whose game window reaches the foreground, and a
-# foreground guard (SE2.ForegroundGuard.ps1) makes that rarer and gives the foreground straight back.
+# foreground guard (SE2.ForegroundGuard.ps1) makes that rarer and gives the foreground straight back. A gate
+# (SE2.HiddenLaunchGate.ps1) refuses every launch while the PC is in use or the game could take the foreground.
 # Save flows are test-only. LoadSave requires accepted, unchanged evidence and file hashes.
 param(
     [string]$Game2Dir = $env:SE2_GAME2_DIR,
@@ -76,6 +77,8 @@ param(
     # never the desktop) from world load and dumps it as GIFs inside the run's -appData; the runner waits for each GIF,
     # copies it to <case run>/evidence/frame-history/<launch>/ (git-ignored) and records it. See SE2.FrameHistory.ps1.
     [switch]$FrameHistoryGif,
+    # Minutes without keyboard or mouse input before each hidden launch (see SE2.HiddenLaunchGate.ps1). No off switch.
+    [ValidateRange(1, 240)][int]$MinIdleMinutes = 5,
     [switch]$Run,
     [switch]$AllowExistingInstances
 )
@@ -88,6 +91,7 @@ param(
 . (Join-Path $PSScriptRoot 'SE2.LedgerPerformance.ps1')
 . (Join-Path $PSScriptRoot 'SE2.FocusMonitor.ps1')
 . (Join-Path $PSScriptRoot 'SE2.ForegroundGuard.ps1')
+. (Join-Path $PSScriptRoot 'SE2.HiddenLaunchGate.ps1')
 . (Join-Path $PSScriptRoot 'SE2.FrameHistory.ps1')
 . (Join-Path $PSScriptRoot 'SE2.EconomyTick.ps1')
 . (Join-Path $PSScriptRoot 'SE2.Scenario.ps1')
@@ -369,6 +373,8 @@ function Invoke-SE2OwnedLaunch {
     $foregroundGuard = $null
     $foregroundLock = $null
     $foregroundRecord = $null
+    $launchGate = $null
+    $gateStop = $null
     $started = [DateTimeOffset]::UtcNow
     try {
         if ($Mode -eq 'Ledger' -and @(Get-Process SpaceEngineers2* -ErrorAction SilentlyContinue).Count) {
@@ -377,6 +383,7 @@ function Invoke-SE2OwnedLaunch {
         # The game must not take the foreground: lock it, keep retrying, give it back (see SE2.ForegroundGuard.ps1).
         $foregroundGuard = Start-SE2ForegroundGuard -Exclude @($protected)
         $foregroundLock = Lock-SE2Foreground $foregroundGuard
+        $launchGate = Assert-SE2HiddenLaunchAllowed -LockHeld $foregroundLock.foregroundLocked -MinIdleMinutes $MinIdleMinutes
         $process = [Diagnostics.Process]::Start($start)
     } catch { $null = Stop-SE2ForegroundGuard $foregroundGuard $foregroundLock; $focusMonitor.Stop(); throw }
     $owned = [Collections.Generic.HashSet[int]]::new()
@@ -421,6 +428,11 @@ function Invoke-SE2OwnedLaunch {
             }
             if ($focusMonitor.AnyForeground([int[]]@($owned)) -or ($foregroundGuard -and $foregroundGuard.OwnedDetections -gt 0)) { $focusHit = $true }
             if ($focusHit) { break }
+            # The game activates its window while it starts: until the world has loaded, stop if that became unsafe.
+            if ($null -eq $worldLoadedAt) {
+                $gateStop = Get-SE2HiddenLaunchStop $launchGate ($foregroundGuard -and $foregroundGuard.LockSuccesses -gt 0)
+                if ($gateStop) { break }
+            }
             foreach ($other in $all) {
                 $otherId = [int]$other.ProcessId
                 if ($owned.Contains($otherId) -or ($protected -contains $otherId)) { continue }
@@ -570,6 +582,8 @@ function Invoke-SE2OwnedLaunch {
         foreach ($key in @($focus.Keys)) { $controllerResult[$key] = $focus[$key] }
         foreach ($key in @($focusDetail.Keys)) { $controllerResult[$key] = $focusDetail[$key] }
         foreach ($key in @($foregroundRecord.Keys)) { $controllerResult[$key] = $foregroundRecord[$key] }
+        $controllerResult['launchGate'] = [ordered]@{ idleSeconds = $launchGate.idleSeconds; foregroundRelation = $launchGate.relation
+            lockHeld = $launchGate.lockHeld; stopReason = $gateStop }
         if ($MeasurePerformance) { $controllerResult['performanceSamples'] = @($perfSamples.ToArray()) }
         $controllerResult | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $root $ControllerResultName) -Encoding utf8
     }
@@ -578,6 +592,7 @@ function Invoke-SE2OwnedLaunch {
         Write-Host $focusViolation -ForegroundColor Red
         if (-not $Observe) { throw $focusViolation }
     }
+    if ($gateStop) { throw ('HIDDEN LAUNCH STOPPED: ' + $gateStop + '. The game was stopped before the world loaded; this is NOT a pass.') }
     if ($timedOut -and -not $Observe) { throw 'Owned test process timed out and was stopped. This is NOT a clean-shutdown pass.' }
     $reportRestartLogged = @(Get-ChildItem -LiteralPath $isolatedLogs -Filter 'SpaceEngineers2_*.log' -File -ErrorAction SilentlyContinue |
         Select-String -SimpleMatch 'Restarting To Report' -List).Count

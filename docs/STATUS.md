@@ -18,6 +18,50 @@ shipped, the tests and the known limits.
 The sections below are the historical log, newest first. Their "next",
 "draft" and "pending" statements were true when written.
 
+## Hidden launches took the foreground on 4.1.1.97; launch gate, December 27
+
+Four hidden launches held the foreground for about 0.1 to 0.3 s: W4 twice,
+flight-seed and bound-depot once each, always the second launch. No game was
+started for this work.
+
+- In every launch, on every build, the hidden game activates its window
+  0.5 s to 3 s after "Creating Window". That line is in clean and failed runs alike.
+- What differed is whether the game could take the foreground:
+
+  | Foreground at start | Lock | Launches | Took the foreground |
+  |---|---|---|---|
+  | terminal | held | 10 | 0 |
+  | terminal | refused | 4 | 4 |
+  | another program | held | 2 | 0 |
+  | another program | refused | 42 | 0 |
+
+  The terminal was the one the runner was started from. This counts launches with a
+  foreground log. One older failure (December 5) has no log of what was in front.
+- The game's window class (`GameWindow`) has no change that affects activation
+  between 4.0.0.3169 and 4.1.1.97. Its 4.1.1.84 code is not available here (stubs only),
+  and the renderer was not compared.
+- Every earlier logged run had another program in front, so the build and the
+  desktop state changed together. The lock data points to the desktop state.
+- Not known: why Windows gave the lock to the first launch and refused it to the
+  second in the same runner. The game kept a right the runner had lost, so the
+  guard's assumption that both share it is wrong.
+- Fix: `scripts/SE2.HiddenLaunchGate.ps1`, read-only, before every hidden launch
+  (lifecycle runs, the visible check's Hidden mode, both probes).
+  - It refuses unless the PC had no keyboard or mouse input for 5 minutes
+    (`-MinIdleMinutes`, at least 1).
+  - Without a held lock it also refuses when the foreground program is an ancestor
+    of the runner, a terminal, missing or unknown.
+  - Lifecycle runs ask again about twice a second until the world has loaded, and stop the
+    game on new input or an unsafe foreground.
+  - The focus monitor and its verdict are unchanged.
+- Limits: the gate lowers the risk, it does not prove a launch safe. It has not run
+  with a real game yet.
+- Assessed, not tried: starting the game on its own desktop (`CreateDesktop` and
+  `STARTUPINFO.lpDesktop`). It would show on the screen only after a `SwitchDesktop`
+  call, and it has its own foreground. Open points: whether the renderer presents
+  there, that the close and the focus monitor must work across desktops, and
+  that a program Steam starts itself would still open on the normal desktop.
+
 ## Test tooling: generic scenarios and step files (PR #108), December 8
 
 A new test is a scenario file (`probes/scenarios/*.json`, schema `if-scenario/1`,

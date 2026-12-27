@@ -58,7 +58,8 @@
       window under the cursor is the owned window. A failed guard sends nothing more (held keys or buttons get their up
       event only while the game is still the foreground), then the run pauses: <run>\PAUSED, delete it to resume (once);
     - never takes the foreground (no focus call, foreground lock, thread-input attach or synthetic Alt; Driven, R01 and OwnerPlay
-      only. Hidden takes no guard and no lock either: it only detects, with the read-only SE2.FocusMonitor.ps1, and
+      only. Hidden takes no guard and no lock either: the read-only SE2.HiddenLaunchGate.ps1 refuses the launch while the PC
+      is in use or a terminal is in front, and the read-only SE2.FocusMonitor.ps1 detects; it
       stops the run (outcome 1) as soon as the game takes the foreground, and again at the end): at the start and after a
       resume, when the game is not in front it writes "click the SE2 title bar once" into PAUSED and actions.log, waits
       for the game in front plus 5 s without input, removes that PAUSED itself, and only then takes its input baseline;
@@ -129,6 +130,7 @@ $Scripts = Join-Path $RepoRoot 'scripts'
 . (Join-Path $Scripts 'SE2.PreparedBuild.ps1')
 . (Join-Path $Scripts 'SE2.LedgerSmoke.ps1')
 . (Join-Path $Scripts 'SE2.FocusMonitor.ps1')
+. (Join-Path $Scripts 'SE2.HiddenLaunchGate.ps1')
 . (Join-Path $PSScriptRoot 'VisibleCheck.Verdicts.ps1')
 . (Join-Path $PSScriptRoot 'VisibleCheck.Steps.ps1')
 $StepsDir = Join-Path $RepoRoot 'probes/scenarios/steps'
@@ -1474,6 +1476,8 @@ function Invoke-DevRun([ValidateSet('Driven', 'Hidden')][string]$Mode) {
         # From the launch on, every way out (return, throw, exit, Ctrl+C) passes the finally below.
         $script:OwnedRun = $run          # the in-memory record is what every exit path stops (run.json is a copy)
         if (-not $driven) {
+            # Read-only gate: refuses while the PC is in use or the hidden game could take the foreground.
+            $null = Assert-SE2HiddenLaunchAllowed -LockHeld $false
             $focusMonitor = Start-SE2FocusMonitor
             $script:FocusWatch = $focusMonitor
         }

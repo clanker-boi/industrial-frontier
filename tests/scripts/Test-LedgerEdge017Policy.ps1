@@ -120,10 +120,10 @@ Assert-True ($guardSource.IndexOf('SetForegroundWindow(target)') -lt $guardSourc
 Assert-True ($guardSource.Contains('restore = restores.Count < restoreCap;') -and $guardSource.Contains('unlock = everLocked && !released;')) 'Restores are capped and every lock taken is released.'
 Assert-True (([regex]::Matches($launcher, '\[Diagnostics\.Process\]::Start\(')).Count -eq 1) 'Exactly one game start site, wrapped by the guard.'
 function Test-SE2GuardWiring([string]$Source) {
-    # Guard and lock right before the one start, stop if the start throws, and stop in the launch's finally block
+    # Guard, lock and launch gate right before the one start, stop if the start throws, and stop in the launch's finally block
     # before the focus summary, so the guard's detections reach the verdict.
     $text = $Source -replace "`r`n", "`n"
-    $start = $text.IndexOf("        `$foregroundGuard = Start-SE2ForegroundGuard -Exclude @(`$protected)`n        `$foregroundLock = Lock-SE2Foreground `$foregroundGuard`n        `$process = [Diagnostics.Process]::Start(`$start)`n    } catch { `$null = Stop-SE2ForegroundGuard `$foregroundGuard `$foregroundLock; ")
+    $start = $text.IndexOf("        `$foregroundGuard = Start-SE2ForegroundGuard -Exclude @(`$protected)`n        `$foregroundLock = Lock-SE2Foreground `$foregroundGuard`n        `$launchGate = Assert-SE2HiddenLaunchAllowed -LockHeld `$foregroundLock.foregroundLocked -MinIdleMinutes `$MinIdleMinutes`n        `$process = [Diagnostics.Process]::Start(`$start)`n    } catch { `$null = Stop-SE2ForegroundGuard `$foregroundGuard `$foregroundLock; ")
     $release = $text.IndexOf("            `$foregroundRecord = Stop-SE2ForegroundGuard `$foregroundGuard `$foregroundLock`n            `$focusRaw = Stop-SE2FocusMonitor `$focusMonitor")
     if ($start -lt 0 -or $release -lt $start) { return $false }
     # The outer finally holds an inner try (process cleanup) whose own finally stops both threads, so a throw in the

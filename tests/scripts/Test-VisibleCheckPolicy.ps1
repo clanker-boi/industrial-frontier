@@ -158,6 +158,8 @@ $processStartAt = $devRun.IndexOf('[Diagnostics.Process]::Start($start)')
 Assert-True ([regex]::Matches($driver, [regex]::Escape('Start-SE2FocusMonitor')).Count -eq 1) 'Start-SE2FocusMonitor appears exactly once in the driver'
 $monitorAt = $devRun.IndexOf('Start-SE2FocusMonitor')
 Assert-True ($hiddenBlockAt -gt 0 -and $monitorAt -gt $hiddenBlockAt -and $monitorAt -lt $processStartAt) 'the focus monitor starts only in the if (-not $driven) block, before the process starts'
+$gateAt = $devRun.IndexOf('$null = Assert-SE2HiddenLaunchAllowed -LockHeld $false')
+Assert-True ($gateAt -gt $hiddenBlockAt -and $gateAt -lt $monitorAt) 'Hidden asks the read-only launch gate, without a lock, before the process starts'
 Assert-True ($devRun.Contains('Stop-SE2FocusMonitor') -and $devRun.IndexOf('Stop-SE2FocusMonitor') -gt $devRun.IndexOf('Stop-OwnedOnExit')) 'the monitor stops after the owned processes, in the finally'
 Assert-True ($devRun.Contains('Get-SE2FocusViolationMessage') -and $devRun.Contains('$outcome = 1') -and $devRun.Contains("`$summary['focus']") -and -not $devRun.Contains('foregroundGuard')) 'an owned foreground sample fails the run and the result records focus, with no foregroundGuard'
 # The monitor is also read during the run: the game taking the foreground stops the run with outcome 1.
