@@ -1,5 +1,8 @@
 # R00 validation and manual playtest
 
+*Historical R00 log. R00 and R01 have since completed; see
+[R00](../releases/R00.md) and [R01](../releases/R01.md#r01-complete).*
+
 Status: DEV-001 lifecycle acceptance observed (see "Unattended isolated validation").
 DEV-002a read-only storage inspection observed; the selected block's positional identity,
 position and contents verified across a disposable save, its reload and a second process.

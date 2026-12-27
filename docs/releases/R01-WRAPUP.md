@@ -1,5 +1,8 @@
 # R01 "Frontier Exchange": wrap-up plan
 
+*Closed: see the [R01 completion note](R01.md#r01-complete). This is the plan
+as written; its "draft", "stale" and "not met" statements describe 7 Dec.*
+
 Draft for the owner, 7 Dec 2026. Based on `main` at `1336f95`, tags `v0.2.0` and `v0.2.1`
 (both published 7 Dec), installed Steam build 26536832. Read-only review: nothing was committed,
 pushed, launched or deleted.

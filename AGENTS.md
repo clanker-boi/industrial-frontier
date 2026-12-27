@@ -39,13 +39,13 @@ may build, reference or stage a patching library again; the negative guard
 is `tests/scripts/Test-MarkerBuildPolicy.ps1`. See
 docs/development/MARKER-RETAIL-PLAYTEST.md (history) and docs/STATUS.md.
 
-**Active edge next step is EDGE-007: compile only, no game launch**
-after exact-source hosted CI and the GitHub issue #3 dispatch. The
-edge has already returned BRIDGE-FACTS-006; there is no active new
-API reconnaissance packet. The earlier seven-case batch is COMPLETE.
-A larger private-fixture runtime/save/copy window will be dispatched
-only after compiler findings are reviewed and an integrated test runner
-is ready. No personal saves, native inventory transfers, payment,
+**Current state (December 27):** R00, R00.5 and R01 are complete; the latest
+release is v0.2.3 (game 4.1.1.84). EDGE-007 and the other packets above are
+history; there is no active device packet. Next: the owner's flying playtest on
+the released package, then R02 planning. See docs/STATUS.md and
+docs/releases/R01.md.
+
+No personal saves, native inventory transfers, payment,
 multiplayer or speculative compensation allowed.
 
 ## Ownership and delivery size
@@ -143,8 +143,8 @@ Toolkit examples are leads: verify actual contracts and avoid changing its regis
 Publish only reviewed sanitized evidence. Game DLLs, raw decompiled bodies/indexes,
 raw logs, personal paths and saves remain local/ignored; never commit or upload them.
 A clean exit is not a passed assertion. Synthetic passes do not close authority,
-persistence or physical gameplay gates. R00/DEV-002/DEV-003 and native R01/R02 are
-still open. No work continues automatically after the chat response.
+persistence or physical gameplay gates. R00, DEV-002, DEV-003 and R01 are complete;
+native R02 is still open. No work continues automatically after the chat response.
 
 **Exception, reference stubs (owner-approved, lan-mail REF
 20261204-2331-industrial-frontier-the-install-plan-is, 0012 and 0014).** Reference

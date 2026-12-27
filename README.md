@@ -2,7 +2,7 @@
 
 A modular industrial, economic and strategic gameplay expansion for Space Engineers 2. Explore, engineer, manufacture and compete in a persistent universe.
 
-**Status:** R00 integration workbench, not a released gameplay mod. DEV-001 lifecycle and EDGE-003 read-only inventory plus disposable save/reload subchecks have reported retail evidence. Physical mutation, authorized command routing and world-bound project accounts remain unverified. Headless markets, First Claim and recovery simulate gameplay; they are not native trading or ownership.
+**Status:** R01 "Frontier Exchange" is released as an experimental mod, off by default and single player only. In a world where you enable it, you bind a cargo container as each of two station ports at least 2 km apart, then buy and sell iron ore that really moves through them, against simulated credits with stock-based prices. The latest release is [v0.2.3](https://github.com/clanker-boi/industrial-frontier/releases/tag/v0.2.3), built and tested for Space Engineers 2 4.1.1.84 (Steam build 27207783). See [what was tested and the known limits](docs/releases/R01.md#r01-complete). First Claim and recovery are still headless simulations.
 
 **Resuming development?** Read [AGENTS.md](AGENTS.md) and [docs/STATUS.md](docs/STATUS.md), then refresh current PRs/CI. Cloud owns design, implementation, tests and integration; PC agents provide bounded installed-game facts and prepared observations.
 
@@ -21,9 +21,7 @@ The demo exercises all three paths. Native survey markers, mining and claim beac
 
 ## Native progress and boundaries
 
-PRs #23/#22 integrated launcher corrections and combined native read/save/batch source. [EDGE-003](docs/integration/EDGE-003-RESULT.md) reports seven cases passing at clean 8a2f0de on game4.0.0.3169/Steam26536832. The earlier 07c0602 preflight was blocked; do not repeat its archived packet.
-
-PR #24's workbench-only file-publication fix is integrated. [ADR-005](docs/architecture/ADR-005-CHECKPOINT-COUPLING.md) records the next checkpoint/permission proof, not an implemented game hook. The [BRIDGE-FACTS-004 report](https://github.com/clanker-boi/industrial-frontier/issues/2#issuecomment-7359924195) has now returned static metadata findings, including a debit-before-stack-failure transfer path. A bool named allowPartial is not an atomicity guarantee. Cloud follow-up is PR #26; no additional device run is requested.
+R00 (integration workbench) and R01 are complete; see [R00](docs/releases/R00.md) and [R01](docs/releases/R01.md#r01-complete). The mod writes physical inventory only through station ports you bound, and never touches SE2 currency or real money. Install steps are in the README.txt inside each release zip.
 
 ## Build and existing workbench modes
 
@@ -52,7 +50,7 @@ CI builds/tests Windows/Linux, then executes downloaded packages on fresh runner
 
 [SE2 integration](docs/integration/SE2.md) describes the separate .NET9 plugin built against the owner's installed references. Build-SE2 stages project DLLs only. Storage inspection is off by default; IF_R00_STORAGE_BLOCK explicitly opts in. Playtest is not normal distribution.
 
-Do not interrupt a running game, use valued saves or pass AllowExistingInstances as a workaround. The [edge handoff](docs/development/EDGE-HANDOFF.md) records completed work; new runs need a specific reviewed packet. No inventory writes or project-state save hook has been enabled.
+Do not interrupt a running game, use valued saves or pass AllowExistingInstances as a workaround. The [edge handoff](docs/development/EDGE-HANDOFF.md) is a historical record of early device runs; new runs need a specific reviewed packet.
 
 ## Documentation and layout
 
