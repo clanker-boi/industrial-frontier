@@ -73,6 +73,7 @@ public sealed class LedgerPanelScreen : ScreenView
     private readonly ComboBox bindStation = new() { Name = "IfPanelExchangeBindStation" };
     private readonly ComboBox bindCandidate = new() { Name = "IfPanelExchangeBindCandidate" };
     private readonly TextBlock bindCard = Field("IfPanelExchangeBindCard");
+    private readonly ConfirmGesture bindGesture = new();
     private readonly TextBlock bindFeedback = Field("IfPanelExchangeBindFeedback");
     private readonly TextBlock bindSurveyAge = Field("IfPanelExchangeBindSurveyAge");
     private readonly Button bindPort = ActionButton(LedgerPanelView.ExchangeBindName, LedgerPanelView.ExchangeBindLabel);
@@ -186,8 +187,20 @@ public sealed class LedgerPanelScreen : ScreenView
             var index = bindCandidate.SelectedIndex;
             if (!applying) model?.SelectBindCandidate(index >= 0 && index < bindRows.Count ? bindRows[index].PortKey : null);
         };
-        bindPort.Click += (_, _) => model?.SubmitBind();
-        rebindPort.Click += (_, _) => model?.SubmitBind();
+        // The card can change under the player: a press counts from when it began (tunnelled, so before any button sees it).
+        AddHandler(InputElement.KeyDownEvent, (_, e) =>
+        {
+            if (e.Key is Key.Enter or Key.Space) bindGesture.KeyDown((int)e.Key);
+        }, RoutingStrategies.Tunnel, handledEventsToo: true);
+        AddHandler(InputElement.KeyUpEvent, (_, e) => bindGesture.KeyUp((int)e.Key),
+            RoutingStrategies.Tunnel, handledEventsToo: true);
+        AddHandler(InputElement.PointerPressedEvent, (_, _) => bindGesture.PointerDown(),
+            RoutingStrategies.Tunnel, handledEventsToo: true);
+        foreach (var button in new[] { bindPort, rebindPort })
+        {
+            button.LostFocus += (_, _) => bindGesture.FocusLost();
+            button.Click += (_, _) => model?.SubmitBind(bindGesture.StartedAt);
+        }
         chooseAnother.Click += (_, _) => model?.ToggleBindChooser();
         chooseAnother.Focusable = false;
         bindRefresh.Click += (_, _) => model?.RefreshBindCandidates();
@@ -899,10 +912,10 @@ internal sealed class LedgerPanelViewModel : ScreenViewModel
     }
 
     // R02 slice 2: one click, at most one request (ExchangeBindModel.Submit refuses repeats).
-    internal void SubmitBind()
+    internal void SubmitBind(long pressedAt)
     {
         if (IsClosing) return;
-        var request = binding.Submit();
+        var request = binding.Submit(pressedAt);
         RenderExchange();
         if (request is not null) actions.SubmitBind(this, request);
     }

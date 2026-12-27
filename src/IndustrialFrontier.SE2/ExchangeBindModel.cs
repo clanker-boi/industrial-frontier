@@ -29,14 +29,18 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
 {
     private readonly Func<long> clock = milliseconds ?? (static () => Environment.TickCount64);
     private long submittedAt;
-    private long? settledAt; // clock of the last outcome: a second click of the same double click lands within the guard
+    private long rearmAt = long.MinValue; // a click or key press that began before this does not count
+    private ExchangeBindRow? held; // the crate on the card: it stays until it cannot be picked, whatever ranks higher
+    private string? heldStationId;
+    private string? heldPortKey; // the station's port when the card was made
+    private PortBindSurvey? missedIn; // the one listing so far that did not have the held crate
     private bool stationChosen; // the player picked the station; else the card follows the first station without a port
     private ExchangeBindInput input = ExchangeBindInput.Empty;
     private PortBindRequest? bind;
     private string submittedName = string.Empty; // the crate's name as the card showed it
     private WorldExchange? offeredExchange; // the Exchange as the panel showed it when the request was made
 
-    /// <summary>A submit this soon after an outcome is ignored: the card may just have changed under a double click.</summary>
+    /// <summary>A press this soon after an outcome or a change of the card is ignored: it was aimed at what was there before.</summary>
     internal const int RepeatGuardMilliseconds = 1_000;
 
     /// <summary>
@@ -71,8 +75,16 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
         ? window - age - input.Survey!.AgeSeconds : null;
 
 
-    /// <summary>The container the card shows: the player's choice, else the suggestion. Null when none can be bound.</summary>
-    public ExchangeBindRow? Card => SelectedCandidate ?? (Candidates.Count > 0 ? Candidates[0] : null);
+    /// <summary>
+    /// The container the card shows: the player's choice, else the suggestion, held while it can be picked. Kept through a
+    /// pending or failed survey and through one listing without it, but not bindable then. Null when there is none.
+    /// </summary>
+    public ExchangeBindRow? Card => held;
+
+    // Bindable only on a listing that has the held crate and that the rules accept it from.
+    private bool CardCurrent => held is not null && Candidates.Any(c => c.PortKey == held.PortKey);
+
+    private int Others => Candidates.Count(c => c.PortKey != held?.PortKey);
 
     /// <summary>The card's text: the crate, its status sentence when it is not Ready, and the station it serves.</summary>
     public string CardText
@@ -82,8 +94,9 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
             if (Card is not { } card || SelectedStation is not { } station) return string.Empty;
             var lines = new List<string> { card.Label };
             if (card.Status is { Kind: not PortStatusKind.Ready } status) lines.Add(PortStatusText.ForPort(status));
+            if (missedIn is not null && Survey?.Candidates is not null) lines.Add("Not in the last listing. Waiting for the next one.");
             lines.Add(station.PortKey is null ? $"Port for {station.Name}."
-                : $"Replaces the port of {station.Name}. Anything left in the old crate stays there.");
+                : $"Replaces the port of {station.Name}. The old crate must be empty first.");
             return string.Join(Environment.NewLine, lines);
         }
     }
@@ -91,12 +104,12 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
     public bool ChooserOpen { get; private set; }
 
     /// <summary>"Not this one? Choose another (2)", or empty when the card is the only choice.</summary>
-    public string ChooseAnotherLabel => Candidates.Count < 2 ? string.Empty
-        : FormattableString.Invariant($"Not this one? Choose another ({Candidates.Count - 1})");
+    public string ChooseAnotherLabel => Others == 0 ? string.Empty
+        : FormattableString.Invariant($"Not this one? Choose another ({Others})");
 
     public void ToggleChooser()
     {
-        if (Stage == ExchangeBindStage.None) ChooserOpen = !ChooserOpen && Candidates.Count > 1;
+        if (Stage == ExchangeBindStage.None) ChooserOpen = !ChooserOpen && Others > 0;
     }
 
     /// <summary>
@@ -167,12 +180,12 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
 
     public ExchangeBindStation? SelectedStation => Stations.FirstOrDefault(s => s.Id == SelectedStationId);
 
-    /// <summary>The player's own choice from the list; null while the card follows the suggestion.</summary>
+    /// <summary>The player's own choice from the list; null while the card shows a suggestion.</summary>
     public ExchangeBindRow? SelectedCandidate => Candidates.FirstOrDefault(c => c.PortKey == SelectedPortKey);
 
-    public bool CanBind => Editable && SelectedStation is { PortKey: null } && Card is not null;
+    public bool CanBind => Editable && SelectedStation is { PortKey: null } && CardCurrent;
 
-    public bool CanRebind => Editable && SelectedStation is { PortKey: not null } && Card is not null;
+    public bool CanRebind => Editable && SelectedStation is { PortKey: not null } && CardCurrent;
 
     public void Apply(ExchangeBindInput updated)
     {
@@ -184,11 +197,11 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
         {
             Reset();
             lastRefusal = null;
-            settledAt = null;
+            rearmAt = long.MinValue;
             stationChosen = false;
             ChooserOpen = false;
             SelectedStationId = null;
-            SelectedPortKey = null;
+            Forget();
             Status = string.Empty;
         }
 
@@ -198,9 +211,9 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
             : [];
         if (!stationChosen || SelectedStation is null)
         {
-            var next = (Stations.FirstOrDefault(s => s.PortKey is null) ?? Stations.FirstOrDefault())?.Id;
-            if (next != SelectedStationId) SelectedPortKey = null;
-            SelectedStationId = next;
+            // With a port for every station, stay where the player was.
+            SelectedStationId = Stations.FirstOrDefault(s => s.PortKey is null)?.Id ??
+                SelectedStation?.Id ?? Stations.FirstOrDefault()?.Id;
         }
         Evaluate();
     }
@@ -211,7 +224,7 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
         SelectedStationId = stationId;
         stationChosen = true;
         ChooserOpen = false;
-        SelectedPortKey = null;
+        Forget();
         lastRefusal = null;
         Status = string.Empty;
         Evaluate();
@@ -219,8 +232,10 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
 
     public void SelectCandidate(string? portKey)
     {
-        if (Stage != ExchangeBindStage.None) return;
-        SelectedPortKey = Candidates.Any(c => c.PortKey == portKey) ? portKey : null;
+        if (Stage != ExchangeBindStage.None || Candidates.FirstOrDefault(c => c.PortKey == portKey) is not { } picked) return;
+        SelectedPortKey = picked.PortKey;
+        held = picked;
+        missedIn = null;
         ChooserOpen = false;
         lastRefusal = null;
         Status = string.Empty;
@@ -229,12 +244,13 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
     /// <summary>
     /// The card's one button: the request to bind (or move) the selected station's port to the card's crate, at the
     /// revision shown. In a world with no Exchange the host sets it up in the same command. Null, and nothing is sent,
-    /// while a request is in flight, right after an outcome, or when the card cannot be bound.
+    /// while a request is in flight, when the card cannot be bound, or for a press that began before the guard ran out.
     /// </summary>
-    public PortBindRequest? Submit()
+    /// <param name="pressedAt">When the click or key press began, on this model's clock (null: now).</param>
+    public PortBindRequest? Submit(long? pressedAt = null)
     {
         if (!CanBind && !CanRebind) return null;
-        if (settledAt is { } at && clock() - at < RepeatGuardMilliseconds) return null;
+        if ((pressedAt ?? clock()) < rearmAt) return null;
         var station = SelectedStation!;
         bind = new(input.SessionGeneration, input.Ledger!.Revision, station.Id, Card!.PortKey, station.PortKey);
         offeredExchange = input.Ledger.Exchange;
@@ -259,7 +275,7 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
         if (Stage != ExchangeBindStage.Submitting ||
             clock() - submittedAt < ExchangeTabModel.CompletionTimeoutMilliseconds) return false;
         Reset();
-        settledAt = clock();
+        Rearm();
         Status = "No binding outcome was received in time. Check the station's port in the refreshed list.";
         return true;
     }
@@ -269,7 +285,17 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
         if (Stage != ExchangeBindStage.Submitting || !ReferenceEquals(bind, submitted)) return;
         var offered = offeredExchange;
         Reset();
-        settledAt = clock();
+        Rearm();
+        // The card catches up with what changed while the request was out; a success starts a new card.
+        Status = string.Empty;
+        if (result is { Accepted: true })
+        {
+            stationChosen = false;
+            Forget();
+            SelectedStationId = Stations.FirstOrDefault(s => s.PortKey is null)?.Id ?? submitted.StationId;
+        }
+        Evaluate();
+        var changed = Status;
         lastRefusal = result is { Accepted: false, Diagnostics: { } refused } ? refused : null;
         var station = Stations.FirstOrDefault(s => s.Id == submitted.StationId)?.Name ?? submitted.StationId;
         Status = result switch
@@ -282,12 +308,63 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
                 BindingStateUnchanged(offered, current) ? LedgerMovedOn : ExchangeChanged,
             _ => ExchangeRefusalMessages.ForBindResult(result)!
         };
-        if (result is not { Accepted: true }) return;
-        // On to the next station without a port.
-        stationChosen = false;
+        if (changed.Length > 0) Status += " " + changed;
+    }
+
+    private void Rearm() => rearmAt = clock() + RepeatGuardMilliseconds;
+
+    private void Forget()
+    {
+        held = null;
+        missedIn = null;
         SelectedPortKey = null;
-        SelectedStationId = (Stations.FirstOrDefault(s => s.PortKey is null) ?? Stations.FirstOrDefault())?.Id;
-        Evaluate();
+    }
+
+    // The card keeps its crate. It changes only when the crate is listed and refused, or missing from two listings in a
+    // row; then it says so, and a press aimed at the old crate does not count.
+    private void Hold(PortBindSurvey survey, IReadOnlyList<ExchangeBindRow> rows)
+    {
+        if (held is null)
+        {
+            held = Candidates.FirstOrDefault();
+            return;
+        }
+        if (Candidates.FirstOrDefault(c => c.PortKey == held.PortKey) is { } same)
+        {
+            if (held.Status?.Kind == PortStatusKind.Ready && same.Status!.Kind != PortStatusKind.Ready) Rearm();
+            held = same;
+            missedIn = null;
+            return;
+        }
+        if (rows.All(r => r.PortKey != held.PortKey))
+        {
+            missedIn ??= survey;
+            if (ReferenceEquals(missedIn, survey)) return;
+        }
+        var old = held.Label.Split(" · ")[0];
+        Forget();
+        held = Candidates.FirstOrDefault();
+        Rearm();
+        lastRefusal = null;
+        Status = held is null ? $"{old} can no longer be picked."
+            : $"{old} can no longer be picked. The card now shows {held.Label.Split(" · ")[0]}. Check it, then select.";
+    }
+
+    // Crates whose rows would read the same get a number, in key order, so the list can tell them apart.
+    private static ExchangeBindRow[] Numbered(IReadOnlyList<ExchangeBindRow> rows)
+    {
+        var numbers = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var twins in rows.GroupBy(r => r.Label).Where(g => g.Count() > 1))
+        {
+            var n = 0;
+            foreach (var row in twins.OrderBy(r => r.PortKey, StringComparer.Ordinal)) numbers[row.PortKey] = ++n;
+        }
+        return rows.Select(r =>
+        {
+            if (!numbers.TryGetValue(r.PortKey, out var n)) return r;
+            var at = r.Label.IndexOf(" · ", StringComparison.Ordinal);
+            return r with { Label = r.Label.Insert(at, FormattableString.Invariant($" ({n})")) };
+        }).ToArray();
     }
 
     private void Reset()
@@ -314,12 +391,22 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
     private void Evaluate()
     {
         var survey = Survey;
-        if (input.Ledger is not { } ledger || SelectedStation is not { } station || survey?.Candidates is not { } listed)
+        var station = SelectedStation;
+        if (held is not null && (heldStationId != station?.Id || heldPortKey != station?.PortKey))
         {
+            // Another station, or its port moved, without the player asking.
+            Forget();
+            if (Stage == ExchangeBindStage.None) Rearm();
+        }
+        heldStationId = station?.Id;
+        heldPortKey = station?.PortKey;
+        if (input.Ledger is not { } ledger || station is null || survey?.Candidates is not { } listed)
+        {
+            // Pending or failed: the card stays as it was, and nothing can be bound from it.
             Candidates = [];
             Hidden = [];
-            SelectedPortKey = null;
             ChooserOpen = false;
+            if (input.Ledger is null || station is null) Forget();
             return;
         }
 
@@ -344,10 +431,11 @@ internal sealed class ExchangeBindModel(Func<long>? milliseconds = null)
             .ThenByDescending(r => survey.Find(r.PortKey)!.IsNamed == true)
             .ThenByDescending(r => survey.Find(r.PortKey)!.Contents is { Count: 0 })
             .ToArray();
+        Candidates = Numbered(Candidates);
         // While settling every container can read "unknown": show the settle message, not a list of refusals.
         Hidden = survey.Settling && Candidates.Count == 0 ? [] : rows.Where(r => !r.Eligible).ToArray();
-        if (SelectedCandidate is null) SelectedPortKey = null;
-        if (Candidates.Count < 2) ChooserOpen = false;
+        if (Stage == ExchangeBindStage.None) Hold(survey, rows);
+        if (Others == 0) ChooserOpen = false;
     }
 
     // What the crate's status would be as a port, from the survey's own facts.

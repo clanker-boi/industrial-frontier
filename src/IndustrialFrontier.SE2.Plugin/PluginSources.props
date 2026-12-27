@@ -80,6 +80,7 @@
     <Compile Include="$(IFSharedDir)PlayerSettings.cs" Link="Shared/PlayerSettings.cs" />
     <Compile Include="$(IFSharedDir)PanelHotkey.cs" Link="Shared/PanelHotkey.cs" />
     <Compile Include="$(IFSharedDir)LedgerEnableFlow.cs" Link="Shared/LedgerEnableFlow.cs" />
+    <Compile Include="$(IFSharedDir)ConfirmGesture.cs" Link="Shared/ConfirmGesture.cs" />
     <!-- R00.5 phase 4: the component is declared from the serializer whenever a save holds a ledger entry, so no
          world's ledger is dropped on save. The release guard (Get-IFReleaseReadinessViolations) requires this. -->
     <AssemblyMetadata Include="IF.PlayerLedgerDeclare" Value="on-saved-entry" />

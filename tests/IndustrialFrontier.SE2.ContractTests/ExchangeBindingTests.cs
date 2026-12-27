@@ -499,9 +499,9 @@ public sealed class ExchangeBindingTests
         }
 
         /// <summary>The card's button, wired as the screen and panel wire it.</summary>
-        public PortBindRequest? Click()
+        public PortBindRequest? Click(long? pressedAt = null)
         {
-            var request = Model.Submit();
+            var request = Model.Submit(pressedAt);
             if (request is not null)
                 Host.SubmitBind(request, () => Enabled && Host.IsBindingAvailable, result =>
                 {
@@ -705,6 +705,131 @@ public sealed class ExchangeBindingTests
         Assert.Equal("Quarry Exchange has its port. Stand near another cargo container to move it.", panel.Model.NoneText);
     }
 
+    private static PortBindCandidate At(string key, double meters) => Candidate(key) with { DistanceMeters = meters };
+
+    [Fact]
+    public void TheShownCrateIsHeldWhenAnotherRanksHigher()
+    {
+        var panel = new Panel(Exchange());
+        panel.Host.Survey = Survey(At("a", 5), At("b", 9));
+        panel.Refresh();
+        Assert.Equal("a", panel.Model.Card!.PortKey);
+        panel.Host.Survey = Survey(At("a", 12), At("b", 3) with { IsNamed = true });
+        panel.Refresh();
+        Assert.Equal("b", panel.Model.Candidates[0].PortKey); // ranks first now
+        Assert.Equal("a", panel.Model.Card!.PortKey);
+        Assert.StartsWith("Cargo a · 12 m", panel.Model.CardText);
+        Assert.Equal("Not this one? Choose another (1)", panel.Model.ChooseAnotherLabel);
+        Assert.Equal("a", panel.Click()!.PortKey);
+    }
+
+    [Theory]
+    [InlineData(false)] // the suggestion
+    [InlineData(true)] // the player's own choice
+    public void ACrateSurvivesAPendingOrFailedSurveyAndOneListingWithoutIt(bool chosen)
+    {
+        var panel = new Panel(Exchange());
+        var both = Survey(At("a", 5), At("b", 9));
+        var key = chosen ? "b" : "a";
+        var other = Survey(chosen ? At("a", 5) : At("b", 9));
+        panel.Host.Survey = both;
+        panel.Refresh();
+        if (chosen) panel.Model.SelectCandidate("b");
+
+        panel.Host.Measured = false; // pending
+        panel.Refresh();
+        Assert.Equal(key, panel.Model.Card!.PortKey);
+        Assert.False(panel.Model.CanBind);
+        Assert.Null(panel.Click());
+        panel.Host.Measured = true;
+        panel.Host.Survey = null; // failed
+        panel.Refresh();
+        Assert.Equal(key, panel.Model.Card!.PortKey);
+        Assert.False(panel.Model.CanBind);
+
+        panel.Host.Survey = other; // one listing without it, shown for several refreshes
+        panel.Refresh();
+        panel.Host.AgeSeconds = 4;
+        panel.Refresh();
+        Assert.Equal(key, panel.Model.Card!.PortKey);
+        Assert.Contains("Not in the last listing.", panel.Model.CardText);
+        Assert.False(panel.Model.CanBind);
+        Assert.Equal(string.Empty, panel.Model.Status);
+
+        panel.Host.Survey = both;
+        panel.Refresh();
+        Assert.Equal(key, panel.Model.Card!.PortKey);
+        Assert.True(panel.Model.CanBind);
+        Assert.Equal(key, panel.Click()!.PortKey); // nothing changed, so no guard
+    }
+
+    [Theory]
+    [InlineData(false)] // gone from two listings
+    [InlineData(true)] // listed, and refused
+    public void AChangedCardSaysSoAndAPressBegunBeforeItDoesNotCount(bool refused)
+    {
+        var panel = new Panel(Exchange());
+        panel.Host.Survey = Survey(At("a", 5), At("b", 9));
+        panel.Refresh();
+        panel.Model.SelectCandidate("b");
+        var pressedOnB = panel.Now; // the button goes down on crate b
+
+        if (!refused)
+        {
+            panel.Host.Survey = Survey(At("a", 5));
+            panel.Refresh();
+        }
+        panel.Host.Survey = refused ? Survey(At("a", 5), At("b", 9) with { IsStatic = false }) : Survey(At("a", 5));
+        panel.Now += 200;
+        panel.Refresh();
+        Assert.Equal("a", panel.Model.Card!.PortKey);
+        Assert.Equal("Cargo b can no longer be picked. The card now shows Cargo a. Check it, then select.", panel.Model.Status);
+
+        Assert.Null(panel.Click(pressedOnB)); // released after the swap
+        panel.Now += ExchangeBindModel.RepeatGuardMilliseconds - 1;
+        Assert.Null(panel.Click());
+        var early = panel.Now;
+        panel.Now += 5_000;
+        Assert.Null(panel.Click(early)); // held through the guard
+        Assert.Empty(panel.Host.Submitted);
+
+        // The chosen crate comes back: no silent switch.
+        panel.Host.Survey = Survey(At("a", 5), At("b", 9));
+        panel.Refresh();
+        Assert.Equal("a", panel.Model.Card!.PortKey);
+        Assert.Null(panel.Model.SelectedPortKey);
+        Assert.Equal("a", panel.Click()!.PortKey);
+    }
+
+    [Fact]
+    public void CratesThatWouldReadTheSameAreNumbered()
+    {
+        var panel = new Panel(Exchange());
+        panel.Host.Survey = Survey(At("y", 5) with { DisplayName = "Cargo" }, At("x", 5) with { DisplayName = "Cargo" }, At("z", 9) with { DisplayName = "Cargo" });
+        panel.Refresh();
+        Assert.Equal(["Cargo (1) · 5 m · empty · eligible", "Cargo (2) · 5 m · empty · eligible", "Cargo · 9 m · empty · eligible"],
+            panel.Model.Candidates.Select(c => c.Label));
+        Assert.Equal(["x", "y", "z"], panel.Model.Candidates.Select(c => c.PortKey));
+    }
+
+    [Fact]
+    public void AfterTheLastStationIsBoundThePanelStaysOnIt()
+    {
+        var panel = new Panel(Exchange(QuarryBound));
+        panel.Host.Survey = Survey(Candidate(FakePort.FoundryPort, (FakePort.QuarryPort, 2_100)));
+        panel.Refresh();
+        Assert.Equal("foundry", panel.Model.SelectedStationId);
+        panel.Click();
+        panel.Host.Finish();
+        Assert.StartsWith("Bound Foundry", panel.Model.Status);
+        Assert.DoesNotContain("can no longer", panel.Model.Status);
+        panel.Host.Survey = new PortBindSurvey([Candidate(FakePort.FoundryPort, (FakePort.QuarryPort, 2_100))],
+            new Dictionary<string, CurrentPortState> { [FakePort.FoundryPort] = CurrentPortState.Empty });
+        panel.Refresh();
+        Assert.Equal("foundry", panel.Model.SelectedStationId);
+        Assert.EndsWith("has its port. Stand near another cargo container to move it.", panel.Model.NoneText);
+    }
+
     [Fact]
     public void TheFullFlowBindsBothStationsAndMovesAPort()
     {
@@ -731,7 +856,7 @@ public sealed class ExchangeBindingTests
         panel.Model.SelectStation("quarry");
         Assert.False(panel.Model.CanBind);
         Assert.True(panel.Model.CanRebind);
-        Assert.Contains("Replaces the port of Quarry Exchange.", panel.Model.CardText);
+        Assert.Contains("Replaces the port of Quarry Exchange. The old crate must be empty first.", panel.Model.CardText);
         var rebind = panel.Click();
         Assert.Equal(FakePort.QuarryPort, rebind!.ReplacesPortKey);
         Assert.True(rebind.Rebind);
