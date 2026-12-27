@@ -54,8 +54,9 @@ internal static class LedgerPanelView
         "for simulated Industrial Frontier credits (not Space Engineers credits). Single player only. Keep a backup of your save.";
     public const string ExchangeTradingText = "Lets an enabled world trade iron ore at the Frontier Exchange through a " +
         "cargo container you bind as its port. Prices and credits are simulated and belong to Industrial Frontier only; " +
-        "items in the port really move. Single player only. Experimental: keep a backup of your saves. Off by default; " +
-        "turning it off stops trading at once and keeps your receipts.";
+        "items in the port really move. Single player only. Experimental: keep a backup of your saves. Until you change " +
+        "this box, it is on in worlds you turn Industrial Frontier on in and off in worlds enabled earlier. Turning it " +
+        "off stops trading at once and keeps your receipts.";
     public const string ExchangeBoardName = "IfPanelExchangeBoard";
     public const string ExchangeReceiptsName = "IfPanelExchangeReceipts";
     public const string ExchangePreviewName = "IfPanelExchangePreview";
@@ -74,16 +75,16 @@ internal static class LedgerPanelView
     public const string ExchangeCopyDiagnosticsName = "IfPanelExchangeCopyDiagnostics";
     public const string ExchangeWhyName = "IfPanelExchangeWhy";
 
-    public const string NotEnabledText = "Industrial Frontier is not enabled for this world. Nothing is added to it " +
-        "unless you enable it here.";
+    public const string NotEnabledText = "Industrial Frontier is off in this world. Nothing is added to it " +
+        "unless you turn it on here.";
 
     // Button labels. Every panel button takes its label from here, so ButtonLabels (and the label-fit contract
     // test) covers each one. Keep them short: one line at LedgerPanelLayout.ButtonFontSize.
     public const string InitializeLabel = "Initialize";
     public const string AdvanceLabel = "Advance one tick";
     public const string CloseLabel = "Close";
-    public const string EnableLabel = "Enable for this world";
-    public const string EnableConfirmLabel = "Enable and reload";
+    public const string EnableLabel = "Turn on";
+    public const string EnableConfirmLabel = "Reload now";
     public const string EnableCancelLabel = "Cancel";
     public const string SaveReportLabel = "Save bug report";
     public const string ExchangePreviewLabel = "Preview";

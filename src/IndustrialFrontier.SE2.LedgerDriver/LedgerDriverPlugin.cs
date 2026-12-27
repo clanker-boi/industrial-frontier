@@ -191,7 +191,10 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
         cfg.WriteEvent("ledgerReady", null, new Dictionary<string, object?>
         {
             ["mode"] = state.Mode.ToString(),
-            ["revision"] = state.Capture().Revision
+            ["revision"] = state.Capture().Revision,
+            // R02 existing-world acceptance: whether Exchange trading is on in this world, and whether that is saved.
+            ["exchangeTrading"] = PlayerDiagnostics.ExchangeTrading,
+            ["tradingChoiceSaved"] = PlayerDiagnostics.Settings.ExchangeTradingChoice is not null
         });
         // EnableFlow: the product flow initializes and saves; the driver only observes.
         if (cfg.Declare == LedgerDriverConfig.DeclareEnableFlow) return;
@@ -412,6 +415,8 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
     private Timer? enableWait;
     private int enableQueued;
     private int enableTicks;
+    private int panelTicks;
+    private const int PanelWaitTicks = 20;
     private bool enableStarted;
     private LedgerEnableStage enableStage = LedgerEnableStage.Idle;
 
@@ -466,12 +471,19 @@ internal sealed class LedgerScriptDriver(LedgerDriverConfig cfg) : ILedgerSessio
             cfg.WriteEvent("enableStage", null, new Dictionary<string, object?> { ["stage"] = status.Stage.ToString() });
         }
         if (status.Stage is not (LedgerEnableStage.Completed or LedgerEnableStage.Failed)) return;
+        // R02: the panel opens by itself on a later probe; give it a bounded wait before recording.
+        var panel = LedgerEnable.PanelState?.Invoke() ?? (Open: false, ExchangeTab: false);
+        if (status.Stage == LedgerEnableStage.Completed && !panel.Open && ++panelTicks < PanelWaitTicks) return;
         StopEnableWait();
         var host = LedgerHostCommands.FindHost(scene, out var hostGate);
         var snapshot = (host?.State ?? LedgerHostCommands.FindState(scene))?.Capture();
         cfg.WriteEvent("enableFinished", status.Stage == LedgerEnableStage.Completed ? null : "EnableFailed", new Dictionary<string, object?>
         {
             ["stage"] = status.Stage.ToString(),
+            ["panelOpen"] = panel.Open,
+            ["panelExchangeTab"] = panel.ExchangeTab,
+            ["exchangeTrading"] = PlayerDiagnostics.ExchangeTrading,
+            ["portBindings"] = snapshot?.Ledger?.Exchange?.Ports.Length ?? 0,
             ["message"] = status.Message,
             ["gate"] = hostGate.ToString(),
             ["mode"] = snapshot?.Mode.ToString(),

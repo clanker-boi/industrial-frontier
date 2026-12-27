@@ -149,8 +149,9 @@ public static class SettingsFile
 /// <summary>
 /// Every settings.json section the plugin reads at launch (R00.5 phase 4): diagnostics (verbose logging, which
 /// resets itself at launch unless "keep on"), compatibility ("Allow on untested build", off by default) and the
-/// panel hotkey. IFExchangeTrading is a separate opt-in flag and defaults to false. A missing or unreadable
-/// file gives the defaults.
+/// panel hotkey. IFExchangeTrading is the player's saved trading choice; while it was never written, trading is on
+/// only in worlds listed in IFExchangeTradingWorlds (R02: newly enabled worlds, ADR-010 amendment 10) and off in
+/// every other world. A missing or unreadable file gives the defaults.
 /// </summary>
 public sealed record PlayerSettings(
     DiagnosticsSettings Diagnostics,
@@ -162,7 +163,35 @@ public sealed record PlayerSettings(
     bool ResetVerbose)
 {
     public const string ExchangeTradingKey = "IFExchangeTrading";
-    public bool IFExchangeTrading { get; init; }
+    public const string ExchangeTradingWorldsKey = "IFExchangeTradingWorlds";
+    /// <summary>The newest entries are kept; a world that drops off goes back to off.</summary>
+    public const int MaxTradingDefaultWorlds = 256;
+
+    /// <summary>The saved trading choice: null while the player (or a hand edit) never wrote one. A value that is
+    /// not a literal true, or a file that exists but cannot be read, counts as a saved "off".</summary>
+    public bool? ExchangeTradingChoice { get; init; }
+
+    /// <summary>The saved choice as a flag (false while never written). Gates use
+    /// <see cref="ExchangeTradingFor"/>, which adds the per-world default.</summary>
+    public bool IFExchangeTrading
+    {
+        get => ExchangeTradingChoice == true;
+        init => ExchangeTradingChoice = value;
+    }
+
+    /// <summary>World ledger ids enabled by R02 or later: trading defaults to on there.</summary>
+    public IReadOnlyList<Guid> TradingDefaultWorlds { get; init; } = [];
+
+    /// <summary>Whether Exchange trading is on in this world: the saved choice when there is one, else on only for a
+    /// listed (newly enabled) world. A world enabled before R02 is never listed, so it stays as it was saved.</summary>
+    public bool ExchangeTradingFor(Guid world) =>
+        ExchangeTradingChoice ?? (world != Guid.Empty && TradingDefaultWorlds.Contains(world));
+
+    public PlayerSettings WithTradingDefaultWorld(Guid world)
+    {
+        if (world == Guid.Empty || TradingDefaultWorlds.Contains(world)) return this;
+        return this with { TradingDefaultWorlds = TradingDefaultWorlds.Append(world).TakeLast(MaxTradingDefaultWorlds).ToArray() };
+    }
 
     public static PlayerSettings Defaults { get; } = new(DiagnosticsSettings.Default, CompatibilitySettings.Default,
         PanelHotkey.Default, false, false, false, false);
@@ -180,10 +209,32 @@ public sealed record PlayerSettings(
             CompatibilitySettings.FromSection(document?[CompatibilitySettings.SectionName] as JsonObject),
             hotkey, custom, invalid, launch.FileWasReadable, launch.ResetVerbose)
         {
-            IFExchangeTrading = document?[ExchangeTradingKey] is JsonValue flag &&
-                flag.TryGetValue<bool>(out var enabled) && enabled
+            ExchangeTradingChoice = TradingChoice(document),
+            TradingDefaultWorlds = TradingWorlds(document)
         };
     }
+
+    // An unreadable file has no document: no choice and no listed world, so trading is off.
+    private static bool? TradingChoice(JsonObject? document)
+    {
+        if (document is null) return null;
+        if (!document.ContainsKey(ExchangeTradingKey)) return null;
+        return document[ExchangeTradingKey] is JsonValue flag && flag.TryGetValue<bool>(out var enabled) && enabled;
+    }
+
+    private static IReadOnlyList<Guid> TradingWorlds(JsonObject? document)
+    {
+        if (document?[ExchangeTradingWorldsKey] is not JsonArray array) return [];
+        var worlds = new List<Guid>();
+        foreach (var item in array)
+            if (item is JsonValue value && value.TryGetValue<string>(out var text) && Guid.TryParse(text, out var id) && id != Guid.Empty) worlds.Add(id);
+        return worlds.Count == 0 ? [] : worlds.TakeLast(MaxTradingDefaultWorlds).ToArray();
+    }
+
+    /// <summary>Stores the worlds where trading defaults to on. Never writes the choice itself.</summary>
+    public static bool SaveTradingDefaultWorlds(IDiagnosticsFileSystem files, DiagnosticsPaths paths, IReadOnlyList<Guid> worlds) =>
+        SettingsFile.TrySaveValue(files, paths, ExchangeTradingWorldsKey,
+            new JsonArray(worlds.Select(w => (JsonNode?)JsonValue.Create(w.ToString("D"))).ToArray()));
 
     /// <summary>Stores the "Allow on untested build" choice from the panel.</summary>
     public static bool SaveCompatibility(IDiagnosticsFileSystem files, DiagnosticsPaths paths, CompatibilitySettings settings)
@@ -193,7 +244,7 @@ public sealed record PlayerSettings(
     }
 
     /// <summary>Stores the Frontier Exchange trading opt-in (top-level IFExchangeTrading) from the panel. Experimental,
-    /// simulated credits; off by default. The per-world Enable is still required before anything is traded.</summary>
+    /// simulated credits; applies to every world once written. The per-world Enable is still required before anything is traded.</summary>
     public static bool SaveExchangeTrading(IDiagnosticsFileSystem files, DiagnosticsPaths paths, bool enabled) =>
         SettingsFile.TrySaveValue(files, paths, ExchangeTradingKey, JsonValue.Create(enabled));
 }

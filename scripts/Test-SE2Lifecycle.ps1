@@ -865,7 +865,7 @@ if ($Mode -eq 'Ledger') {
             # Snapshot the save aside: the next cycle saves under the same (suffix-free) name.
             $read.Check['saveCopy'] = Copy-SE2LedgerSave -Source (Get-SE2LedgerSaveDir $Probe.SaveName) -Destination (Join-Path $root ('saves/' + $Label))
         }
-        return [pscustomobject]@{ ok = $result.ok; check = $read.Check; facts = $result.facts }
+        return [pscustomobject]@{ ok = $result.ok; check = $read.Check; facts = $result.facts; events = @($read.Events) }
     }
     function Invoke-SE2LedgerCase([string]$Name, [scriptblock]$Body) {
         $case = [ordered]@{ status = 'failed'; runId = $null; failure = $null; launches = @() }
@@ -2350,17 +2350,53 @@ if ($Mode -eq 'Ledger') {
                 if (-not $resultPath) { $case.failure = 'the Enable flow left no changed save'; return }
                 $enabledCopy = Join-Path $root 'saves/enabled'
                 $null = Copy-SE2LedgerSave -Source $resultPath -Destination $enabledCopy
+                # R02: the enable launch's settings.json (the per-world trading default) travels to the later launches.
+                $enableSettings = Join-Path $appData 'IndustrialFrontier/settings.json'
+                if (-not (Test-Path -LiteralPath $enableSettings -PathType Leaf)) { $case.failure = 'the Enable flow wrote no settings.json'; return }
+                $settingsCopy = Join-Path $root 'saves/enabled-settings.json'
+                Copy-Item -LiteralPath $enableSettings -Destination $settingsCopy
+                $freshSnapshot = $snapshot
+                function Copy-R02Settings {
+                    $dir = Join-Path $appData 'IndustrialFrontier'
+                    New-Item -ItemType Directory -Path $dir -Force | Out-Null
+                    Copy-Item -LiteralPath $settingsCopy -Destination (Join-Path $dir 'settings.json') -Force
+                }
+                function Test-R02Trading($Step, [bool]$Expected) {
+                    $ready = @($Step.events | Where-Object { (Get-SE2EventValue $_ 'phase') -ceq 'ledgerReady' })
+                    return ($ready.Count -eq 1 -and (Get-SE2EventValue $ready[0] 'exchangeTrading') -eq $Expected -and
+                        (Get-SE2EventValue $ready[0] 'tradingChoiceSaved') -eq $false)
+                }
                 $case.resultSave['save'] = Get-SE2LedgerSaveInfo $enabledCopy
 
                 Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
                 $case['reloadRunId'] = $runId
                 $reloadSave = 'IF-R00-' + $runId
                 $null = Copy-SE2LedgerSave -Source $enabledCopy -Destination (Get-SE2LedgerSaveDir $reloadSave)
+                Copy-R02Settings
                 $reload = Invoke-SE2LedgerStep 'reload' (New-SE2LedgerProbe -RunId $runId -Declare OnSavedEntry) ('-start:' + $reloadSave) @{
                     Declare = 'OnSavedEntry'; Status = 'Valid'; Mode = 'Active'; Steps = 0; Save = $false
                     LoadedSha = $verdict.facts.savedSha; LoadedRevision = $verdict.facts.savedRevision; WorldId = $verdict.facts.worldId }
                 $case.launches += $reload.check
-                if (-not $reload.ok) { $case.failure = 'reload: ' + ($reload.check.failures -join ', ') }
+                if (-not $reload.ok) { $case.failure = 'reload: ' + ($reload.check.failures -join ', '); return }
+                if (-not (Test-R02Trading $reload $true)) { $case.failure = 'reload: the enabled world lost its trading default'; return }
+
+                # R02 existing-world: a ledger made without the product Enable flow (as every pre-R02 world), loaded
+                # with the same settings.json, stays off and nothing is written for it.
+                Enter-SE2LedgerRun ([Guid]::NewGuid().ToString('N'))
+                $case['existingRunId'] = $runId
+                $existingSave = 'IF-R00-' + $runId
+                $null = Copy-SE2LedgerSave -Source $freshSnapshot -Destination (Get-SE2LedgerSaveDir $existingSave)
+                Copy-R02Settings
+                $seeded = Invoke-SE2LedgerStep 'existing-seed' (New-SE2LedgerProbe -RunId $runId -Initialize -SaveName $existingSave) ('-start:' + $existingSave) @{
+                    Status = 'Missing'; Mode = 'Uninitialized'; Steps = 0; Save = $true }
+                $case.launches += $seeded.check
+                if (-not $seeded.ok) { $case.failure = 'existing-seed: ' + ($seeded.check.failures -join ', '); return }
+                $existing = Invoke-SE2LedgerStep 'existing-reload' (New-SE2LedgerProbe -RunId $runId -Declare OnSavedEntry) ('-start:' + $existingSave) @{
+                    Declare = 'OnSavedEntry'; Status = 'Valid'; Mode = 'Active'; Steps = 0; Save = $false
+                    LoadedSha = $seeded.facts.savedSha; LoadedRevision = $seeded.facts.savedRevision; WorldId = $seeded.facts.worldId }
+                $case.launches += $existing.check
+                if (-not $existing.ok) { $case.failure = 'existing-reload: ' + ($existing.check.failures -join ', '); return }
+                if (-not (Test-R02Trading $existing $false)) { $case.failure = 'existing-reload: trading is on in a world that was not enabled by the flow' }
             }
         }
         # ---- R00.5 phase 6 retail cases (V1Load, V2InV1, CompatPause); never in the default set ----

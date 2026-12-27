@@ -126,7 +126,7 @@ Assert-Throws { New-SE2LedgerProbe -RunId $run -Declare EnableFlow } 'EnableFlow
 Assert-Throws { New-SE2LedgerProbe -RunId $run -Steps 1 -SaveName $save -Declare EnableFlow } 'EnableFlow with steps accepted.'
 $sha = 'B' * 64
 $wid = 'c' * 32
-function EnableEvents([string]$Stage = 'Completed', [string]$InitStatus = 'Missing', [switch]$NoCapture, [switch]$EntryRead) {
+function EnableEvents([string]$Stage = 'Completed', [string]$InitStatus = 'Missing', [switch]$NoCapture, [switch]$EntryRead, [switch]$NoPanel, [switch]$TradingOff, [int]$Bindings = 0) {
     Ev 'pluginLoaded' @{ ledgerEnabled = $false; declare = 'EnableFlow'; armed = $false; withheld = $false; observing = $true }
     Ev 'enableStarted' @{ accepted = $true }
     Ev 'enableStage' @{ stage = 'Saving' }
@@ -137,7 +137,8 @@ function EnableEvents([string]$Stage = 'Completed', [string]$InitStatus = 'Missi
     Ev 'ledgerReady' @{ mode = 'Uninitialized'; revision = -1 }
     if (-not $NoCapture) { Ev 'captureCalled' @{ mode = 'Active'; revision = 0; sha256 = $sha; bytes = 900; worldId = $wid; onServerSceneThread = $true } }
     Ev 'enableStage' @{ stage = $Stage }
-    Ev 'enableFinished' @{ stage = $Stage; mode = 'Active'; revision = 0; worldId = $wid; saveId = 'x'; message = 'done' }
+    Ev 'enableFinished' @{ stage = $Stage; mode = 'Active'; revision = 0; worldId = $wid; saveId = 'x'; message = 'done'
+        panelOpen = (-not $NoPanel); panelExchangeTab = (-not $NoPanel); exchangeTrading = (-not $TradingOff); portBindings = $Bindings }
 }
 $enableCheck = [ordered]@{ exitCode = 0; cleanEngineShutdown = $true; loggedWarningsOrErrors = 0; worldLoads = 2; closeWindowCount = 1
     stoppedProcessCount = 0; protectedProcessCount = 0; saveFinishedLogLines = 2 }
@@ -155,6 +156,12 @@ $oneLoad = [ordered]@{} + $enableCheck
 $oneLoad.worldLoads = 1
 $v = Test-SE2EnableFlowLaunch -Events @(EnableEvents) -RunId $run -Check $oneLoad
 Assert-True (-not $v.ok -and $v.failures -contains 'worldLoads:1') 'An Enable without the reload accepted.'
+$v = Test-SE2EnableFlowLaunch -Events @(EnableEvents -NoPanel) -RunId $run -Check $enableCheck
+Assert-True (-not $v.ok -and $v.failures -contains 'panelOnExchange') 'An Enable without the panel on the Exchange tab accepted.'
+$v = Test-SE2EnableFlowLaunch -Events @(EnableEvents -TradingOff) -RunId $run -Check $enableCheck
+Assert-True (-not $v.ok -and $v.failures -contains 'freshTradingOff') 'A newly enabled world with trading off accepted.'
+$v = Test-SE2EnableFlowLaunch -Events @(EnableEvents -Bindings 1) -RunId $run -Check $enableCheck
+Assert-True (-not $v.ok -and $v.failures -contains 'freshBindings') 'A newly enabled world with a bound port accepted.'
 foreach ($case in @('PlayerFresh', 'EnableFlow')) {
     Assert-True ($launcher.Contains("Invoke-SE2LedgerCase '$case'")) "Launcher case $case missing."
 }

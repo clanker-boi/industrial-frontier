@@ -229,10 +229,14 @@ public sealed class LedgerPanelScreen : ScreenView
             confirm.IsVisible = false;
             model?.Enable();
         };
-        notEnabledSection.Children.Add(notEnabled);
-        notEnabledSection.Children.Add(Buttons(enable));
-        notEnabledSection.Children.Add(confirm);
-        notEnabledSection.Children.Add(enableStatus);
+        // R02: one card for a world where the mod is off.
+        notEnabledSection.Children.Add(new Border
+        {
+            BorderBrush = new SolidColorBrush(Color.FromRgb(75, 96, 118)),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(16),
+            Child = new StackPanel { Spacing = 12, Children = { notEnabled, Buttons(enable), confirm, enableStatus } }
+        });
 
         verbose.IsCheckedChanged += (_, _) => DiagnosticsChanged();
         keepVerbose.IsCheckedChanged += (_, _) => DiagnosticsChanged();
@@ -341,6 +345,7 @@ public sealed class LedgerPanelScreen : ScreenView
         if (DataContext is LedgerPanelViewModel initial)
         {
             model = initial;
+            if (initial.OpenOnExchangeTab) tabs.SelectedItem = exchangeTab;
             initial.InitializeControls();
             initial.AttachScreen(this);
             initial.ShowExchangeTab(ReferenceEquals(tabs.SelectedItem, exchangeTab));
@@ -733,6 +738,13 @@ internal sealed class LedgerPanelViewModel : ScreenViewModel
         KeepsOtherScreensVisible = true;
         DisposeOnClosingAction = true;
     }
+
+    /// <summary>R02: the one-time open after the Enable reload starts on the Exchange tab.</summary>
+    internal bool OpenOnExchangeTab { get; init; }
+
+#if IF_DEV_HOOKS
+    internal bool ExchangeTabShown => exchangeTabShown;
+#endif
 
     internal void AttachScreen(LedgerPanelScreen view)
     {

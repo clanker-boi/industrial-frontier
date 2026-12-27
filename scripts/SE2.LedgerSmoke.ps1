@@ -794,6 +794,10 @@ function Test-SE2EnableFlowLaunch {
     $finished = @(0..($Events.Count - 1) | Where-Object { $phases[$_] -ceq 'enableFinished' })
     $done = $(if ($finished.Count -eq 1) { $Events[$finished[0]] } else { $null })
     if ($null -eq $done -or (Get-SE2EventValue $done 'stage') -cne 'Completed' -or (Get-SE2EventValue $done 'mode') -cne 'Active') { $failures.Add('enableFinished') }
+    # R02 fresh-enable: the panel opened by itself on the Exchange tab, trading is on and nothing is bound.
+    if ($null -ne $done -and ((Get-SE2EventValue $done 'panelOpen') -ne $true -or (Get-SE2EventValue $done 'panelExchangeTab') -ne $true)) { $failures.Add('panelOnExchange') }
+    if ($null -ne $done -and (Get-SE2EventValue $done 'exchangeTrading') -ne $true) { $failures.Add('freshTradingOff') }
+    if ($null -ne $done -and (Get-SE2EventValue $done 'portBindings') -ne 0) { $failures.Add('freshBindings') }
     $captures = @(0..($Events.Count - 1) | Where-Object { $phases[$_] -ceq 'captureCalled' -and ($finished.Count -ne 1 -or $_ -lt $finished[0]) })
     $active = @($captures | Where-Object { (Get-SE2EventValue $Events[$_] 'mode') -ceq 'Active' })
     if ($active.Count -lt 1) { $failures.Add('noActiveCapture') }
@@ -803,6 +807,8 @@ function Test-SE2EnableFlowLaunch {
         stages = @($Events | Where-Object { (Get-SE2EventValue $_ 'phase') -ceq 'enableStage' } | ForEach-Object { Get-SE2EventValue $_ 'stage' })
         enableLog = @($Events | Where-Object { (Get-SE2EventValue $_ 'phase') -ceq 'enableLog' } | ForEach-Object { Get-SE2EventValue $_ 'message' })
         message = Get-SE2EventValue $done 'message'; mode = Get-SE2EventValue $done 'mode'; revision = Get-SE2EventValue $done 'revision'
+        panelOpen = Get-SE2EventValue $done 'panelOpen'; panelExchangeTab = Get-SE2EventValue $done 'panelExchangeTab'
+        exchangeTrading = Get-SE2EventValue $done 'exchangeTrading'; portBindings = Get-SE2EventValue $done 'portBindings'
         worldId = Get-SE2EventValue $done 'worldId'; saveIdPresent = -not [string]::IsNullOrEmpty([string](Get-SE2EventValue $done 'saveId'))
         captures = $captures.Count; savedSha = Get-SE2EventValue $last 'sha256'; savedRevision = Get-SE2EventValue $last 'revision'
         savedBytes = Get-SE2EventValue $last 'bytes'; captureOnServerSceneThread = Get-SE2EventValue $last 'onServerSceneThread'

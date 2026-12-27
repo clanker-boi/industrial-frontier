@@ -167,6 +167,20 @@ internal static class PlayerDiagnostics
         return PlayerSettings.SaveCompatibility(PhysicalDiagnosticsFileSystem.Instance, Paths ?? DefaultPaths(), compatibility);
     }
 
+    /// <summary>Whether Exchange trading is on in the loaded world: every gate reads this.</summary>
+    internal static bool ExchangeTrading => Settings.ExchangeTradingFor(LedgerRuntime.LiveWorld);
+
+    /// <summary>R02: trading defaults to on in a world the Enable flow just initialized. A saved choice still wins.
+    /// It takes effect only once stored: an unreadable settings.json (which may say false) keeps trading off.</summary>
+    internal static bool DefaultExchangeTradingOn(Guid world)
+    {
+        var updated = Settings.WithTradingDefaultWorld(world);
+        if (!PlayerSettings.SaveTradingDefaultWorlds(PhysicalDiagnosticsFileSystem.Instance, Paths ?? DefaultPaths(),
+                updated.TradingDefaultWorlds)) return false;
+        Settings = updated;
+        return true;
+    }
+
     /// <summary>Applies and stores the Frontier Exchange trading opt-in (experimental, simulated credits). The Exchange
     /// host reads it before every read and submission, so turning it off stops trading at once.</summary>
     internal static bool SetExchangeTrading(bool enabled)
