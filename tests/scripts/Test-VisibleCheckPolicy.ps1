@@ -158,11 +158,22 @@ $processStartAt = $devRun.IndexOf('[Diagnostics.Process]::Start($start)')
 Assert-True ([regex]::Matches($driver, [regex]::Escape('Start-SE2FocusMonitor')).Count -eq 1) 'Start-SE2FocusMonitor appears exactly once in the driver'
 $monitorAt = $devRun.IndexOf('Start-SE2FocusMonitor')
 Assert-True ($hiddenBlockAt -gt 0 -and $monitorAt -gt $hiddenBlockAt -and $monitorAt -lt $processStartAt) 'the focus monitor starts only in the if (-not $driven) block, before the process starts'
+$gateAt = $devRun.IndexOf('$script:HiddenGate = Assert-SE2HiddenLaunchAllowed')
+Assert-True ($gateAt -gt $hiddenBlockAt -and $gateAt -lt $monitorAt) 'Hidden asks the read-only launch gate, without a lock, before the process starts'
 Assert-True ($devRun.Contains('Stop-SE2FocusMonitor') -and $devRun.IndexOf('Stop-SE2FocusMonitor') -gt $devRun.IndexOf('Stop-OwnedOnExit')) 'the monitor stops after the owned processes, in the finally'
 Assert-True ($devRun.Contains('Get-SE2FocusViolationMessage') -and $devRun.Contains('$outcome = 1') -and $devRun.Contains("`$summary['focus']") -and -not $devRun.Contains('foregroundGuard')) 'an owned foreground sample fails the run and the result records focus, with no foregroundGuard'
 # The monitor is also read during the run: the game taking the foreground stops the run with outcome 1.
 $running = (Get-DriverFunction 'Assert-R01Running').Extent.Text
 Assert-True ($running.Contains('$script:FocusWatch.LiveOwnedSamples -gt 0') -and $running.Contains("VC-FOCUS: ")) 'the running check reads the focus monitor and stops on an owned foreground sample'
+# Until the world has loaded Hidden asks the gate again, after the focus monitor; the engine is watched as soon as it is known.
+Assert-True ($running.IndexOf('Assert-HiddenStart') -gt $running.IndexOf('VC-FOCUS: ')) 'the running check asks the gate after the focus monitor'
+$hiddenStart = (Get-DriverFunction 'Assert-HiddenStart').Extent.Text
+Assert-True ($hiddenStart.Contains('Get-SE2HiddenLaunchStop $script:HiddenGate') -and $hiddenStart.Contains('Stop-R01')) 'an unsafe Hidden start aborts the run'
+Assert-True ($connectText.Contains('Assert-HiddenStart') -and $connectText.Contains('$script:FocusWatch.AddOwned($p.Id)') -and
+    $connectText.IndexOf('AddOwned($p.Id)') -lt $hiddenReturn) 'waiting for the engine asks the gate, and the engine joins the focus monitor at once'
+$loadText = (Get-DriverFunction 'Invoke-StepLoad').Extent.Text
+Assert-True ($loadText.IndexOf('$script:HiddenGate = $null') -gt $loadText.IndexOf('did not load')) 'the gate ends only once the world has loaded'
+Assert-True ($driver.Contains('public static uint Now() { return GetTickCount(); }')) 'the driver reads the clock of GetLastInputInfo'
 Assert-True ($devRun.Contains('$script:FocusWatch = $focusMonitor') -and $devRun.Contains("StartsWith('VC-FOCUS: ')") -and $devRun.Contains('$outcome = 1')) 'a live focus violation ends the run with outcome 1'
 # Hidden needs one judged step that was not skipped.
 Assert-True ($devRun.Contains('Get-VCStepJudgedCount (Get-VCStepPlan $steps $Mode) $script:R.ran') -and $devRun.Contains('Hidden judged no step')) 'Hidden fails when no step was judged'
@@ -185,7 +196,7 @@ $loopAt = $pause.IndexOf('while (Test-Path -LiteralPath $paused)')
 Assert-True ($loopAt -gt 0 -and $pause.IndexOf('Set-Content', $loopAt) -lt 0 -and $pause.IndexOf("Wait-R01Ready 'resume'") -gt $loopAt) 'a resume needs exactly one delete of PAUSED'
 Assert-True ((Get-DriverFunction 'Assert-R01Guard').Extent.Text -notmatch 'refocus|SetFore') 'a lost foreground pauses; the driver never takes it back'
 $check = (Get-DriverFunction 'Invoke-StepLoad').Extent.Text
-Assert-True ($check -match "(?s)\`$LoadSeconds 'world loaded' -Loading\s+if \(-not \`$s\) \{ Stop-R01 [^\n]*\}\s+if \(\`$script:R\.noInput\) \{ return \}\s+Wait-R01Ready 'start'") 'the load waits without input guards, then (Driven) Wait-R01Ready before any input'
+Assert-True ($check -match "(?s)\`$LoadSeconds 'world loaded' -Loading\s+if \(-not \`$s\) \{ Stop-R01 [^\n]*\}\s+\`$script:HiddenGate = \`$null\s+if \(\`$script:R\.noInput\) \{ return \}\s+Wait-R01Ready 'start'") 'the load waits without input guards, then (Driven) Wait-R01Ready before any input'
 Assert-True ((Get-DriverFunction 'Wait-R01State').Extent.Text.Contains('if ($Loading -or $script:R.noInput) { Assert-R01Running } else { $null = Assert-R01Guard }')) 'only the load and an input-free (Hidden) run skip the input guards'
 
 # Fix 1: the preflight refuses while input keeps arriving and names known tools by process name.

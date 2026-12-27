@@ -49,6 +49,8 @@ jobs:
           ./tests/scripts/Test-LedgerSmokePolicy.ps1
           ./tests/scripts/Test-LedgerEdge016Policy.ps1
           ./tests/scripts/Test-LedgerEdge017Policy.ps1
+          ./tests/scripts/Test-HiddenLaunchGate.ps1
+          ./tests/scripts/Test-StopSweep.ps1
           ./tests/scripts/Test-LedgerPanelPolicy.ps1
           ./tests/scripts/Test-FrameHistoryPolicy.ps1
           ./tests/scripts/Test-EconomyTickPolicy.ps1
@@ -85,6 +87,8 @@ jobs:
           ./tests/scripts/Test-LedgerSmokePolicy.ps1
           ./tests/scripts/Test-LedgerEdge016Policy.ps1
           ./tests/scripts/Test-LedgerEdge017Policy.ps1
+          ./tests/scripts/Test-HiddenLaunchGate.ps1
+          ./tests/scripts/Test-StopSweep.ps1
           ./tests/scripts/Test-LedgerPanelPolicy.ps1
           ./tests/scripts/Test-FrameHistoryPolicy.ps1
           ./tests/scripts/Test-EconomyTickPolicy.ps1

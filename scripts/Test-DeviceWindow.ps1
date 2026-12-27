@@ -8,6 +8,11 @@ param(
     [string]$SteamDir,
     [string]$IlspyPath,
     [ValidateRange(1,180)][int]$MaxMinutes = 20,
+    # Hidden launches need this many minutes without keyboard or mouse input (SE2.HiddenLaunchGate.ps1).
+    [ValidateRange(1,240)][int]$MinIdleMinutes = 5,
+    # Needs the owner's permission: hidden launches while the PC is locked. It has not been shown that the game
+    # renders, or leaves the focus alone, on a locked PC. It relaxes only the lock-screen check; every other gate rule applies.
+    [switch]$AllowLockedSession,
     [ValidatePattern('^([0-9a-f]{32})?$')][string]$ResumeBatch = ''
 )
 Set-StrictMode -Version Latest
@@ -34,6 +39,7 @@ Assert-DeviceSource
 . (Join-Path $PSScriptRoot 'SE2.Common.ps1')
 . (Join-Path $PSScriptRoot 'SE2.SaveGuard.ps1')
 . (Join-Path $PSScriptRoot 'SE2.PreparedBuild.ps1')
+. (Join-Path $PSScriptRoot 'SE2.HiddenLaunchGate.ps1')
 $installation = Resolve-SE2Installation -Game2Dir $Game2Dir -SteamDir $SteamDir
 $environmentJson = & (Join-Path $PSScriptRoot 'Get-SE2Environment.ps1') -Game2Dir $installation.Game2Dir -DotNet $DotNet
 $environment = ($environmentJson -join [Environment]::NewLine) | ConvertFrom-Json
@@ -65,7 +71,7 @@ $writeCheckpoint = {
     $caseState.Records=@($records)
     $document = [ordered]@{
         schemaVersion=1; batchId=$batchId; sourceCommit=$ExpectedCommit; sourceDirty=$false
-        fingerprint=$fingerprint; environment=$environment; planVersion='device-window-v2'
+        fingerprint=$fingerprint; environment=$environment; planVersion='device-window-v2'; allowLockedSession=[bool]$AllowLockedSession
         updatedUtc=[DateTimeOffset]::UtcNow.ToString('O'); results=@($records)
     }
     $temporary = $reportPath + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
@@ -82,7 +88,11 @@ $canStart = {
     $fresh = Get-SE2BuildInfo -Installation $installation
     if ((Get-SE2PreparedIdentity $fresh) -cne (Get-SE2PreparedIdentity $environment)) { throw 'Game changed within the batch.' }
     if ($case.Kind -ne 'Game') { return $true }
-    return (@(Get-Process SpaceEngineers2 -ErrorAction SilentlyContinue).Count -eq 0)
+    if (@(Get-Process SpaceEngineers2 -ErrorAction SilentlyContinue).Count) { return $false }
+    # Nothing has started yet, so a gate refusal is a precondition that is not met: Blocked, and the batch can resume.
+    try { $null = Assert-SE2HiddenLaunchAllowed -MinIdleMinutes $MinIdleMinutes -AllowLockedSession:$AllowLockedSession }
+    catch { Write-Host ($case.Id + ': ' + $_.Exception.Message); return $false }
+    return $true
 }
 $execute = {
     param($case)
@@ -104,7 +114,11 @@ $execute = {
         $before = @(Get-ChildItem -LiteralPath $playtestRoot -Directory | Select-Object -ExpandProperty Name)
     }
     $parameters = @{ Game2Dir=$installation.Game2Dir; DotNet=$DotNet }
-    if ($case.Kind -eq 'Game') { $parameters.PreparedBuild=Get-DevicePassedRunId $caseState.Records 'retail-compile' }
+    if ($case.Kind -eq 'Game') {
+        $parameters.PreparedBuild=Get-DevicePassedRunId $caseState.Records 'retail-compile'
+        $parameters.MinIdleMinutes=$MinIdleMinutes
+        $parameters.AllowLockedSession=[bool]$AllowLockedSession
+    }
     switch ($case.Id) {
         'retail-compile' { }
         'default-off' { $parameters += @{ Run=$true; Mode='PluginOnly'; Content='EmptyWorld'; StorageBlock=''; TimeoutSeconds=300 } }
@@ -144,7 +158,17 @@ $execute = {
         return (New-DeviceCaseResult $(if ($failed) { 'Failed' } else { 'Passed' }) 'RetailCompile' $false ([pscustomobject]@{ runId=$new[0].Name; files=$build.files }))
     }
     $controllerPath = Join-Path $runRoot 'controller-result.json'
-    if (-not (Test-Path -LiteralPath $controllerPath -PathType Leaf)) { return (New-DeviceCaseResult Aborted 'MissingControllerEvidence' $true) }
+    if (-not (Test-Path -LiteralPath $controllerPath -PathType Leaf)) {
+        $refusalPath = Join-Path $runRoot 'launch-refused.json'
+        if ($failed -and (Test-Path -LiteralPath $refusalPath -PathType Leaf)) {
+            Assert-SE2NoReparseAncestor -Path $refusalPath
+            $refusal = Get-Content -LiteralPath $refusalPath -Raw | ConvertFrom-Json
+            if (Test-DeviceGateRefusal $refusal $new[0].Name @(Get-Process SpaceEngineers2 -ErrorAction SilentlyContinue).Count) {
+                return (New-DeviceCaseResult Blocked 'HiddenLaunchRefused' $false ([pscustomobject]@{ runId=$new[0].Name; refusal=$refusal }))
+            }
+        }
+        return (New-DeviceCaseResult Aborted 'MissingControllerEvidence' $true)
+    }
     Assert-SE2NoReparseAncestor -Path $controllerPath
     $controller = Get-Content -LiteralPath $controllerPath -Raw | ConvertFrom-Json
     $safe = $controller.runId -ceq $new[0].Name -and $controller.finished -eq $true -and
@@ -158,6 +182,9 @@ $execute = {
             Assert-SE2NoReparseAncestor -Path $file
             $details[$name] = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
         }
+    }
+    if ($failed -and (Test-DeviceGateStop $controller $new[0].Name @(Get-Process SpaceEngineers2 -ErrorAction SilentlyContinue).Count)) {
+        return (New-DeviceCaseResult Blocked 'HiddenLaunchStopped' $false ([pscustomobject]$details))
     }
     if (-not $safe) { return (New-DeviceCaseResult Aborted 'ProcessIsolationOrCleanupFailure' $true ([pscustomobject]$details)) }
     if ($failed) { return (New-DeviceCaseResult Failed 'NativeAcceptanceFailed' $false ([pscustomobject]$details)) }

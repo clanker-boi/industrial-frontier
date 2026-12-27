@@ -178,3 +178,34 @@ Assert-Batch (($profileRows | Where-Object Id -eq 'saved-process-b').Status -eq 
 $refused=$false; try { $null=Get-DevicePassedRunId $profileRows 'save-cycle' } catch { $refused=$true }
 Assert-Batch $refused 'Failed predecessor reused.'
 Write-Host 'PASS: real seven-case profile keeps save independent of read failures; process B requires accepted Save and compile.'
+
+# A launch-gate refusal or stop is Blocked and resumes; anything not clean, a focus violation above all, stays a safety stop.
+$run = '0123456789abcdef0123456789abcdef'
+$refusal = [pscustomobject]@{ runId=$run; gameStarted=$false; reason='HIDDEN LAUNCH REFUSED: test' }
+Assert-Batch (Test-DeviceGateRefusal $refusal $run 0) 'A clean gate refusal was not recognized.'
+Assert-Batch (-not (Test-DeviceGateRefusal $refusal $run 1)) 'A refusal with a game running was accepted.'
+Assert-Batch (-not (Test-DeviceGateRefusal $refusal ('f' * 32) 0)) 'A refusal of another run was accepted.'
+Assert-Batch (-not (Test-DeviceGateRefusal ([pscustomobject]@{ runId=$run; gameStarted=$true; reason=$refusal.reason }) $run 0)) 'A started game was accepted as refused.'
+Assert-Batch (-not (Test-DeviceGateRefusal ([pscustomobject]@{ runId=$run; gameStarted=$false; reason='other' }) $run 0)) 'Another failure was accepted as a refusal.'
+function New-StopController([hashtable]$Change = @{}) {
+    $fields = @{ runId=$run; timedOut=$false; finished=$false; stoppedProcessCount=2; foreignProcessCount=0; crashReporterCount=0; protectedProcessCount=0
+        cleanupVerified=$true; focusViolation=$false; focusEvidenceComplete=$true; focusOwnedSamples=0; focusGuardOwnedDetections=0; launchGate=@{ stopReason='in use' } }
+    foreach ($key in $Change.Keys) { $fields[$key] = $Change[$key] }
+    return ($fields | ConvertTo-Json -Depth 5 | ConvertFrom-Json)
+}
+Assert-Batch (Test-DeviceGateStop (New-StopController) $run 0) 'A clean gate stop was not recognized.'
+Assert-Batch (-not (Test-DeviceGateStop (New-StopController) $run 1)) 'A gate stop with a game left was accepted.'
+foreach ($change in @(@{ focusViolation=$true }, @{ focusOwnedSamples=1 }, @{ focusGuardOwnedDetections=1 }, @{ focusEvidenceComplete=$false }, @{ timedOut=$true }, @{ cleanupVerified=$false }, @{ cleanupVerified=$null },
+        @{ foreignProcessCount=1 }, @{ crashReporterCount=1 }, @{ protectedProcessCount=1 }, @{ focusViolation=$null }, @{ runId='x' },
+        @{ launchGate=$null }, @{ launchGate=@{ stopReason=$null } })) {
+    Assert-Batch (-not (Test-DeviceGateStop (New-StopController $change) $run 0)) ('An unclean gate stop was accepted: ' + ($change.Keys -join ','))
+}
+$context.Invoked.Clear()
+$gated = Invoke-DeviceBatchPlan $cases { param($case) if ($case.Id -eq 'save') { return (New-DeviceCaseResult Blocked 'HiddenLaunchStopped') }; New-DeviceCaseResult Passed 'Synthetic' } { $true } { 0 } $checkpoint 100
+Assert-Batch ($gated[1].Status -ceq 'Passed' -and $gated[2].Status -ceq 'Blocked' -and $gated[3].Reason -ceq 'DependencyNotPassed') 'A gate stop ended the batch.'
+$resumedGate = Invoke-DeviceBatchPlan $cases { param($case) $context.Invoked.Add($case.Id); New-DeviceCaseResult Passed 'Synthetic' } { $true } { 0 } $checkpoint 100 -Previous $gated
+Assert-Batch (($context.Invoked -join ',') -ceq 'save,load' -and $resumedGate[3].Status -ceq 'Passed') 'A gate stop did not resume.'
+$window = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../../scripts/Test-DeviceWindow.ps1') -Raw
+Assert-Batch ($window.Contains('$null = Assert-SE2HiddenLaunchAllowed -MinIdleMinutes $MinIdleMinutes -AllowLockedSession:$AllowLockedSession') -and $window.Contains('$parameters.AllowLockedSession=[bool]$AllowLockedSession') -and $window.Contains('$parameters.MinIdleMinutes=$MinIdleMinutes')) 'The device window does not ask the gate or pass the idle minimum on.'
+Assert-Batch ($window.IndexOf('Test-DeviceGateStop') -gt 0 -and $window.IndexOf('Test-DeviceGateStop') -lt $window.IndexOf("'ProcessIsolationOrCleanupFailure'")) 'The gate stop is judged after the safety stop.'
+Write-Host 'PASS: launch-gate refusals and stops are Blocked and resume; focus violations stay a safety stop.'

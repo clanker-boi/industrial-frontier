@@ -150,6 +150,36 @@ function Invoke-DeviceBatchPlan {
     return ,@($Cases | ForEach-Object { $current[$_.Id] })
 }
 
+# Both checks below are pure and decide whether a launch-gate outcome (SE2.HiddenLaunchGate.ps1) is Blocked and may resume.
+# Anything missing, malformed or not clean is not: the caller then keeps its safety stop.
+function Test-DeviceExact {
+    param($Item, [hashtable]$Expected)
+    if ($null -eq $Item) { return $false }
+    foreach ($name in $Expected.Keys) {
+        $property = $Item.PSObject.Properties[$name]
+        if ($null -eq $property -or $null -eq $property.Value) { return $false }
+        if ($Expected[$name] -is [bool]) { if ($property.Value -isnot [bool] -or $property.Value -ne $Expected[$name]) { return $false } }
+        elseif ([string]$property.Value -cne [string]$Expected[$name]) { return $false }
+    }
+    return $true
+}
+# The gate refused before the start: no game ran in this run folder and none is running.
+function Test-DeviceGateRefusal {
+    param($Refusal, [string]$RunId, [int]$GameProcesses)
+    return ($GameProcesses -eq 0 -and (Test-DeviceExact $Refusal @{ runId=$RunId; gameStarted=$false }) -and
+        [string]$Refusal.PSObject.Properties['reason'].Value -clike 'HIDDEN LAUNCH REFUSED: *')
+}
+# The gate stopped a start: the owned game is gone (checked again after the stop), nothing foreign ran, and the focus monitor saw no violation.
+function Test-DeviceGateStop {
+    param($Controller, [string]$RunId, [int]$GameProcesses)
+    if ($GameProcesses -ne 0 -or -not (Test-DeviceExact $Controller @{ runId=$RunId; timedOut=$false; foreignProcessCount=0
+        crashReporterCount=0; protectedProcessCount=0; cleanupVerified=$true; focusViolation=$false; focusEvidenceComplete=$true; focusOwnedSamples=0; focusGuardOwnedDetections=0 })) { return $false }
+    $gate = $Controller.PSObject.Properties['launchGate']
+    if ($null -eq $gate -or $null -eq $gate.Value) { return $false }
+    $reason = $gate.Value.PSObject.Properties['stopReason']
+    return ($null -ne $reason -and $reason.Value -is [string] -and $reason.Value.Length -gt 0)
+}
+
 function Get-DeviceWindowPlan {
     return @(
         [pscustomobject]@{ Id='api-catalog'; DependsOn=@(); ReserveSeconds=120; Kind='Metadata' },

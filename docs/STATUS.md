@@ -18,6 +18,70 @@ shipped, the tests and the known limits.
 The sections below are the historical log, newest first. Their "next",
 "draft" and "pending" statements were true when written.
 
+## Hidden launches took the foreground on 4.1.1.97; launch gate, December 27
+
+Four hidden launches held the foreground for about 0.1 to 0.3 s: W4 twice,
+flight-seed and bound-depot once each, always the second launch. No game was
+started for this work.
+
+- In every launch, on every build, the hidden game activates its window
+  0.5 s to 3 s after "Creating Window". That line is in clean and failed runs alike.
+- What differed is whether the game could take the foreground:
+
+  | Foreground at start | Lock | Launches | Took the foreground |
+  |---|---|---|---|
+  | terminal | held | 10 | 0 |
+  | terminal | refused | 4 | 4 |
+  | another program | held | 2 | 0 |
+  | another program | refused | 42 | 0 |
+
+  The terminal was the one the runner was started from. This counts launches with a
+  foreground log. One older failure (December 5) has no log of what was in front.
+- The game's window class (`GameWindow`) has no change that affects activation
+  between 4.0.0.3169 and 4.1.1.97. Its 4.1.1.84 code is not available here (stubs only),
+  and the renderer was not compared.
+- The cause is not proven. All four failures had the terminal in front and the lock
+  refused, but all four were also the second launch of their runner. So the launch
+  order remains a possible cause. The build and the desktop state also changed together:
+  every earlier logged run had another program in front.
+- Not known: why Windows gave the lock to the first launch and refused it to the
+  second in the same runner.
+- Fix: `scripts/SE2.HiddenLaunchGate.ps1`, read-only, before every hidden launch
+  (lifecycle runs, the visible check's Hidden mode, both probes).
+  - It refuses unless the PC had no keyboard or mouse input for 5 minutes
+    (`-MinIdleMinutes`, at least 1).
+    The input clock is `GetTickCount`; a missing or implausible time refuses.
+  - It refuses while Windows reports a full-screen program, a presentation or a Store app.
+    Gamepad input does not count as input, so this covers an owner playing with a controller.
+  - It refuses while the PC is locked or shows a screen saver, which hides what is in front.
+    `-AllowLockedSession` lifts only this rule, is off by default, needs the owner's
+    permission and is recorded in the result.
+  - After a stop, the runner looks again for a few seconds for a game process of this run and
+    stops only that one. Any other game process left running makes the run a failure.
+  - Without a held lock it also refuses when the foreground program is an ancestor
+    of the runner (Explorer included), a terminal, a console client, VS Code, missing or unknown.
+  - Without a held lock it also refuses unless the Windows foreground lock timeout is longer
+    than the idle time plus 15 minutes for the start. It only reads that setting.
+  - "Held" is the result of the latest lock attempt. Windows refuses a repeat by the holder,
+    so a lock counts as held only until the next attempt 25 ms later. In practice, a
+    terminal or Explorer in front refuses or stops every launch.
+  - All runners ask again until the world has loaded, about twice a second (the visible check
+    can be slower), and stop the game on new input or an unsafe state. Cycle mode asks for the whole run.
+  - Device windows record a refusal or a clean stop as Blocked, which can resume. A focus
+    violation, a leftover process or missing evidence stays a safety stop.
+  - Both probes now run the focus monitor. The monitor and its verdict are unchanged.
+- Limits: the gate lowers the risk, it does not prove a launch safe. A controller game in a
+  normal window is not detected. It has not run with a real game yet.
+- For the first real run: read `launchGate` in the controller result. `inputTickChanged` and
+  `inputChangedAfterMs` say whether and when the last-input tick moved during the start. If it
+  moves right after the window is created with nobody at the PC, the game's own start causes
+  it, and the new-input rule would stop every launch.
+- Assessed, not tried: starting the game on its own desktop (`CreateDesktop` and
+  `STARTUPINFO.lpDesktop`). It would show on the screen only after a `SwitchDesktop`
+  call, and it has its own foreground. Open points: whether the renderer presents
+  there, that the close and the focus monitor must work across desktops, and
+  that a program Steam starts itself would still open on the normal desktop.
+
 ## Test tooling: generic scenarios and step files (PR #108), December 8
 
 A new test is a scenario file (`probes/scenarios/*.json`, schema `if-scenario/1`,
