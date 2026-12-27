@@ -306,7 +306,6 @@ function ConvertTo-SE2Scenario($File, $Library) {
     })
     Assert-SE2Scenario ($bindings.Count -le 8) 'bindings: at most 8'
     Assert-SE2Scenario ($bindings.Count -eq 0 -or $exchange) 'bindings need the Exchange (ledger.exchange true)'
-    Assert-SE2Scenario (@($bindings | ForEach-Object { $_.station } | Sort-Object -Unique).Count -eq $bindings.Count) 'a station is bound once'
     Assert-SE2Scenario (@($bindings | ForEach-Object { $_.block } | Sort-Object -Unique).Count -eq $bindings.Count) 'a port is bound once'
     Assert-SE2Scenario ($bindings.Count -eq 0 -or $settle -ge 65) 'a bind needs settleSeconds 65 or more (the host''s 60 s settle window)'
     # The game turns a static grid that finds no voxel to anchor to into a dynamic one (GridsNeedSupport, on by default),
@@ -503,7 +502,10 @@ function Get-SE2ScenarioGates($Scenario, $Verify, $Build = $null) {
     foreach ($entity in @(Get-SE2ScenarioMember $Verify 'entities' @())) {
         foreach ($b in @(Get-SE2ScenarioMember $entity 'blockFacts' @())) { $k = Get-SE2ScenarioMember $b 'key' $null; if ($k) { $keys[[string](Get-SE2ScenarioMember $b 'name' '')] = [string]$k } }
     }
-    $expectedBindings = @($Scenario.ledger.bindings | ForEach-Object { [string]$_['station'] + '=' + $keys[$Scenario.prefix + $_['block']] } | Sort-Object)
+    # A station listed again was rebound: its last entry is the port it must have.
+    $last = @{}
+    foreach ($b in @($Scenario.ledger.bindings)) { $last[[string]$b['station']] = [string]$keys[$Scenario.prefix + $b['block']] }
+    $expectedBindings = @($last.Keys | ForEach-Object { $_ + '=' + $last[$_] } | Sort-Object)
     $actualBindings = @($bound | ForEach-Object { [string](Get-SE2ScenarioMember $_ 'station' $null) + '=' + [string](Get-SE2ScenarioMember $_ 'key' $null) } | Sort-Object)
     & $add 'ledger:bindings' (($expectedBindings -join '|') -ceq ($actualBindings -join '|')) ([ordered]@{ expected = $expectedBindings; actual = $actualBindings })
     return @($gates)
@@ -532,9 +534,12 @@ function Get-SE2ScenarioBuildFacts($Scenario, [object[]]$Events) {
         $setUp = @(& $byPhase 'scenarioSetUp')
         $facts['setUp'] = $(if ($setUp.Count -eq 0) { 'noSetUp' } else { Get-SE2ScenarioMember $setUp[-1] 'errorType' $null })
     }
-    foreach ($binding in $Scenario.ledger.bindings) {
-        $bind = @(& $byPhase 'scenarioBind' | Where-Object { [string](Get-SE2ScenarioMember $_ 'station' $null) -ceq $binding.station })
-        $facts['bind:' + $binding.station] = $(if ($bind.Count -eq 0) { 'noBind' } else { Get-SE2ScenarioMember $bind[-1] 'errorType' $null })
+    foreach ($station in @($Scenario.ledger.bindings | ForEach-Object { [string]$_['station'] } | Select-Object -Unique)) {
+        # One event per declared bind (a rebind is a second one); the first error is the fact.
+        $want = @($Scenario.ledger.bindings | Where-Object { [string]$_['station'] -ceq $station }).Count
+        $bind = @(& $byPhase 'scenarioBind' | Where-Object { [string](Get-SE2ScenarioMember $_ 'station' $null) -ceq $station })
+        $errors = @($bind | ForEach-Object { Get-SE2ScenarioMember $_ 'errorType' $null } | Where-Object { $_ })
+        $facts['bind:' + $station] = $(if ($bind.Count -eq 0) { 'noBind' } elseif ($errors.Count) { $errors[0] } elseif ($bind.Count -ne $want) { "binds $($bind.Count) of $want" } else { $null })
     }
     if ($null -ne $Scenario.character) {
         $moves = @(& $byPhase 'scenarioTeleport' | Where-Object { (Get-SE2ScenarioMember $_ 'errorType' $null) })

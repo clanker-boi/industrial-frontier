@@ -210,8 +210,8 @@ public sealed class LedgerVisibleGuardTests
         foreach (var source in new[] { probe, ui })
             Assert.DoesNotMatch(new Regex(@"HarmonyLib|System\.Reflection|BindingFlags|GetField\(|GetMethod\(|Activator\.|SaveGame|Steam|HttpClient|Socket|-enableMultiplayer"), source);
         // No direct engine write: grids, blocks, inventories and transforms change only through the two Dev adapters.
-        Assert.DoesNotMatch(new Regex(@"GridsNeedSupport\s*=[^=>]|SetGridMotion\(|AddBlockToGrid\(|new GridBuilder\(|\.RemoveBlock\(|AddItem\w*\(|RemoveItem\w*\(|TryAdd\w*\(|TryRemove\w*\(|Transfer\w*\(|ModifyCredits|\.Data\.Teleport\(|RequestConnect|RequestDisconnect|TrySetPilot|\.OB<|\.Enabled\s*=[^=]|TryConnect\(|TryDisconnect\(|RequestDeath|RequestRespawn|RequestCharacterSpawnAsync|DoDamage"), probe);
-        Assert.Equal(["LedgerSpikeNative.Deposit(", "LedgerSpikeNative.SpawnBlocks(", "LedgerSpikeNative.Withdraw("],
+        Assert.DoesNotMatch(new Regex(@"GridsNeedSupport\s*=[^=>]|SetGridMotion\(|AddBlockToGrid\(|new GridBuilder\(|(?<!LedgerSpikeNative)\.RemoveBlock\(|AddItem\w*\(|RemoveItem\w*\(|TryAdd\w*\(|TryRemove\w*\(|Transfer\w*\(|ModifyCredits|\.Data\.Teleport\(|RequestConnect|RequestDisconnect|TrySetPilot|\.OB<|\.Enabled\s*=[^=]|TryConnect\(|TryDisconnect\(|RequestDeath|RequestRespawn|RequestCharacterSpawnAsync|DoDamage"), probe);
+        Assert.Equal(["LedgerSpikeNative.Deposit(", "LedgerSpikeNative.RemoveBlock(", "LedgerSpikeNative.SpawnBlocks(", "LedgerSpikeNative.Withdraw("],
             Regex.Matches(probe, @"(?<!new )LedgerSpikeNative\.\w+\(").Select(m => m.Value).Distinct().Order(StringComparer.Ordinal).ToArray());
         Assert.Equal(["DevCharacterPlacement.Teleport("],
             Regex.Matches(probe, @"DevCharacterPlacement\.\w+\(").Select(m => m.Value).Distinct().Order(StringComparer.Ordinal).ToArray());
@@ -257,7 +257,7 @@ public sealed class LedgerVisibleGuardTests
         // HandleRequest behind the Visible mode; the spawn never runs there.
         var masked = ProbeSourceScan.Mask(probe);
         var methods = ProbeSourceScan.Methods(masked, visibleStart, visibleEnd);
-        string[] visibleWriters = ["HandleRequest", "MoveBeside", "Haul", "Teleport", "MoveItems"];
+        string[] visibleWriters = ["HandleRequest", "MoveBeside", "Haul", "Teleport", "MoveItems", "RemoveBlock"];
         Assert.Equal(visibleWriters, methods.Select(m => m.Name).ToArray());
         Assert.All(methods, m => Assert.Equal("if(!Visible)return", m.FirstStatement));
         var outside = masked[..visibleStart] + masked[visibleEnd..];
@@ -270,6 +270,12 @@ public sealed class LedgerVisibleGuardTests
         Assert.Equal(2, Regex.Matches(region, @"LedgerSpikeNative\.Withdraw\(").Count);
         Assert.Equal(2, Regex.Matches(region, @"LedgerSpikeNative\.Deposit\(").Count);
         Assert.Equal(2, Regex.Matches(region, @"DevCharacterPlacement\.Teleport\(").Count);
+        // One block removal, never in the seed; never a cargo container and never a grid's last block.
+        Assert.Single(Regex.Matches(probe, @"LedgerSpikeNative\.RemoveBlock\("));
+        var remove = ProbeSourceScan.Method(masked, "RemoveBlock").Body(probe);
+        Assert.True(remove.IndexOf("ExchangePorts.CargoBlocks.ContainsKey(", StringComparison.Ordinal) is > 0 and var cargo &&
+            remove.IndexOf("if (blocks < 2)", StringComparison.Ordinal) is var last && last > cargo &&
+            remove.IndexOf("LedgerSpikeNative.RemoveBlock(", StringComparison.Ordinal) > last);
         // The generic move is bounded the same way: needs the units in the source, deposits only after an exact withdrawal.
         var move = ProbeSourceScan.Method(masked, "MoveItems").Body(probe);
         Assert.Contains("if (units is <= 0 or > MaxHaulUnits || ore is null || source is null || target is null || ReferenceEquals(source, target) ||", move, StringComparison.Ordinal);
@@ -286,7 +292,7 @@ public sealed class LedgerVisibleGuardTests
         var handle = ProbeSourceScan.Method(masked, "HandleRequest").Body(probe);
         Assert.Contains("if (request is null || request.Seq <= lastRequestSeq) return;", handle, StringComparison.Ordinal);
         Assert.Contains("UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow", probe, StringComparison.Ordinal);
-        Assert.Equal(["\"dump-port-facts\"", "\"haul\"", "\"move-items\"", "\"teleport\"", "\"teleport-foundry\"", "\"teleport-quarry\""],
+        Assert.Equal(["\"dump-port-facts\"", "\"haul\"", "\"move-items\"", "\"remove-block\"", "\"teleport\"", "\"teleport-foundry\"", "\"teleport-quarry\""],
             Regex.Matches(handle, @"case (""[\w-]+""):").Select(m => m.Groups[1].Value).Order(StringComparer.Ordinal).ToArray());
     }
 

@@ -254,10 +254,10 @@ foreach ($mode in @('W3Perf', 'W3Kill', 'W3Reload')) {
 }
 # W3 case verdicts: concrete outcomes pass; a missing or wrong one fails its case and only its case.
 $w3Survey = [ordered]@{ fixtureScanTruncated = $false; baseBlocks = 2048; forcedBindBase_outcome = 'accepted'
-    offSorterEnabled = $false; offWriters = 'Shared'; offLinked = $true; bindOff_outcome = 'refused'; bindOff_bindRefusal = 'ConveyorConnected'
+    offSorterEnabled = $false; offWriters = 'Shared'; offLinked = $true; bindOff_outcome = 'refused'; bindOff_bindRefusal = 'TooClose'
     dockBeforeWriters = 'Isolated'; forcedBindDock_outcome = 'accepted'; dockConnected = $true; dockKeyEqualsBound = $true; dockWriters = 'Shared'
     sellDock_outcome = 'refused'; sellDock_refusal = 'PortRejected'; sellDock_nativeInvoked = $false; sellDock_oreBefore = 10; sellDock_oreAfter = 10
-    sellDock_shipOreBefore = 10; sellDock_shipOreAfter = 10; dock2Connected = $true; rebindDock2_outcome = 'refused'; rebindDock2_bindRefusal = 'ConveyorConnected'
+    sellDock_shipOreBefore = 10; sellDock_shipOreAfter = 10; dock2Connected = $true; rebindDock2_outcome = 'refused'; rebindDock2_bindRefusal = 'TooClose'
     deadSamples = 2; deadPresenceReadings = 0; presenceNotLiveCharacter = 0; buyWhileDead_outcome = 'refused'; buyWhileDead_refusal = 'PresenceUnknown'; buyWhileDead_nativeInvoked = $false
     respawned = $true; afterRespawnPresence = 3.1; buyAfterRespawn_outcome = 'Applied'
     buy_outcome = 'Applied'; buy_oreDelta = 5; buyRetry_replayed = $true; buyRetry_nativeInvoked = $false; buyRetry_oreDelta = 0
@@ -287,7 +287,7 @@ $w3Names = 'PERF-002', 'OffConveyor', 'Docked', 'Presence', 'ForcedStop', 'OpRep
 Assert-True ((@($w3Good.Keys) -join ',') -ceq ($w3Names -join ',')) 'W3 case list.'
 foreach ($name in $w3Names) { Assert-True ($w3Good[$name].status -ceq 'passed') ("Good W3 case rejected: $name " + (@($w3Good[$name].failures) -join ',')) }
 $w3Bad = @(
-    @('Survey', 'offWriters', 'Isolated', 'OffConveyor'), @('Survey', 'offSorterEnabled', $true, 'OffConveyor'), @('Survey', 'bindOff_bindRefusal', 'TooFar', 'OffConveyor'),
+    @('Survey', 'offWriters', 'Isolated', 'OffConveyor'), @('Survey', 'offSorterEnabled', $true, 'OffConveyor'), @('Survey', 'bindOff_bindRefusal', 'ConveyorConnected', 'OffConveyor'),
     @('Survey', 'dockWriters', 'Isolated', 'Docked'), @('Survey', 'sellDock_nativeInvoked', $true, 'Docked'), @('Survey', 'sellDock_oreAfter', 9, 'Docked'),
     @('Survey', 'sellDock_shipOreAfter', $null, 'Docked'), @('Survey', 'dockConnected', $false, 'Docked'), @('Survey', 'rebindDock2_bindRefusal', 'None', 'Docked'),
     @('Survey', 'deadPresenceReadings', 1, 'Presence'), @('Survey', 'presenceNotLiveCharacter', 1, 'Presence'), @('Reload', 'buyWhileQuarantined_previewRefusal', $null, 'Uncertain'), @('Reload', 'buyWhileQuarantined_nativeInvoked', $true, 'Uncertain'), @('Survey', 'deadSamples', 0, 'Presence'), @('Survey', 'buyWhileDead_outcome', 'Applied', 'Presence'),

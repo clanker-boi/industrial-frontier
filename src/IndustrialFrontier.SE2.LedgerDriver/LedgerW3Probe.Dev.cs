@@ -1354,7 +1354,8 @@ internal sealed class LedgerW3Probe(LedgerDriverConfig cfg, LedgerSessionState s
                 Next(5);
                 break;
             case 5:
-                // Switched-off conveyor: the port must read Shared, and a first bind of it must refuse on the conveyor.
+                // Switched-off conveyor: the port must read Shared, and a first bind of it refuses on the 2 km rule (the
+                // quarry's port is beside it), not on the conveyor (ADR-010 amendment 9).
                 Step("off", OffCheck);
                 Step("bindOff", () => Bind("bindOff", Foundry, offKey));
                 Next(6);
@@ -1390,7 +1391,7 @@ internal sealed class LedgerW3Probe(LedgerDriverConfig cfg, LedgerSessionState s
                 Next(12);
                 break;
             case 12:
-                // A second docked port, never bound: a rebind of the foundry to it must refuse on the conveyor.
+                // A second docked port, never bound: a rebind of the foundry to it refuses on the 2 km rule.
                 Step("docked2", () => DockCheck("docked2", Dock2Grid, Dock2Connector, Ship2Grid, Ship2Connector, Dock2Port, null, null));
                 dock2Key = FindPort(Dock2Port)?.Key;
                 Step("rebindDock2", () => Bind("rebindDock2", Foundry, dock2Key, replaces: Exchange?.Ports.FirstOrDefault(p => p.StationId == Foundry)?.PortKey));

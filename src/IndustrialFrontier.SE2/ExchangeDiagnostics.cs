@@ -23,7 +23,7 @@ public sealed record PortConveyorFacts(bool? HasSystem, bool? Registered, int? C
 
 /// <summary>
 /// Why a bind or trade was refused, with the facts the decision used. Code is the refusal's own name (for example
-/// ConveyorUnknown). Every other member is a fact or null when the host could not read it. Settling: the session was
+/// CurrentPortUnknown). Every other member is a fact or null when the host could not read it. Settling: the session was
 /// younger than the settle window. SessionAgeSeconds: time since the host first saw the session (the settle timer);
 /// SettleWindowSeconds: the window it is compared with.
 /// </summary>

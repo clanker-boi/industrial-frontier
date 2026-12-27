@@ -13,7 +13,8 @@ namespace IndustrialFrontier.SE2;
 /// - DistanceMeters: from the player's character, or the grid they control, to the block (D1: listed within 50 m).
 /// - IsStatic: the block's grid is static (null: the host cannot tell). IsCargoBlock: the block is a cargo container
 ///   (null: the host cannot tell; D2: cargo blocks only). Unknown refuses, like every fact below.
-/// - ConveyorConnected: the block has a connected conveyor port (null: the host cannot tell). D2: false only.
+/// - ConveyorConnected: the port adapter's isolation verdict on the container: true Shared, false Isolated, null Unknown.
+///   It never refuses a bind (ADR-010 amendment 9): anything but false binds a port whose trading is paused.
 /// - IsLootContainer: the block is a loot container (null: the host cannot tell). D2: false only.
 /// - Contents: every stack in the container (null: the host could not read it). Display only: a first bind accepts a
 ///   container that already holds items (R01 N1b).
@@ -42,9 +43,10 @@ public sealed record PortBindSurvey(IReadOnlyList<PortBindCandidate> Candidates,
     public static PortBindSurvey Empty { get; } = new([], null);
 
     /// <summary>
-    /// True while the session is younger than the host's settle window (ExchangePorts.SettleWindow): conveyor
-    /// connections are not trusted yet, so a container's ConveyorConnected stays unknown until then. The panel says it
-    /// is still checking instead of refusing outright. False when the session's age cannot be read: the panel then
+    /// True while the session is younger than the host's settle window (ExchangePorts.SettleWindow): "nothing connected"
+    /// is not trusted yet, so an unlinked container's ConveyorConnected stays unknown until then, and an empty current
+    /// port stays Unknown (no rebind). The panel says it is still checking.
+    /// False when the session's age cannot be read: the panel then
     /// says the conveyor status is unknown, never an endless check.
     /// </summary>
     public bool Settling { get; init; }
@@ -115,10 +117,6 @@ public enum PortBindRefusal
     LootContainer,
     /// <summary>D2: the host cannot tell whether the block is a loot container. Unknown refuses.</summary>
     LootUnknown,
-    /// <summary>D2: the block has a connected conveyor port.</summary>
-    ConveyorConnected,
-    /// <summary>D2: the host cannot tell whether a conveyor is connected. Unknown refuses.</summary>
-    ConveyorUnknown,
     /// <summary>D1: the player is farther than 50 m from the container.</summary>
     TooFar,
     /// <summary>Another station's port could not be found, so the 2 km separation cannot be measured.</summary>
@@ -152,9 +150,11 @@ public static class PortBindRules
     /// Whether the candidate can become the station's port. replacesPortKey is the player's intent: null for a first
     /// bind, else the current port the player saw, for a rebind. The ledger must have an Exchange and know the station
     /// (the session refuses those before this). Checks, in order: the candidate (present, well-formed), the intent
-    /// against the binding, the key is not already bound, then D2 (static, a cargo block, not a loot container, no
-    /// conveyor; unknown refuses), D1 (within 50 m), the 2 km separation from every OTHER station's port (a missing one
+    /// against the binding, the key is not already bound, then D2 (static, a cargo block, not a loot container;
+    /// unknown refuses), D1 (within 50 m), the 2 km separation from every OTHER station's port (a missing one
     /// refuses), and D4 for a rebind (the current port is empty or missing; unknown refuses).
+    /// Conveyor links are NOT a bind check (ADR-010 amendment 9): the verdict is carried in the facts, and the port trades
+    /// only while the trade itself measures it Isolated.
     /// </summary>
     public static PortBindEligibility Evaluate(WorldLedger ledger, string stationId, string? replacesPortKey,
         PortBindCandidate? candidate, PortBindSurvey? survey)
@@ -193,11 +193,6 @@ public static class PortBindRules
             case true: return Refuse(PortBindRefusal.LootContainer);
             case null: return Refuse(PortBindRefusal.LootUnknown);
         }
-        switch (candidate.ConveyorConnected)
-        {
-            case true: return Refuse(PortBindRefusal.ConveyorConnected);
-            case null: return Refuse(PortBindRefusal.ConveyorUnknown);
-        }
         if (candidate.DistanceMeters > PortBindFacts.MaxBindDistanceMeters) return Refuse(PortBindRefusal.TooFar);
 
         var others = exchange.Ports.Where(p => !ReferenceEquals(p, current)).ToArray();
@@ -215,12 +210,16 @@ public static class PortBindRules
             if (state is not (CurrentPortState.Empty or CurrentPortState.Missing)) return Refuse(PortBindRefusal.CurrentPortUnknown);
         }
 
-        // Only an eligible candidate reaches here: D2 held, so the bind-time isolation verdict is Isolated. The trade
-        // still asks the port adapter for its own isolation verdict in the trade's continuation (PortPreflight).
-        var facts = new PortBindFacts(candidate.PortKey, candidate.IsStatic == true, PortWriters.Isolated, candidate.DistanceMeters,
+        // The verdict as measured, never assumed: bound does not mean isolated. The trade asks the port adapter for its own
+        // verdict before and after the move (PortPreflight, PortVerification).
+        var facts = new PortBindFacts(candidate.PortKey, candidate.IsStatic == true, Writers(candidate), candidate.DistanceMeters,
             candidate.BoundPortDistances, current?.PortKey, state);
         return new(PortBindRefusal.None, rebind, facts);
     }
+
+    /// <summary>The isolation verdict the survey measured for this container (see PortBindCandidate.ConveyorConnected).</summary>
+    public static PortWriters Writers(PortBindCandidate candidate) =>
+        candidate.ConveyorConnected switch { true => PortWriters.Shared, false => PortWriters.Isolated, null => PortWriters.Unknown };
 
     /// <summary>A short, culture-invariant summary of what the host read in the container, for the panel list.</summary>
     public static string ContentsLabel(IReadOnlyList<PortStack>? contents) => contents switch

@@ -15,10 +15,10 @@ $script:VCStepChords = @('Ctrl+Shift+I', 'Ctrl+A')
 $script:VCComboOnlyChords = @('Enter', 'Up', 'Down')
 $script:VCStepTabs = @('Ledger', 'Exchange', 'Diagnostics', 'Settings')
 $script:VCStepCombos = @('IfPanelExchangeBindStation', 'IfPanelExchangeBindCandidate', 'IfPanelExchangeStation', 'IfPanelExchangeSide')
-$script:VCStepRequestOps = @('teleport-quarry', 'teleport-foundry', 'haul', 'teleport', 'move-items', 'dump-port-facts')
+$script:VCStepRequestOps = @('teleport-quarry', 'teleport-foundry', 'haul', 'teleport', 'move-items', 'remove-block', 'dump-port-facts')
 # Request ops that change the world: each commits once its request file is out (Send-R01Request), so a pause after it
 # resumes by waiting on lastRequestSeq and never sends it again. Decided here, never by the step file.
-$script:VCStepCommittingRequestOps = @('teleport-quarry', 'teleport-foundry', 'haul', 'teleport', 'move-items')
+$script:VCStepCommittingRequestOps = @('teleport-quarry', 'teleport-foundry', 'haul', 'teleport', 'move-items', 'remove-block')
 $script:VCStepEntityPattern = '^IF-(VR|SC)-[A-Za-z0-9_-]{1,64}$'
 $script:VCStepIdPattern = '^[a-z0-9][a-z0-9-]{0,47}$'
 $script:VCStepNamePattern = '^[A-Za-z][A-Za-z0-9_-]{0,47}$'
@@ -680,7 +680,7 @@ function Test-VCStepAction($Action, [string]$Where, $Problems, $Known, [int]$Dep
         'request' {
             $op = [string](Get-VCStepField $Action 'op')
             if ($script:VCStepRequestOps -cnotcontains $op) { $Problems.Add("${Where}: unknown request op '$op'"); break }
-            $need = switch ($op) { 'haul' { @('units') } 'teleport' { @('target') } 'move-items' { @('from', 'to', 'units') } default { @() } }
+            $need = switch ($op) { 'haul' { @('units') } 'teleport' { @('target') } 'remove-block' { @('target') } 'move-items' { @('from', 'to', 'units') } default { @() } }
             foreach ($n in 'units', 'target', 'from', 'to') {
                 if ($need -ccontains $n -and -not (& $has $n)) { $Problems.Add("${Where}: request $op needs $n") }
                 if ($need -cnotcontains $n -and (& $has $n)) { $Problems.Add("${Where}: request $op takes no $n") }

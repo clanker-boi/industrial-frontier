@@ -124,7 +124,7 @@ public static class PortStatusText
     public const string PortGone = "Port not found. The crate was removed or moved. Make another crate the port.";
     public const string Ready = "Ready.";
 
-    /// <summary>The line for a bound port.</summary>
+    /// <summary>The line for a port, or for a crate that would be one: a linked crate binds and is paused (ADR-010 amendment 9).</summary>
     public static string ForPort(PortStatus status)
     {
         ArgumentNullException.ThrowIfNull(status);
@@ -138,24 +138,6 @@ public static class PortStatusText
             PortStatusReason.Settling => Checking(status.SecondsLeft),
             PortStatusReason.PortGone => PortGone,
             _ => Unreadable
-        };
-    }
-
-    /// <summary>
-    /// The line for a nearby crate that is not offered as a port. Until slice 3 (lenient bind) a linked or unreadable
-    /// crate cannot be bound, so it speaks of using the crate as a port, not of paused trading.
-    /// </summary>
-    public static string ForCandidate(PortStatus status)
-    {
-        ArgumentNullException.ThrowIfNull(status);
-        return status.Reason switch
-        {
-            PortStatusReason.Linked => status.Linked is { } linked
-                ? $"This crate is hooked up to {Join(linked)}. Remove or grind {Those(linked)} to use it as a port. Turning {Them(linked)} off is not enough."
-                : "This crate is connected to other blocks by conveyor. Remove its conveyor connections to use it as a port.",
-            PortStatusReason.ShipDocked => "A ship is docked to this station's conveyors. Undock it to use this crate as a port.",
-            PortStatusReason.Unreadable => "Can't check this crate's connections. Try a crate with nothing attached.",
-            _ => ForPort(status)
         };
     }
 

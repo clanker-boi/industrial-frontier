@@ -100,8 +100,6 @@ public static class ExchangeRefusalMessages
         PortBindRefusal.CargoBlockUnknown => "could not confirm it is a cargo container",
         PortBindRefusal.LootContainer => "a loot container",
         PortBindRefusal.LootUnknown => "could not confirm it is not a loot container",
-        PortBindRefusal.ConveyorConnected => "linked to another conveyor system",
-        PortBindRefusal.ConveyorUnknown => "could not confirm it has no conveyor connections",
         PortBindRefusal.TooFar => "too far away",
         PortBindRefusal.TooClose => "too close to the other station's port",
         PortBindRefusal.OtherPortMissing => "the other station's port could not be checked",
@@ -130,9 +128,6 @@ public static class ExchangeRefusalMessages
         PortBindRefusal.CargoBlockUnknown => "The Exchange could not confirm this is a cargo container. Choose another container.",
         PortBindRefusal.LootContainer => CrateIsLoot,
         PortBindRefusal.LootUnknown => "The Exchange could not confirm this is not a loot container. Choose another cargo container.",
-        // Without the crate's facts (a server refusal): the generic status words. The bind list uses the facts.
-        PortBindRefusal.ConveyorConnected => PortStatusText.ForCandidate(new(PortStatusKind.Paused, PortStatusReason.Linked)),
-        PortBindRefusal.ConveyorUnknown => PortStatusText.ForCandidate(new(PortStatusKind.Unknown, PortStatusReason.Unreadable)),
         PortBindRefusal.TooFar => CrateTooFar,
         PortBindRefusal.OtherPortMissing => ForLedger(LedgerCommandRefusal.OtherPortMissing),
         PortBindRefusal.TooClose => ForLedger(LedgerCommandRefusal.PortTooClose),

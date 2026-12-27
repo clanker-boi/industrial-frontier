@@ -653,7 +653,7 @@ public sealed class ExchangePortAdapterTests
     }
 
     // Regression (bound-depot, hidden run): the settle window used to start at the FIRST survey (the first look the panel
-    // took), so a bind made a minute after load still saw an age of 0 and was refused ConveyorUnknown. The ledger session
+    // took), so a bind made a minute after load still saw an age of 0 and an unknown conveyor verdict. The ledger session
     // starts the clock at load through ExchangePorts.StartSettleClock. The two worlds below are two readers over the SAME
     // session and clock (as the load-time start and the host's survey are in the plugin).
     private static FakePortWorld ClockedWorld(SessionAgeClock clock, object session, Func<TimeSpan?> gameTime) =>
@@ -677,7 +677,7 @@ public sealed class ExchangePortAdapterTests
         var survey = ExchangePorts.SurveyBindCandidates(surveyor, Exchange())!;
         Assert.False(survey.Settling);
         Assert.True(survey.SessionAgeSeconds >= ExchangePorts.SettleWindow.TotalSeconds);
-        Assert.False(survey.Candidates.Single().ConveyorConnected); // Isolated, so a bind is not refused ConveyorUnknown
+        Assert.False(survey.Candidates.Single().ConveyorConnected); // Isolated, so the port is Ready
         // Without the load-time start the first survey is the start: age 0, settling, conveyor unknown (the old behaviour).
         object other = new();
         var lazy = ClockedWorld(clock, other, () => game);

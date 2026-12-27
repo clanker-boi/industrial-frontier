@@ -49,7 +49,6 @@ public sealed class PortStatusTests
         var all = Enum.GetValues<PortStatusReason>().Select(r => PortStatusText.ForPort(new(PortStatusKind.Unknown, r))).ToArray();
         Assert.Equal(all.Length, all.Distinct().Count());
         Assert.False(string.IsNullOrWhiteSpace(PortStatusText.ForPort(new(PortStatusKind.Unknown, reason))));
-        Assert.False(string.IsNullOrWhiteSpace(PortStatusText.ForCandidate(new(PortStatusKind.Unknown, reason))));
     }
 
     [Fact]

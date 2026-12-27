@@ -1,0 +1,37 @@
+{
+  "schema": "if-steps/1",
+  "name": "rebind-paused-port",
+  "description": "Hidden-mode check on a rebind-paused-port seed. No input. The build phase bound the quarry to the linked crate and rebound it to the unlinked one (gates build:bind:quarry and ledger:bindings). After the settle window the new port is Ready and the old, still linked crate is bound to nothing. The launcher adds game-exit.",
+  "steps": [
+    {
+      "id": "load",
+      "title": "the seed loads: Active ledger, a character, the port dump present",
+      "actions": [
+        {"type": "load", "seconds": 420}
+      ],
+      "pass": [
+        {"path": "server.characterFound", "op": "eq", "value": true},
+        {"path": "server.ledgerMode", "op": "eq", "value": "Active"},
+        {"path": "server.portFacts.schema", "op": "eq", "value": "if-port-facts/1"}
+      ],
+      "stopOnFail": true
+    },
+    {
+      "id": "rebound",
+      "title": "70 s after load: the quarry's port is the unlinked crate, Ready; the linked crate is free",
+      "actions": [
+        {"type": "wait", "seconds": 70},
+        {"type": "request", "op": "dump-port-facts", "failDetail": "dump request not handled"}
+      ],
+      "pass": [
+        {"path": "server.lastRequestSeq", "op": "eq", "value": "$requestSeq"},
+        {"path": "server.portFacts.containers[block='IF-SC-AP'].boundTo", "op": "eq", "value": "quarry"},
+        {"path": "server.portFacts.containers[block='IF-SC-AP'].status", "op": "eq", "value": "Ready"},
+        {"path": "server.portFacts.containers[block='IF-SC-BP'].boundTo", "op": "eq", "value": null},
+        {"path": "server.portFacts.containers[block='IF-SC-BP'].status", "op": "eq", "value": "Paused"},
+        {"path": "server.receiptCount", "op": "eq", "value": 0}
+      ],
+      "timeoutSeconds": 20
+    }
+  ]
+}

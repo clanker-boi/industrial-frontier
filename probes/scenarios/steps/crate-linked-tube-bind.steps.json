@@ -1,0 +1,64 @@
+{
+  "schema": "if-steps/1",
+  "name": "crate-linked-tube-bind",
+  "description": "Hidden-mode check on a crate-linked-tube-bind seed. No input and no trade (a trade needs the panel, so a Driven run; the refusal and the exact deltas are contract tests). The bound, linked port reads Paused; the sorter is then removed and the port reads Ready within 20 s, so with no new settle window. The launcher adds game-exit.",
+  "steps": [
+    {
+      "id": "load",
+      "title": "the seed loads: Active ledger, a character, the port dump present",
+      "actions": [
+        {"type": "load", "seconds": 420}
+      ],
+      "pass": [
+        {"path": "server.characterFound", "op": "eq", "value": true},
+        {"path": "server.ledgerMode", "op": "eq", "value": "Active"},
+        {"path": "server.portFacts.schema", "op": "eq", "value": "if-port-facts/1"}
+      ],
+      "stopOnFail": true
+    },
+    {
+      "id": "paused",
+      "title": "70 s after load: the quarry is bound to the linked crate and its port is Paused",
+      "actions": [
+        {"type": "wait", "seconds": 70},
+        {"type": "request", "op": "dump-port-facts", "failDetail": "dump request not handled"}
+      ],
+      "pass": [
+        {"path": "server.lastRequestSeq", "op": "eq", "value": "$requestSeq"},
+        {"path": "server.portFacts.containers[block='IF-SC-BP'].status", "op": "eq", "value": "Paused"},
+        {"path": "server.portFacts.containers[block='IF-SC-BP'].statusReason", "op": "eq", "value": "Linked"},
+        {"path": "server.receiptCount", "op": "eq", "value": 0},
+        {"path": "server.portFacts.containers[block='IF-SC-BP'].boundTo", "op": "eq", "value": "quarry"}
+      ],
+      "timeoutSeconds": 20
+    },
+    {
+      "id": "unlink",
+      "title": "the linked sorter is removed",
+      "actions": [
+        {"type": "request", "op": "remove-block", "target": "IF-SC-BS", "failDetail": "remove-block request not handled"}
+      ],
+      "pass": [
+        {"path": "server.lastRequestSeq", "op": "eq", "value": "$requestSeq"},
+        {"path": "server.lastRequest.error", "op": "eq", "value": null}
+      ],
+      "timeoutSeconds": 20
+    },
+    {
+      "id": "ready",
+      "title": "the port is Ready with no new settle window, still bound, with no receipt",
+      "actions": [
+        {"type": "wait", "seconds": 3},
+        {"type": "request", "op": "dump-port-facts", "failDetail": "dump request not handled"}
+      ],
+      "pass": [
+        {"path": "server.lastRequestSeq", "op": "eq", "value": "$requestSeq"},
+        {"path": "server.portFacts.containers[block='IF-SC-BP'].status", "op": "eq", "value": "Ready"},
+        {"path": "server.portFacts.containers[block='IF-SC-BP'].conveyor.physicallyLinked", "op": "eq", "value": false},
+        {"path": "server.receiptCount", "op": "eq", "value": 0},
+        {"path": "server.portFacts.containers[block='IF-SC-BP'].boundTo", "op": "eq", "value": "quarry"}
+      ],
+      "timeoutSeconds": 20
+    }
+  ]
+}

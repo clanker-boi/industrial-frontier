@@ -97,11 +97,10 @@ internal sealed record ScenarioPlan(string Schema, string Name, string World, st
         }
         if (Bindings is not { Length: <= MaxBindings }) return "bindings";
         if (Bindings.Length > 0 && !Exchange) return "bindings need the Exchange";
-        var stations = new HashSet<string>(StringComparer.Ordinal);
         var bound = new HashSet<string>(StringComparer.Ordinal);
         foreach (var b in Bindings)
         {
-            if (b is null || !StationPattern.IsMatch(b.Station ?? "") || !stations.Add(b.Station!)) return "binding station " + b?.Station;
+            if (b is null || !StationPattern.IsMatch(b.Station ?? "")) return "binding station " + b?.Station;
             if (!blocks.TryGetValue(b.Block ?? "", out var port) || port.Block.Role != "port" || !bound.Add(b.Block!)) return "binding block " + b.Block;
         }
         if (Inventory is not { Length: <= MaxDeposits }) return "inventory";
@@ -134,7 +133,8 @@ internal sealed record ScenarioBlock(string Name, Guid Prefab, string Role, stri
 /// <summary>The character's spot: the anchor's site plus the offsets; optionally seated in a cockpit block.</summary>
 internal sealed record ScenarioCharacter(string? Anchor, double Right, double Up, double Forward, string? Seat);
 
-/// <summary>A port bound to a station through the product ExchangeHost, after the settle window.</summary>
+/// <summary>A port bound to a station through the product ExchangeHost, after the settle window. A station listed again is
+/// rebound: the later entry replaces the port the station has then.</summary>
 internal sealed record ScenarioBinding(string Station, string Block);
 
 /// <summary>An inventory seed (disposable fixture worlds only): Units of Item deposited into Block's first inventory.</summary>

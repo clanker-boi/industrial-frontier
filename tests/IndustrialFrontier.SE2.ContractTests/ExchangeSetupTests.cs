@@ -180,13 +180,24 @@ public sealed class ExchangeSetupTests
         Assert.True(session.BindPort(Context(session), "quarry", FakePort.QuarryPort, Good()).Accepted);
     }
 
+    // ADR-010 amendment 9: a port that is not Isolated binds (paused); the trade checks isolation itself.
+    [Theory]
+    [InlineData(PortWriters.Shared)]
+    [InlineData(PortWriters.Unknown)]
+    public void APortThatIsNotIsolatedBindsAndTheLedgerStoresNothingAboutIt(PortWriters writers)
+    {
+        var session = Active(Exchange());
+        var isolated = Active(Exchange());
+        Assert.True(session.BindPort(Context(session), "quarry", FakePort.QuarryPort, Good() with { Writers = writers }).Accepted);
+        Assert.True(isolated.BindPort(Context(isolated), "quarry", FakePort.QuarryPort, Good()).Accepted);
+        Assert.Equal(isolated.Capture().Ledger!.Exchange!.Ports, session.Capture().Ledger!.Exchange!.Ports);
+    }
+
     // ---- BindPort: every refusal, no change -------------------------------------------------------------------
 
     public static TheoryData<string, LedgerCommandRefusal> Refusals => new()
     {
         { "not-static", LedgerCommandRefusal.PortNotStatic },
-        { "shared", LedgerCommandRefusal.PortNotIsolated },
-        { "isolation-unknown", LedgerCommandRefusal.PortNotIsolated },
         { "too-far", LedgerCommandRefusal.PortTooFar },
         { "far-away", LedgerCommandRefusal.PortTooFar },
         { "too-close", LedgerCommandRefusal.PortTooClose },
@@ -236,8 +247,6 @@ public sealed class ExchangeSetupTests
         var facts = (rebind ? Good(key, currentKey: FakePort.FoundryPort) : Good(key, 5_000)) switch
         {
             var f when name == "not-static" => f with { IsStatic = false },
-            var f when name == "shared" => f with { Writers = PortWriters.Shared },
-            var f when name == "isolation-unknown" => f with { Writers = PortWriters.Unknown },
             var f when name == "too-far" => f with { PlayerDistanceMeters = 50.000001 },
             var f when name == "far-away" => f with { PlayerDistanceMeters = 1e9 },
             var f when name == "too-close" => WithOther(f, 1_999.999),

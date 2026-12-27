@@ -627,7 +627,7 @@ internal sealed class LedgerVisibleProbe(LedgerDriverConfig cfg, LedgerSessionSt
         else Write(null);
     }
 
-    /// <summary>One Dev request. Target (teleport) and From/To (move-items) are entity debug names (IF-VR-* or IF-SC-*).</summary>
+    /// <summary>One Dev request. Target (teleport, remove-block) and From/To (move-items) are entity debug names (IF-VR-* or IF-SC-*).</summary>
     internal sealed record VisibleRequest(long Seq, string? Op, long Units, string? Target = null, string? From = null, string? To = null);
 
     // ---- frame and surface ray (VisibleSeed) ------------------------------------------------------------------------
@@ -1117,6 +1117,10 @@ internal sealed class LedgerVisibleProbe(LedgerDriverConfig cfg, LedgerSessionSt
                 detail["to"] = request.To;
                 MoveItems(request.From, request.To, request.Units, detail);
                 break;
+            case "remove-block":
+                detail["target"] = request.Target;
+                RemoveBlock(request.Target, detail);
+                break;
             default:
                 detail["error"] = "UnknownOp";
                 break;
@@ -1231,6 +1235,28 @@ internal sealed class LedgerVisibleProbe(LedgerDriverConfig cfg, LedgerSessionSt
         detail["deposited"] = deposited;
         detail["toAfter"] = (decimal)target.CountItem(ore);
         if (deposited != units) detail["error"] = "DepositMismatch";
+    }
+
+    /// <summary>The Dev stand-in for grinding a part off: removes one named block of a multi-block grid (for example the
+    /// sorter linked to a port's crate). Never a cargo container (a port and its items) and never a grid's last block.</summary>
+    private void RemoveBlock(string? target, Dictionary<string, object?> detail)
+    {
+        if (!Visible) return;
+        if (FindNamed(target) is not { Grid: { } grid } block || ExchangePorts.CargoBlocks.ContainsKey(block.Definition.Guid))
+        {
+            detail["error"] = "Prerequisite";
+            return;
+        }
+        var blocks = 0;
+        grid.VisitAllBlocksWithComponent<CubeBlockComponent>(_ => blocks++, includeSubgrids: false);
+        detail["blocksBefore"] = blocks;
+        if (blocks < 2)
+        {
+            detail["error"] = "LastBlock";
+            return;
+        }
+        LedgerSpikeNative.RemoveBlock(grid, block);
+        detail["stillFound"] = FindNamed(target) is not null;
     }
 
     // ==== END VISIBLE WRITES =========================================================================================

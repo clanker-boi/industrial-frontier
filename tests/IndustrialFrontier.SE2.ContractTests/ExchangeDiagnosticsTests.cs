@@ -20,13 +20,13 @@ public sealed class ExchangeDiagnosticsTests
             new PortBindSurvey([candidate], null) { Settling = true, SessionAgeSeconds = age, SettleWindowSeconds = 60 });
 
     [Fact]
-    public void ConveyorUnknownCarriesTheConveyorFactsTheSettleTimerAndTheDistance()
+    public void ARefusalCarriesTheConveyorFactsTheSettleTimerAndTheDistance()
     {
-        var candidate = ExchangeBindingTests.Candidate("k1") with { ConveyorConnected = null, Conveyor = Unregistered };
+        var candidate = ExchangeBindingTests.Candidate("k1") with { IsLootContainer = null, ConveyorConnected = null, Conveyor = Unregistered };
         var verdict = Refuse(candidate);
-        Assert.Equal(PortBindRefusal.ConveyorUnknown, verdict.Refusal);
+        Assert.Equal(PortBindRefusal.LootUnknown, verdict.Refusal);
         var d = Assert.IsType<PortRefusalDiagnostics>(verdict.Diagnostics);
-        Assert.Equal("ConveyorUnknown", d.Code);
+        Assert.Equal("LootUnknown", d.Code);
         Assert.Equal("k1", d.PortKey);
         Assert.True(d.IsStatic);
         Assert.Equal(Unregistered, d.Conveyor);
@@ -52,9 +52,9 @@ public sealed class ExchangeDiagnosticsTests
     [Fact]
     public void TheLineAndTheBlockAreBoundedInvariantAndNameTheReasonAndTheFacts()
     {
-        var d = Refuse(ExchangeBindingTests.Candidate("k1") with { ConveyorConnected = null, Conveyor = Unregistered }).Diagnostics!;
+        var d = Refuse(ExchangeBindingTests.Candidate("k1") with { IsLootContainer = null, ConveyorConnected = null, Conveyor = Unregistered }).Diagnostics!;
         var line = d.ToLine();
-        Assert.Contains("ConveyorUnknown", line);
+        Assert.Contains("LootUnknown", line);
         Assert.Contains("registered no", line);
         Assert.Contains("hasConnectedSystems no", line);
         Assert.Contains("connectedSystems 0", line);
@@ -62,7 +62,7 @@ public sealed class ExchangeDiagnosticsTests
         Assert.Contains("age 12.3 s", line);
         Assert.DoesNotContain('\n', line);
         var block = d.ToBlock("0.2.2");
-        Assert.Contains("Reason: ConveyorUnknown", block);
+        Assert.Contains("Reason: LootUnknown", block);
         Assert.Contains("Version: 0.2.2", block);
         Assert.Contains("registered: no", block);
         Assert.Contains("session age: 12.3 s", block);
@@ -75,7 +75,7 @@ public sealed class ExchangeDiagnosticsTests
     [Fact]
     public void UnknownFactsReadUnknownNotNo()
     {
-        var d = new PortRefusalDiagnostics("ConveyorUnknown", null, null, null, null, new PortConveyorFacts(null, null, null, null, null, null), false, null, null, null);
+        var d = new PortRefusalDiagnostics("LootUnknown", null, null, null, null, new PortConveyorFacts(null, null, null, null, null, null), false, null, null, null);
         var block = d.ToBlock("");
         Assert.Contains("Container: unknown", block);
         Assert.Contains("Version: unknown", block);
@@ -126,7 +126,7 @@ public sealed class ExchangeDiagnosticsTests
         Assert.Equal(check, ExchangeDecisionLines.Check(candidate with { DistanceMeters = 19.9 }, true));
         var request = new PortBindRequest(Guid.NewGuid(), 3, "quarry", "k1", null);
         Assert.Contains("no outcome", ExchangeDecisionLines.Bind(request, null));
-        var refused = new PortBindResult(LedgerCommandRefusal.PortIneligible, PortBindRefusal.ConveyorUnknown, null, null, null, false);
-        Assert.Contains("ConveyorUnknown", ExchangeDecisionLines.Bind(request, refused));
+        var refused = new PortBindResult(LedgerCommandRefusal.PortIneligible, PortBindRefusal.LootUnknown, null, null, null, false);
+        Assert.Contains("LootUnknown", ExchangeDecisionLines.Bind(request, refused));
     }
 }

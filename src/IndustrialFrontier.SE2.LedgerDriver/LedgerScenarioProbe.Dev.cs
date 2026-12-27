@@ -877,11 +877,13 @@ internal sealed class LedgerScenarioProbe(LedgerDriverConfig cfg, LedgerSessionS
         var key = block is null ? null : KeyOf(block);
         var read = Observe(key);
         var label = "bind:" + binding.Station;
-        var facts = new Dictionary<string, object?> { ["station"] = binding.Station, ["block"] = binding.Block, ["key"] = key, ["writers"] = read.Writers, ["failure"] = read.Failure };
+        // A station listed again in the plan is a rebind of the port it has now.
+        var replaces = state.Capture().Ledger?.Exchange?.Ports.FirstOrDefault(x => x.StationId == binding.Station)?.PortKey;
+        var facts = new Dictionary<string, object?> { ["station"] = binding.Station, ["block"] = binding.Block, ["key"] = key, ["replaces"] = replaces, ["writers"] = read.Writers, ["failure"] = read.Failure };
         if (host is null || key is null) { cfg.WriteEvent("scenarioBind", "Prerequisite", facts); return; }
         pending = label;
         pendingTick = ticks;
-        host.SubmitBind(new PortBindRequest(state.SessionGeneration, state.Capture().Revision, binding.Station, key, null), () => true, result =>
+        host.SubmitBind(new PortBindRequest(state.SessionGeneration, state.Capture().Revision, binding.Station, key, replaces), () => true, result =>
         {
             facts["accepted"] = result?.Accepted;
             facts["refusal"] = result?.Refusal.ToString();

@@ -6,7 +6,7 @@ using Xunit;
 namespace IndustrialFrontier.SE2.ContractTests;
 
 /// <summary>
-/// R01 N1 binding: the bind-time rules (D1 list within 50 m, D2 strict isolation, D4 rebind only when the current port
+/// R01 N1 binding: the bind-time rules (D1 list within 50 m, D2 a static, non-loot cargo block, D4 rebind only when the current port
 /// is empty or missing), BindStationPort through the ledger gate, the fail-closed IExchangeBindHost default, and the
 /// Exchange tab's set-up workflow against a fake host. Every refusal publishes nothing and has a player message.
 /// </summary>
@@ -66,8 +66,6 @@ public sealed class ExchangeBindingTests
         { "cargo-unknown", PortBindRefusal.CargoBlockUnknown },
         { "loot", PortBindRefusal.LootContainer },
         { "loot-unknown", PortBindRefusal.LootUnknown },
-        { "conveyor", PortBindRefusal.ConveyorConnected },
-        { "conveyor-unknown", PortBindRefusal.ConveyorUnknown },
         { "too-far", PortBindRefusal.TooFar },
         { "other-missing", PortBindRefusal.OtherPortMissing },
         { "other-absent", PortBindRefusal.OtherPortMissing },
@@ -98,8 +96,6 @@ public sealed class ExchangeBindingTests
             "cargo-unknown" => good with { IsCargoBlock = null },
             "loot" => good with { IsLootContainer = true },
             "loot-unknown" => good with { IsLootContainer = null },
-            "conveyor" => good with { ConveyorConnected = true },
-            "conveyor-unknown" => good with { ConveyorConnected = null },
             "too-far" => good with { DistanceMeters = 50.001 },
             "other-missing" => good with { BoundPortDistances = new Dictionary<string, double?> { [FakePort.QuarryPort] = null } },
             "other-absent" => good with { BoundPortDistances = null },
@@ -129,6 +125,23 @@ public sealed class ExchangeBindingTests
         Assert.Equal(new PortBindFacts(FakePort.FoundryPort, true, PortWriters.Isolated, 50, candidate.BoundPortDistances, null,
             CurrentPortState.Unknown), verdict.Facts);
         Assert.Equal(50, PortBindSurvey.MaxCandidateDistanceMeters);
+    }
+
+    // ADR-010 amendment 9: conveyor links never refuse a bind, and the facts carry the verdict as measured, not assumed.
+    [Theory]
+    [InlineData(true, PortWriters.Shared)]
+    [InlineData(null, PortWriters.Unknown)]
+    [InlineData(false, PortWriters.Isolated)]
+    public void ConveyorLinksDoNotRefuseABindAndTheFactsCarryTheMeasuredVerdict(bool? connected, PortWriters expected)
+    {
+        var candidate = Candidate(FakePort.FoundryPort, (FakePort.QuarryPort, 2_000)) with { ConveyorConnected = connected };
+        var verdict = PortBindRules.Evaluate(Ledger(Exchange(QuarryBound)), "foundry", null, candidate, Survey(candidate));
+        Assert.True(verdict.Eligible);
+        Assert.Equal(expected, verdict.Facts!.Writers);
+        Assert.Null(verdict.Diagnostics);
+        // Every other rule still refuses a linked crate.
+        var moving = candidate with { IsStatic = false };
+        Assert.Equal(PortBindRefusal.NotStatic, PortBindRules.Evaluate(Ledger(Exchange(QuarryBound)), "foundry", null, moving, Survey(moving)).Refusal);
     }
 
     [Fact]
@@ -273,8 +286,6 @@ public sealed class ExchangeBindingTests
             (good with { IsCargoBlock = false }, PortBindRefusal.NotCargoBlock),
             (good with { IsLootContainer = true }, PortBindRefusal.LootContainer),
             (good with { IsLootContainer = null }, PortBindRefusal.LootUnknown),
-            (good with { ConveyorConnected = true }, PortBindRefusal.ConveyorConnected),
-            (good with { ConveyorConnected = null }, PortBindRefusal.ConveyorUnknown),
             (good with { DistanceMeters = 51 }, PortBindRefusal.TooFar),
             (good with { BoundPortDistances = null }, PortBindRefusal.OtherPortMissing),
             (good with { BoundPortDistances = new Dictionary<string, double?> { [FakePort.QuarryPort] = 100 } }, PortBindRefusal.TooClose),
@@ -597,7 +608,7 @@ public sealed class ExchangeBindingTests
         Assert.Equal(Item, panel.Host.Session.Capture().Ledger!.Exchange!.ItemDefinitionId);
         Assert.False(panel.Model.SetUpRequired);
 
-        // The quarry: three containers, one eligible.
+        // The quarry: three containers; the linked one binds as a paused port, the loot one is refused.
         panel.Host.Survey = Survey(
             Candidate(FakePort.QuarryPort) with { DistanceMeters = 20 },
             Candidate("port-conveyor") with { ConveyorConnected = true, DistanceMeters = 5 },
@@ -605,16 +616,17 @@ public sealed class ExchangeBindingTests
         panel.Refresh();
         Assert.Equal(["quarry", "foundry"], panel.Model.Stations.Select(s => s.Id));
         Assert.Equal("quarry", panel.Model.SelectedStationId);
-        Assert.Equal([FakePort.QuarryPort], panel.Model.Candidates.Select(c => c.PortKey)); // only what would bind now
-        Assert.Equal(["port-conveyor", "port-loot"], panel.Model.Hidden.Select(c => c.PortKey));
-        Assert.Equal("2 nearby containers can't be ports.", panel.Model.HiddenSummary);
+        Assert.Equal(["port-conveyor", FakePort.QuarryPort], panel.Model.Candidates.Select(c => c.PortKey)); // only what would bind now
+        Assert.EndsWith(" · trading paused", panel.Model.Candidates[0].Label);
+        Assert.EndsWith(" · eligible", panel.Model.Candidates[1].Label);
+        Assert.Equal(["port-loot"], panel.Model.Hidden.Select(c => c.PortKey));
+        Assert.Equal("1 nearby container can't be a port.", panel.Model.HiddenSummary);
         Assert.Equal(string.Empty, panel.Model.HiddenText); // collapsed until "Why?"
         panel.Model.ToggleHidden();
-        Assert.Contains(ExchangeRefusalMessages.ForBind(PortBindRefusal.ConveyorConnected)!, panel.Model.HiddenText);
         Assert.Contains("could not confirm it is not a loot container", panel.Model.HiddenText);
-        Assert.Contains("5 m", panel.Model.HiddenText);
+        Assert.Contains("8 m", panel.Model.HiddenText);
         Assert.NotEmpty(panel.Model.CopyableDiagnostics);
-        panel.Model.SelectCandidate("port-conveyor"); // not pickable
+        panel.Model.SelectCandidate("port-loot"); // not pickable
         Assert.Null(panel.Model.SelectedPortKey);
         Assert.False(panel.Model.CanBind);
         panel.Model.OfferBind();
@@ -690,8 +702,8 @@ public sealed class ExchangeBindingTests
         panel.Model.OfferBind();
         Assert.Equal(ExchangeBindStage.ConfirmBind, panel.Model.Stage);
 
-        // The container became ineligible (a conveyor was connected) before the player pressed Apply.
-        panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort) with { ConveyorConnected = true });
+        // The container became ineligible (its grid started moving) before the player pressed Apply.
+        panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort) with { IsStatic = false });
         panel.Refresh();
         Assert.Equal(ExchangeBindStage.None, panel.Model.Stage);
         Assert.Equal("The Exchange changed. Review the port again before confirming.", panel.Model.Status);
@@ -860,33 +872,43 @@ public sealed class ExchangeBindingTests
     }
 
     [Fact]
-    public void ASettlingSurveySaysItIsStillCheckingConveyorsInsteadOfRefusing()
+    public void ACrateThatIsNotReadyCanBePickedAndTheConfirmationSaysWhyItWillNotTrade()
     {
         var panel = new Panel(Exchange());
         panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort) with { ConveyorConnected = null }) with { Settling = true };
         panel.Refresh();
-        // The settle window: nothing pickable, nothing listed as refused, and the settle message is the state.
+        // The settle window: pickable, never called eligible, nothing listed as refused, and the settle message is shown.
         Assert.True(panel.Model.Settling);
-        Assert.Empty(panel.Model.Candidates);
+        Assert.EndsWith(" · checking connections", Assert.Single(panel.Model.Candidates).Label);
         Assert.Empty(panel.Model.Hidden);
         Assert.Equal(string.Empty, panel.Model.HiddenSummary);
         Assert.StartsWith("Checking connections…", panel.Model.SettlingText);
 
-        // Settled and still unknown: hidden with the plain reason, not pickable.
+        // Settled and still unknown, or linked: pickable, and the confirmation says that trading is paused and why.
         panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort) with { ConveyorConnected = null });
         panel.Refresh();
         Assert.False(panel.Model.Settling);
-        Assert.Empty(panel.Model.Candidates);
-        Assert.Equal(ExchangeRefusalMessages.ForBind(PortBindRefusal.ConveyorUnknown), Assert.Single(panel.Model.Hidden).PlainReason);
-        Assert.Equal(ExchangeRefusalMessages.ForBind(PortBindRefusal.ConveyorUnknown), panel.Model.Hidden[0].Refusal);
-        // Connected while settling: still the settle state (no list of refusals yet).
-        panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort) with { ConveyorConnected = true }) with { Settling = true };
-        panel.Refresh();
         Assert.Empty(panel.Model.Hidden);
-        // Settled: the eligible one is listed, nothing hidden.
+        Assert.EndsWith(" · trading paused", Assert.Single(panel.Model.Candidates).Label);
+        panel.Model.SelectCandidate(FakePort.QuarryPort);
+        panel.Model.OfferBind();
+        Assert.EndsWith(PortStatusText.Unreadable, panel.Model.Prompt);
+        panel.Model.Cancel();
+        panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort) with { ConveyorConnected = true });
+        panel.Refresh();
+        panel.Model.OfferBind();
+        Assert.EndsWith(PortStatusText.LinkedUnreadable, panel.Model.Prompt);
+        Assert.NotNull(panel.ApplyBind());
+        panel.Host.Finish();
+        Assert.StartsWith("Bound ", panel.Model.Status);
+        // Ready: eligible, and the confirmation has nothing to warn about.
+        panel = new Panel(Exchange());
         panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort));
         panel.Refresh();
-        Assert.Single(panel.Model.Candidates);
+        Assert.EndsWith(" · eligible", Assert.Single(panel.Model.Candidates).Label);
+        panel.Model.SelectCandidate(FakePort.QuarryPort);
+        panel.Model.OfferBind();
+        Assert.DoesNotContain("paused", panel.Model.Prompt);
         Assert.Empty(panel.Model.Hidden);
         Assert.False(PortBindSurvey.SameFacts(Survey() with { Settling = true }, Survey()));
     }

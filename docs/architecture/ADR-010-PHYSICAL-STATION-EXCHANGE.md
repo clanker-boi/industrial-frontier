@@ -515,6 +515,43 @@ December 9, 2026 decisions, recorded at R01 close-out. They cover PRs #108 to
   metadata-only stubs, immutable tags) and the owner's approval of the
   `release` environment are unchanged.
 
+## Amendment 9: lenient bind, strict trade (R02 slice 3)
+
+December 27, 2026. Owner decision, signed lan-mail REF
+20261227-1846-if-r02-design-for-ports-and-setup-pr-114, message 0002, on the
+[R02 design](../design/R02-PORTS-AND-SETUP.md) (sections 2, 3.3 and 5, "rule
+B"). It amends the isolation bullet of amendment 1 and the bind rules of
+amendments 4 and 6. Being Isolated is a condition of a trade, not of a bind.
+
+- **A bind no longer asks about conveyor links.** `ConveyorConnected` and
+  `ConveyorUnknown` are gone as bind refusals. Such a crate binds, and the
+  port's status says why it will not trade: Paused (something is linked),
+  Checking (inside the settle window) or Unknown (the links cannot be read).
+  Where amendment 6 says a station with a docked ship cannot bind, read
+  "cannot trade".
+- **Every other bind refusal stays:** static grid, listed cargo block, no
+  loot, within 50 m, 2 km between ports, no duplicate key, a complete survey,
+  one port per station, and a rebind only from a port that is proven empty or
+  missing.
+- **Trading is unchanged.** The port must read Isolated before the move, again
+  at the move, and after it. Otherwise the trade is refused with nothing
+  changed, or quarantined if the container may have changed. The binding
+  stores no isolation verdict, so a reload starts from Checking again.
+- **"Empty" for a rebind now waits for the settle window itself.** An empty
+  read of the current port in the first 60 s after a load was never proven.
+  It did not matter while the new crate had to be Isolated, because that
+  already needed the window. Without that rule the check has its own gate, so
+  a rebind in the first minute still refuses (`CurrentPortUnknown`), as before.
+  A first bind has no port to empty and is allowed during the window.
+- **Ready follows the link, not a clock.** Removing the link or undocking
+  makes the port Ready on the next read. The settle window runs once a
+  session, from load.
+- Known limits, all safe: these pause rather than trade.
+  - A station grid with a rotor, piston or hinge is joined to another grid
+    for as long as the part is there, so its port binds and never trades.
+  - A bound port on a grid that turns dynamic keeps amendment 6's limit: no
+    trade, and no rebind until it reads Missing.
+
 ## Not decided here
 
 - Whether S7 or S8 replaces or supplements binding (decision 1). For R01 the
