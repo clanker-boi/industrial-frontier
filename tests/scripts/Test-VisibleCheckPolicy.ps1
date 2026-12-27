@@ -211,7 +211,7 @@ Assert-True ((Get-DriverFunction 'Send-GuardedInput').Extent.Text.Contains('$scr
 # Fix 4: -NotifyCommand, default none, on every pause and at the end; a command line runs hidden and is waited on 30 s at most.
 Assert-True ($driver.Contains('[object]$NotifyCommand = $null')) 'NotifyCommand defaults to none'
 $notifyCalls = @($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -ceq 'Invoke-Notify' }, $true))
-Assert-True ((@($notifyCalls | ForEach-Object { Get-EnclosingFunctionName $_ } | Sort-Object -Unique) -join ',') -ceq 'Enter-R01Pause,Fail,Invoke-DevRun,Invoke-OwnerPlay,Wait-R01Ready') 'notify on every pause and at every end'
+Assert-True ((@($notifyCalls | ForEach-Object { Get-EnclosingFunctionName $_ } | Sort-Object -Unique) -join ',') -ceq 'Enter-R01Pause,Fail,Invoke-DevRun,Invoke-OwnerPlay,Wait-R01Ready,Write-HoldWarning') 'notify on every pause, at every end and on a hold poll warning'
 Assert-True ((Get-DriverFunction 'Fail').Extent.Text.Contains("if (`$Action -cin 'R01', 'Driven', 'Hidden', 'OwnerPlay') { Invoke-Notify 'end'")) 'every launching mode notifies a refusal'
 Assert-True ((Get-DriverFunction 'Invoke-DevRun').Extent.Text.Contains("Invoke-Notify 'end' ('{0} {1}: {2}/{3} steps passed in {4} min{5}{6}' -f `$label")) 'the end notify keeps the R01 text (R01 PASS: 15/15 steps passed ...)'
 $notify = (Get-DriverFunction 'Invoke-Notify').Extent.Text
@@ -343,7 +343,8 @@ foreach ($launching in 'Invoke-DevRun', 'Invoke-OwnerPlay') {
 }
 Assert-True ($driver.Contains("[string]`$PrelaunchHold = (Join-Path `$HOME '.if-prelaunch-hold.ps1')") -and $driver.Contains('$script:PrelaunchHoldSeconds = 60')) 'the hold hook defaults to ~\.if-prelaunch-hold.ps1, 60 s'
 $hold = (Get-DriverFunction 'Invoke-PrelaunchHold').Extent.Text
-foreach ($needle in @('-WindowStyle Hidden -PassThru', 'if (-not $hold.WaitForExit($script:PrelaunchHoldSeconds * 1000)) {', 'Stop-ProcessTree $hold.Id', 'Fail (''the pre-launch hold hook did not finish', 'Fail (''the pre-launch hold hook could not be started',
+Assert-True ((Get-DriverFunction 'Start-HoldProcess').Extent.Text.Contains('-WindowStyle Hidden -PassThru') -and $hold.Contains('$hold = Start-HoldProcess')) 'the hold hook runs hidden'
+foreach ($needle in @('if (-not $hold.WaitForExit($script:PrelaunchHoldSeconds * 1000)) {', 'Stop-ProcessTree $hold.Id', 'Fail (''the pre-launch hold hook did not finish', 'Fail (''the pre-launch hold hook could not be started',
         'if ($hold.ExitCode -ne 0) { Fail (', "Write-Step 'no pre-launch hold hook' ; return")) {
     Assert-True ($hold.Contains($needle)) "the hold hook misses: $needle"
 }

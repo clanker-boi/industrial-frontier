@@ -44,7 +44,10 @@
       Driven and R01 also while input keeps arriving (the only modes that send input);
     - the pre-launch hold hook: when -PrelaunchHold (default ~\.if-prelaunch-hold.ps1) exists, every launching mode runs
       it right before the launch in a hidden child PowerShell, for at most 60 s, and refuses the launch on a non-zero exit
-      code or a timeout. The repo ships no hook;
+      code or a timeout. It sees IF_VC_ACTION (Hidden, Driven, R01 or OwnerPlay). No hook is installed by default; the
+      repo's is scripts/prelaunch-hold/Test-MeetingHold.ps1;
+    - -HoldPollMinutes (default 0, off): Driven, R01 and OwnerPlay re-run that hook every N minutes in the background while
+      the game is up, and only WARN (actions.log, -NotifyCommand) on a non-zero exit or a timeout; the game is left alone;
     - -ScenarioReport <scenario-report.json>: when its ledger.trading is true, Hidden and Driven write
       {"IFExchangeTrading":true} to <run>\appdata\IndustrialFrontier\settings.json before the launch;
     - owns only what it started: the launcher (pid and start time, written to run.json right at launch) and the
@@ -95,6 +98,8 @@ param(
     [string]$ScenarioReport,
     # Every launching mode: run right before the launch when it exists (hidden, 60 s at most); non-zero exit refuses.
     [string]$PrelaunchHold = (Join-Path $HOME '.if-prelaunch-hold.ps1'),
+    # Driven, R01 and OwnerPlay: re-run the hold hook every N minutes while the game is up; warns only. 0 is off.
+    [ValidateRange(0, 240)][int]$HoldPollMinutes = 0,
     [string]$RunDir,
     [ValidateRange(10, 90)][int]$MaxMinutes = 50,
     # OwnerPlay only: the released player zip of -Release; downloaded from the GitHub release into <WorkDir>\packages when
@@ -609,15 +614,65 @@ function Test-R01Preflight([ValidateSet('Driven', 'Hidden')][string]$Mode = 'Dri
 
 # The generic pre-launch hold hook, right before every launch (Hidden, Driven, R01, OwnerPlay): when -PrelaunchHold exists
 # it runs in a hidden child PowerShell (this one's executable) for at most $PrelaunchHoldSeconds; a non-zero exit code or
-# a timeout refuses the launch like any preflight problem. Absent: the launch goes on. The repo ships no hook.
+# a timeout refuses the launch like any preflight problem. Absent: the launch goes on. None is installed by default.
 $script:PrelaunchHoldSeconds = 60
+function Start-HoldProcess {
+    $env:IF_VC_ACTION = $Action
+    try {
+        Start-Process -FilePath (Get-Process -Id $PID).Path -WindowStyle Hidden -PassThru `
+            -ArgumentList ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}"' -f $PrelaunchHold)
+    } finally { Remove-Item -LiteralPath env:IF_VC_ACTION -ErrorAction SilentlyContinue }
+}
+
+# -HoldPollMinutes: the same hook again while the game is up. Never blocks the run, never fatal, never touches the game:
+# it only warns. Update-HoldPoll is called from the run's wait loops and does nothing until Start-HoldPoll.
+$script:HoldPoll = $null
+function Start-HoldPoll {
+    if ($HoldPollMinutes -le 0) { return }
+    if (-not $PrelaunchHold -or -not (Test-Path -LiteralPath $PrelaunchHold -PathType Leaf)) { Write-Step 'no pre-launch hold hook: -HoldPollMinutes does nothing'; return }
+    $script:HoldPoll = @{ due = [DateTime]::UtcNow.AddMinutes($HoldPollMinutes); process = $null; started = $null }
+}
+function Write-HoldWarning([string]$Text) {
+    Write-Step "WARNING: $Text; the game is left running"
+    Invoke-Notify 'warning' $Text
+}
+function Update-HoldPoll {
+    $poll = $script:HoldPoll
+    if (-not $poll) { return }
+    try {
+        $now = [DateTime]::UtcNow
+        if (-not $poll.process) {
+            if ($now -lt $poll.due) { return }
+            $poll.due = $now.AddMinutes($HoldPollMinutes)
+            $poll.process = Start-HoldProcess
+            $null = $poll.process.Handle
+            $poll.started = $now
+        } elseif ($poll.process.HasExited) {
+            $code = $poll.process.ExitCode
+            $poll.process = $null
+            if ($code -eq 3) { Write-HoldWarning 'hold check: meeting now or soon (exit code 3)' }
+            elseif ($code -ne 0) { Write-HoldWarning "hold check failed (exit code $code)" }
+        } elseif (($now - $poll.started).TotalSeconds -ge $script:PrelaunchHoldSeconds) {
+            Stop-HoldProcess
+            Write-HoldWarning "hold check did not finish within $($script:PrelaunchHoldSeconds) s"
+        }
+    } catch {
+        $poll.process = $null
+        Write-Step "hold check could not run: $($_.Exception.Message)"
+    }
+}
+function Stop-HoldProcess {
+    if (-not $script:HoldPoll -or -not $script:HoldPoll.process) { return }
+    try { if (-not $script:HoldPoll.process.HasExited) { Stop-ProcessTree $script:HoldPoll.process.Id } } catch { }
+    $script:HoldPoll.process = $null
+}
+function Stop-HoldPoll { Stop-HoldProcess; $script:HoldPoll = $null }
+
 function Invoke-PrelaunchHold {
     if (-not $PrelaunchHold -or -not (Test-Path -LiteralPath $PrelaunchHold -PathType Leaf)) { Write-Step 'no pre-launch hold hook' ; return }
     if ($PrelaunchHold.Contains('"')) { Fail "the pre-launch hold hook path has a quote: $PrelaunchHold" }
-    try {
-        $hold = Start-Process -FilePath (Get-Process -Id $PID).Path -WindowStyle Hidden -PassThru `
-            -ArgumentList ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}"' -f $PrelaunchHold)
-    } catch { Fail ('the pre-launch hold hook could not be started ({0}): {1}' -f $_.Exception.Message, $PrelaunchHold) }
+    try { $hold = Start-HoldProcess }
+    catch { Fail ('the pre-launch hold hook could not be started ({0}): {1}' -f $_.Exception.Message, $PrelaunchHold) }
     if (-not $hold) { Fail ('the pre-launch hold hook could not be started: ' + $PrelaunchHold) }
     $null = $hold.Handle   # keeps the exit code readable once it has exited
     if (-not $hold.WaitForExit($script:PrelaunchHoldSeconds * 1000)) {
@@ -645,6 +700,7 @@ function Assert-R01Running {
     if (-not (Get-OwnedProcess $script:R.run)) { Stop-R01 'the game exited' }
     # Hidden only: the read-only focus monitor saw the game in the foreground. Fails the run (outcome 1), no focus tricks.
     if ($script:FocusWatch -and $script:FocusWatch.LiveOwnedSamples -gt 0) { throw 'VC-FOCUS: the game took the foreground (focus monitor)' }
+    Update-HoldPoll
 }
 $script:FocusWatch = $null
 
@@ -1491,6 +1547,7 @@ function Invoke-DevRun([ValidateSet('Driven', 'Hidden')][string]$Mode) {
             if ($driven) { Connect-Game $run } else { Connect-Game $run -Hidden }
             $script:R.run = $run
             if ($driven) { $script:InputGuard = { param($i, $c) Assert-R01InputGuard $i $c } }
+            if ($driven) { Start-HoldPoll }
             $ok = Invoke-StepRun $steps $Mode
             if ($ok -and -not $driven) {
                 $judged = Get-VCStepJudgedCount (Get-VCStepPlan $steps $Mode) $script:R.ran
@@ -1508,6 +1565,7 @@ function Invoke-DevRun([ValidateSet('Driven', 'Hidden')][string]$Mode) {
                 else { 'driver error: ' + $msg + ' @ ' + $_.InvocationInfo.PositionMessage } }
             if ($aborted) { Write-R01 "ABORTED: $aborted"; $outcome = 2 }
         }
+        Stop-HoldPoll
         # Hidden: the engine (and any other owned child) joins the owned set before the close, for the guard and the summary.
         if ($focusMonitor) {
             foreach ($o in @(Get-OwnedTree $run)) {
@@ -1525,6 +1583,7 @@ function Invoke-DevRun([ValidateSet('Driven', 'Hidden')][string]$Mode) {
         }
     } finally {
         Stop-OwnedOnExit 'the driver is exiting'
+        Stop-HoldPoll
         # Both threads stop on every path, after the owned processes were stopped.
         $script:FocusWatch = $null
         if ($focusMonitor) { $focusRaw = Stop-SE2FocusMonitor $focusMonitor }
@@ -1684,8 +1743,10 @@ function Invoke-OwnerPlay {
             $empty = 0
             $warnAt = [long]$run.deadlineTicks - [TimeSpan]::FromMinutes(5).Ticks
             $warned = $false
+            Start-HoldPoll
             while (-not $why) {
                 Start-Sleep -Seconds 2
+                Update-HoldPoll
                 if (-not $warned -and [DateTime]::UtcNow.Ticks -ge $warnAt) {
                     $warned = $true
                     Write-Step "closing in 5 min: the cap ($($run.deadlineUtc)) closes the game; only play progress in this disposable copy is lost"
@@ -1704,6 +1765,7 @@ function Invoke-OwnerPlay {
         $script:OwnsGame = $false
     } finally {
         Stop-OwnedOnExit 'the driver is exiting'
+        Stop-HoldPoll
     }
     $now = Get-NewestOwnerWrite
     $player = Get-SE2PlayerLogFacts (Join-Path $appData 'IndustrialFrontier\logs')

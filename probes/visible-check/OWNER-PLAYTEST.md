@@ -14,6 +14,8 @@ minutes. The result is a short note: pass, or what broke and where.
 
 Right before the launch, the pre-launch hold hook runs if `~\.if-prelaunch-hold.ps1` exists (or the file given with
 `-PrelaunchHold <file>`): hidden, at most 60 s. A non-zero exit code or a timeout refuses the launch. No file, no hold.
+With the meeting hold installed (`scripts/prelaunch-hold/README.md`), exit code 3 means a meeting is on or near and 4 that
+the calendar could not be checked. `-HoldPollMinutes N` re-checks while you play and only warns.
 OwnerPlay is the only mode where you play: the other modes (Hidden, Driven, R01, R01Preflight) are agent checks; README.md,
 Modes, has their exact commands.
 
