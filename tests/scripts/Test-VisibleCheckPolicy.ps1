@@ -296,10 +296,10 @@ Assert-True ((Get-VCPauseOutcome $null 0 3) -ceq 'redo' -and (Get-VCPauseOutcome
 # Every step of a step file runs inside Invoke-R01Step.
 Assert-True ((Get-DriverFunction 'Invoke-StepRun').Extent.Text.Contains('$passed = Invoke-R01Step $id $title { Invoke-StepBody $stepDef }')) 'every step file step runs in Invoke-R01Step'
 Assert-True ((Get-DriverFunction 'Invoke-R01Click').Extent.Text.Contains('Send-LeftClick { if ($Commit) { $Commit.What = $ControlName; $script:R.commit = $Commit } }')) 'the commit is recorded when the button goes down'
-foreach ($needle in @("Invoke-R01Click 'IfPanelExchangeConfirm' `$commit", "Invoke-R01Click 'IfPanelExchangeApplyBind' @{ Kind = 'bind'")) {
+foreach ($needle in @("Invoke-R01Click 'IfPanelExchangeConfirm' `$commit", "Invoke-R01Click 'IfPanelExchangeBind' @{ Kind = 'bind'")) {
     Assert-True ($driver.Contains($needle)) "committing click not marked: $needle"
 }
-# The step file's committing clicks (set-up Apply, trading on and off, allow-untested on and off) carry the same kinds, and
+# The step file's committing clicks (trading on and off, allow-untested on and off) carry the same kinds, and
 # the click action hands them to Invoke-R01Click.
 Assert-True ((Get-DriverFunction 'Invoke-StepAction').Extent.Text.Contains("`$done = Invoke-R01Click ([string](Get-VCStepField `$StepAction 'control')) (ConvertTo-VCCommit (Get-VCStepField `$StepAction 'commit'))")) 'the click action passes its commit to Invoke-R01Click'
 $r01Steps = [IO.File]::ReadAllText($r01StepsPath) | ConvertFrom-Json
@@ -307,7 +307,7 @@ $commitClicks = @(foreach ($st in @($r01Steps.steps)) { foreach ($a in @(Get-VCS
     if ([string](Get-VCStepField $a 'type') -ceq 'click' -and $null -ne (Get-VCStepField $a 'commit')) {
         $cm = ConvertTo-VCCommit (Get-VCStepField $a 'commit')
         '{0}={1}{2}' -f (Get-VCStepField $a 'control'), $cm.Kind, $(if ($cm.ContainsKey('Expected')) { ':' + $cm.Expected } else { '' }) } } })
-Assert-True (($commitClicks -join ',') -ceq 'IfPanelAllowUntested=untested:True,IfPanelExchangeTrading=trading:True,IfPanelExchangeApplyBind=setup,IfPanelExchangeTrading=trading:False,IfPanelAllowUntested=untested:False') ('r01.steps.json committing clicks: ' + ($commitClicks -join ','))
+Assert-True (($commitClicks -join ',') -ceq 'IfPanelAllowUntested=untested:True,IfPanelExchangeTrading=trading:True,IfPanelExchangeTrading=trading:False,IfPanelAllowUntested=untested:False') ('r01.steps.json committing clicks: ' + ($commitClicks -join ','))
 Assert-True (@(Test-VCStepFile $r01Steps).Count -eq 0) 'r01.steps.json is a valid step file'
 Assert-True ((Get-DriverFunction 'Resume-R01Commit').Extent.Text.Contains('if ($count -gt [int]$Commit.Count) {')) 'a receipt that landed during the pause fails the trade step'
 Assert-True (-not ((Get-DriverFunction 'Resume-R01Commit').Extent.Text -match 'Invoke-R01Click|Send-')) 'resuming never clicks or types'
@@ -371,7 +371,7 @@ foreach ($m in [regex]::Matches($driver, "Invoke-R01Click '([A-Za-z]+)'")) {
     Assert-True (Test-VCClickName $m.Groups[1].Value) ("driver clicks a control outside the allowlist: " + $m.Groups[1].Value)
 }
 foreach ($denied in @('IfLedgerAdvance', 'IfLedgerInitialize', 'IfPanelEnable', 'IfPanelEnableConfirm', 'IfPanelExchangeAcknowledge',
-        'IfPanelExchangeConfirmAcknowledgement', 'IfPanelSaveReport', 'IfPanelHotkey', '', 'IfPanelExchangeCancelBind')) {
+        'IfPanelExchangeConfirmAcknowledgement', 'IfPanelSaveReport', 'IfPanelHotkey', '', 'IfPanelExchangeCancelBind', 'IfPanelExchangeSetUp', 'IfPanelExchangeApplyBind')) {
     Assert-True (-not (Test-VCClickName $denied)) "allowlist must refuse '$denied'"
 }
 Assert-True (-not $driver.Contains('IfLedgerAdvance') -and -not $driver.Contains('IfLedgerInitialize')) 'the driver must never name Advance or Initialize'
@@ -447,14 +447,17 @@ $d = [string][char]0x00B7
 Assert-True ((Find-VCItemIndex @("Quarry Exchange $d no port", "Foundry Exchange $d no port") 'Foundry') -eq 1) 'station item'
 Assert-True ((Find-VCItemIndex @('Buy', 'Sell') 'Sell') -eq 1) 'side item'
 Assert-True ((Find-VCItemIndex @('Buy', 'Sell') 'Hold') -eq -1) 'missing item'
-$rows = @("Cargo Container $d 4 m $d empty $d eligible", "Cargo Container $d 31 m $d 12 Iron Ore $d not eligible")
+$rows = @("Cargo Container $d 4 m $d empty $d Ready", "Cargo Container $d 31 m")
 Assert-True ((Find-VCCandidateIndex $rows 4.2) -eq 0) 'candidate by measured distance'
-Assert-True ((Find-VCCandidateIndex $rows 30.5) -eq -3) 'a matching row that is not eligible'
 Assert-True ((Find-VCCandidateIndex $rows 15) -eq -1) 'no row at that distance'
-Assert-True ((Find-VCCandidateIndex @("A $d 4 m $d empty $d eligible", "B $d 5 m $d empty $d eligible") 4.5) -eq -2) 'ambiguous rows refused'
-Assert-True ((Find-VCCandidateIndex @("A $d 1,204 m $d empty $d eligible") 1203) -eq 0) 'thousands separator parsed'
-Assert-True ((Find-VCCandidateIndex @("Cargo Container $d 4 m $d empty $d checking conveyors") 4) -eq -3) 'settling row waits'
-Assert-True ((Find-VCCandidateIndex @('Cargo Container - 4 m - empty - eligible') 4) -eq -1) 'only the panel separator counts'
+foreach ($status in 'Ready', 'Paused', 'Checking', "Can't check") {
+    Assert-True ((Find-VCCandidateIndex @("A $d 4 m $d 12 Iron Ore $d $status") 4) -eq 0) "status $status parsed"
+}
+Assert-True ((Find-VCCandidateIndex @("A $d 4 m $d empty $d Ready", "B $d 5 m $d empty $d Ready") 4.5) -eq -2) 'ambiguous rows refused'
+Assert-True ((Find-VCCandidateIndex @("A $d 1,204 m $d empty $d Ready") 1203) -eq 0) 'thousands separator parsed'
+Assert-True ((Find-VCCandidateIndex @("Cargo Container $d 4 m $d empty $d eligible") 4) -eq -3) 'a row without a status word is refused'
+Assert-True ((Find-VCCandidateIndex @('') 4) -eq -1) 'no card, no match'
+Assert-True ((Find-VCCandidateIndex @('Cargo Container - 4 m - empty - Ready') 4) -eq -1) 'only the panel separator counts'
 
 # Load.
 Assert-True (Test-VCLoadVerdict (New-State)).Pass 'the seed loads'

@@ -1039,11 +1039,6 @@ function Resume-R01Commit($Commit) {
             if ($Commit.Side -ceq 'Sell') { $v = Get-R01SellVerdict $Commit.Before $after $v }
             return New-VCVerdict $v.Pass ($v.Detail + $note)
         }
-        'setup' {
-            $o = Wait-R01State { param($x) (Test-VCSetUpVerdict $x).Pass } 30 'Exchange set up (resumed)'
-            $v = Test-VCSetUpVerdict $(if ($o) { $o } else { Get-R01Fresh })
-            return New-VCVerdict $v.Pass ($v.Detail + $note)
-        }
         'bind' {
             $o = Wait-R01State { param($x) (Test-VCBindVerdict $x $Commit.Station).Pass } 30 "$($Commit.Station) bound (resumed)"
             $s = if ($o) { $o } else { Get-R01Fresh }
@@ -1094,6 +1089,13 @@ function Invoke-R01Step([string]$Step, [string]$How, [scriptblock]$Body) {
     $false
 }
 
+# The first line of the bind card ("<name> . <N> m . <contents> . <status>"), empty while no card shows.
+function Get-R01BindCardLine($State) {
+    $c = Get-VCControl $State 'IfPanelExchangeBindCard'
+    if ((Get-VCProp $c 'visible') -ne $true) { return '' }
+    ([string](Get-VCProp $c 'text') -split "`r?`n")[0]
+}
+
 function Invoke-R01Bind([string]$Station, [string]$StationPrefix, [bool]$Both) {
     if (-not (Invoke-R01Tab 'Exchange')) { return New-VCVerdict $false 'Exchange tab' }
     $s = Wait-R01State { param($x) Test-VCClickable (Get-VCControl $x 'IfPanelExchangeBindStation') } 20 'bind station list'
@@ -1101,28 +1103,42 @@ function Invoke-R01Bind([string]$Station, [string]$StationPrefix, [bool]$Both) {
     $index = Find-VCItemIndex @(Get-VCProp (Get-VCControl $s 'IfPanelExchangeBindStation') 'items') $StationPrefix
     if ($index -lt 0) { return New-VCVerdict $false "no single bind station item '$StationPrefix'" }
     if (-not (Select-R01Combo 'IfPanelExchangeBindStation' $index)) { return New-VCVerdict $false 'could not select the bind station' }
-    # The candidate row whose distance is the probe's measured character-to-port distance, once eligible (the host's
-    # conveyor settle window can take a minute). Refresh list when the row is missing.
-    $candidate = -1; $sw = [Diagnostics.Stopwatch]::StartNew(); $lastRefresh = 0; $items = @()
+    # The crate whose distance is the probe's measured character-to-port distance (the host's conveyor settle window can
+    # take a minute). Done when the card already shows it; else it is picked from "Choose another". Refresh list when
+    # no crate is at that distance.
+    $onCard = $false; $candidate = -1; $sw = [Diagnostics.Stopwatch]::StartNew(); $lastRefresh = 0; $items = @(); $card = ''
     while ($sw.Elapsed.TotalSeconds -lt 150) {
         $s = Get-R01Fresh 'bind candidates'
         $meters = Get-VCProp (Get-VCPort $s $Station) 'fromCharacterMeters'
         $items = @(Get-VCProp (Get-VCControl $s 'IfPanelExchangeBindCandidate') 'items')
+        $card = Get-R01BindCardLine $s
         $candidate = if ($null -ne $meters) { Find-VCCandidateIndex $items ([double]$meters) } else { -1 }
-        if ($candidate -ge 0 -or $candidate -eq -2) { break }
+        if ($candidate -eq -2) { break }
+        $onCard = $null -ne $meters -and (Find-VCCandidateIndex @($card) ([double]$meters)) -eq 0
+        if ($onCard -or $candidate -ge 0) { break }
         if ($candidate -eq -1 -and $sw.Elapsed.TotalSeconds - $lastRefresh -gt 20) {
             $lastRefresh = $sw.Elapsed.TotalSeconds
             $null = Invoke-R01Click 'IfPanelExchangeRefreshBind'
         }
         Start-Sleep -Seconds 2
     }
-    if ($candidate -lt 0) { return New-VCVerdict $false ("no eligible candidate row for the {0} port (code {1}; rows: {2})" -f $Station, $candidate, ($items -join ' | ')) }
-    if (-not (Select-R01Combo 'IfPanelExchangeBindCandidate' $candidate)) { return New-VCVerdict $false 'could not select the candidate' }
-    if (-not (Wait-R01State { param($x) Test-VCClickable (Get-VCControl $x 'IfPanelExchangeBind') } 10 'Bind port enabled')) { return New-VCVerdict $false 'Bind port not enabled' }
-    # Bind port only offers the binding (OfferBind); Apply commits it (ApplyBind).
-    if (-not (Invoke-R01Click 'IfPanelExchangeBind')) { return New-VCVerdict $false 'Bind port click' }
-    if (-not (Wait-R01State { param($x) Test-VCClickable (Get-VCControl $x 'IfPanelExchangeApplyBind') } 10 'Apply shown')) { return New-VCVerdict $false 'Apply not shown' }
-    if (-not (Invoke-R01Click 'IfPanelExchangeApplyBind' @{ Kind = 'bind'; Station = $Station; Both = $Both })) { return New-VCVerdict $false 'Apply click' }
+    if ($candidate -eq -2 -or (-not $onCard -and $candidate -lt 0)) { return New-VCVerdict $false ("no single bindable crate for the {0} port (code {1}; card: {2}; rows: {3})" -f $Station, $candidate, $card, ($items -join ' | ')) }
+    if (-not $onCard) {
+        # The button toggles the list: click it only while the list is hidden.
+        if ((Get-VCProp (Get-VCControl (Get-R01Fresh) 'IfPanelExchangeBindCandidate') 'visible') -ne $true) {
+            if (-not (Invoke-R01Click 'IfPanelExchangeChooseAnother')) { return New-VCVerdict $false 'Choose another click' }
+        }
+        if (-not (Wait-R01State { param($x) Test-VCClickable (Get-VCControl $x 'IfPanelExchangeBindCandidate') } 10 'candidate list shown')) { return New-VCVerdict $false 'candidate list not shown' }
+        if (-not (Select-R01Combo 'IfPanelExchangeBindCandidate' $candidate)) { return New-VCVerdict $false 'could not select the candidate' }
+        # The committing click binds what the card shows: it must show the wanted crate first.
+        if (-not (Wait-R01State { param($x) $m = Get-VCProp (Get-VCPort $x $Station) 'fromCharacterMeters'
+                    $null -ne $m -and (Find-VCCandidateIndex @(Get-R01BindCardLine $x) ([double]$m)) -eq 0 } 10 'card shows the crate')) {
+            return New-VCVerdict $false ('the card does not show the chosen crate: ' + (Get-R01BindCardLine (Get-R01Fresh)))
+        }
+    }
+    if (-not (Wait-R01State { param($x) Test-VCClickable (Get-VCControl $x 'IfPanelExchangeBind') } 10 'Make this my port enabled')) { return New-VCVerdict $false 'Make this my port not enabled' }
+    # One click commits (and sets up the Exchange in a world with none).
+    if (-not (Invoke-R01Click 'IfPanelExchangeBind' @{ Kind = 'bind'; Station = $Station; Both = $Both })) { return New-VCVerdict $false 'Make this my port click' }
     $after = Wait-R01State { param($x) (Test-VCBindVerdict $x $Station).Pass } 30 "$Station bound"
     if (-not $after) { return Test-VCBindVerdict (Get-R01Fresh) $Station }
     Test-VCBindVerdict $after $Station

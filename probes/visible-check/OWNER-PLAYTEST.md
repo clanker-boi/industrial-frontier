@@ -33,16 +33,17 @@ port has a dock pad 20 m away: one connector facing the ship's side, and NOT on 
 ## Checklist
 
 1. Open the panel with **Ctrl+Shift+I**. In Settings, turn on Frontier Exchange trading.
-2. Exchange tab: **Set up Exchange**, then Apply.
-3. Bind the Quarry port: bind station Quarry, pick the container beside you, Bind port, Apply. The list shows only
-   containers that can be ports. A "N nearby containers can't be ports. Why?" line explains the hidden ones.
+2. Exchange tab: there is no separate set-up step; binding your first port sets up the Exchange. (Released v0.2.3 and
+   older differ: press Set up Exchange and Apply first, and confirm each bind with Bind port, then Apply.)
+3. Bind the Quarry port: bind station Quarry and check that the card shows the container beside you. If it does not,
+   press Choose another and pick it. Then press **Make this my port**: that one click binds, with no confirmation.
 4. Buy at the Quarry: Quarry, Buy, a quantity (for example 30), Preview, Confirm. The ore lands in the Quarry port.
 5. Move the ore into the ship's cargo container by hand (open the port container and the ship's container, then drag).
 6. Fly the ship. Dock at the Quarry pad by connector (it locks), then unlock the connector and fly off.
 7. Fly to the Foundry, 2.3 km ahead. Dock at the Foundry pad by connector, then **unlock the connector**.
 8. Unload by hand into the Foundry port.
-9. Bind the Foundry port (Refresh list, bind station Foundry, pick its container, Bind port, Apply). Both bindings show,
-   2 km or more apart. If the container is not listed, open the "Why?" line and note its reason.
+9. Bind the Foundry port (Refresh list, bind station Foundry, check the card, **Make this my port**). Both bindings show,
+   2 km or more apart. If no container can be a port, note the reasons the tab lists.
 10. Sell at the Foundry: Foundry, Sell, the same quantity, Preview, Confirm. Note the credits and the Foundry bid.
 11. Wait a few minutes (two or three economy ticks). The Foundry bid should drop after your sale, then climb back.
 12. Optional: use the panel's own buttons as you normally would (scroll, tabs, Close).

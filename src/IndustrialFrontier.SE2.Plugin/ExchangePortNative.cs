@@ -335,6 +335,14 @@ internal sealed class ExchangePortNative(Session server, SessionAgeClock clock) 
 
     public string? DisplayName(object handle) => Inventory(handle).Entity.TryGetLocalizedDisplayName();
 
+    // The game stores the block type's name until a rename overwrites it; a blank one counts as not renamed.
+    public bool? IsNamed(object handle) =>
+        Inventory(handle).Entity is var block && block.TryGet<FunctionalBlockComponent>() is { } functional
+        && block.TryGet<CubeBlockComponent>() is { } cube
+            ? !string.IsNullOrWhiteSpace(functional.DisplayName.RawText)
+              && functional.DisplayName.RawText != cube.Definition.LocalizableBlockTypeDisplayName.RawText
+            : null;
+
     public PortItemDefinition? ItemDefinition(string itemDefinitionId) => Item(itemDefinitionId) is { } item
         ? new PortItemDefinition(item.Guid.ToString("D"), item.IsStackable, item.IsDivisible, (decimal)item.MassPerUnit)
         : null;

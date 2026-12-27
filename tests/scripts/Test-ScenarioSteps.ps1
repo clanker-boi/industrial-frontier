@@ -35,17 +35,17 @@ Write-Host 'PASS: the shipped step files are ASCII, path-free and valid.'
 # ---- r01.steps.json is the R01 check: 15 counted steps in R01 order, the committing clicks, 30 units ----
 $r01 = Read-Doc 'r01.steps.json'
 $counted = @(Get-VCStepCountedIds $r01) + @('game-exit')
-Assert-True (($counted -join ',') -ceq 'load,open-panel,trading-on,setup,bind-quarry,buy-quarry,haul,teleport-foundry,bind-foundry,sell-foundry,bid-recovers,wheel,trading-off,close-panel,game-exit') ('R01 counted steps: ' + ($counted -join ','))
-Assert-True ($counted.Count -eq 15) "R01 counts 15 steps ($($counted.Count))"
+Assert-True (($counted -join ',') -ceq 'load,open-panel,trading-on,bind-quarry,buy-quarry,haul,teleport-foundry,bind-foundry,sell-foundry,bid-recovers,wheel,trading-off,close-panel,game-exit') ('R01 counted steps: ' + ($counted -join ','))
+Assert-True ($counted.Count -eq 14) "R01 counts 14 steps ($($counted.Count))"
 $allIds = @($r01.steps | ForEach-Object { $_.id })
-Assert-True (($allIds -join ',') -ceq 'load,open-panel,allow-untested,trading-on,setup,bind-quarry,buy-quarry,haul,teleport-foundry,bind-foundry,sell-foundry,bid-recovers,wheel,trading-off,untested-off,close-panel') ('R01 step order: ' + ($allIds -join ','))
+Assert-True (($allIds -join ',') -ceq 'load,open-panel,allow-untested,trading-on,bind-quarry,buy-quarry,haul,teleport-foundry,bind-foundry,sell-foundry,bid-recovers,wheel,trading-off,untested-off,close-panel') ('R01 step order: ' + ($allIds -join ','))
 Assert-True ([long]$r01.vars.units -eq [long]$script:VCTradeUnits) 'r01 trades the pinned VCTradeUnits'
 $allowStep = @($r01.steps | Where-Object { $_.id -ceq 'allow-untested' })[0]
 Assert-True ([string]$allowStep.when[0].path -ceq 'server.commandsPaused') 'allow-untested runs only when commands are paused'
 Assert-True ([string](@($r01.steps | Where-Object { $_.id -ceq 'untested-off' })[0].when[0].ranStep) -ceq 'allow-untested') 'untested-off runs only after allow-untested ran'
 $commits = @(foreach ($st in @($r01.steps)) { foreach ($a in @(Get-VCStepAllActions $st)) {
     if ([string](Get-VCStepField $a 'type') -ceq 'click' -and $null -ne (Get-VCStepField $a 'commit')) { [string]$st.id + ':' + (Get-VCStepField $a 'control') + '=' + (ConvertTo-VCCommit (Get-VCStepField $a 'commit')).Kind } } })
-Assert-True (($commits -join ',') -ceq 'allow-untested:IfPanelAllowUntested=untested,trading-on:IfPanelExchangeTrading=trading,setup:IfPanelExchangeApplyBind=setup,trading-off:IfPanelExchangeTrading=trading,untested-off:IfPanelAllowUntested=untested') ('R01 committing clicks: ' + ($commits -join ','))
+Assert-True (($commits -join ',') -ceq 'allow-untested:IfPanelAllowUntested=untested,trading-on:IfPanelExchangeTrading=trading,trading-off:IfPanelExchangeTrading=trading,untested-off:IfPanelAllowUntested=untested') ('R01 committing clicks: ' + ($commits -join ','))
 $trades = @(foreach ($st in @($r01.steps)) { foreach ($a in @(Get-VCStepAllActions $st)) { if ([string](Get-VCStepField $a 'type') -ceq 'trade') { "$($a.station)/$($a.side)/$($a.units)" } } })
 Assert-True (($trades -join ',') -ceq 'quarry/Buy/$units,foundry/Sell/$units') ('R01 trades: ' + ($trades -join ','))
 foreach ($st in @($r01.steps)) { foreach ($a in @(Get-VCStepAllActions $st)) {
@@ -117,6 +117,9 @@ Assert-Refused '{"id":"a","title":"t","actions":[{"type":"click","control":"IfPa
 Assert-Refused '{"id":"a","title":"t","actions":[{"type":"click","control":"IfPanelExchangeTrading","commit":{"kind":"setup"}}]}' "not 'setup'"
 Assert-Refused '{"id":"a","title":"t","actions":[{"type":"click","control":"IfPanelExchangeTrading","commit":{"kind":"trading"}}]}' 'needs expected true or false'
 Assert-Refused '{"id":"a","title":"t","actions":[{"type":"click","control":"IfPanelExchangePreview","commit":{"kind":"trading","expected":true}}]}' 'does not commit'
+foreach ($bindButton in 'IfPanelExchangeBind', 'IfPanelExchangeRebind') {
+    Assert-Refused ('{"id":"a","title":"t","actions":[{"type":"click","control":"' + $bindButton + '"}]}') 'commits: it needs commit'
+}
 Assert-Refused '{"id":"a","title":"t","actions":[{"type":"click","control":"IfPanelExchangeConfirm"}]}' 'clicked only by the trade action'
 Assert-Refused '{"id":"a","title":"t","actions":[{"type":"chord","keys":["Alt","F4"]}]}' 'keys must be one of the chords'
 Assert-Refused '{"id":"a","title":"t","actions":[{"type":"tab","header":"Secrets"}]}' "unknown tab 'Secrets'"
@@ -218,14 +221,14 @@ Write-Host 'PASS: every operator, var, before/now/snap reference, scale, offset 
 
 # ---- named verdicts through conditions ----
 $vs = ConvertTo-Obj ('{"schema":"if-visible-state/1","seq":3,"server":{"lastRequestSeq":2,"lastRequest":{"seq":2,"op":"teleport-foundry"},"tradingOptIn":true,"foundryPort":{"fromCharacterMeters":3.0}},' +
-    '"ui":{"panel":"Open","topLevel":true,"controls":[{"name":"IfPanelExchangeTrading","checked":true},{"name":"IfPanelExchangeSetUp","visible":true,"enabled":true,"box":[1,2,3,4]}]}}')
+    '"ui":{"panel":"Open","topLevel":true,"controls":[{"name":"IfPanelExchangeTrading","checked":true},{"name":"IfPanelExchangeBind","visible":true,"enabled":true,"box":[1,2,3,4]}]}}')
 $vctx = @{ State = $vs; Before = $null; Snaps = @{}; Vars = @{ requestSeq = [long]2 }; Ran = @{}; SettingsTrading = { $true } }
 Assert-True (Test-VCConditions @(ConvertTo-Obj '{"verdict":"Usable"}') $vctx).Pass 'Usable'
 Assert-True (Test-VCConditions @(ConvertTo-Obj '{"verdict":"Panel","open":true}') $vctx).Pass 'Panel'
 Assert-True (Test-VCConditions @(ConvertTo-Obj '{"verdict":"Trading","expected":true}') $vctx).Pass 'Trading reads settings.json through the script block'
 Assert-True (-not (Test-VCConditions @(ConvertTo-Obj '{"verdict":"Trading","expected":false}') $vctx).Pass) 'Trading off fails here'
 Assert-True (Test-VCConditions @(ConvertTo-Obj '{"verdict":"NearPort","station":"foundry"}') $vctx).Pass 'NearPort uses the last request seq'
-Assert-True (Test-VCConditions @(ConvertTo-Obj '{"verdict":"Clickable","control":"IfPanelExchangeSetUp"}') $vctx).Pass 'Clickable'
+Assert-True (Test-VCConditions @(ConvertTo-Obj '{"verdict":"Clickable","control":"IfPanelExchangeBind"}') $vctx).Pass 'Clickable'
 Assert-True (-not (Test-VCConditions @(ConvertTo-Obj '{"verdict":"Clickable","control":"IfPanelExchangeConfirm"}') $vctx).Pass) 'a missing control is not clickable'
 $miss = Test-VCConditions @(ConvertTo-Obj '{"verdict":"BidRecovery","station":"foundry","from":"snap:afterSell"}') $vctx
 Assert-True (-not $miss.Pass -and $miss.Detail.Contains('snapshot afterSell missing')) ('a verdict without its snapshot fails cleanly: ' + $miss.Detail)
@@ -251,7 +254,7 @@ $cm = ConvertTo-VCCommit (ConvertTo-Obj '{"kind":"bind","station":"foundry","bot
 Assert-True ($cm.Kind -ceq 'bind' -and $cm.Station -ceq 'foundry' -and $cm.Both -eq $true) 'a bind commit'
 Assert-True ($null -eq (ConvertTo-VCCommit $null)) 'no commit'
 # The redo/resume rule (Invoke-R01Step): a commit always resumes; without one a step is redone at most 3 times.
-Assert-True ((Get-VCPauseOutcome @{ Kind = 'setup' } 0) -ceq 'resume') 'a pause after a commit resumes'
+Assert-True ((Get-VCPauseOutcome @{ Kind = 'bind' } 0) -ceq 'resume') 'a pause after a commit resumes'
 Assert-True ((Get-VCPauseOutcome @{ Kind = 'receipt' } 3 3) -ceq 'resume') 'even after redos, a commit resumes and never redoes'
 Assert-True ((Get-VCPauseOutcome @{ Kind = 'request'; Seq = 4; Op = 'move-items' } 0) -ceq 'resume') 'a pause after a world-changing request resumes and never resends it'
 Assert-True ((@($script:VCStepCommittingRequestOps | Sort-Object) -join ',') -ceq (@($script:VCStepRequestOps | Where-Object { $_ -cne 'dump-port-facts' } | Sort-Object) -join ',')) 'every request op but the read-only dump-port-facts changes the world, so every one of those commits'

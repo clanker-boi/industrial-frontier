@@ -22,10 +22,11 @@ namespace IndustrialFrontier.SE2;
 /// - BoundPortDistances: the distance from this container to each port bound to a station, keyed by that port's key.
 ///   A null value, or no entry, means the host could not find that port. The rules use only the ports bound to OTHER
 ///   stations; extra entries are ignored.
+/// - IsNamed: the player gave the block its own name (null: the host cannot tell). Orders the suggestion only.
 /// </summary>
 public sealed record PortBindCandidate(string PortKey, string DisplayName, double DistanceMeters, bool? IsStatic,
     bool? IsCargoBlock, bool? ConveyorConnected, bool? IsLootContainer, IReadOnlyList<PortStack>? Contents,
-    IReadOnlyDictionary<string, double?>? BoundPortDistances, PortConveyorFacts? Conveyor = null);
+    IReadOnlyDictionary<string, double?>? BoundPortDistances, PortConveyorFacts? Conveyor = null, bool? IsNamed = null);
 
 /// <summary>
 /// The host's answer to "which containers can the player bind here". Candidates: the containers within
@@ -148,6 +149,14 @@ public sealed record PortBindEligibility(PortBindRefusal Refusal, bool Rebind, P
 /// </summary>
 public static class PortBindRules
 {
+    /// <summary>The Exchange of a world that has none yet, for judging and surveying a first bind: no port is bound.
+    /// It is never published; BindStationPort creates the real one.</summary>
+    public static WorldExchange NoExchange { get; } = WorldExchange.Create(Guid.Empty.ToString("D"));
+
+    /// <summary>The ledger a bind is judged against: itself, or with <see cref="NoExchange"/> before set-up.</summary>
+    public static WorldLedger ForBinding(WorldLedger ledger) =>
+        ledger.Exchange is null ? ledger with { Exchange = NoExchange } : ledger;
+
     /// <summary>
     /// Whether the candidate can become the station's port. replacesPortKey is the player's intent: null for a first
     /// bind, else the current port the player saw, for a rebind. The ledger must have an Exchange and know the station

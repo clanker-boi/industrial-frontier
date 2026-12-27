@@ -43,7 +43,7 @@ $script:VCStepComparisonFields = @('path', 'op', 'value', 'tolerance', 'cmp', 'f
 # A click on one of these commits (Resume-R01Commit kinds): the step file must say which kind, so a pause after the button
 # went down waits on the result and never clicks again. Confirm is clicked only by the trade action (its receipt commit
 # needs the state right before Confirm).
-$script:VCStepCommitKinds = @{ IfPanelExchangeTrading = @('trading'); IfPanelAllowUntested = @('untested'); IfPanelExchangeApplyBind = @('setup', 'bind') }
+$script:VCStepCommitKinds = @{ IfPanelExchangeTrading = @('trading'); IfPanelAllowUntested = @('untested'); IfPanelExchangeBind = @('bind'); IfPanelExchangeRebind = @('bind') }
 $script:VCStepMacroOnlyClicks = @('IfPanelExchangeConfirm')
 # Named verdicts (VisibleCheck.Verdicts.ps1): their arguments; '?' marks an optional one.
 $script:VCStepVerdicts = @{

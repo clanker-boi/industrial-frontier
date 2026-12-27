@@ -65,7 +65,9 @@ public interface IExchangeBindHost
 
     /// <summary>
     /// On the server scene, recheck maySubmit and the same authority and settings as a trade, measure a FRESH survey
-    /// (never the panel's), then bind or rebind (<see cref="ExchangeBindCommands.Bind"/>). No port I/O beyond the
+    /// (never the panel's), then bind or rebind (<see cref="ExchangeBindCommands.Bind"/>). In a world with no Exchange
+    /// the same command sets it up first, from the item definition and clock read now (ADR-010 amendment 11), and the
+    /// host wakes the economy tick. No port I/O beyond the
     /// read-only survey. Publish the snapshot before invoking completed once, or pass null when the outcome is unknown.
     /// </summary>
     void SubmitBind(PortBindRequest request, Func<bool> maySubmit, Action<PortBindResult?> completed);
@@ -91,12 +93,13 @@ public static class ExchangeBindCommands
     }
 
     /// <summary>Bind or rebind from the host's fresh survey.</summary>
-    public static PortBindResult Bind(LedgerSessionState state, LedgerCaller caller, PortBindRequest request, PortBindSurvey? survey)
+    public static PortBindResult Bind(LedgerSessionState state, LedgerCaller caller, PortBindRequest request, PortBindSurvey? survey,
+        ExchangeSetUpFacts? setUp = null)
     {
         ArgumentNullException.ThrowIfNull(state);
         ArgumentNullException.ThrowIfNull(request);
         return state.BindStationPort(new(caller, request.SessionGeneration, request.ExpectedRevision), request.StationId,
-            request.PortKey, request.ReplacesPortKey, survey);
+            request.PortKey, request.ReplacesPortKey, survey, setUp);
     }
 }
 

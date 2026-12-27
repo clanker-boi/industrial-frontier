@@ -39,10 +39,10 @@ internal static class LedgerPortFacts
         var world = new ExchangePortNative(server, new SessionAgeClock(static () => Environment.TickCount64));
         var ledger = state.Capture().Ledger;
         var exchange = ledger?.Exchange;
-        var survey = exchange is null ? null : Safe(() => provider.SurveyBindCandidates(server, exchange));
+        var survey = ledger is null ? null : Safe(() => provider.SurveyBindCandidates(server, exchange ?? PortBindRules.NoExchange));
         var player = Safe(() => world.LocalPlayerPosition());
-        var station = ledger is null || exchange is null ? null
-            : ledger.State.Stations.Select(s => s.Id).FirstOrDefault(id => exchange.Ports.All(p => p.StationId != id));
+        var station = ledger is null ? null
+            : ledger.State.Stations.Select(s => s.Id).FirstOrDefault(id => exchange?.Ports.All(p => p.StationId != id) ?? true);
         var containers = new List<Dictionary<string, object?>>();
         var truncated = false;
         var grids = 0;
@@ -108,7 +108,7 @@ internal static class LedgerPortFacts
                         fact["surveyStatic"] = candidate.IsStatic;
                         if (ledger is not null && station is not null)
                         {
-                            var verdict = PortBindRules.Evaluate(ledger, station, null, candidate, survey);
+                            var verdict = PortBindRules.Evaluate(PortBindRules.ForBinding(ledger), station, null, candidate, survey);
                             fact["bindVerdictStation"] = station;
                             fact["bindVerdict"] = verdict.Refusal.ToString();
                         }

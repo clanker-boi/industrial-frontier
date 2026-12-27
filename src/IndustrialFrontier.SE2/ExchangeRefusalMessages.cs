@@ -8,7 +8,7 @@ public static class ExchangeRefusalMessages
     public const string PortNotBound = "Bind a port to this station before confirming an order.";
     public const string PortUnavailable = "The port quantity could not be read. Check the port and refresh the Exchange.";
     public const string PortBindingChanged = "The port binding changed. Select the station and review a new quote.";
-    public const string ExchangeNotSetUp = "Set up the Frontier Exchange for this world before placing an order.";
+    public const string ExchangeNotSetUp = "Make a cargo crate your port before placing an order.";
     public const string ExchangePaused = "The Exchange is paused. Resume trading before placing an order.";
     public const string PendingRecovery = "The ledger has an operation pending recovery. Save a bug report and do not place another order.";
     public const string PricesUpdated = "Exchange prices may have changed. Review the new quote and confirm it again.";

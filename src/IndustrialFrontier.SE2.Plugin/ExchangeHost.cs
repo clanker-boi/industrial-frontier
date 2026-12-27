@@ -201,7 +201,8 @@ internal sealed class ExchangeHost : IExchangePanelHost, IExchangeBindHost
     public PortBindSurveyRead? CaptureBindCandidates(WorldLedger ledger, Guid sessionGeneration)
     {
         var view = Volatile.Read(ref bindView);
-        if (!IsOpen(view) || ledger?.Exchange is not { } exchange || sessionGeneration == Guid.Empty) return null;
+        if (!IsOpen(view) || ledger is null || sessionGeneration == Guid.Empty) return null;
+        var exchange = ledger.Exchange ?? PortBindRules.NoExchange; // surveyed before set-up too: the first bind does both
         if (!ReadsAllowed())
         {
             StopReads();
@@ -265,12 +266,14 @@ internal sealed class ExchangeHost : IExchangePanelHost, IExchangeBindHost
         var epoch = Volatile.Read(ref cacheEpoch);
         if (!ReadsAllowed()) return;
         var generation = selected.State.SessionGeneration;
-        var exchange = selected.State.Capture().Ledger?.Exchange;
-        if (exchange is null)
+        var ledger = selected.State.Capture().Ledger;
+        if (ledger is null)
         {
             if (Publish(ref ports, new PortCache(generation, [], [], epoch), epoch)) Publish(ref survey, null, epoch);
             return;
         }
+        // Before set-up there is no bound port to read, but the nearby crates are still surveyed for the first bind.
+        var exchange = ledger.Exchange ?? PortBindRules.NoExchange;
         var observed = new List<ExchangePortObservation>(exchange.Ports.Length);
         var statuses = new List<ExchangePortStatus>(exchange.Ports.Length);
         foreach (var binding in exchange.Ports)
@@ -286,7 +289,7 @@ internal sealed class ExchangeHost : IExchangePanelHost, IExchangeBindHost
                 decisions.Log(binding.PortKey, ExchangeDecisionLines.Bound(binding.StationId, binding.PortKey, observation.Writers));
         }
         if (!Publish(ref ports, new PortCache(generation, exchange.Ports, observed.ToArray(), epoch, statuses.ToArray()), epoch)) return;
-        ReportPortSummary(FormattableString.Invariant(
+        if (ledger.Exchange is not null) ReportPortSummary(FormattableString.Invariant(
             $"Exchange ports read: {observed.Count} of {exchange.Ports.Length} bound; writers {(observed.Count == 0 ? "none" : string.Join(",", observed.Select(o => o.Observation.Writers)))}."),
             epoch);
         if (!maySurvey || !SurveyDue(generation, exchange.Ports, out var view)) return;
@@ -397,20 +400,25 @@ internal sealed class ExchangeHost : IExchangePanelHost, IExchangeBindHost
             // finds the ledger Active wakes it too: the first response may have been lost, and a wake is idempotent.
             result => result is { Accepted: true, Resumed: true });
 
+    // Server scene. The commodity and the economy tick's own clock (FrameTime): set-up anchors the economy clock at it,
+    // so no time before the set-up is caught up (ADR-010 amendment 7). Null with the reason when either is unreadable.
+    private ExchangeSetUpFacts? ReadSetUpFacts(LedgerHostCommands.Host selected, out string? unreadable)
+    {
+        unreadable = null;
+        var item = Read(() => provider.CommodityDefinitionId(selected.Server), "commodity definition");
+        if (string.IsNullOrEmpty(item)) unreadable = "The commodity definition could not be read.";
+        else if (new EconomyTickHost(selected.Server).TryReadElapsedSimulationMilliseconds(out var elapsed))
+            return new(item, elapsed);
+        else unreadable = "The game clock could not be read.";
+        return null;
+    }
+
     public void SubmitSetUp(ExchangeSetUpRequest request, Func<bool> maySubmit, Action<LedgerCommandResult?> completed) =>
         Run(request?.SessionGeneration ?? Guid.Empty, maySubmit, completed,
             refusal => new LedgerCommandResult(refusal, refusal.ToString(), null, null),
-            (selected, caller) =>
-            {
-                var item = Read(() => provider.CommodityDefinitionId(selected.Server), "commodity definition");
-                if (string.IsNullOrEmpty(item))
-                    return new LedgerCommandResult(LedgerCommandRefusal.NotReady, "The commodity definition could not be read.", null, null);
-                // The economy tick's own clock (FrameTime), read here on the server scene: set-up anchors the economy
-                // clock at it, so no time before the set-up is caught up (ADR-010 amendment 7).
-                return new EconomyTickHost(selected.Server).TryReadElapsedSimulationMilliseconds(out var elapsed)
-                    ? ExchangeBindCommands.SetUp(selected.State, caller, request!, item, elapsed)
-                    : new LedgerCommandResult(LedgerCommandRefusal.NotReady, "The game clock could not be read.", null, null);
-            },
+            (selected, caller) => ReadSetUpFacts(selected, out var unreadable) is { } facts
+                ? ExchangeBindCommands.SetUp(selected.State, caller, request!, facts.ItemDefinitionId, facts.ElapsedSimulationMilliseconds)
+                : new LedgerCommandResult(LedgerCommandRefusal.NotReady, unreadable, null, null),
             // The tick's gate cannot see the new Exchange until it next runs (ADR-010 amendment 4).
             result => result.Accepted);
 
@@ -419,15 +427,24 @@ internal sealed class ExchangeHost : IExchangePanelHost, IExchangeBindHost
             refusal => new PortBindResult(refusal, PortBindRefusal.None, refusal.ToString(), null, null, false),
             (selected, caller) =>
             {
-                // A FRESH survey on the server scene, never the panel's. No exchange: the ledger refuses, unmeasured.
-                var exchange = selected.State.Capture().Ledger?.Exchange;
-                var fresh = exchange is null ? null
-                    : Read(() => provider.SurveyBindCandidates(selected.Server, exchange), "bind survey");
-                var bound = ExchangeBindCommands.Bind(selected.State, caller, request!, fresh);
+                // A FRESH survey on the server scene, never the panel's. No ledger: the ledger command refuses, unmeasured.
+                var ledger = selected.State.Capture().Ledger;
+                var fresh = ledger is null ? null : Read(
+                    () => provider.SurveyBindCandidates(selected.Server, ledger.Exchange ?? PortBindRules.NoExchange), "bind survey");
+                // The first bind of a world also sets the Exchange up (ADR-010 amendment 11).
+                ExchangeSetUpFacts? setUp = null;
+                if (ledger is { Exchange: null })
+                {
+                    setUp = ReadSetUpFacts(selected, out var unreadable);
+                    if (setUp is null)
+                        return new PortBindResult(LedgerCommandRefusal.NotReady, PortBindRefusal.None, unreadable, null, null, false);
+                }
+                var bound = ExchangeBindCommands.Bind(selected.State, caller, request!, fresh, setUp);
                 if (decisions.Enabled) decisions.Log("bind", ExchangeDecisionLines.Bind(request!, bound));
                 return bound;
             },
-            _ => false);
+            // A set-up is new to the tick's gate, as in SubmitSetUp; a plain bind or rebind is not.
+            result => result is { Accepted: true, SetUp: true });
 
     private void Run<TResult>(Guid sessionGeneration, Func<bool> maySubmit, Action<TResult?> completed,
         Func<LedgerCommandRefusal, TResult> refuse, Func<LedgerHostCommands.Host, LedgerCaller, TResult> execute,

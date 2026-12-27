@@ -489,6 +489,51 @@ public sealed class ExchangeHostTests : IDisposable
         Assert.All(provider.OnServerScene, Assert.True);
     }
 
+    [Fact]
+    public void TheFirstBindSetsUpOnTheServerSceneAndWakesTheTickOnce()
+    {
+        Load(null);
+        var host = Host();
+        var revision = State.Capture().Revision;
+        provider.Survey = ExchangeBindingTests.Survey(ExchangeBindingTests.Candidate("port-quarry-2"));
+        var request = new PortBindRequest(State.SessionGeneration, revision, "quarry", "port-quarry-2", null);
+
+        var done = new Completions<PortBindResult>(server);
+        host.SubmitBind(request, () => true, done.Add);
+        Pump();
+        Assert.True(done.Single.Accepted, done.Single.Error);
+        Assert.True(done.Single.SetUp);
+        Assert.Equal(revision + 1, State.Capture().Revision);
+        Assert.Equal(Item, State.Capture().Ledger!.Exchange!.ItemDefinitionId);
+        Assert.Equal(688_814_122 / EconomyClock.Default.PeriodMilliseconds, State.Capture().Ledger!.State.Tick);
+        Assert.Equal(1, wakes);
+        Assert.Contains("survey", provider.Calls); // surveyed before any Exchange existed
+
+        // The repeat is stale: nothing published, no second wake.
+        var again = new Completions<PortBindResult>(server);
+        host.SubmitBind(request, () => true, again.Add);
+        Pump();
+        Assert.False(again.Single.Accepted);
+        Assert.Equal(revision + 1, State.Capture().Revision);
+        Assert.Equal(1, wakes);
+    }
+
+    [Fact]
+    public void AFirstBindWithAnUnreadableClockSetsNothingUp()
+    {
+        Load(null);
+        gameTime.FrameTime = TimeSpan.FromMilliseconds(-1);
+        var host = Host();
+        var before = State.Capture();
+        var done = new Completions<PortBindResult>(server);
+        host.SubmitBind(new(State.SessionGeneration, before.Revision, "quarry", "port-quarry-2", null), () => true, done.Add);
+        Pump();
+        Assert.Equal(LedgerCommandRefusal.NotReady, done.Single.Refusal);
+        Assert.Equal("The game clock could not be read.", done.Single.Error);
+        Assert.Same(before, State.Capture());
+        Assert.Equal(0, wakes);
+    }
+
     // ---- gates ------------------------------------------------------------------------------------------------------
 
     public static TheoryData<string, string> GateCases()

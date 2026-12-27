@@ -384,7 +384,7 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
 
     private PortBindSurveyRead? CaptureBindCandidates(WorldLedger? ledger, Guid generation)
     {
-        if (ledger?.Exchange is null || generation == Guid.Empty || !binder.IsBindingAvailable) return null;
+        if (ledger is null || generation == Guid.Empty || !binder.IsBindingAvailable) return null;
         try
         {
             var read = binder.CaptureBindCandidates(ledger, generation);
@@ -427,7 +427,7 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
     // After CaptureExchangePorts, which queues the refresh both are measured in.
     private IReadOnlyList<ExchangePortStatus> CaptureExchangeStatuses(WorldLedger? ledger, Guid generation)
     {
-        if (ledger?.Exchange is null || generation == Guid.Empty) return [];
+        if (ledger is null || generation == Guid.Empty) return [];
         try
         {
             var statuses = exchange.CapturePortStatuses(ledger, generation);
@@ -468,7 +468,7 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
         }
         var next = new LedgerPanelViewModel(selected.Factory, initial, exchangeTab, bindTab, new LedgerPanelActions(
             Request, OnModelDisposed, Enable, SaveBugReport, SetDiagnostics, SetAllowUntestedBuild, SetExchangeTrading,
-            SubmitExchange, AcknowledgeExchange, SubmitSetUp, SubmitBind, ShowBindView, RefreshBindSurvey, CopyText));
+            SubmitExchange, AcknowledgeExchange, SubmitBind, ShowBindView, RefreshBindSurvey, CopyText));
         Volatile.Write(ref model, next);
         try
         {
@@ -508,14 +508,8 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
             refusal => new StationAcknowledgeResult(refusal, null, null, null, false, false),
             result => exchangeTab.CompleteAcknowledgement(acknowledgement, result));
 
-    // R01 N1 binding. The host wakes the economy tick after an accepted set-up (R01 N1d, ExchangeHost), on the server
-    // scene right after the command; the panel does not wake it again. A bind or rebind does not change the tick.
-    private void SubmitSetUp(LedgerPanelViewModel source, ExchangeSetUpRequest request) =>
-        RunExchangeCommand<LedgerCommandResult>(source, request.SessionGeneration,
-            (maySubmit, completed) => binder.SubmitSetUp(request, maySubmit, completed),
-            refusal => new LedgerCommandResult(refusal, null, null, null),
-            result => bindTab.CompleteSetUp(request, result), () => binder.IsBindingAvailable);
-
+    // R01 N1 binding. The host wakes the economy tick after a bind that also set up the Exchange (ExchangeHost), on the
+    // server scene right after the command; the panel does not wake it again. Any other bind does not change the tick.
     private void SubmitBind(LedgerPanelViewModel source, PortBindRequest request) =>
         RunExchangeCommand<PortBindResult>(source, request.SessionGeneration,
             (maySubmit, completed) => binder.SubmitBind(request, maySubmit, completed),
@@ -817,7 +811,6 @@ internal sealed record LedgerPanelActions(
     Action<bool> SetExchangeTrading,
     Action<LedgerPanelViewModel, ExchangeConfirmation> SubmitExchange,
     Action<LedgerPanelViewModel, ExchangeAcknowledgement> AcknowledgeExchange,
-    Action<LedgerPanelViewModel, ExchangeSetUpRequest> SubmitSetUp,
     Action<LedgerPanelViewModel, PortBindRequest> SubmitBind,
     Action<LedgerPanelViewModel, bool> ShowBindView,
     Action<LedgerPanelViewModel> RefreshBindSurvey,

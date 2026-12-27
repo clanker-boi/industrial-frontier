@@ -1,0 +1,51 @@
+{
+  "$schema": "./scenario.schema.json",
+  "schema": "if-scenario/1",
+  "name": "no-eligible",
+  "description": "R02 port card: the only containers within 50 m are a ship's (not static), so nothing can be a port. The station crate is 600 m away.",
+  "world": "SurvivalNOFTUE",
+  "prefix": "IF-SC-",
+  "settleSeconds": 65,
+  "ledger": {
+    "active": true,
+    "exchange": false,
+    "trading": true
+  },
+  "stations": [
+    {
+      "name": "A",
+      "port": "AP",
+      "isolated": true
+    }
+  ],
+  "ships": [
+    {
+      "name": "S",
+      "template": "atmo-hauler",
+      "anchor": "A",
+      "offset": {
+        "right": 600
+      },
+      "dampeners": false,
+      "owned": true,
+      "dropMargin": 0.5
+    }
+  ],
+  "character": {
+    "anchor": "S",
+    "offset": {
+      "right": 6
+    }
+  },
+  "gates": {
+    "distances": [
+      {
+        "from": "AP",
+        "to": "SC",
+        "min": 500,
+        "max": 700
+      }
+    ],
+    "maxDriftMeters": 0.25
+  }
+}

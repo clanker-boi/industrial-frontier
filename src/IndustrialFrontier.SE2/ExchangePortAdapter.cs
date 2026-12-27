@@ -116,6 +116,9 @@ public interface IExchangePortWorld
     /// <summary>The block's display name for the panel, or null.</summary>
     string? DisplayName(object handle);
 
+    /// <summary>True when a player renamed the block; null when unknown. Orders the suggestion only.</summary>
+    bool? IsNamed(object handle);
+
     /// <summary>The live item definition, or null when it does not resolve.</summary>
     PortItemDefinition? ItemDefinition(string itemDefinitionId);
 
@@ -417,7 +420,8 @@ public static class ExchangePorts
         return new PortBindCandidate(key, string.IsNullOrWhiteSpace(name) ? CargoBlocks[slot.BlockDefinitionId] : name, meters,
             slot.GridStatic, IsCargoBlock: true, conveyor, Safe(() => world.IsLootGenerated(slot.Handle)),
             Safe(() => world.Contents(slot.Handle))?.Stacks?.ToArray(), distances,
-            isolation == PortWriters.Isolated ? null : Safe(() => world.ConveyorFacts(slot.Handle)));
+            isolation == PortWriters.Isolated ? null : Safe(() => world.ConveyorFacts(slot.Handle)),
+            Safe(() => world.IsNamed(slot.Handle)));
     }
 
     private static T? Safe<T>(Func<T?> read)

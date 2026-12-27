@@ -1,0 +1,148 @@
+{
+  "schema": "if-steps/1",
+  "name": "two-crates-one-linked",
+  "description": "The isolated crate is suggested although the linked one is nearer. Driven mode (real input, needs the owner's permission). The launcher adds game-exit.",
+  "steps": [
+    {
+      "id": "load",
+      "title": "the seed loads: Active ledger, no Exchange, a character",
+      "actions": [
+        {
+          "type": "load",
+          "seconds": 420
+        }
+      ],
+      "pass": [
+        {
+          "path": "server.characterFound",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "server.ledgerMode",
+          "op": "eq",
+          "value": "Active"
+        },
+        {
+          "path": "server.exchange",
+          "op": "eq",
+          "value": false
+        }
+      ],
+      "stopOnFail": true
+    },
+    {
+      "id": "open-panel",
+      "title": "Ctrl+Shift+I opens the panel",
+      "actions": [
+        {
+          "type": "chord",
+          "keys": [
+            "Ctrl",
+            "Shift",
+            "I"
+          ],
+          "unless": [
+            {
+              "path": "ui.panel",
+              "op": "eq",
+              "value": "Open"
+            }
+          ]
+        }
+      ],
+      "pass": [
+        {
+          "verdict": "Panel",
+          "open": true
+        }
+      ],
+      "timeoutSeconds": 15,
+      "stopUnless": [
+        {
+          "path": "ui.panel",
+          "op": "eq",
+          "value": "Open"
+        }
+      ]
+    },
+    {
+      "id": "bind-once",
+      "title": "after the settle window one click on the card's button sets the Exchange up and binds IF-SC-AP",
+      "actions": [
+        {
+          "type": "tab",
+          "header": "Exchange",
+          "failDetail": "Exchange tab"
+        },
+        {
+          "type": "wait",
+          "seconds": 100,
+          "until": [
+            {
+              "verdict": "Clickable",
+              "control": "IfPanelExchangeBind"
+            }
+          ],
+          "failDetail": "bind button not offered"
+        },
+        {
+          "type": "snapshot",
+          "as": "card"
+        },
+        {
+          "type": "click",
+          "control": "IfPanelExchangeBind",
+          "commit": {
+            "kind": "bind",
+            "station": "quarry"
+          },
+          "failDetail": "bind click"
+        }
+      ],
+      "pass": [
+        {
+          "path": "server.exchange",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "server.bindings[station=quarry].key",
+          "op": "exists"
+        }
+      ],
+      "timeoutSeconds": 30,
+      "stopOnFail": true
+    },
+    {
+      "id": "bound-crate",
+      "title": "the bound key is IF-SC-AP's and there is exactly one binding",
+      "actions": [
+        {
+          "type": "request",
+          "op": "dump-port-facts",
+          "failDetail": "dump request not handled"
+        }
+      ],
+      "pass": [
+        {
+          "path": "server.lastRequestSeq",
+          "op": "eq",
+          "value": "$requestSeq"
+        },
+        {
+          "path": "server.bindings[station=quarry].key",
+          "op": "eq",
+          "value": {
+            "ref": "now:server.portFacts.containers[block='IF-SC-AP'].key"
+          }
+        },
+        {
+          "path": "server.bindings[1]",
+          "op": "absent"
+        }
+      ],
+      "timeoutSeconds": 20
+    }
+  ]
+}

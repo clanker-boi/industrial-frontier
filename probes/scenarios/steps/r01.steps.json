@@ -1,7 +1,7 @@
 {
   "schema": "if-steps/1",
   "name": "r01",
-  "description": "The R01 real-input check on the VisibleSeed save (Invoke-VisibleCheck.ps1 -Action R01, or -Action Driven -StepFile this file). Trading on, Exchange set up, both ports bound with the panel's bind flow, a Buy at the Quarry and a Sell at the Foundry with Preview and Confirm, the bid falling and recovering, the wheel, trading off. haul and teleport-foundry are Dev requests, not input. The launcher adds game-exit.",
+  "description": "The R01 real-input check on the VisibleSeed save (Invoke-VisibleCheck.ps1 -Action R01, or -Action Driven -StepFile this file). Trading on, both ports bound with one click each (the first also sets up the Exchange), a Buy at the Quarry and a Sell at the Foundry with Preview and Confirm, the bid falling and recovering, the wheel, trading off. haul and teleport-foundry are Dev requests, not input. The launcher adds game-exit.",
   "vars": { "units": 30 },
   "steps": [
     {
@@ -45,27 +45,13 @@
       "timeoutSeconds": 15
     },
     {
-      "id": "setup",
-      "title": "Exchange > Set up Exchange > Apply; server exchange = true, no bindings, not paused",
-      "actions": [
-        { "type": "tab", "header": "Exchange", "failDetail": "Exchange tab" },
-        { "type": "group", "unless": [ { "path": "server.exchange", "op": "eq", "value": true } ], "actions": [
-          { "type": "wait", "seconds": 20, "until": [ { "verdict": "Clickable", "control": "IfPanelExchangeSetUp" } ], "failDetail": "Set up Exchange not shown" },
-          { "type": "click", "control": "IfPanelExchangeSetUp", "failDetail": "Set up click" },
-          { "type": "wait", "seconds": 10, "until": [ { "verdict": "Clickable", "control": "IfPanelExchangeApplyBind" } ], "failDetail": "Apply not shown" },
-          { "type": "click", "control": "IfPanelExchangeApplyBind", "commit": { "kind": "setup" }, "failDetail": "Apply click" }
-        ] }
-      ],
-      "pass": [ { "verdict": "SetUp" } ],
-      "timeoutSeconds": 30
-    },
-    {
       "id": "bind-quarry",
-      "title": "Exchange > bind station Quarry, the candidate row at the probe-measured distance, Bind port > Apply; server binding = the seeded quarry port key",
+      "title": "Exchange > bind station Quarry, the crate at the probe-measured distance, Make this my port (also sets up the Exchange); server binding = the seeded quarry port key, Exchange not paused",
       "actions": [
         { "type": "bind", "station": "quarry", "prefix": "Quarry", "both": false, "unless": [ { "verdict": "Bind", "station": "quarry" } ] }
       ],
-      "pass": [ { "verdict": "Bind", "station": "quarry" } ]
+      "pass": [ { "verdict": "Bind", "station": "quarry" }, { "path": "server.exchange", "op": "eq", "value": true },
+        { "path": "server.paused", "op": "eq", "value": false } ]
     },
     {
       "id": "buy-quarry",
@@ -86,7 +72,7 @@
     },
     {
       "id": "bind-foundry",
-      "title": "Exchange > bind station Foundry (Refresh list), candidate at the probe-measured distance, Bind port > Apply; both bindings = the seeded keys, ports >= 2 km apart",
+      "title": "Exchange > bind station Foundry (Refresh list), the crate at the probe-measured distance, Make this my port; both bindings = the seeded keys, ports >= 2 km apart",
       "actions": [
         { "type": "group", "unless": [ { "verdict": "Bind", "station": "foundry" } ], "actions": [
           { "type": "tab", "header": "Exchange", "required": false },

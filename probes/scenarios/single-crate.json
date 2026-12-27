@@ -1,0 +1,31 @@
+{
+  "$schema": "./scenario.schema.json",
+  "schema": "if-scenario/1",
+  "name": "single-crate",
+  "description": "R02 port card: one isolated crate beside the character, no Exchange yet. The card names it and one click sets up and binds.",
+  "world": "SurvivalNOFTUE",
+  "prefix": "IF-SC-",
+  "settleSeconds": 65,
+  "ledger": {
+    "active": true,
+    "exchange": false,
+    "trading": true
+  },
+  "stations": [
+    {
+      "name": "A",
+      "port": "AP",
+      "isolated": true
+    }
+  ],
+  "character": {
+    "anchor": "A",
+    "offset": {
+      "right": 4
+    }
+  },
+  "gates": {
+    "distances": [],
+    "maxDriftMeters": 0.25
+  }
+}

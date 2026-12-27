@@ -226,3 +226,16 @@ example `r01.steps.json`). A new scenario that needs a visible step adds a step 
   facts for any hidden run. `visible-seed`, `flight-seed` and the ships' gates are proven.
 - The ledger is initialized from the fixture market only. Stations are limited to 8 and the fixture market has `quarry`
   and `foundry`.
+
+## R02 port card scenarios
+
+Three seeds with no Exchange and trading on, each with a Driven step file of the same name (real input, so the owner's
+permission is needed). None has been run yet.
+
+| Scenario | What it checks |
+|---|---|
+| `single-crate` | one click on the card sets the Exchange up and binds the only crate |
+| `two-crates-one-linked` | the isolated crate is bound although a linked one is nearer |
+| `no-eligible` | only a ship's (not static) crate is near: a reason, no bind button, no Exchange |
+
+A loot crate cannot be built by a scenario, so that refusal is covered by a contract test only.

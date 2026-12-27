@@ -515,6 +515,24 @@ December 9, 2026 decisions, recorded at R01 close-out. They cover PRs #108 to
   metadata-only stubs, immutable tags) and the owner's approval of the
   `release` environment are unchanged.
 
+## Amendment 11: the first bind sets up the Exchange (R02 slice 2)
+
+Accepted December 27, 2026. Design: [R02 ports and setup](../design/R02-PORTS-AND-SETUP.md).
+
+- There is no separate set-up step in the panel. A bind request against a ledger
+  with no Exchange sets it up and binds in one ledger command and one publish.
+  The request is unchanged: the server sees that no Exchange exists, and reads
+  the commodity and the economy tick's clock itself.
+- The checks are those of set-up and of bind, both on the server, with a fresh
+  survey. A refused bind publishes nothing, so it sets nothing up.
+- This changes amendment 7: the economy clock is anchored by the **first bind**.
+  No time before it is caught up. A later bind or rebind never moves the anchor.
+- The host wakes the tick after a bind that set the Exchange up (amendment 4).
+- Nothing binds on its own. The panel suggests one container and waits for a
+  click, sends one request per click, ignores a click while one is pending or
+  within a second of its outcome, and never sends a request again itself.
+- The set-up command alone remains for the Dev probes and tests.
+
 ## Not decided here
 
 - Whether S7 or S8 replaces or supplements binding (decision 1). For R01 the
