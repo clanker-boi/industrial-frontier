@@ -761,7 +761,6 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
         SetBindView(false);
         exchangeTab.Edit();
         exchangeTab.CancelAcknowledgement();
-        bindTab.Cancel();
         screenHandle = null;
         Volatile.Write(ref model, null);
         Volatile.Write(ref closing, false);
