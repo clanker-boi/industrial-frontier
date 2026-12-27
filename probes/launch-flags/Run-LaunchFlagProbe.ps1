@@ -94,8 +94,14 @@ if ($PluginDir) { $start.EnvironmentVariables['IF_FPROBE_LOG_DIR'] = $probeLogs 
 $logs = Join-Path $appData 'Temp/Logs'
 $fhDir = Join-Path $appData 'Temp/FrameHistory'
 . (Join-Path $PSScriptRoot '../../scripts/SE2.HiddenLaunchGate.ps1')
-$null = Assert-SE2HiddenLaunchAllowed -LockHeld $false
-$process = [Diagnostics.Process]::Start($start)
+. (Join-Path $PSScriptRoot '../../scripts/SE2.FocusMonitor.ps1')
+# Read-only gate and focus monitor, as in Test-SE2Lifecycle.ps1: no foreground guard and no lock here.
+Initialize-SE2FocusMonitor
+$launchGate = Assert-SE2HiddenLaunchAllowed
+$focusMonitor = Start-SE2FocusMonitor
+$focusRaw = $null; $focusHit = $false; $gateStop = $null
+try { $process = [Diagnostics.Process]::Start($start) } catch { $focusMonitor.Stop(); throw }
+$focusMonitor.AddOwned($process.Id)
 $owned = [Collections.Generic.HashSet[int]]::new(); $null = $owned.Add($process.Id)
 $foreign = [Collections.Generic.HashSet[int]]::new(); $reporters = [Collections.Generic.HashSet[int]]::new()
 $visible = [Collections.Generic.List[string]]::new()
@@ -108,7 +114,10 @@ try {
         $all = @(Get-CimInstance Win32_Process -Filter "Name = 'SpaceEngineers2.exe'")
         $running = @($all | Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf($root, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and
             ($owned.Contains([int]$_.ProcessId) -or $owned.Contains([int]$_.ParentProcessId)) })
-        foreach ($c in $running) { $null = $owned.Add([int]$c.ProcessId) }
+        foreach ($c in $running) { $null = $owned.Add([int]$c.ProcessId); $focusMonitor.AddOwned([int]$c.ProcessId) }
+        if ($focusMonitor.AnyForeground([int[]]@($owned))) { $focusHit = $true; break }
+        # Until the world has loaded, stop if the start became unsafe or the PC is in use again.
+        if ($null -eq $loadedAt) { $gateStop = Get-SE2HiddenLaunchStop $launchGate; if ($gateStop) { break } }
         foreach ($o in $all) {
             $id = [int]$o.ProcessId; if ($owned.Contains($id)) { continue }
             if ($owned.Contains([int]$o.ParentProcessId) -and $o.CommandLine -and $o.CommandLine.Contains('-forceEnableCrashReporting')) {
@@ -141,13 +150,16 @@ try {
         Start-Sleep -Milliseconds 500
     } while ($true)
 } finally {
-    if (-not $finished) {
+    try { if (-not $finished) {
         $rem = @(Get-CimInstance Win32_Process -Filter "Name = 'SpaceEngineers2.exe'" | Where-Object {
             $owned.Contains([int]$_.ProcessId) -and $_.CommandLine -and $_.CommandLine.IndexOf($root, [StringComparison]::OrdinalIgnoreCase) -ge 0 })
         foreach ($c in $rem) { Stop-Process -Id $c.ProcessId -ErrorAction SilentlyContinue; $stopped++ }
         foreach ($c in $rem) { try { $null = (Get-Process -Id $c.ProcessId -ErrorAction Stop).WaitForExit(15000) } catch { } }
-    }
+    } } finally { $focusRaw = Stop-SE2FocusMonitor $focusMonitor }
 }
+$focus = Get-SE2FocusSummary -Events $focusRaw.events -SampleCount $focusRaw.sampleCount -OwnedPids @($owned) `
+    -IntervalMs $focusRaw.intervalMs -LiveOwnedSamples $focusRaw.liveOwnedSamples -EventsTruncated:$focusRaw.eventsTruncated
+$focusViolation = Get-SE2FocusViolationMessage $focus
 $exitCode = $(if ($process.HasExited) { $process.ExitCode } else { $null })
 $allLogs = @(Get-ChildItem -LiteralPath $appData -Recurse -Filter *.log -File -ErrorAction SilentlyContinue)
 $interesting = @(foreach ($l in $allLogs) { Select-String -LiteralPath $l.FullName -Pattern '\[FrameHistory\]|\[SpikeCapture\]|Optick|enableFrameHistory|captureSpikes' |
@@ -178,5 +190,9 @@ $summary = [ordered]@{
     ownerDataNewestWriteBefore = $ownerBefore; ownerDataNewestWriteAfter = $ownerAfter; ownerDataUntouched = ($ownerBefore -eq $ownerAfter)
     se2ProcessesLeft = @(Get-Process SpaceEngineers2 -ErrorAction SilentlyContinue).Count
 }
+$summary['focus'] = $focus; $summary['focusDetail'] = Get-SE2FocusDetail $focusRaw; $summary['launchGate'] = Get-SE2LaunchGateRecord $launchGate $gateStop
 $summary | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $root 'probe-summary.json') -Encoding utf8
 $summary | ConvertTo-Json -Depth 6
+if ($focusViolation) { throw $focusViolation }
+if ($focusHit) { throw 'The focus monitor saw the game in the foreground; this launch FAILS.' }
+if ($gateStop) { throw ('HIDDEN LAUNCH STOPPED: ' + $gateStop + '. The game was stopped; this is NOT a pass.') }

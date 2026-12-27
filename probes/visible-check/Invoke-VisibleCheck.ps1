@@ -59,7 +59,7 @@
       event only while the game is still the foreground), then the run pauses: <run>\PAUSED, delete it to resume (once);
     - never takes the foreground (no focus call, foreground lock, thread-input attach or synthetic Alt; Driven, R01 and OwnerPlay
       only. Hidden takes no guard and no lock either: the read-only SE2.HiddenLaunchGate.ps1 refuses the launch while the PC
-      is in use or a terminal is in front, and the read-only SE2.FocusMonitor.ps1 detects; it
+      is in use or a terminal is in front, and stops it for the same reasons until the world has loaded; the read-only SE2.FocusMonitor.ps1 detects; it
       stops the run (outcome 1) as soon as the game takes the foreground, and again at the end): at the start and after a
       resume, when the game is not in front it writes "click the SE2 title bar once" into PAUSED and actions.log, waits
       for the game in front plus 5 s without input, removes that PAUSED itself, and only then takes its input baseline;
@@ -173,7 +173,9 @@ public static class VcNative {
     [DllImport("user32.dll", SetLastError = true)] public static extern uint SendInput(uint n, INPUT[] inputs, int size);
     public static uint LastInput() { var i = new LASTINPUTINFO(); i.cbSize = 8; GetLastInputInfo(ref i); return i.dwTime; }
     // Both are the same 32-bit millisecond clock (GetTickCount); the age wraps with it.
-    public static uint Now() { return unchecked((uint)Environment.TickCount); }
+    // Not the .NET tick count: since .NET 11 that one leaves out the time the PC slept.
+    [DllImport("kernel32.dll")] private static extern uint GetTickCount();
+    public static uint Now() { return GetTickCount(); }
     public static uint InputAgeMs() { return unchecked(Now() - LastInput()); }
     public static string Describe(INPUT i) {
         if (i.type == 1) return "key scan 0x" + i.u.ki.wScan.ToString("X2") + ((i.u.ki.dwFlags & 2u) != 0 ? " up" : " down");
@@ -513,12 +515,15 @@ function Connect-Game($run, [switch]$NoMove, [switch]$Hidden) {
             if (Test-Path -LiteralPath $StopFile) { Stop-R01 'STOP file while the game was loading' }
             if (Test-Path -LiteralPath $PauseFile) { Stop-R01 'pause file while the game was loading' }
             if (Test-CodRunning) { Stop-R01 'a cod process started while the game was loading' }
+            Assert-HiddenStart
             Start-Sleep -Milliseconds 500
         }
     }
     if (-not $engine) { Stop-R01 'no engine window after 300 s' }
     $p = $engine
     $run.pid = $p.Id; $run.startTicks = $p.StartTime.ToUniversalTime().Ticks
+    # Hidden: the engine is watched from here on, before it creates its window.
+    if ($script:FocusWatch) { $script:FocusWatch.AddOwned($p.Id) }
     Save-Run $run
     Write-Step "engine pid $($p.Id)"
     if ($Hidden) { Write-Step 'hidden window: not moved, no input baseline (this run sends no input)'; return }
@@ -647,8 +652,19 @@ function Assert-R01Running {
     if (-not (Get-OwnedProcess $script:R.run)) { Stop-R01 'the game exited' }
     # Hidden only: the read-only focus monitor saw the game in the foreground. Fails the run (outcome 1), no focus tricks.
     if ($script:FocusWatch -and $script:FocusWatch.LiveOwnedSamples -gt 0) { throw 'VC-FOCUS: the game took the foreground (focus monitor)' }
+    Assert-HiddenStart
 }
 $script:FocusWatch = $null
+
+# Hidden only, from the start until the world has loaded (Invoke-StepLoad clears it): the read-only launch gate again. New
+# input, a full-screen program or an unsafe foreground aborts the run, which closes the game.
+$script:HiddenGate = $null
+$script:HiddenGateStop = $null
+function Assert-HiddenStart {
+    if (-not $script:HiddenGate) { return }
+    $stop = Get-SE2HiddenLaunchStop $script:HiddenGate
+    if ($stop) { $script:HiddenGateStop = $stop; $script:HiddenGate = $null; Stop-R01 ('hidden launch stopped: ' + $stop) }
+}
 
 function Get-R01Window {
     $p = Get-OwnedProcess $script:R.run
@@ -796,7 +812,7 @@ function Read-R01State {
 }
 
 # Waits for a FRESH state (a newer seq) that satisfies $Until; $null on timeout. Guards run every poll. -Loading (the world
-# load, before any input and before the input baseline): only the stop conditions, so the owner may use the PC meanwhile.
+# load, before any input and before the input baseline): only the stop conditions, so the owner may use the PC meanwhile (Driven; a Hidden start stops on any input).
 function Wait-R01State([scriptblock]$Until, [int]$Seconds, [string]$What, [switch]$Loading) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $last = $null
@@ -1171,6 +1187,7 @@ function Invoke-R01Trade([string]$Station, [string]$StationPrefix, [string]$Side
 function Invoke-StepLoad([int]$LoadSeconds = 420) {
     $s = Wait-R01State { param($x) (Get-VCProp $x.server 'characterFound') -eq $true -and $null -ne (Get-VCProp $x.server 'ledgerMode') } $LoadSeconds 'world loaded' -Loading
     if (-not $s) { Stop-R01 "the world did not load (no visible state with a character in $LoadSeconds s)" }
+    $script:HiddenGate = $null
     if ($script:R.noInput) { return }
     Wait-R01Ready 'start'
     $null = Assert-R01Guard
@@ -1470,14 +1487,15 @@ function Invoke-DevRun([ValidateSet('Driven', 'Hidden')][string]$Mode) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     Invoke-PrelaunchHold
     # Hidden only: read-only foreground sampling, detection only (see SE2.FocusMonitor.ps1). No guard, no lock.
-    $focusMonitor = $null; $focusRaw = $null; $focusStop = $null
+    $focusMonitor = $null; $focusRaw = $null; $focusStop = $null; $hiddenGate = $null
     $ownedFocusPids = [Collections.Generic.HashSet[int]]::new()
     try {
         # From the launch on, every way out (return, throw, exit, Ctrl+C) passes the finally below.
         $script:OwnedRun = $run          # the in-memory record is what every exit path stops (run.json is a copy)
         if (-not $driven) {
             # Read-only gate: refuses while the PC is in use or the hidden game could take the foreground.
-            $null = Assert-SE2HiddenLaunchAllowed -LockHeld $false
+            $script:HiddenGate = Assert-SE2HiddenLaunchAllowed
+            $hiddenGate = $script:HiddenGate
             $focusMonitor = Start-SE2FocusMonitor
             $script:FocusWatch = $focusMonitor
         }
@@ -1530,7 +1548,7 @@ function Invoke-DevRun([ValidateSet('Driven', 'Hidden')][string]$Mode) {
     } finally {
         Stop-OwnedOnExit 'the driver is exiting'
         # Both threads stop on every path, after the owned processes were stopped.
-        $script:FocusWatch = $null
+        $script:FocusWatch = $null; $script:HiddenGate = $null
         if ($focusMonitor) { $focusRaw = Stop-SE2FocusMonitor $focusMonitor }
     }
     $focus = $null; $focusViolation = $null
@@ -1550,6 +1568,7 @@ function Invoke-DevRun([ValidateSet('Driven', 'Hidden')][string]$Mode) {
         probeErrors = @(Get-Content -LiteralPath $obs -ErrorAction SilentlyContinue | Where-Object { $_ -match '"errorType":"[^"]' } | Select-Object -Last 20) }
     if ($focusRaw) {
         $summary['focus'] = $focus; $summary['focusDetail'] = Get-SE2FocusDetail $focusRaw;
+        $summary['launchGate'] = Get-SE2LaunchGateRecord $hiddenGate $script:HiddenGateStop
         $summary['focusViolation'] = $focusViolation; $summary['focusStop'] = $focusStop
     }
     $summary | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $resultFile -Encoding utf8

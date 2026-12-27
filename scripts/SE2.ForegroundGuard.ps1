@@ -80,7 +80,7 @@ public sealed class IFForegroundGuard : IDisposable
     private IntPtr lastForeign = IntPtr.Zero;
     private int ownedDetections, lockAttempts, lockSuccesses, lastLockError;
     private long firstLockMs = -1;
-    private bool everLocked, released, stopped;
+    private bool everLocked, lastLockHeld, released, stopped;
     public IFForegroundGuard(int intervalMs, int restoreCap, int detectionCap)
     {
         this.intervalMs = intervalMs; this.restoreCap = restoreCap; this.detectionCap = detectionCap;
@@ -116,6 +116,7 @@ public sealed class IFForegroundGuard : IDisposable
             bool ok = LockSetForegroundWindow(Lock);
             int error = ok ? 0 : Marshal.GetLastWin32Error();
             lockAttempts++;
+            lastLockHeld = ok;
             if (ok) { lockSuccesses++; everLocked = true; if (firstLockMs < 0) firstLockMs = clock.ElapsedMilliseconds; }
             else lastLockError = error;
             return ok ? 0 : (error == 0 ? -1 : error);
@@ -171,6 +172,9 @@ public sealed class IFForegroundGuard : IDisposable
     public bool WaitDetection(int timeoutMs) { return detected.WaitOne(timeoutMs); }
     public int LockAttempts { get { lock (gate) return lockAttempts; } }
     public int LockSuccesses { get { lock (gate) return lockSuccesses; } }
+    // Whether the latest attempt took the lock. Windows refuses a repeat by the holder too, which then reads as not held:
+    // the launch gate wants the safe side, not the running total.
+    public bool LastLockHeld { get { lock (gate) return lastLockHeld; } }
     public long FirstLockMs { get { lock (gate) return firstLockMs; } }
     public int LastLockError { get { lock (gate) return lastLockError; } }
     public bool Released { get { lock (gate) return released; } }
@@ -184,6 +188,7 @@ public sealed class IFForegroundGuard : IDisposable
         lock (gate)
         {
             stopped = true;
+            lastLockHeld = false;
             unlock = everLocked && !released;
             if (unlock) released = LockSetForegroundWindow(Unlock);
         }

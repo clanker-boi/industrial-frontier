@@ -383,9 +383,16 @@ function Invoke-SE2OwnedLaunch {
         # The game must not take the foreground: lock it, keep retrying, give it back (see SE2.ForegroundGuard.ps1).
         $foregroundGuard = Start-SE2ForegroundGuard -Exclude @($protected)
         $foregroundLock = Lock-SE2Foreground $foregroundGuard
-        $launchGate = Assert-SE2HiddenLaunchAllowed -LockHeld $foregroundLock.foregroundLocked -MinIdleMinutes $MinIdleMinutes
+        $launchGate = Assert-SE2HiddenLaunchAllowed -Guard $foregroundGuard -MinIdleMinutes $MinIdleMinutes
         $process = [Diagnostics.Process]::Start($start)
-    } catch { $null = Stop-SE2ForegroundGuard $foregroundGuard $foregroundLock; $focusMonitor.Stop(); throw }
+    } catch { $null = Stop-SE2ForegroundGuard $foregroundGuard $foregroundLock; $focusMonitor.Stop()
+        # Only the gate throws this, and it runs before the start: the record tells Test-DeviceWindow.ps1 that no game ran.
+        if ($null -eq $launchGate -and $_.Exception.Message.StartsWith('HIDDEN LAUNCH REFUSED: ')) {
+            [ordered]@{ runId = $runId; gameStarted = $false; reason = $_.Exception.Message } | ConvertTo-Json |
+                Set-Content -LiteralPath (Join-Path $root 'launch-refused.json') -Encoding utf8
+        }
+        throw
+    }
     $owned = [Collections.Generic.HashSet[int]]::new()
     $null = $owned.Add($process.Id)
     $focusMonitor.AddOwned($process.Id)
@@ -430,7 +437,7 @@ function Invoke-SE2OwnedLaunch {
             if ($focusHit) { break }
             # The game activates its window while it starts: until the world has loaded, stop if that became unsafe.
             if ($null -eq $worldLoadedAt) {
-                $gateStop = Get-SE2HiddenLaunchStop $launchGate ($foregroundGuard -and $foregroundGuard.LockSuccesses -gt 0)
+                $gateStop = Get-SE2HiddenLaunchStop $launchGate $foregroundGuard
                 if ($gateStop) { break }
             }
             foreach ($other in $all) {
@@ -582,8 +589,7 @@ function Invoke-SE2OwnedLaunch {
         foreach ($key in @($focus.Keys)) { $controllerResult[$key] = $focus[$key] }
         foreach ($key in @($focusDetail.Keys)) { $controllerResult[$key] = $focusDetail[$key] }
         foreach ($key in @($foregroundRecord.Keys)) { $controllerResult[$key] = $foregroundRecord[$key] }
-        $controllerResult['launchGate'] = [ordered]@{ idleSeconds = $launchGate.idleSeconds; foregroundRelation = $launchGate.relation
-            lockHeld = $launchGate.lockHeld; stopReason = $gateStop }
+        $controllerResult['launchGate'] = Get-SE2LaunchGateRecord $launchGate $gateStop
         if ($MeasurePerformance) { $controllerResult['performanceSamples'] = @($perfSamples.ToArray()) }
         $controllerResult | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $root $ControllerResultName) -Encoding utf8
     }
@@ -592,7 +598,7 @@ function Invoke-SE2OwnedLaunch {
         Write-Host $focusViolation -ForegroundColor Red
         if (-not $Observe) { throw $focusViolation }
     }
-    if ($gateStop) { throw ('HIDDEN LAUNCH STOPPED: ' + $gateStop + '. The game was stopped before the world loaded; this is NOT a pass.') }
+    if ($gateStop) { throw ('HIDDEN LAUNCH STOPPED: ' + $gateStop + '. The game was stopped; this is NOT a pass.') }
     if ($timedOut -and -not $Observe) { throw 'Owned test process timed out and was stopped. This is NOT a clean-shutdown pass.' }
     $reportRestartLogged = @(Get-ChildItem -LiteralPath $isolatedLogs -Filter 'SpaceEngineers2_*.log' -File -ErrorAction SilentlyContinue |
         Select-String -SimpleMatch 'Restarting To Report' -List).Count

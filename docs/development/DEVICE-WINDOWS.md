@@ -53,6 +53,9 @@ execution. An interrupted/in-flight case aborts resume for review rather than
 silently repeating it. Passed/Failed cases are retained; Blocked/Deferred cases
 may be reconsidered only for the same source/game/plan fingerprint. All known
 records are retained in each checkpoint, including later independent results.
+A game case also needs the hidden-launch gate: no keyboard or mouse input for
+-MinIdleMinutes (default 5) and a safe foreground. A refusal, or a stop during the
+start with verified cleanup, is Blocked. A focus violation still aborts the batch.
 See BATCH-RECOVERY.md. Do not delete evidence or retry failures to get a green run.
 
 Results: ignored artifacts/device-windows/<batch-id>/summary.json. Detailed guarded

@@ -123,7 +123,7 @@ function Test-SE2GuardWiring([string]$Source) {
     # Guard, lock and launch gate right before the one start, stop if the start throws, and stop in the launch's finally block
     # before the focus summary, so the guard's detections reach the verdict.
     $text = $Source -replace "`r`n", "`n"
-    $start = $text.IndexOf("        `$foregroundGuard = Start-SE2ForegroundGuard -Exclude @(`$protected)`n        `$foregroundLock = Lock-SE2Foreground `$foregroundGuard`n        `$launchGate = Assert-SE2HiddenLaunchAllowed -LockHeld `$foregroundLock.foregroundLocked -MinIdleMinutes `$MinIdleMinutes`n        `$process = [Diagnostics.Process]::Start(`$start)`n    } catch { `$null = Stop-SE2ForegroundGuard `$foregroundGuard `$foregroundLock; ")
+    $start = $text.IndexOf("        `$foregroundGuard = Start-SE2ForegroundGuard -Exclude @(`$protected)`n        `$foregroundLock = Lock-SE2Foreground `$foregroundGuard`n        `$launchGate = Assert-SE2HiddenLaunchAllowed -Guard `$foregroundGuard -MinIdleMinutes `$MinIdleMinutes`n        `$process = [Diagnostics.Process]::Start(`$start)`n    } catch { `$null = Stop-SE2ForegroundGuard `$foregroundGuard `$foregroundLock; `$focusMonitor.Stop()`n")
     $release = $text.IndexOf("            `$foregroundRecord = Stop-SE2ForegroundGuard `$foregroundGuard `$foregroundLock`n            `$focusRaw = Stop-SE2FocusMonitor `$focusMonitor")
     if ($start -lt 0 -or $release -lt $start) { return $false }
     # The outer finally holds an inner try (process cleanup) whose own finally stops both threads, so a throw in the
@@ -152,6 +152,11 @@ if ($env:OS -eq 'Windows_NT') {
     # A release is only possible after a lock; a taken lock may already be dropped by Windows on a click (unlock then fails).
     Assert-True (-not $record.foregroundLockReleased -or $record.foregroundGuardLockSuccesses -gt 0) 'A lock was released that was never taken.'
     Assert-True ($guard.TryLock() -eq -2) 'A stopped guard must refuse to lock.'
+    # The launch gate reads the latest attempt, not the running total: a refused repeat after a success is not held.
+    $single = New-Object IFForegroundGuard 25, 1, 1
+    foreach ($attempt in 1..3) { $code = $single.TryLock(); Assert-True ($single.LastLockHeld -eq ($code -eq 0)) "LastLockHeld must follow attempt $attempt ($code)." }
+    $single.Stop()
+    Assert-True (-not $single.LastLockHeld) 'A stopped guard holds no lock.'
     Assert-True ($record.foregroundGuardIntervalMs -eq 25) 'The guard must poll every 25 ms.'
     Assert-True (-not $guard.WaitDetection(0)) 'A guard with no owned PID must not signal a detection.'
     # Pure target rule: the give-back never goes to an owned or excluded process, a missing window or PID 0.
