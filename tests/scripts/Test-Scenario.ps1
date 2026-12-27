@@ -220,7 +220,7 @@ Write-Host 'PASS: build facts, the plan file, the settings file and scenario-rep
 
 # ---- the lifecycle runner wires the case and keeps it hidden ----
 $lifecycle = Get-Content -LiteralPath (Join-Path $repo 'scripts/Test-SE2Lifecycle.ps1') -Raw
-Assert-True ($lifecycle.Contains('''FlightSeed'', ''Scenario'')][string[]]$LedgerCase')) 'Scenario is a ledger case'
+Assert-True ($lifecycle.Contains('''FlightSeed'', ''Scenario'', ''SpawnedPort'')][string[]]$LedgerCase')) 'Scenario is a ledger case'
 Assert-True ($lifecycle -notmatch 'LedgerCase = @\([^)]*''Scenario''') 'Scenario is never in the default set'
 Assert-True ($lifecycle.Contains('New-SE2LedgerProbe -RunId $runId -Spike ''ScenarioCheck''') -and $lifecycle.Contains('(''-start:'' + $checkSave)')) 'the check loads the copy with the ScenarioCheck spike'
 Assert-True ($lifecycle.Contains('$scenario = Read-SE2Scenario $ScenarioFile') -and
