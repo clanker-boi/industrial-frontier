@@ -115,6 +115,9 @@ param(
     # characters, but quote them anyway. Waited on for at most 30 s (a script block runs in its own runspace and is
     # abandoned on timeout); a failure is logged and never stops the run.
     [object]$NotifyCommand = $null,
+    # Hidden only. Needs the owner's permission: hidden launches while the PC is locked. It has not been shown that the game
+    # renders, or leaves the focus alone, on a locked PC. It relaxes only the lock-screen check; every other gate rule applies.
+    [switch]$AllowLockedSession,
     # Watchdog only: the driver process it watches (pid and start time).
     [int]$DriverPid = 0,
     [long]$DriverTicks = 0
@@ -131,12 +134,14 @@ $Scripts = Join-Path $RepoRoot 'scripts'
 . (Join-Path $Scripts 'SE2.LedgerSmoke.ps1')
 . (Join-Path $Scripts 'SE2.FocusMonitor.ps1')
 . (Join-Path $Scripts 'SE2.HiddenLaunchGate.ps1')
+. (Join-Path $Scripts 'SE2.StopSweep.ps1')
 . (Join-Path $PSScriptRoot 'VisibleCheck.Verdicts.ps1')
 . (Join-Path $PSScriptRoot 'VisibleCheck.Steps.ps1')
 $StepsDir = Join-Path $RepoRoot 'probes/scenarios/steps'
 
 $WorkDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($WorkDir).TrimEnd('\', '/')
 if ($WorkDir -match '[\s";&|<>%^!]') { Write-Output "REFUSED: -WorkDir must not contain spaces, quotes, semicolons or shell metacharacters (& | < > % ^ !): $WorkDir"; exit 2 }
+if ($AllowLockedSession -and $Action -cne 'Hidden') { Write-Output 'REFUSED: -AllowLockedSession is only for -Action Hidden'; exit 2 }
 if ($WorkDir.StartsWith($RepoRoot, [StringComparison]::OrdinalIgnoreCase)) { Write-Output 'REFUSED: -WorkDir is inside the repo'; exit 2 }
 foreach ($name in 'LedgerBuildManifest', 'SeedSave', 'RunDir', 'StepFile', 'ScenarioReport', 'PrelaunchHold') {
     $v = Get-Variable -Name $name -ValueOnly
@@ -1487,14 +1492,14 @@ function Invoke-DevRun([ValidateSet('Driven', 'Hidden')][string]$Mode) {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     Invoke-PrelaunchHold
     # Hidden only: read-only foreground sampling, detection only (see SE2.FocusMonitor.ps1). No guard, no lock.
-    $focusMonitor = $null; $focusRaw = $null; $focusStop = $null; $hiddenGate = $null
+    $focusMonitor = $null; $focusRaw = $null; $focusStop = $null; $hiddenGate = $null; $sweep = $null
     $ownedFocusPids = [Collections.Generic.HashSet[int]]::new()
     try {
         # From the launch on, every way out (return, throw, exit, Ctrl+C) passes the finally below.
         $script:OwnedRun = $run          # the in-memory record is what every exit path stops (run.json is a copy)
         if (-not $driven) {
             # Read-only gate: refuses while the PC is in use or the hidden game could take the foreground.
-            $script:HiddenGate = Assert-SE2HiddenLaunchAllowed
+            $script:HiddenGate = Assert-SE2HiddenLaunchAllowed -AllowLockedSession:$AllowLockedSession
             $hiddenGate = $script:HiddenGate
             $focusMonitor = Start-SE2FocusMonitor
             $script:FocusWatch = $focusMonitor
@@ -1549,7 +1554,15 @@ function Invoke-DevRun([ValidateSet('Driven', 'Hidden')][string]$Mode) {
         Stop-OwnedOnExit 'the driver is exiting'
         # Both threads stop on every path, after the owned processes were stopped.
         $script:FocusWatch = $null; $script:HiddenGate = $null
-        if ($focusMonitor) { $focusRaw = Stop-SE2FocusMonitor $focusMonitor }
+        if ($focusMonitor) {
+            # Hidden: a stop may have landed while the launcher was starting the engine. Look again for a process of this run.
+            try {
+                if ($script:Launcher) {
+                    $sweep = Stop-SE2LateProcesses -Launcher $script:Launcher -AppData (Join-Path $RunDir 'appdata')
+                    foreach ($late in $sweep.foundPids) { $null = $ownedFocusPids.Add($late) }
+                }
+            } finally { $focusRaw = Stop-SE2FocusMonitor $focusMonitor }
+        }
     }
     $focus = $null; $focusViolation = $null
     if ($focusRaw) {
@@ -1558,6 +1571,12 @@ function Invoke-DevRun([ValidateSet('Driven', 'Hidden')][string]$Mode) {
             -EventsTruncated:$focusRaw.eventsTruncated
         $focusViolation = Get-SE2FocusViolationMessage $focus
         if ($focusViolation) { Write-R01 $focusViolation; $outcome = 1 }
+    }
+    $cleanupFailure = Get-SE2CleanupFailure $sweep
+    if ($cleanupFailure) { Write-R01 $cleanupFailure; $outcome = 1 }
+    elseif ($sweep -and $sweep.foundPids.Count) {
+        Write-R01 'a game process of this run was still there after the close and was stopped'
+        if ($outcome -eq 0) { $outcome = 1 }
     }
     $obs = Join-Path $RunDir 'ledger-observations.jsonl'
     $now = Get-NewestOwnerWrite
@@ -1568,6 +1587,7 @@ function Invoke-DevRun([ValidateSet('Driven', 'Hidden')][string]$Mode) {
         probeErrors = @(Get-Content -LiteralPath $obs -ErrorAction SilentlyContinue | Where-Object { $_ -match '"errorType":"[^"]' } | Select-Object -Last 20) }
     if ($focusRaw) {
         $summary['focus'] = $focus; $summary['focusDetail'] = Get-SE2FocusDetail $focusRaw;
+        $summary['cleanupVerified'] = $(if ($sweep) { $sweep.verified } else { $null }); $summary['cleanupFailure'] = $cleanupFailure
         $summary['launchGate'] = Get-SE2LaunchGateRecord $hiddenGate $script:HiddenGateStop
         $summary['focusViolation'] = $focusViolation; $summary['focusStop'] = $focusStop
     }

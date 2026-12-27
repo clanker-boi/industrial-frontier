@@ -169,11 +169,11 @@ function Test-DeviceGateRefusal {
     return ($GameProcesses -eq 0 -and (Test-DeviceExact $Refusal @{ runId=$RunId; gameStarted=$false }) -and
         [string]$Refusal.PSObject.Properties['reason'].Value -clike 'HIDDEN LAUNCH REFUSED: *')
 }
-# The gate stopped a start: the owned game is gone, nothing foreign ran, and the focus monitor saw no violation.
+# The gate stopped a start: the owned game is gone (checked again after the stop), nothing foreign ran, and the focus monitor saw no violation.
 function Test-DeviceGateStop {
     param($Controller, [string]$RunId, [int]$GameProcesses)
     if ($GameProcesses -ne 0 -or -not (Test-DeviceExact $Controller @{ runId=$RunId; timedOut=$false; foreignProcessCount=0
-        crashReporterCount=0; protectedProcessCount=0; focusViolation=$false; focusEvidenceComplete=$true; focusOwnedSamples=0; focusGuardOwnedDetections=0 })) { return $false }
+        crashReporterCount=0; protectedProcessCount=0; cleanupVerified=$true; focusViolation=$false; focusEvidenceComplete=$true; focusOwnedSamples=0; focusGuardOwnedDetections=0 })) { return $false }
     $gate = $Controller.PSObject.Properties['launchGate']
     if ($null -eq $gate -or $null -eq $gate.Value) { return $false }
     $reason = $gate.Value.PSObject.Properties['stopReason']

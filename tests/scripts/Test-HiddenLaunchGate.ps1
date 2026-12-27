@@ -46,6 +46,12 @@ Assert-True ($null -eq (Get-SE2IdleRefusal 300 5)) 'Five idle minutes must be en
 foreach ($state in 0, 2, 3, 4, 7, 8, -1) { Assert-True ([bool](Get-SE2NotificationRefusal $state)) "Notification state $state must be refused." }
 foreach ($state in 1, 5, 6) { Assert-True ($null -eq (Get-SE2NotificationRefusal $state)) "Notification state $state may go ahead." }
 
+# ---- locked PC ----
+foreach ($case in @(@('LockApp', 5, $true), @('LogonUI', 5, $true), @('browser', 1, $true), @('', 1, $true), @('browser', 5, $false), @('', 5, $false))) {
+    Assert-True ((Test-SE2LockedSession $case[0] $case[1]) -eq $case[2]) ('Wrong lock state for: ' + ($case -join ','))
+}
+Assert-True ([bool](Get-SE2LockedRefusal $true $false) -and $null -eq (Get-SE2LockedRefusal $true $true) -and $null -eq (Get-SE2LockedRefusal $false $false)) 'A locked PC is refused unless the switch allows it.'
+
 # ---- lock timeout rule ----
 foreach ($case in @(@(200000, 300, 900), @(1200000, 300, 900), @(0, 300, 60), @(-1, 300, 60), @(2147483647, -1, 60), @(2147483647, 2147400, 900))) {
     Assert-True ([bool](Get-SE2LockTimeoutRefusal $case[0] $case[1] $case[2] $false)) ('Lock timeout must be refused: ' + ($case -join ','))
@@ -55,12 +61,20 @@ Assert-True ($null -eq (Get-SE2LockTimeoutRefusal 1200001 300 900 $false)) 'A ti
 Assert-True ($null -eq (Get-SE2LockTimeoutRefusal 2147483647 4000 900 $false)) 'The usual timeout may go ahead.'
 
 # ---- rules together ----
-$good = @{ inputTick = 5; idleSeconds = 400; relation = 'other'; lockTimeoutMs = 2147483647; notificationState = 5 }
+$good = @{ inputTick = 5; idleSeconds = 400; relation = 'other'; lockTimeoutMs = 2147483647; notificationState = 5; locked = $false }
 Assert-True (@(Get-SE2ConditionRefusals $good $false 900).Count -eq 0) 'Safe conditions must pass.'
-foreach ($bad in @(@('relation', 'terminal', 0), @('lockTimeoutMs', 200000, 0), @('notificationState', 3, 1))) {
+foreach ($bad in @(@('relation', 'terminal', 0), @('lockTimeoutMs', 200000, 0), @('notificationState', 3, 1), @('locked', $true, 1))) {
     $changed = $good.Clone(); $changed[$bad[0]] = $bad[1]
     Assert-True (@(Get-SE2ConditionRefusals $changed $false 900).Count -eq 1) ($bad[0] + ' must refuse on its own.')
     Assert-True (@(Get-SE2ConditionRefusals $changed $true 900).Count -eq $bad[2]) ($bad[0] + ' with the lock held.')
+}
+
+# The switch lifts the lock-screen rule and nothing else.
+$lockedPc = $good.Clone(); $lockedPc.locked = $true; $lockedPc.notificationState = 1
+Assert-True (@(Get-SE2ConditionRefusals $lockedPc $false 900 $true).Count -eq 0) 'An allowed locked session must pass.'
+foreach ($bad in @(@('relation', 'terminal'), @('relation', 'none'), @('lockTimeoutMs', 200000), @('idleSeconds', -1), @('notificationState', 3))) {
+    $changed = $lockedPc.Clone(); $changed[$bad[0]] = $bad[1]
+    Assert-True (@(Get-SE2ConditionRefusals $changed $false 900 $true).Count -eq 1) ($bad[0] + ' must still refuse with the switch.')
 }
 
 # ---- read-only ----
@@ -89,6 +103,15 @@ foreach ($file in $hidden) {
     $text = Get-Content -LiteralPath $file.FullName -Raw
     Assert-True (Test-GateBeforeStart $text) ($file.Name + ' starts a hidden game without the gate.')
     Assert-True (-not (Test-GateBeforeStart ($text -replace 'Assert-SE2HiddenLaunchAllowed', 'Skipped'))) 'The wiring check missed a missing gate.'
+}
+# -AllowLockedSession: a plain switch in every launcher (off by default), passed to the gate, with the owner's permission named.
+foreach ($file in @($hidden | ForEach-Object { $_.FullName }) + (Join-Path $repo 'scripts/Test-DeviceWindow.ps1')) {
+    $errors = $null; $tokens = $null
+    $ast = [Management.Automation.Language.Parser]::ParseFile($file, [ref]$tokens, [ref]$errors)
+    $parameter = @($ast.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -ceq 'AllowLockedSession' })
+    $text = Get-Content -LiteralPath $file -Raw
+    Assert-True ($parameter.Count -eq 1 -and $parameter[0].StaticType -eq [switch] -and $null -eq $parameter[0].DefaultValue) ($file + ': -AllowLockedSession must be a switch without a default.')
+    Assert-True ($text.Contains("Needs the owner's permission") -and $text -match 'Assert-SE2HiddenLaunchAllowed[^\r\n]* -AllowLockedSession:\$AllowLockedSession') ($file + ': the switch must name the permission and reach the gate.')
 }
 $launcher = (Get-Content -LiteralPath (Join-Path $repo 'scripts/Test-SE2Lifecycle.ps1') -Raw) -replace "`r`n", "`n"
 Assert-True ($launcher.Contains("            if (`$focusHit) { break }`n") -and
@@ -138,7 +161,7 @@ if ($env:OS -eq 'Windows_NT') {
     # The recheck, with the live reading replaced.
     $script:fake = $good.Clone(); $script:fake.clock = 1000; $script:fake.inputTick = 500
     function Read-SE2LaunchConditions { param([hashtable]$Ancestry) return $script:fake.Clone() }
-    function New-State { return @{ ancestry = $live; start = $script:fake.Clone(); lockHeld = $false; inputTickChanged = $false; inputChangedAfterMs = $null; checks = 0 } }
+    function New-State { return @{ ancestry = $live; start = $script:fake.Clone(); lockHeld = $false; allowLockedSession = $false; inputTickChanged = $false; inputChangedAfterMs = $null; checks = 0 } }
     $state = New-State
     Assert-True ($null -eq (Get-SE2HiddenLaunchStop $state)) 'Unchanged conditions must not stop a launch.'
     $record = Get-SE2LaunchGateRecord $state $null
@@ -148,7 +171,11 @@ if ($env:OS -eq 'Windows_NT') {
     Assert-True ($null -eq (Get-SE2HiddenLaunchStop $state ([pscustomobject]@{ LastLockHeld = $true }))) 'A held lock covers a terminal in front.'
     $script:fake.relation = 'other'; $script:fake.notificationState = 3
     Assert-True ([bool](Get-SE2HiddenLaunchStop $state ([pscustomobject]@{ LastLockHeld = $true }))) 'A full-screen program must stop the launch.'
-    $script:fake.notificationState = 5; $script:fake.inputTick = 5700
+    $script:fake.notificationState = 5; $script:fake.locked = $true
+    Assert-True ((Get-SE2HiddenLaunchStop $state ([pscustomobject]@{ LastLockHeld = $true })) -clike '*locked*') 'Locking the PC during the start must stop the launch.'
+    $state.allowLockedSession = $true
+    Assert-True ($null -eq (Get-SE2HiddenLaunchStop $state) -and (Get-SE2LaunchGateRecord $state $null).allowLockedSession) 'The switch holds in the recheck and is recorded.'
+    $script:fake.locked = $false; $script:fake.inputTick = 5700
     $stop = Get-SE2HiddenLaunchStop $state ([pscustomobject]@{ LastLockHeld = $true })
     $record = Get-SE2LaunchGateRecord $state $stop
     Assert-True ($record.inputTickChanged -and $record.inputChangedAfterMs -eq 4700 -and $record.stopReason -ceq $stop) 'New input must stop the launch and be recorded with its time.'

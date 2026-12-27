@@ -15,16 +15,20 @@
 #      included), is a terminal or console client, is missing, or when the ancestry cannot be read to its root.
 #   4. Without a held foreground lock: refuse when the foreground lock timeout could run out during the start. After that
 #      much time without input, Windows lets any program take the foreground.
+#   5. The PC is not locked (LockApp or LogonUI in front, or notification state 1, which a screen saver also gives): the lock
+#      screen hides what is behind it, for example a terminal. -AllowLockedSession skips this rule only. It needs the owner's
+#      permission: it has not been shown that the game renders, or leaves the focus alone, on a locked PC.
 # "Held" means the guard's latest lock attempt succeeded. Windows refuses a repeat by the holder too (error 5), so a lock
 # usually counts as held only until the next attempt, 25 ms later. That is the safe side.
-# Until the world has loaded, every runner asks again: new input, or rule 2, 3 or 4, stops the launch.
+# Until the world has loaded, every runner asks again: new input, or rule 2, 3, 4 or 5, stops the launch.
 $script:SE2HiddenLaunchIdleMinutes = 5
 # Rule 4: the longest launch timeout of the runners before the start, and a short margin while it runs.
 $script:SE2StartupWindowSeconds = 900
 $script:SE2RecheckWindowSeconds = 60
 $script:SE2TerminalHosts = @('WindowsTerminal', 'OpenConsole', 'conhost', 'cmd', 'powershell', 'pwsh', 'Code', 'Code - Insiders', 'alacritty')
 $script:SE2AncestryRoots = @('explorer.exe', 'services.exe', 'svchost.exe')
-# QUNS_NOT_PRESENT, QUNS_ACCEPTS_NOTIFICATIONS, QUNS_QUIET_TIME. Refused: 2 busy (full screen), 3 Direct3D full screen,
+$script:SE2LockScreens = @('LockApp', 'LogonUI')
+# QUNS_NOT_PRESENT (rule 5 judges it), QUNS_ACCEPTS_NOTIFICATIONS, QUNS_QUIET_TIME. Refused: 2 busy (full screen), 3 Direct3D full screen,
 # 4 presentation, 7 Store app, and any value not known here.
 $script:SE2QuietNotificationStates = @(1, 5, 6)
 
@@ -123,6 +127,15 @@ function Get-SE2NotificationRefusal {
     if ($script:SE2QuietNotificationStates -contains $State) { return $null }
     return ('a full-screen program or a presentation may be running (notification state ' + $State + ')')
 }
+function Test-SE2LockedSession {
+    param([string]$ForegroundName, [int]$State)
+    return ($State -eq 1 -or $script:SE2LockScreens -contains $ForegroundName)
+}
+function Get-SE2LockedRefusal {
+    param([bool]$Locked, [bool]$AllowLockedSession)
+    if (-not $Locked -or $AllowLockedSession) { return $null }
+    return 'the PC is locked or shows a screen saver, which hides the program that is really in front'
+}
 function Get-SE2ForegroundRefusal {
     param([string]$Relation, [bool]$LockHeld)
     if ($LockHeld -or $Relation -ceq 'other') { return $null }
@@ -147,34 +160,36 @@ function Read-SE2LaunchConditions {
     $foreground = [IFHiddenLaunchGate]::ForegroundPid()
     $name = ''
     if ($foreground -gt 0) { try { $name = (Get-Process -Id $foreground -ErrorAction Stop).ProcessName } catch { } }
+    $notification = [IFHiddenLaunchGate]::NotificationState()
     # The input tick is read before the clock, so new input in between cannot look like input from the future.
     $tick = [IFHiddenLaunchGate]::LastInputTick()
     $clock = [IFHiddenLaunchGate]::Now()
     $age = [IFHiddenLaunchGate]::AgeMs($clock, $tick, [IFHiddenLaunchGate]::UptimeMs())
     return @{ clock = $clock; inputTick = $tick; idleSeconds = $(if ($age -ge 0) { $age / 1000.0 } else { -1 })
         relation = (Get-SE2ForegroundRelation $foreground $name $Ancestry)
-        lockTimeoutMs = [IFHiddenLaunchGate]::ForegroundLockTimeoutMs(); notificationState = [IFHiddenLaunchGate]::NotificationState() }
+        lockTimeoutMs = [IFHiddenLaunchGate]::ForegroundLockTimeoutMs(); notificationState = $notification
+        locked = (Test-SE2LockedSession $name $notification) }
 }
 
 # Pure: every reason, except the minimum idle time, why these conditions are unsafe.
 function Get-SE2ConditionRefusals {
-    param([hashtable]$Conditions, [bool]$LockHeld, [int]$WindowSeconds)
-    return @(@((Get-SE2NotificationRefusal $Conditions.notificationState), (Get-SE2ForegroundRefusal $Conditions.relation $LockHeld),
+    param([hashtable]$Conditions, [bool]$LockHeld, [int]$WindowSeconds, [bool]$AllowLockedSession)
+    return @(@((Get-SE2LockedRefusal $Conditions.locked $AllowLockedSession), (Get-SE2NotificationRefusal $Conditions.notificationState), (Get-SE2ForegroundRefusal $Conditions.relation $LockHeld),
         (Get-SE2LockTimeoutRefusal $Conditions.lockTimeoutMs $Conditions.idleSeconds $WindowSeconds $LockHeld)) | Where-Object { $_ })
 }
 
 # Throws unless a hidden launch may start now. -Guard: the running foreground guard, if this runner has one.
-# Returns the state that Get-SE2HiddenLaunchStop compares against and Get-SE2LaunchGateRecord reports.
+# -AllowLockedSession: rule 5, only with the owner's permission. Returns the state that Get-SE2HiddenLaunchStop compares against and Get-SE2LaunchGateRecord reports.
 function Assert-SE2HiddenLaunchAllowed {
-    param($Guard = $null, [ValidateRange(1, 240)][int]$MinIdleMinutes = $script:SE2HiddenLaunchIdleMinutes)
+    param($Guard = $null, [ValidateRange(1, 240)][int]$MinIdleMinutes = $script:SE2HiddenLaunchIdleMinutes, [switch]$AllowLockedSession)
     if ($env:OS -ne 'Windows_NT') { throw 'HIDDEN LAUNCH REFUSED: the gate needs Windows.' }
     Initialize-SE2HiddenLaunchGate
     $ancestry = Get-SE2ProcessAncestry @(Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, Name, CreationDate) $PID
     $now = Read-SE2LaunchConditions $ancestry
     $held = [bool]($Guard -and $Guard.LastLockHeld)
-    $reasons = @(@(Get-SE2IdleRefusal $now.idleSeconds $MinIdleMinutes) + @(Get-SE2ConditionRefusals $now $held $script:SE2StartupWindowSeconds) | Where-Object { $_ })
+    $reasons = @(@(Get-SE2IdleRefusal $now.idleSeconds $MinIdleMinutes) + @(Get-SE2ConditionRefusals $now $held $script:SE2StartupWindowSeconds $AllowLockedSession) | Where-Object { $_ })
     if ($reasons.Count) { throw ('HIDDEN LAUNCH REFUSED: ' + ($reasons -join '; ') + '. The game was not started.') }
-    return @{ ancestry = $ancestry; start = $now; lockHeld = $held; inputTickChanged = $false; inputChangedAfterMs = $null; checks = 0 }
+    return @{ ancestry = $ancestry; start = $now; lockHeld = $held; allowLockedSession = [bool]$AllowLockedSession; inputTickChanged = $false; inputChangedAfterMs = $null; checks = 0 }
 }
 
 # During the start, before the world has loaded: the reason to stop the launch now, or $null.
@@ -188,7 +203,7 @@ function Get-SE2HiddenLaunchStop {
         if ($now.inputTick -ge 0) { $State.inputChangedAfterMs = [IFHiddenLaunchGate]::AgeMs($now.inputTick, $State.start.clock, [IFHiddenLaunchGate]::UptimeMs()) }
         return 'the last keyboard or mouse input changed: the PC is in use again'
     }
-    $reasons = @(Get-SE2ConditionRefusals $now ([bool]($Guard -and $Guard.LastLockHeld)) $script:SE2RecheckWindowSeconds)
+    $reasons = @(Get-SE2ConditionRefusals $now ([bool]($Guard -and $Guard.LastLockHeld)) $script:SE2RecheckWindowSeconds $State.allowLockedSession)
     if ($reasons.Count) { return ($reasons -join '; ') }
     return $null
 }
@@ -199,6 +214,7 @@ function Get-SE2LaunchGateRecord {
     param([hashtable]$State, [string]$StopReason)
     return [ordered]@{ idleSeconds = [Math]::Round($State.start.idleSeconds, 1); foregroundRelation = $State.start.relation
         lockHeld = $State.lockHeld; lockTimeoutMs = $State.start.lockTimeoutMs; notificationState = $State.start.notificationState
+        lockedSession = $State.start.locked; allowLockedSession = $State.allowLockedSession
         startChecks = $State.checks; inputTickChanged = $State.inputTickChanged
         inputChangedAfterMs = $State.inputChangedAfterMs; stopReason = $(if ($StopReason) { $StopReason } else { $null }) }
 }

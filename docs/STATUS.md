@@ -53,6 +53,11 @@ started for this work.
     The input clock is `GetTickCount`; a missing or implausible time refuses.
   - It refuses while Windows reports a full-screen program, a presentation or a Store app.
     Gamepad input does not count as input, so this covers an owner playing with a controller.
+  - It refuses while the PC is locked or shows a screen saver, which hides what is in front.
+    `-AllowLockedSession` lifts only this rule, is off by default, needs the owner's
+    permission and is recorded in the result.
+  - After a stop, the runner looks again for a few seconds for a game process of this run and
+    stops only that one. Any other game process left running makes the run a failure.
   - Without a held lock it also refuses when the foreground program is an ancestor
     of the runner (Explorer included), a terminal, a console client, VS Code, missing or unknown.
   - Without a held lock it also refuses unless the Windows foreground lock timeout is longer

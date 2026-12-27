@@ -123,7 +123,7 @@ function Test-SE2GuardWiring([string]$Source) {
     # Guard, lock and launch gate right before the one start, stop if the start throws, and stop in the launch's finally block
     # before the focus summary, so the guard's detections reach the verdict.
     $text = $Source -replace "`r`n", "`n"
-    $start = $text.IndexOf("        `$foregroundGuard = Start-SE2ForegroundGuard -Exclude @(`$protected)`n        `$foregroundLock = Lock-SE2Foreground `$foregroundGuard`n        `$launchGate = Assert-SE2HiddenLaunchAllowed -Guard `$foregroundGuard -MinIdleMinutes `$MinIdleMinutes`n        `$process = [Diagnostics.Process]::Start(`$start)`n    } catch { `$null = Stop-SE2ForegroundGuard `$foregroundGuard `$foregroundLock; `$focusMonitor.Stop()`n")
+    $start = $text.IndexOf("        `$foregroundGuard = Start-SE2ForegroundGuard -Exclude @(`$protected)`n        `$foregroundLock = Lock-SE2Foreground `$foregroundGuard`n        `$launchGate = Assert-SE2HiddenLaunchAllowed -Guard `$foregroundGuard -MinIdleMinutes `$MinIdleMinutes -AllowLockedSession:`$AllowLockedSession`n        `$process = [Diagnostics.Process]::Start(`$start)`n    } catch { `$null = Stop-SE2ForegroundGuard `$foregroundGuard `$foregroundLock; `$focusMonitor.Stop()`n")
     $release = $text.IndexOf("            `$foregroundRecord = Stop-SE2ForegroundGuard `$foregroundGuard `$foregroundLock`n            `$focusRaw = Stop-SE2FocusMonitor `$focusMonitor")
     if ($start -lt 0 -or $release -lt $start) { return $false }
     # The outer finally holds an inner try (process cleanup) whose own finally stops both threads, so a throw in the

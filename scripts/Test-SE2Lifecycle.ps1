@@ -79,6 +79,9 @@ param(
     [switch]$FrameHistoryGif,
     # Minutes without keyboard or mouse input before each hidden launch (see SE2.HiddenLaunchGate.ps1). No off switch.
     [ValidateRange(1, 240)][int]$MinIdleMinutes = 5,
+    # Needs the owner's permission: hidden launches while the PC is locked. It has not been shown that the game
+    # renders, or leaves the focus alone, on a locked PC. It relaxes only the lock-screen check; every other gate rule applies.
+    [switch]$AllowLockedSession,
     [switch]$Run,
     [switch]$AllowExistingInstances
 )
@@ -92,6 +95,7 @@ param(
 . (Join-Path $PSScriptRoot 'SE2.FocusMonitor.ps1')
 . (Join-Path $PSScriptRoot 'SE2.ForegroundGuard.ps1')
 . (Join-Path $PSScriptRoot 'SE2.HiddenLaunchGate.ps1')
+. (Join-Path $PSScriptRoot 'SE2.StopSweep.ps1')
 . (Join-Path $PSScriptRoot 'SE2.FrameHistory.ps1')
 . (Join-Path $PSScriptRoot 'SE2.EconomyTick.ps1')
 . (Join-Path $PSScriptRoot 'SE2.Scenario.ps1')
@@ -374,6 +378,7 @@ function Invoke-SE2OwnedLaunch {
     $foregroundLock = $null
     $foregroundRecord = $null
     $launchGate = $null
+    $sweep = $null
     $gateStop = $null
     $started = [DateTimeOffset]::UtcNow
     try {
@@ -383,12 +388,12 @@ function Invoke-SE2OwnedLaunch {
         # The game must not take the foreground: lock it, keep retrying, give it back (see SE2.ForegroundGuard.ps1).
         $foregroundGuard = Start-SE2ForegroundGuard -Exclude @($protected)
         $foregroundLock = Lock-SE2Foreground $foregroundGuard
-        $launchGate = Assert-SE2HiddenLaunchAllowed -Guard $foregroundGuard -MinIdleMinutes $MinIdleMinutes
+        $launchGate = Assert-SE2HiddenLaunchAllowed -Guard $foregroundGuard -MinIdleMinutes $MinIdleMinutes -AllowLockedSession:$AllowLockedSession
         $process = [Diagnostics.Process]::Start($start)
     } catch { $null = Stop-SE2ForegroundGuard $foregroundGuard $foregroundLock; $focusMonitor.Stop()
         # Only the gate throws this, and it runs before the start: the record tells Test-DeviceWindow.ps1 that no game ran.
         if ($null -eq $launchGate -and $_.Exception.Message.StartsWith('HIDDEN LAUNCH REFUSED: ')) {
-            [ordered]@{ runId = $runId; gameStarted = $false; reason = $_.Exception.Message } | ConvertTo-Json |
+            [ordered]@{ runId = $runId; gameStarted = $false; allowLockedSession = [bool]$AllowLockedSession; reason = $_.Exception.Message } | ConvertTo-Json |
                 Set-Content -LiteralPath (Join-Path $root 'launch-refused.json') -Encoding utf8
         }
         throw
@@ -565,6 +570,9 @@ function Invoke-SE2OwnedLaunch {
                 foreach ($child in $remaining) {
                     try { $null = (Get-Process -Id $child.ProcessId -ErrorAction Stop).WaitForExit(15000) } catch { }
                 }
+                # The stop may have landed while the launcher was starting the engine: look again for a process of this run.
+                $sweep = Stop-SE2LateProcesses -Launcher $process -AppData $appData -Protected @($protected)
+                foreach ($late in $sweep.foundPids) { if ($owned.Add($late)) { $stoppedCount++ } }
             }
             if ($process.HasExited) { $exitCode = $process.ExitCode }
         } finally {
@@ -590,14 +598,19 @@ function Invoke-SE2OwnedLaunch {
         foreach ($key in @($focusDetail.Keys)) { $controllerResult[$key] = $focusDetail[$key] }
         foreach ($key in @($foregroundRecord.Keys)) { $controllerResult[$key] = $foregroundRecord[$key] }
         $controllerResult['launchGate'] = Get-SE2LaunchGateRecord $launchGate $gateStop
+        # Only after a stop: $true when no game process was left. $null when the launch ended by itself.
+        $controllerResult['cleanupVerified'] = $(if ($sweep) { $sweep.verified } else { $null })
         if ($MeasurePerformance) { $controllerResult['performanceSamples'] = @($perfSamples.ToArray()) }
         $controllerResult | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $root $ControllerResultName) -Encoding utf8
     }
+    $cleanupFailure = Get-SE2CleanupFailure $sweep
+    if ($cleanupFailure) { Write-Host $cleanupFailure -ForegroundColor Red }
     $focusViolation = Get-SE2FocusViolationMessage $focus
     if ($focusViolation) {
         Write-Host $focusViolation -ForegroundColor Red
         if (-not $Observe) { throw $focusViolation }
     }
+    if ($cleanupFailure) { throw $cleanupFailure }
     if ($gateStop) { throw ('HIDDEN LAUNCH STOPPED: ' + $gateStop + '. The game was stopped; this is NOT a pass.') }
     if ($timedOut -and -not $Observe) { throw 'Owned test process timed out and was stopped. This is NOT a clean-shutdown pass.' }
     $reportRestartLogged = @(Get-ChildItem -LiteralPath $isolatedLogs -Filter 'SpaceEngineers2_*.log' -File -ErrorAction SilentlyContinue |

@@ -10,6 +10,9 @@ param(
     [ValidateRange(1,180)][int]$MaxMinutes = 20,
     # Hidden launches need this many minutes without keyboard or mouse input (SE2.HiddenLaunchGate.ps1).
     [ValidateRange(1,240)][int]$MinIdleMinutes = 5,
+    # Needs the owner's permission: hidden launches while the PC is locked. It has not been shown that the game
+    # renders, or leaves the focus alone, on a locked PC. It relaxes only the lock-screen check; every other gate rule applies.
+    [switch]$AllowLockedSession,
     [ValidatePattern('^([0-9a-f]{32})?$')][string]$ResumeBatch = ''
 )
 Set-StrictMode -Version Latest
@@ -68,7 +71,7 @@ $writeCheckpoint = {
     $caseState.Records=@($records)
     $document = [ordered]@{
         schemaVersion=1; batchId=$batchId; sourceCommit=$ExpectedCommit; sourceDirty=$false
-        fingerprint=$fingerprint; environment=$environment; planVersion='device-window-v2'
+        fingerprint=$fingerprint; environment=$environment; planVersion='device-window-v2'; allowLockedSession=[bool]$AllowLockedSession
         updatedUtc=[DateTimeOffset]::UtcNow.ToString('O'); results=@($records)
     }
     $temporary = $reportPath + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
@@ -87,7 +90,7 @@ $canStart = {
     if ($case.Kind -ne 'Game') { return $true }
     if (@(Get-Process SpaceEngineers2 -ErrorAction SilentlyContinue).Count) { return $false }
     # Nothing has started yet, so a gate refusal is a precondition that is not met: Blocked, and the batch can resume.
-    try { $null = Assert-SE2HiddenLaunchAllowed -MinIdleMinutes $MinIdleMinutes }
+    try { $null = Assert-SE2HiddenLaunchAllowed -MinIdleMinutes $MinIdleMinutes -AllowLockedSession:$AllowLockedSession }
     catch { Write-Host ($case.Id + ': ' + $_.Exception.Message); return $false }
     return $true
 }
@@ -114,6 +117,7 @@ $execute = {
     if ($case.Kind -eq 'Game') {
         $parameters.PreparedBuild=Get-DevicePassedRunId $caseState.Records 'retail-compile'
         $parameters.MinIdleMinutes=$MinIdleMinutes
+        $parameters.AllowLockedSession=[bool]$AllowLockedSession
     }
     switch ($case.Id) {
         'retail-compile' { }

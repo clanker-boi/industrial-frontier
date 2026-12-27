@@ -13,7 +13,10 @@ param(
     [Parameter(Mandatory)][string]$OutDir,
     [switch]$Eager,
     [ValidateRange(60, 600)][int]$TimeoutSeconds = 240,
-    [ValidateRange(5, 120)][int]$LingerSeconds = 20
+    [ValidateRange(5, 120)][int]$LingerSeconds = 20,
+    # Needs the owner's permission: hidden launches while the PC is locked. It has not been shown that the game
+    # renders, or leaves the focus alone, on a locked PC. It relaxes only the lock-screen check; every other gate rule applies.
+    [switch]$AllowLockedSession
 )
 $ErrorActionPreference = 'Stop'
 if (Get-Process SpaceEngineers2 -ErrorAction SilentlyContinue) { throw 'Not launching: a SpaceEngineers2 process is already running.' }
@@ -63,11 +66,12 @@ $start.EnvironmentVariables['IF_HPROBE_EAGER'] = $(if ($Eager) { '1' } else { '0
 $logs = Join-Path $appData 'Temp/Logs'
 . (Join-Path $PSScriptRoot '../../scripts/SE2.HiddenLaunchGate.ps1')
 . (Join-Path $PSScriptRoot '../../scripts/SE2.FocusMonitor.ps1')
+. (Join-Path $PSScriptRoot '../../scripts/SE2.StopSweep.ps1')
 # Read-only gate and focus monitor, as in Test-SE2Lifecycle.ps1: no foreground guard and no lock here.
 Initialize-SE2FocusMonitor
-$launchGate = Assert-SE2HiddenLaunchAllowed
+$launchGate = Assert-SE2HiddenLaunchAllowed -AllowLockedSession:$AllowLockedSession
 $focusMonitor = Start-SE2FocusMonitor
-$focusRaw = $null; $focusHit = $false; $gateStop = $null
+$focusRaw = $null; $focusHit = $false; $gateStop = $null; $sweep = $null
 try { $process = [Diagnostics.Process]::Start($start) } catch { $focusMonitor.Stop(); throw }
 $focusMonitor.AddOwned($process.Id)
 $owned = [Collections.Generic.HashSet[int]]::new(); $null = $owned.Add($process.Id)
@@ -109,6 +113,9 @@ try {
             $owned.Contains([int]$_.ProcessId) -and $_.CommandLine -and $_.CommandLine.IndexOf($root, [StringComparison]::OrdinalIgnoreCase) -ge 0 })
         foreach ($c in $rem) { Stop-Process -Id $c.ProcessId -ErrorAction SilentlyContinue; $stopped++ }
         foreach ($c in $rem) { try { $null = (Get-Process -Id $c.ProcessId -ErrorAction Stop).WaitForExit(15000) } catch { } }
+        # The stop may have landed while the launcher was starting the engine: look again for a process of this run.
+        $sweep = Stop-SE2LateProcesses -Launcher $process -AppData $appData
+        foreach ($late in $sweep.foundPids) { if ($owned.Add($late)) { $stopped++ } }
     } } finally { $focusRaw = Stop-SE2FocusMonitor $focusMonitor }
 }
 $focus = Get-SE2FocusSummary -Events $focusRaw.events -SampleCount $focusRaw.sampleCount -OwnedPids @($owned) `
@@ -136,9 +143,12 @@ $summary = [ordered]@{
     probeUnpatched = @($probe | Where-Object { $_.Contains('unpatched;') } | ForEach-Object { $_ -replace '^\S+ ', '' })
     probeLog = @($probe | ForEach-Object { $_ -replace '^\S+ ', '' })
 }
-$summary['focus'] = $focus; $summary['focusDetail'] = Get-SE2FocusDetail $focusRaw; $summary['launchGate'] = Get-SE2LaunchGateRecord $launchGate $gateStop
+$summary['focus'] = $focus; $summary['focusDetail'] = Get-SE2FocusDetail $focusRaw; $summary['cleanupVerified'] = $(if ($sweep) { $sweep.verified } else { $null }); $summary['launchGate'] = Get-SE2LaunchGateRecord $launchGate $gateStop
 $summary | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $root 'probe-summary.json') -Encoding utf8
 $summary | ConvertTo-Json -Depth 5
+$cleanupFailure = Get-SE2CleanupFailure $sweep
+if ($cleanupFailure) { Write-Host $cleanupFailure -ForegroundColor Red }
 if ($focusViolation) { throw $focusViolation }
 if ($focusHit) { throw 'The focus monitor saw the game in the foreground; this launch FAILS.' }
+if ($cleanupFailure) { throw $cleanupFailure }
 if ($gateStop) { throw ('HIDDEN LAUNCH STOPPED: ' + $gateStop + '. The game was stopped; this is NOT a pass.') }

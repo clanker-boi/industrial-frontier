@@ -56,6 +56,25 @@ records are retained in each checkpoint, including later independent results.
 A game case also needs the hidden-launch gate: no keyboard or mouse input for
 -MinIdleMinutes (default 5) and a safe foreground. A refusal, or a stop during the
 start with verified cleanup, is Blocked. A focus violation still aborts the batch.
+Leave a normal window such as a browser in front, not a terminal.
+
+| State before and during the start | Hidden launch |
+|---|---|
+| Browser or another normal window in front, PC idle long enough | passes |
+| Keyboard or mouse input too recent, or its time unknown | refused |
+| Terminal, console, VS Code, or this runner's own parent programs (Explorer) in front | refused* |
+| No program in front, or it cannot be identified | refused* |
+| Foreground lock timeout could end during the start | refused* |
+| Full-screen program, presentation or Store app | refused |
+| PC locked or screen saver running | refused, unless -AllowLockedSession |
+
+*Passes while the runner holds the foreground lock, which rarely lasts beyond 25 ms.
+
+-AllowLockedSession is off by default and needs the owner's permission: it has not been
+shown that the game renders, or leaves the focus alone, on a locked PC. It lifts only the
+lock-screen rule, and summary.json records it. After any stop the runner looks again for a
+few seconds for a game process of this run and stops only that. A game process it cannot tie to
+the run is never touched; if one is left, the case is a safety stop, not Blocked.
 See BATCH-RECOVERY.md. Do not delete evidence or retry failures to get a green run.
 
 Results: ignored artifacts/device-windows/<batch-id>/summary.json. Detailed guarded
