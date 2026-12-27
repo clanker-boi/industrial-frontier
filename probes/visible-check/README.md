@@ -188,7 +188,11 @@ Enter. Controls below the fold are scrolled into view with the wheel first.
   exists, a `cod` process is running, free RAM is under 6 GB (`-MinFreeRamGB`), or `<WorkDir>\STOP` exists.
 - Before every launch (Hidden, Driven, R01, OwnerPlay) the pre-launch hold hook runs when its file exists: `-PrelaunchHold`,
   default `~\.if-prelaunch-hold.ps1`, in a hidden child PowerShell, for at most 60 s. A non-zero exit code or a timeout
-  refuses the launch (exit 2); no file, no hold. The repo ships no hook; use it for a machine-local "not now" check.
+  refuses the launch (exit 2); no file, no hold. The hook sees `IF_VC_ACTION` (the `-Action`). Nothing is installed by
+  default; the repo's hook is the meeting hold (`scripts/prelaunch-hold/README.md`: exit 3 meeting, 4 calendar not
+  checkable).
+- `-HoldPollMinutes N` (default 0, off): Driven, R01 and OwnerPlay run the same hook every N minutes while the game is up,
+  in the background. A non-zero exit or a timeout only warns (`actions.log`, `-NotifyCommand`); the game is never closed.
 - Hidden never arms the input guard and has no input primitives in its path: an input action in its step file is
   reported SKIP and never runs, and it does not sample input before the launch. The game window is never moved or
   focused; it is closed with WM_CLOSE to its hidden window, then a kill. It needs at least one judged step that was not
