@@ -2,7 +2,22 @@
 
 > Working title · Space Engineers 2 gameplay expansion platform
 >
-> Status: Design proposal, pre-prototype · Version 0.1
+> Status: design specification, version 0.1; R01 released
+
+## Current state (December 27, 2026)
+
+The text below is the original design and is still the long-term plan.
+
+- **Released:** R00 (integration workbench), an installable mod (R00.5) and R01
+  (Frontier Exchange), latest v0.2.3 for game 4.1.1.84. R01 is experimental, off
+  by default and single player: two player-bound port containers, iron ore,
+  simulated credits and stock-based prices. See the
+  [completion note](docs/releases/R01.md#r01-complete).
+- **Of the immediate next steps in section 12:** 1 to 3 are done. For 4, the two
+  markets and the consuming buyer exist, but the owner's own flying trade loop
+  is still pending. 5 and 6 are not started in game.
+- **Next:** R02 (First Claim), which so far exists only as a
+  [headless preview](docs/mechanics/TERR-001-PREVIEW.md).
 
 ## 1. Executive summary
 

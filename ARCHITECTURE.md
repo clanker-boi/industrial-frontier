@@ -1,6 +1,27 @@
 # Industrial Frontier — technical architecture
 
-Status: proposed architecture with a small R00 reference implementation. DESIGN.md is the product specification. Decisions here must be revisited after probing SE2.
+DESIGN.md is the product specification.
+
+## Current state (December 27, v0.2.3)
+
+R00 to R01 are built and released. The sections below are the original proposal;
+where they differ, this section and the [ADRs](docs/architecture) apply.
+
+- `IndustrialFrontier.Core` holds the simulation, the world ledger (schema v3)
+  and the station exchange. `IndustrialFrontier.SE2` holds the engine-free
+  session, command, binding and port rules. `IndustrialFrontier.SE2.Plugin` is
+  the released native mod, built as Player or Dev ([R00.5](docs/releases/R00.5-INSTALLABLE.md)).
+- The ledger is saved inside the world save and bound to the world
+  ([ADR-007](docs/architecture/ADR-007-WORLD-LEDGER-PERSISTENCE.md)). No runtime patching.
+- Stations are ledger records bound to player-chosen port containers. A trade is
+  one native effect in one server-scene continuation, published with its receipt;
+  an unverifiable effect quarantines the ledger. There is no separate intent
+  journal ([ADR-010](docs/architecture/ADR-010-PHYSICAL-STATION-EXCHANGE.md)).
+- The economy ticks on game simulation time.
+- Single player only. The multiplayer adapter seam is proposed
+  ([ADR-009](docs/architecture/ADR-009-MULTIPLAYER-ADAPTER.md)).
+- Releases are built in CI against private reference stubs, one game build each
+  ([HOSTED-CI](docs/integration/HOSTED-CI.md)).
 
 ## Boundaries
 
