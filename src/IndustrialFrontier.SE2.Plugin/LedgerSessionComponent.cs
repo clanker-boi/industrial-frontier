@@ -106,6 +106,16 @@ public static partial class LedgerRuntime
     // driver starts, cleared (only by that component) when it stops.
     private static LedgerSessionComponent? economyOwner;
 
+    // The loaded server session's ledger component: whose world the per-world trading default applies to.
+    private static LedgerSessionComponent? liveOwner;
+
+    internal static void SessionLive(LedgerSessionComponent owner) => Volatile.Write(ref liveOwner, owner);
+
+    internal static void SessionGone(LedgerSessionComponent owner) => Interlocked.CompareExchange(ref liveOwner, null, owner);
+
+    /// <summary>The loaded world's ledger id, or empty (no loaded ledger). Any thread.</summary>
+    internal static Guid LiveWorld => Volatile.Read(ref liveOwner)?.ReadyState?.Capture().Ledger?.WorldBindingId ?? Guid.Empty;
+
     internal static void EconomyStarted(LedgerSessionComponent owner) => Volatile.Write(ref economyOwner, owner);
 
     internal static void EconomyStopped(LedgerSessionComponent owner) => Interlocked.CompareExchange(ref economyOwner, null, owner);
@@ -245,6 +255,7 @@ public static partial class LedgerRuntime
             serverBuilder = null;
             declared = false;
             enableArmed = false;
+            Volatile.Write(ref liveOwner, null);
             ResetDevHooks();
         }
     }
@@ -361,6 +372,7 @@ public sealed partial class LedgerSessionComponent : SessionComponent
         var current = state;
         if (current is null) return;
         current.MarkReady();
+        LedgerRuntime.SessionLive(this);
         StartSettleClock();
         StartEconomy(current);
         NotifyReady(current);
@@ -369,6 +381,7 @@ public sealed partial class LedgerSessionComponent : SessionComponent
     protected override void OnBeforeSessionUnloaded()
     {
         StopEconomy();
+        LedgerRuntime.SessionGone(this);
         state?.EndSession();
         base.OnBeforeSessionUnloaded();
     }

@@ -59,12 +59,12 @@ INSTALL
 
 PER-WORLD OPT-IN (READ THIS)
 ----------------------------
-The mod does nothing to a world until you enable it there. A world where you
-never select Enable stays a normal world and loads without the mod.
+The mod does nothing to a world until you turn it on there. A world where you
+never select "Turn on" stays a normal world and loads without the mod.
 
-To use it in a world: open the panel, select "Enable for this world", read
-the warning, then select "Enable and reload". The plugin
-saves the world, reloads it and sets up the mod's data.
+To use it in a world: open the panel, select "Turn on", read the warning, then
+select "Reload now". The plugin saves the world, reloads it, sets up the mod's
+data and reopens the panel on the Exchange tab.
 
 WARNING: once a world is enabled and saved, that world NEEDS the mod to load.
 Without the mod, Space Engineers 2 shows "Loading Failed" for it (the save file
@@ -74,7 +74,9 @@ copy first (Save As), and keep this zip or a newer version.
 
 FRONTIER EXCHANGE (EXPERIMENTAL)
 --------------------------------
-New in 0.2.0. Off by default. In an enabled world you can sell and buy iron
+New in 0.2.0. Off by default in worlds you enabled with an earlier version,
+on in worlds you turn on with this one, until you change the setting. Once you
+tick or untick it, your choice applies to every world. In an enabled world you can sell and buy iron
 ore at the Frontier Exchange through one cargo container you bind as its
 port. The items in the port really move; the prices and credits are
 simulated credits that belong to Industrial Frontier only (they are not
@@ -83,7 +85,8 @@ Space Engineers credits and nothing is bought with real money).
 To try it:
 1. Copy a world first (Save As), or start a new single-player world.
 2. Enable the world (see above).
-3. Panel > Settings, scroll down to Frontier Exchange and tick
+3. In a world enabled earlier, or if you turned trading off before: Panel >
+   Settings, scroll down to Frontier Exchange and tick
    "Turn on Frontier Exchange trading (experimental)".
 4. Panel > Exchange: "Set up Exchange". Stand within 50 m of a cargo
    container on a static grid with no conveyor connected, select it and

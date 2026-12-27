@@ -524,3 +524,22 @@ December 9, 2026 decisions, recorded at R01 close-out. They cover PRs #108 to
 - Multiplayer attribution and permission facts beyond the `AccountId` field
   (ADR-009).
 - More than one commodity, more than two stations, native currency.
+
+## Amendment 10: trading defaults on for newly enabled worlds (R02)
+
+December 27, 2026. Owner decision 4 of docs/design/R02-PORTS-AND-SETUP.md
+(amendment 9 stays reserved for rule B). This changes the opt-in of amendment 4:
+`IFExchangeTrading` is no longer simply "false until ticked".
+
+- A saved `IFExchangeTrading` (true or false) applies to every world, as before.
+  An unreadable settings.json or a value that is not a literal true is off.
+- While it was never written, trading is on only in a world whose ledger id is
+  listed in `IFExchangeTradingWorlds` (settings.json, newest 256).
+- Only the Enable flow adds an id, and only after it initialized that world's
+  ledger itself; if the id cannot be stored, trading stays off. A world enabled before R02 is never listed, so it stays off
+  unless its player saved a choice. This includes a world whose Enable ran on an
+  untested build and was initialized later by hand: it stays off.
+- The list is per machine, not part of the save, so the ledger schema and
+  older builds are unaffected. A save moved to another PC reads off.
+- Every other gate is unchanged: untested-build pause, single player, bound
+  port, isolation, verification and quarantine.

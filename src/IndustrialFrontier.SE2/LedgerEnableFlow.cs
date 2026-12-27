@@ -17,6 +17,30 @@ public enum LedgerEnableStage
 }
 
 /// <summary>
+/// R02: after the Enable reload the panel opens once, on the Exchange tab. Armed when the flow completes; taken at
+/// the first probe where the reloaded world's UI is ready. Given up after <see cref="MaxProbes"/> probes (the HUD
+/// toast is then the only signal), so it can never pop up later in play. Engine queue only.
+/// </summary>
+public sealed class PanelAutoOpen
+{
+    public const int MaxProbes = 30;
+    private int left;
+
+    public bool Pending => left > 0;
+    public void Arm() => left = MaxProbes;
+    public void Cancel() => left = 0;
+
+    /// <summary>True exactly once after <see cref="Arm"/>, on the first ready probe.</summary>
+    public bool TryTake(bool ready)
+    {
+        if (left <= 0) return false;
+        if (!ready) { left--; return false; }
+        left = 0;
+        return true;
+    }
+}
+
+/// <summary>
 /// "Enable Industrial Frontier for this world" (R00.5 phase 4, owner decision Q2: per-world opt-in). Engine-free
 /// state only; the plugin performs each step and reports back:
 ///   1. Saving: save the current world in place. Nothing is declared yet, so this save is vanilla.
@@ -30,11 +54,11 @@ public enum LedgerEnableStage
 /// </summary>
 public sealed class LedgerEnableFlow
 {
-    public const string ConfirmTitle = "Enable Industrial Frontier for this world?";
+    public const string ConfirmTitle = "Turn on Industrial Frontier in this world?";
     public const string ConfirmText =
-        "From now on this world will need Industrial Frontier to load. Loading it without the mod will fail. " +
-        "Consider trying this on a copy of the world first. The game saves the world, reloads it and saves it " +
-        "again with the mod's data.";
+        "Saves and reloads the world. From then on this world will need Industrial Frontier to load; loading it " +
+        "without the mod will fail. Consider trying this on a copy of the world first. Experimental Exchange trading " +
+        "(real items, simulated credits) is on for newly enabled worlds unless you turned it off in Settings.";
 
     public LedgerEnableStage Stage { get; private set; } = LedgerEnableStage.Idle;
     /// <summary>The save the flow reloads, as the plugin names it (its container id text).</summary>

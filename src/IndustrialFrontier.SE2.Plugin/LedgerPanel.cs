@@ -76,6 +76,7 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
     private int focusErrorLogged;
     private Session? announcedFor;
     private (LedgerEnableStage Stage, string? Message) lastEnable;
+    private readonly PanelAutoOpen openAfterEnable = new(); // engine queue only
     private string reportStatus = string.Empty;
     private bool reportBusy;
     private string settingsStatus = string.Empty;
@@ -109,6 +110,7 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
         AnnounceHotkey();
         AnnounceEnableResult();
         Refresh();
+        OpenAfterEnable();
         if (route is not null) OnUi(ExpireExchangeWaits);
     }
 
@@ -281,8 +283,28 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
         var status = LedgerEnable.Status;
         if (status == lastEnable) return;
         lastEnable = status;
+        if (status.Stage == LedgerEnableStage.Completed) openAfterEnable.Arm();
+        else openAfterEnable.Cancel();
         if (status.Stage is not (LedgerEnableStage.Completed or LedgerEnableStage.Failed) || route is not { } selected) return;
         ShowHudLine(selected.Client, status.Message ?? status.Stage.ToString());
+    }
+
+    // R02: once after the Enable reload. It only creates the panel inside the game's own UI, as the hotkey does:
+    // nothing activates or raises the game window. Waits for the reloaded world's route, ledger host and HUD; the
+    // completion toast above is the fallback when they do not show up.
+    private void OpenAfterEnable()
+    {
+        if (!openAfterEnable.Pending) return;
+        var selected = route;
+        var ready = selected is not null && LedgerHostCommands.FindHost(scene, out _) is not null &&
+            (selected.Client.TryGet<InGameUI>() is not null ||
+             selected.Client.SessionComponents.TryGet<SessionInGameUISessionComponent>() is not null);
+        if (!openAfterEnable.TryTake(ready)) return;
+        var initial = Compose();
+        OnUi(() =>
+        {
+            if (model is null) ToggleOnUi(selected!, initial, fromHotkey: false, onExchangeTab: true);
+        });
     }
 
     private bool ShowHudLine(Session client, string text)
@@ -309,6 +331,9 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
 #if IF_DEV_HOOKS
     // DEV BUILD ONLY: the toggle the hotkey runs once it has read the chord (OnInput), text-box focus check included.
     internal bool ToggleAsHotkey() => Toggle(fromHotkey: true);
+
+    internal (bool Open, bool ExchangeTab) PanelState() =>
+        Volatile.Read(ref model) is { IsClosing: false } live ? (true, live.ExchangeTabShown) : (false, false);
 #endif
 
     private bool Toggle(bool fromHotkey)
@@ -341,6 +366,7 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
         var enable = LedgerEnable.Status;
         var unavailable = present ? null : LedgerEnable.Unavailable(scene);
         var settings = PlayerDiagnostics.Settings;
+        var trading = settings.ExchangeTradingFor(snapshot?.Ledger?.WorldBindingId ?? Guid.Empty);
         var extras = new PanelExtras(
             present,
             unavailable,
@@ -353,7 +379,7 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
             settings.Diagnostics.KeepVerboseOn,
             Volatile.Read(ref chord)?.Hotkey.ToString() ?? configuredHotkey.ToString(),
             LedgerRuntime.AllowUntestedBuild,
-            settings.IFExchangeTrading,
+            trading,
             settingsStatus,
             banner);
         var exchangeBlocked = snapshot?.Mode switch
@@ -370,11 +396,11 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
         };
         var generation = state?.SessionGeneration ?? Guid.Empty;
         var ports = CaptureExchangePorts(snapshot?.Ledger, generation);
-        var exchangeInput = new ExchangeTabInput(snapshot?.Ledger, generation, ports, settings.IFExchangeTrading,
+        var exchangeInput = new ExchangeTabInput(snapshot?.Ledger, generation, ports, trading,
             exchange.IsTradingAvailable, exchangeBlocked);
         var bindInput = new ExchangeBindInput(snapshot?.Ledger, generation,
-            settings.IFExchangeTrading && BindViewOpen() ? CaptureBindCandidates(snapshot?.Ledger, generation) : null,
-            settings.IFExchangeTrading, binder.IsBindingAvailable, exchangeBlocked);
+            trading && BindViewOpen() ? CaptureBindCandidates(snapshot?.Ledger, generation) : null,
+            trading, binder.IsBindingAvailable, exchangeBlocked);
         return new(view, host, snapshot?.Revision ?? -1, extras, exchangeInput, bindInput);
     }
 
@@ -435,7 +461,7 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
         });
     }
 
-    private void ToggleOnUi(ClientRoute selected, Presentation initial, bool fromHotkey)
+    private void ToggleOnUi(ClientRoute selected, Presentation initial, bool fromHotkey, bool onExchangeTab = false)
     {
         if (Volatile.Read(ref disposed) != 0 || !ReferenceEquals(Volatile.Read(ref route), selected)) return;
         if (fromHotkey && TextInputFocused()) return;
@@ -446,7 +472,10 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
         }
         var next = new LedgerPanelViewModel(selected.Factory, initial, exchangeTab, bindTab, new LedgerPanelActions(
             Request, OnModelDisposed, Enable, SaveBugReport, SetDiagnostics, SetAllowUntestedBuild, SetExchangeTrading,
-            SubmitExchange, AcknowledgeExchange, SubmitSetUp, SubmitBind, ShowBindView, RefreshBindSurvey, CopyText));
+            SubmitExchange, AcknowledgeExchange, SubmitSetUp, SubmitBind, ShowBindView, RefreshBindSurvey, CopyText))
+        {
+            OpenOnExchangeTab = onExchangeTab
+        };
         Volatile.Write(ref model, next);
         try
         {
@@ -586,7 +615,7 @@ internal sealed class LedgerPanel(Action<string> report, PanelHotkey configuredH
         var routeAtSubmit = Volatile.Read(ref route);
         var completed = 0;
         bool SameRoute() => routeAtSubmit is not null && ReferenceEquals(Volatile.Read(ref route), routeAtSubmit);
-        bool MaySubmit() => SameRoute() && IsActive(source) && PlayerDiagnostics.Settings.IFExchangeTrading &&
+        bool MaySubmit() => SameRoute() && IsActive(source) && PlayerDiagnostics.ExchangeTrading &&
             !LedgerRuntime.ExchangePaused && (available?.Invoke() ?? exchange.IsTradingAvailable);
 
         void Deliver(Presentation? updated, TResult? result) => OnUi(() =>

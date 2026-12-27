@@ -19,7 +19,13 @@ internal static class ContractTestDefaults
         new TimerPeriodicSource(server, Timeout.InfiniteTimeSpan);
 
     [ModuleInitializer]
-    internal static void Install() => RestorePeriodicSource();
+    internal static void Install()
+    {
+        RestorePeriodicSource();
+        // The Enable flow writes settings.json: tests must never touch this machine's real mod folder.
+        PlayerDiagnostics.Paths = new IndustrialFrontier.SE2.DiagnosticsPaths(
+            Path.Combine(Path.GetTempPath(), "if-contract-" + Environment.ProcessId));
+    }
 
     internal static void RestorePeriodicSource() => LedgerSessionComponent.ContractPeriodicSource = ManualPeriodicSource;
 }

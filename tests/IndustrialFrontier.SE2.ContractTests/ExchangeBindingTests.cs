@@ -379,7 +379,8 @@ public sealed class ExchangeBindingTests
         Assert.Empty(System.Text.RegularExpressions.Regex.Matches(source, @"WakeEconomy\b"));
         Assert.Contains("PortBindSurvey.SameFacts(previous, read.Survey)", source);
         // No container scan for a player who has not opted in, nor while the screen's Exchange tab is not shown.
-        Assert.Contains("settings.IFExchangeTrading && BindViewOpen() ? CaptureBindCandidates(", source);
+        Assert.Contains("var trading = settings.ExchangeTradingFor(snapshot?.Ledger?.WorldBindingId ?? Guid.Empty);", source);
+        Assert.Contains("trading && BindViewOpen() ? CaptureBindCandidates(", source);
         Assert.Single(System.Text.RegularExpressions.Regex.Matches(source, @"\bCaptureBindCandidates\(snapshot"));
         Assert.Contains("private bool BindViewOpen() => bindViewOpen && Volatile.Read(ref model) is { IsClosing: false };", source);
         // The host hears of every show and hide; a closed screen always hides the view.
@@ -392,7 +393,7 @@ public sealed class ExchangeBindingTests
         Assert.Contains("bindRefresh.Click += (_, _) => model?.RefreshBindCandidates();", screen);
         // Binding is gated like trading: the opt-in, the untested-build Exchange pause (R01 D2: "Allow on untested build"
         // does not lift it) and the host's availability.
-        Assert.Contains("PlayerDiagnostics.Settings.IFExchangeTrading &&\n            !LedgerRuntime.ExchangePaused && (available?.Invoke() ?? exchange.IsTradingAvailable)",
+        Assert.Contains("PlayerDiagnostics.ExchangeTrading &&\n            !LedgerRuntime.ExchangePaused && (available?.Invoke() ?? exchange.IsTradingAvailable)",
             source.Replace("\r\n", "\n"));
         Assert.DoesNotContain("!LedgerRuntime.CommandsPaused && (available", source);
         Assert.Contains("_ when paused || LedgerRuntime.ExchangePaused => LedgerCommandRefusal.UntestedGameBuild,", source);

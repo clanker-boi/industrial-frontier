@@ -105,13 +105,13 @@ internal sealed class ExchangeHost : IExchangePanelHost, IExchangeBindHost
         this.provider = provider ?? throw new ArgumentNullException(nameof(provider));
         this.report = report ?? throw new ArgumentNullException(nameof(report));
 #if IF_CONTRACT_TESTS
-        this.tradingEnabled = tradingEnabled ?? (() => PlayerDiagnostics.Settings.IFExchangeTrading);
+        this.tradingEnabled = tradingEnabled ?? (() => PlayerDiagnostics.ExchangeTrading);
         this.exchangePaused = exchangePaused ?? (() => LedgerRuntime.ExchangePaused);
         this.wake = wake ?? LedgerRuntime.WakeEconomy;
         clock = milliseconds ?? (static () => Environment.TickCount64);
         decisions = verbose is null ? SessionDecisionLog(clock) : new ExchangeDecisionLog(verbose, static () => true, clock);
 #else
-        this.tradingEnabled = () => PlayerDiagnostics.Settings.IFExchangeTrading;
+        this.tradingEnabled = () => PlayerDiagnostics.ExchangeTrading;
         this.exchangePaused = () => LedgerRuntime.ExchangePaused;
         this.wake = LedgerRuntime.WakeEconomy;
         clock = static () => Environment.TickCount64;

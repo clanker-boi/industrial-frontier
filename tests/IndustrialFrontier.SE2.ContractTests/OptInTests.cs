@@ -302,6 +302,7 @@ public sealed class LedgerEnableEngineTests : IDisposable
     {
         LedgerRuntime.Disable();
         LedgerEnable.Reset();
+        ResetSettings();
         GameFeatureConfig.MultiplayerEnabled = false;
         Singleton<VRageCore>.Instance = engine;
         VRageCore.HasValue = true;
@@ -319,6 +320,107 @@ public sealed class LedgerEnableEngineTests : IDisposable
         LedgerEnable.Reset();
         LedgerRuntime.Disable();
         VRageCore.HasValue = false;
+        ResetSettings();
+    }
+
+    // The process-wide settings and their file (in the test temp folder, see ContractTestDefaults).
+    private static void ResetSettings()
+    {
+        PlayerDiagnostics.QueueSettingsChange(() => { }, _ => { }).Wait();
+        PlayerDiagnostics.Settings = PlayerSettings.Defaults;
+        if (File.Exists(PlayerDiagnostics.Paths!.Settings)) File.Delete(PlayerDiagnostics.Paths.Settings);
+    }
+
+    private static PlayerSettings Stored()
+    {
+        PlayerDiagnostics.QueueSettingsChange(() => { }, _ => { }).Wait();
+        return PlayerSettings.LoadForLaunch(PhysicalDiagnosticsFileSystem.Instance, PlayerDiagnostics.Paths!);
+    }
+
+    private Guid World() => Ledger()!.Capture().Ledger!.WorldBindingId;
+
+    [Fact]
+    public void AFreshEnableTurnsTradingOnForThatWorldOnlyAndAcrossARestart()
+    {
+        Assert.False(PlayerDiagnostics.ExchangeTrading);
+        Assert.True(LedgerEnable.TryStart(scene, log.Add));
+        Frames();
+
+        var stored = Stored(); // waits for the queued settings write
+        Assert.True(PlayerDiagnostics.ExchangeTrading); // the loaded world
+        Assert.Null(stored.ExchangeTradingChoice); // no choice is invented for the player
+        Assert.Equal([World()], stored.TradingDefaultWorlds);
+        Assert.True(stored.ExchangeTradingFor(World()));
+        Assert.False(stored.ExchangeTradingFor(Guid.NewGuid())); // any other world, enabled before R02
+        Assert.False(stored.ExchangeTradingFor(Guid.Empty));
+    }
+
+    [Fact]
+    public void AWorldEnabledBeforeR02StaysOffWhenTheSettingWasNeverWritten()
+    {
+        // An earlier version's world: the ledger is already saved and initialized, and no Enable runs now. Another
+        // world already received the R02 default.
+        Assert.True(PlayerDiagnostics.DefaultExchangeTradingOn(Guid.NewGuid()));
+        Attach(saveId, hasLedger: true);
+        var host = LedgerHostCommands.FindHost(scene, out _)!;
+        LedgerHostCommands.Queue(host, LedgerHostAction.Initialize, host.State.Capture().Revision, () => true, _ => { }, log.Add);
+        Frames();
+        Assert.Equal(LedgerSessionMode.Active, Ledger()!.Mode);
+
+        Assert.Equal("Industrial Frontier is already enabled for this world.", LedgerEnable.Unavailable(scene));
+        Assert.False(LedgerEnable.TryStart(scene, log.Add));
+        Assert.Equal(World(), LedgerRuntime.LiveWorld);
+        Assert.False(PlayerDiagnostics.ExchangeTrading);
+        Assert.DoesNotContain(World(), Stored().TradingDefaultWorlds);
+    }
+
+    [Fact]
+    public void AnUnreadableSettingsFileKeepsTradingOffAfterAFreshEnable()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(PlayerDiagnostics.Paths!.Settings)!);
+        File.WriteAllText(PlayerDiagnostics.Paths.Settings, "{ hand edit");
+        Assert.True(LedgerEnable.TryStart(scene, log.Add));
+        Frames();
+        Stored(); // waits for the queued settings write
+
+        Assert.False(PlayerDiagnostics.ExchangeTrading);
+        Assert.Equal("{ hand edit", File.ReadAllText(PlayerDiagnostics.Paths.Settings));
+    }
+
+    [Theory]
+    [InlineData("""{"IFExchangeTrading":false}""", false)]
+    [InlineData("""{"IFExchangeTrading":true}""", true)]
+    [InlineData("""{"IFExchangeTradingWorlds":["11111111-1111-1111-1111-111111111111"]}""", true)]
+    public void AFileUnreadableAtLaunchIsReadAgainBeforeAWorldIsListed(string repaired, bool expected)
+    {
+        var file = PlayerDiagnostics.Paths!.Settings;
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        File.WriteAllText(file, "{ hand edit");
+        PlayerDiagnostics.Settings = PlayerSettings.LoadForLaunch(PhysicalDiagnosticsFileSystem.Instance, PlayerDiagnostics.Paths);
+        File.WriteAllText(file, repaired); // fixed by hand during the session
+        Assert.True(LedgerEnable.TryStart(scene, log.Add));
+        Frames();
+
+        var stored = Stored();
+        Assert.Equal(expected, PlayerDiagnostics.ExchangeTrading);
+        Assert.Equal(expected, stored.ExchangeTradingFor(World()));
+        Assert.Contains(World(), stored.TradingDefaultWorlds);
+        if (repaired.Contains("11111111")) // the file's earlier entry is kept, not replaced by the launch's empty list
+            Assert.Contains(new Guid("11111111-1111-1111-1111-111111111111"), stored.TradingDefaultWorlds);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ASavedTradingChoiceSurvivesAFreshEnable(bool choice)
+    {
+        Assert.True(PlayerDiagnostics.SetExchangeTrading(choice));
+        Assert.True(LedgerEnable.TryStart(scene, log.Add));
+        Frames();
+
+        Assert.Equal(LedgerEnableStage.Completed, LedgerEnable.Status.Stage);
+        Assert.Equal(choice, Stored().ExchangeTradingChoice);
+        Assert.Equal(choice, PlayerDiagnostics.ExchangeTrading);
     }
 
     private void Attach(ContainerId? id, bool hasLedger)
@@ -392,6 +494,7 @@ public sealed class LedgerEnableEngineTests : IDisposable
         Assert.Equal(LedgerEnableStage.Completed, LedgerEnable.Status.Stage);
         Assert.Equal(LedgerSessionMode.Uninitialized, Ledger()!.Mode);
         Assert.Contains("Initialize the ledger when commands are available", LedgerEnable.Status.Message);
+        Assert.Empty(Stored().TradingDefaultWorlds); // no ledger was initialized: nothing defaults on
     }
 
     [Fact]
@@ -633,6 +736,63 @@ public sealed class PlayerSettingsTests
         broken.Seed(paths.Settings, "{ hand edit");
         Assert.False(PlayerSettings.SaveExchangeTrading(broken, paths, true));
         Assert.Equal("{ hand edit", broken.Text(paths.Settings));
+    }
+
+    [Fact]
+    public void TheTradingDefaultListNeverOverridesASavedOrUnreadableChoice()
+    {
+        var world = Guid.NewGuid();
+        var files = new FakeDiagnosticsFileSystem();
+        Assert.True(PlayerSettings.SaveTradingDefaultWorlds(files, paths, [world]));
+        var fresh = PlayerSettings.LoadForLaunch(files, paths);
+        Assert.Null(fresh.ExchangeTradingChoice);
+        Assert.True(fresh.ExchangeTradingFor(world));
+        Assert.False(fresh.ExchangeTradingFor(Guid.NewGuid()));
+
+        Assert.True(PlayerSettings.SaveExchangeTrading(files, paths, false));
+        Assert.False(PlayerSettings.LoadForLaunch(files, paths).ExchangeTradingFor(world));
+        Assert.Equal([world], PlayerSettings.LoadForLaunch(files, paths).TradingDefaultWorlds);
+
+        var id = world.ToString("N");
+        foreach (var text in new[] { "{ hand edit", $$"""{"IFExchangeTrading":"yes","IFExchangeTradingWorlds":["{{id}}"]}""",
+                     $$"""{"IFExchangeTrading":null,"IFExchangeTradingWorlds":["{{id}}"]}""" })
+        {
+            var bad = new FakeDiagnosticsFileSystem();
+            bad.Seed(paths.Settings, text);
+            Assert.False(PlayerSettings.LoadForLaunch(bad, paths).ExchangeTradingFor(world));
+        }
+        var junk = new FakeDiagnosticsFileSystem();
+        junk.Seed(paths.Settings, """{"IFExchangeTradingWorlds":["x",5,null,"00000000000000000000000000000000"]}""");
+        Assert.Empty(PlayerSettings.LoadForLaunch(junk, paths).TradingDefaultWorlds);
+    }
+
+    [Fact]
+    public void TheTradingDefaultListKeepsTheNewestWorlds()
+    {
+        var settings = PlayerSettings.Defaults;
+        var first = Guid.NewGuid();
+        settings = settings.WithTradingDefaultWorld(first).WithTradingDefaultWorld(first);
+        Assert.Single(settings.TradingDefaultWorlds);
+        for (var i = 0; i < PlayerSettings.MaxTradingDefaultWorlds; i++) settings = settings.WithTradingDefaultWorld(Guid.NewGuid());
+        Assert.Equal(PlayerSettings.MaxTradingDefaultWorlds, settings.TradingDefaultWorlds.Count);
+        Assert.False(settings.ExchangeTradingFor(first));
+    }
+
+    [Fact]
+    public void ThePanelAutoOpenWaitsForTheGameUiAndGivesUp()
+    {
+        var open = new PanelAutoOpen();
+        Assert.False(open.TryTake(ready: true)); // never armed
+        open.Arm();
+        Assert.False(open.TryTake(ready: false));
+        Assert.True(open.TryTake(ready: true));
+        Assert.False(open.TryTake(ready: true)); // once
+        open.Arm();
+        open.Cancel();
+        Assert.False(open.TryTake(ready: true));
+        open.Arm();
+        for (var i = 0; i < PanelAutoOpen.MaxProbes; i++) Assert.False(open.TryTake(ready: false));
+        Assert.False(open.TryTake(ready: true)); // the HUD toast remains
     }
 
     [Fact]

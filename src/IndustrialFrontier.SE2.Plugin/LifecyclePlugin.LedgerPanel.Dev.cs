@@ -15,7 +15,12 @@ public sealed partial class LifecyclePlugin
     // same per-session settle clock as the Dev panel). The host's IFExchangeTrading and untested-build gates still apply.
     internal static IExchangePortProvider DevExchangeProvider => RetailExchangePortProvider.Instance;
 
-    partial void PanelCreated(LedgerPanel panel) => Volatile.Write(ref activePanel, panel);
+    partial void PanelCreated(LedgerPanel panel)
+    {
+        Volatile.Write(ref activePanel, panel);
+        // R02 fresh-enable acceptance: the guarded driver reads whether the panel is open on its Exchange tab.
+        LedgerEnable.PanelState = () => Volatile.Read(ref activePanel)?.PanelState() ?? (false, false);
+    }
 
     partial void PanelDisposed(LedgerPanel panel) => Interlocked.CompareExchange(ref activePanel, null, panel);
 }

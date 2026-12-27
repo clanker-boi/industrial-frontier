@@ -21,7 +21,7 @@ public sealed partial class LifecyclePlugin
         {
             // R01 N1d: the Exchange host exists only for an available port provider. v0.2.0: both builds select the retail
             // provider (ExchangePortNative.cs, after W2). The host still refuses every read and submission unless the world
-            // is enabled, IFExchangeTrading is on (default off) and the build is not paused as untested.
+            // is enabled, Exchange trading is on in this world and the build is not paused as untested.
             var provider = ExchangeHost.FallbackProvider;
             SelectRetailExchangeProvider(ref provider);
             var exchangeHost = ExchangeHost.ForProvider(provider, Log);

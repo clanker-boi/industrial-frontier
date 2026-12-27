@@ -31,6 +31,11 @@ internal static class LedgerEnable
     private static int finishWait;
     private static bool finishStarted;
 
+#if IF_DEV_HOOKS
+    /// <summary>Dev only: whether the panel is open, and on its Exchange tab (set by LifecyclePlugin.LedgerPanel.Dev.cs).</summary>
+    internal static Func<(bool Open, bool ExchangeTab)>? PanelState { get; set; }
+#endif
+
     internal static (LedgerEnableStage Stage, string? Message) Status
     {
         get { lock (Gate) return (Flow.Stage, Flow.Message); }
@@ -174,7 +179,10 @@ internal static class LedgerEnable
         {
             LedgerHostCommands.Queue(ready, LedgerHostAction.Initialize, snapshot.Revision, () => true, message =>
             {
-                var initialized = ready.State.Capture().Mode == LedgerSessionMode.Active;
+                var captured = ready.State.Capture();
+                var initialized = captured.Mode == LedgerSessionMode.Active;
+                // R02: only a ledger this flow itself initialized is "newly enabled" (ADR-010 amendment 10).
+                if (initialized && captured.Ledger is { } ledger) DefaultTradingOn(ledger.WorldBindingId, report);
                 report($"Enable: initialize {(initialized ? "accepted" : "not accepted")} ({message})");
                 SaveFinal(server, initialized, report);
             }, report);
@@ -183,6 +191,14 @@ internal static class LedgerEnable
         report($"Enable: not initializing now ({(ready is null ? gate.ToString() : LedgerRuntime.CommandsPaused ? "commands paused" : snapshot?.Mode.ToString())}).");
         SaveFinal(server, false, report);
     }
+
+    private static void DefaultTradingOn(Guid world, Action<string> report) => PlayerDiagnostics.QueueSettingsChange(() =>
+    {
+        var saved = PlayerDiagnostics.DefaultExchangeTradingOn(world);
+        report(saved && PlayerDiagnostics.Settings.ExchangeTradingFor(world)
+            ? "Enable: Exchange trading is on for this world."
+            : "Enable: Exchange trading stays off until turned on in Settings.");
+    }, report);
 
     private static void SaveFinal(Session server, bool initialized, Action<string> report) =>
         SaveInPlace(server, failure => LedgerHostCommands.Dispatch(() =>
