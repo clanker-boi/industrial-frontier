@@ -177,7 +177,6 @@ internal sealed class LedgerVisibleProbe(LedgerDriverConfig cfg, LedgerSessionSt
     private bool Flight => cfg.Spike == LedgerDriverConfig.SpikeFlightSeed;
     private bool Visible => LedgerDriverConfig.IsStateSpike(cfg.Spike);
     /// <summary>The windowed Visible run reads the panel; the hidden Snapshot run publishes the same state with no UI read.</summary>
-    private bool Watched => cfg.Spike == LedgerDriverConfig.SpikeVisible;
 
     public void Start()
     {
@@ -205,7 +204,7 @@ internal sealed class LedgerVisibleProbe(LedgerDriverConfig cfg, LedgerSessionSt
                 try
                 {
                     // The screen manager is the engine's; observe it from the engine queue, as the UI probes do.
-                    if (Watched) ui.Observe();
+                    if (Visible) ui.Observe();
                     server.Scene.MoveToDCS().OnCompleted(() =>
                     {
                         try { lock (gate) Tick(); }
@@ -623,7 +622,7 @@ internal sealed class LedgerVisibleProbe(LedgerDriverConfig cfg, LedgerSessionSt
                 finally { Interlocked.Exchange(ref publishing, 0); }
             });
         }
-        if (Watched) ui.Read(panel => Write(panel));
+        if (Visible) ui.Read(panel => Write(panel));
         else Write(null);
     }
 
@@ -1116,6 +1115,13 @@ internal sealed class LedgerVisibleProbe(LedgerDriverConfig cfg, LedgerSessionSt
                 detail["from"] = request.From;
                 detail["to"] = request.To;
                 MoveItems(request.From, request.To, request.Units, detail);
+                break;
+            case "panel-open":
+            case "panel-tab":
+            case "panel-set":
+            case "panel-click":
+                detail["target"] = request.Target;
+                LedgerPanelDriver.Run(cfg, ui, request.Seq, request.Op, request.Target, request.To);
                 break;
             default:
                 detail["error"] = "UnknownOp";

@@ -70,10 +70,13 @@ runs both on the shipped files. Shipped: `r01.steps.json` (the R01 check, 15 cou
 - Actions without input (Hidden runs these): `load`; `request` with `op` `teleport-quarry`, `teleport-foundry`, `haul`
   (`units`), `teleport` (`target`, a debug name such as `IF-VR-QP`) or `move-items` (`from`, `to`, `units`); `wait`
   (`seconds`, optional `until`, `check`, `label`); `snapshot` (`as`).
+- `request` also takes `panel-open`, `panel-tab` (`target`), `panel-set` (`target`, `to`) and `panel-click` (`target`):
+  in the Hidden (`Snapshot`) run only, the test driver sets and presses the shipped order form's own controls on the UI
+  thread. It sends no input. The `Visible` run refuses them, so a Driven or R01 trade is always a real click.
 - Input actions (Driven only): `chord` (Ctrl+Shift+I, Ctrl+A, Enter, Up, Down), `click` (allowlisted controls only; a
   committing control needs `commit` with its kind: `trading` or `untested` with `expected`, `setup`, `bind`), `tab`
   (`header`, or a list tried in turn with `until`), `select` (`item`, `index` or `nearest`), `quantity`, `digits`, `wheel`
-  (`notches`, `move`), `bind`, `trade` (Preview and Confirm; Confirm is clicked only here), `group`. Any action takes
+  (`notches`, `move`), `bind`, `trade` (quantity then Buy or Sell; that button is clicked only here), `group`. Any action takes
   `unless`, `required` (default true) and `failDetail`.
 - Conditions: `{path, op, value}` with `op` one of eq, ne, gt, ge, lt, le, in, range, delta (against `before` or
   `snap:<name>`, with `cmp`), exists, absent. Only `exists` and `absent` judge presence: every other operator (eq, ne, in,
@@ -111,7 +114,7 @@ moves or focuses the window. It writes a summary from the player plugin's own lo
 
 What it proves, with the shipped panel and real input only: trading is turned on in Settings, the Frontier Exchange is set
 up, both stations get a port with the panel's bind flow (the two seeded ports are 2.3 km apart, so the 2 km rule holds),
-the player buys at the Quarry and sells at the Foundry with Preview/Confirm, the Foundry bid falls after the delivery and
+the player buys at the Quarry and sells at the Foundry with Buy and Sell, the Foundry bid falls after the delivery and
 rises again after an economy tick, the mouse wheel scrolls the panel, and trading is turned off again. Two steps are Dev
 stand-ins the panel has no button for: carrying the ore from the quarry port to the foundry port (`haul`) and the 2.3 km
 trip (`teleport-foundry`); they are requests to the test probe, not input.
@@ -167,11 +170,11 @@ The steps below are `probes/scenarios/steps/r01.steps.json`.
 | trading-on | Settings tab, Frontier Exchange trading checkbox | checkbox checked, session setting true, `settings.json` IFExchangeTrading true |
 | setup | Exchange tab, Set up Exchange, Apply | Exchange exists, no bindings, not paused |
 | bind-quarry | bind station Quarry, the candidate row at the probe-measured distance (eligible), Bind port, Apply | quarry binding = the seeded quarry port's key |
-| buy-quarry | order Quarry / Buy / 30, Preview, Confirm | one new Applied Buy receipt for 30, credits minus its total, quarry port ore +30, quarry stock -30 |
+| buy-quarry | order Quarry / Buy / 30, quantity, Buy or Sell | one new Applied Buy receipt for 30, credits minus its total, quarry port ore +30, quarry stock -30 |
 | haul (Dev) | request | quarry port ore -30, foundry port ore +30 |
 | teleport-foundry (Dev) | request | character <= 10 m from the foundry port |
 | bind-foundry | Refresh list, bind station Foundry, candidate, Bind port, Apply | both bindings = the seeded keys, distinct, >= 2000 m apart |
-| sell-foundry | order Foundry / Sell / 30, Preview, Confirm | one new Applied Sell receipt for 30, credits plus its total, foundry port ore -30, foundry stock +30, foundry bid lower |
+| sell-foundry | order Foundry / Sell / 30, quantity, Buy or Sell | one new Applied Sell receipt for 30, credits plus its total, foundry port ore -30, foundry stock +30, foundry bid lower |
 | bid-recovers | none (waits up to two economy periods) | tick advanced, foundry bid above its post-sale value |
 | wheel | wheel over the tab's scroll area, 3 down then 3 up | scroll offset rises, then falls |
 | trading-off | Settings tab, trading checkbox | checkbox, session setting and `settings.json` all false |

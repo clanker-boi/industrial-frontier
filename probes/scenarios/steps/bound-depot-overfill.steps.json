@@ -1,0 +1,70 @@
+{
+  "schema": "if-steps/1",
+  "name": "bound-depot-overfill",
+  "description": "Hidden-mode R02 trade form on a bound-depot-full seed (the quarry port holds 16750 kg of a 16800 kg container). No input: panel-* requests work the shipped form. Max stops at the 50 units that fit; 51 says it will not fit and cannot be confirmed; nothing is traded.",
+  "steps": [
+    {
+      "id": "load",
+      "title": "the seed loads: Active ledger, trading on, a character, no receipts",
+      "actions": [ { "type": "load", "seconds": 420 } ],
+      "pass": [
+        { "path": "server.characterFound", "op": "eq", "value": true },
+        { "path": "server.ledgerMode", "op": "eq", "value": "Active" },
+        { "path": "server.exchange", "op": "eq", "value": true },
+        { "path": "server.receiptCount", "op": "eq", "value": 0 }
+      ],
+      "stopOnFail": true
+    },
+    {
+      "id": "form",
+      "title": "after the settle window: the panel is open on Exchange, Quarry / Buy",
+      "actions": [
+        { "type": "wait", "seconds": 75 },
+        { "type": "request", "op": "panel-open" },
+        { "type": "wait", "seconds": 3 },
+        { "type": "request", "op": "panel-tab", "target": "Exchange" },
+        { "type": "wait", "seconds": 3 },
+        { "type": "request", "op": "panel-set", "target": "IfPanelExchangeStation", "to": "Quarry" },
+        { "type": "request", "op": "panel-set", "target": "IfPanelExchangeSide", "to": "Buy" }
+      ],
+      "pass": [
+        { "path": "ui.controls[name=IfPanelExchangeMax].enabled", "op": "eq", "value": true },
+        { "path": "ui.controls[name=IfPanelExchangeConfirm].enabled", "op": "eq", "value": false }
+      ],
+      "timeoutSeconds": 30,
+      "stopOnFail": true
+    },
+    {
+      "id": "max",
+      "title": "Max chooses the 50 units the port has room for",
+      "actions": [ { "type": "request", "op": "panel-click", "target": "IfPanelExchangeMax" } ],
+      "pass": [
+        { "path": "ui.controls[name=IfPanelExchangeQuantity].text", "op": "eq", "value": "50" },
+        { "path": "ui.controls[name=IfPanelExchangeCargo].text", "op": "eq", "value": "Mass 50 kg \u00b7 Fits in the port" },
+        { "path": "ui.controls[name=IfPanelExchangeConfirm].enabled", "op": "eq", "value": true }
+      ],
+      "timeoutSeconds": 15,
+      "stopOnFail": true
+    },
+    {
+      "id": "too-much",
+      "title": "51 will not fit and cannot be confirmed; pressing Buy anyway trades nothing",
+      "actions": [
+        { "type": "snapshot", "as": "pre" },
+        { "type": "request", "op": "panel-set", "target": "IfPanelExchangeQuantity", "to": "51" },
+        { "type": "wait", "seconds": 3 },
+        { "type": "request", "op": "panel-click", "target": "IfPanelExchangeConfirm" },
+        { "type": "wait", "seconds": 5 }
+      ],
+      "pass": [
+        { "path": "ui.controls[name=IfPanelExchangeCargo].text", "op": "eq", "value": "Mass 51 kg \u00b7 Won't fit in the port" },
+        { "path": "ui.controls[name=IfPanelExchangeConfirm].enabled", "op": "eq", "value": false },
+        { "path": "server.receiptCount", "op": "eq", "value": 0 },
+        { "path": "server.entities['IF-SC-AP'].ore", "op": "eq", "value": 16750 },
+        { "path": "server.credits", "op": "delta", "from": "snap:pre", "value": 0 },
+        { "path": "server.ledgerMode", "op": "eq", "value": "Active" }
+      ],
+      "timeoutSeconds": 15
+    }
+  ]
+}

@@ -61,14 +61,14 @@ public sealed class ExchangeTabModelTests
         panel.Host.Finish(Refusal(LedgerCommandRefusal.StaleRevision, StationAdmissionKind.Stale));
         Assert.Contains("Wait for the Exchange to refresh", panel.Model.Status);
         Assert.Null(panel.Confirm());
+        Assert.Single(panel.Host.Submitted);
         panel.Revision++;
         panel.Refresh();
-        Assert.Null(panel.Confirm());
         Assert.Single(panel.Host.Submitted);
 
-        panel.Preview();
         var fresh = Assert.IsType<ExchangeConfirmation>(panel.Model.Quote?.Confirmation);
         Assert.NotEqual(original.Order.OrderId, fresh.Order.OrderId);
+        Assert.NotNull(panel.Model.LimitChange);
         Assert.Single(panel.Host.Submitted);
         Assert.Same(fresh, panel.Confirm());
     }

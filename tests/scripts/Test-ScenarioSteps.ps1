@@ -116,7 +116,7 @@ Assert-Refused '{"id":"a","title":"t","bogus":1,"actions":[]}' "unknown step fie
 Assert-Refused '{"id":"a","title":"t","actions":[{"type":"click","control":"IfPanelExchangeTrading"}]}' 'commits: it needs commit'
 Assert-Refused '{"id":"a","title":"t","actions":[{"type":"click","control":"IfPanelExchangeTrading","commit":{"kind":"setup"}}]}' "not 'setup'"
 Assert-Refused '{"id":"a","title":"t","actions":[{"type":"click","control":"IfPanelExchangeTrading","commit":{"kind":"trading"}}]}' 'needs expected true or false'
-Assert-Refused '{"id":"a","title":"t","actions":[{"type":"click","control":"IfPanelExchangePreview","commit":{"kind":"trading","expected":true}}]}' 'does not commit'
+Assert-Refused '{"id":"a","title":"t","actions":[{"type":"click","control":"IfPanelExchangeBind","commit":{"kind":"trading","expected":true}}]}' 'does not commit'
 Assert-Refused '{"id":"a","title":"t","actions":[{"type":"click","control":"IfPanelExchangeConfirm"}]}' 'clicked only by the trade action'
 Assert-Refused '{"id":"a","title":"t","actions":[{"type":"chord","keys":["Alt","F4"]}]}' 'keys must be one of the chords'
 Assert-Refused '{"id":"a","title":"t","actions":[{"type":"tab","header":"Secrets"}]}' "unknown tab 'Secrets'"
@@ -254,7 +254,7 @@ Assert-True ($null -eq (ConvertTo-VCCommit $null)) 'no commit'
 Assert-True ((Get-VCPauseOutcome @{ Kind = 'setup' } 0) -ceq 'resume') 'a pause after a commit resumes'
 Assert-True ((Get-VCPauseOutcome @{ Kind = 'receipt' } 3 3) -ceq 'resume') 'even after redos, a commit resumes and never redoes'
 Assert-True ((Get-VCPauseOutcome @{ Kind = 'request'; Seq = 4; Op = 'move-items' } 0) -ceq 'resume') 'a pause after a world-changing request resumes and never resends it'
-Assert-True ((@($script:VCStepCommittingRequestOps | Sort-Object) -join ',') -ceq (@($script:VCStepRequestOps | Where-Object { $_ -cne 'dump-port-facts' } | Sort-Object) -join ',')) 'every request op but the read-only dump-port-facts changes the world, so every one of those commits'
+Assert-True ((@($script:VCStepCommittingRequestOps | Sort-Object) -join ',') -ceq (@($script:VCStepRequestOps | Where-Object { $_ -cnotin 'dump-port-facts', 'panel-open', 'panel-tab', 'panel-set' } | Sort-Object) -join ',')) 'every request op that can change the world commits (panel-click may trade; the read-only dump and the form-only panel ops do not)'
 Assert-True ($script:VCStepRequestOps -ccontains 'dump-port-facts' -and $script:VCStepCommittingRequestOps -cnotcontains 'dump-port-facts') 'dump-port-facts is a read-only request: allowed, never a commit'
 Assert-True (@($script:VCStepActionFields['request']) -cnotcontains 'commit') 'a step file cannot say whether a request commits'
 Assert-Refused '{"id":"a","title":"t","actions":[{"type":"request","op":"haul","units":1,"commit":{"kind":"bind"}}]}' "action request has no field 'commit'"

@@ -24,7 +24,7 @@ $script:VCClickAllowlist = @(
     'IfPanelExchangeSetUp', 'IfPanelExchangeApplyBind', 'IfPanelExchangeBind', 'IfPanelExchangeRefreshBind',
     'IfPanelExchangeBindStation', 'IfPanelExchangeBindCandidate',
     'IfPanelExchangeStation', 'IfPanelExchangeSide', 'IfPanelExchangeQuantity',
-    'IfPanelExchangePreview', 'IfPanelExchangeConfirm',
+    'IfPanelExchangeConfirm',
     'IfLedgerClose')
 
 function Test-VCClickName([string]$Name) {

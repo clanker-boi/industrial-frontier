@@ -145,11 +145,11 @@
         {
           "properties": {
             "type": { "const": "request" },
-            "op": { "enum": [ "teleport-quarry", "teleport-foundry", "haul", "teleport", "move-items", "dump-port-facts" ] },
+            "op": { "enum": [ "teleport-quarry", "teleport-foundry", "haul", "teleport", "move-items", "dump-port-facts", "panel-open", "panel-tab", "panel-set", "panel-click" ] },
             "units": { "$ref": "#/$defs/units" },
-            "target": { "$ref": "#/$defs/entity" },
+            "target": { "anyOf": [ { "$ref": "#/$defs/entity" }, { "enum": [ "Exchange", "IfPanelExchangeStation", "IfPanelExchangeSide", "IfPanelExchangeQuantity", "IfPanelExchangeMax", "IfPanelExchangeQty1", "IfPanelExchangeQty10", "IfPanelExchangeQty100", "IfPanelExchangeQty1000", "IfPanelExchangeConfirm" ] } ] },
             "from": { "$ref": "#/$defs/entity" },
-            "to": { "$ref": "#/$defs/entity" }
+            "to": { "type": "string" }
           },
           "required": [ "op" ]
         },

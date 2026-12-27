@@ -2,9 +2,47 @@ using IndustrialFrontier.Core;
 
 namespace IndustrialFrontier.SE2;
 
+/// <summary>
+/// What the port could take when it was read, for the order preview only. Units is the most whole units one buy could add
+/// (0 to FrontierMarket.MaxUnitsPerTrade), or null when that could not be established. Volumes are null for a mass-only
+/// port. The host's preflight at apply time stays the authority.
+/// </summary>
+public sealed record PortRoom(long? Units, decimal UnitMass, decimal MassFree, decimal? UnitVolume, decimal? VolumeFree)
+{
+    internal static PortRoom? FromObservation(string itemDefinitionId, PortObservation observation, long observedUnits)
+    {
+        if (observation.Item is not { } item || item.DefinitionId != itemDefinitionId) return null;
+        // Capacity only: isolation and thread are the server's to judge when the order is applied.
+        var room = observation with { Writers = PortWriters.Isolated, OnServerScene = true };
+        PortRefusal Check(long units) => PortPreflight.Check(room,
+            new PortMove(room.PortKey, itemDefinitionId, units, Add: true), observedUnits).Refusal;
+        static bool Full(PortRefusal refusal) => refusal is PortRefusal.InsufficientMass or
+            PortRefusal.InsufficientVolume or PortRefusal.InsufficientSlots;
+
+        long fits = 0, over = FrontierMarket.MaxUnitsPerTrade + 1L;
+        long? known = 0;
+        while (over - fits > 1)
+        {
+            var middle = fits + (over - fits) / 2;
+            var refusal = Check(middle);
+            if (refusal == PortRefusal.None) fits = middle;
+            else if (Full(refusal)) over = middle;
+            else { known = null; break; }
+        }
+        try
+        {
+            return new(known is null ? null : fits, item.UnitMass, observation.MassMax - observation.MassCurrent,
+                item.UnitVolume, observation.VolumeMax - observation.VolumeCurrent);
+        }
+        catch (OverflowException) { return null; }
+    }
+}
+
 /// <summary>Display facts captured by the host. A null quantity or distance means it was not observed.</summary>
 public sealed record ExchangePortView(string StationId, string PortKey, long? ObservedUnits, double? DistanceMeters)
 {
+    public PortRoom? Room { get; init; }
+
     /// <summary>Convert the exact native quantity using the same whole-unit policy as host preflight.</summary>
     public static ExchangePortView FromObservation(string stationId, string itemDefinitionId, PortObservation observation,
         double? distanceMeters = null)
@@ -14,8 +52,14 @@ public sealed record ExchangePortView(string StationId, string PortKey, long? Ob
             observation.Stacks is null || observation.Stacks.Any(stack => stack is null))
             return view;
 
-        try { return view with { ObservedUnits = PortPreflight.WholeUnits(observation.Amount(itemDefinitionId)) }; }
+        long? whole;
+        try { whole = PortPreflight.WholeUnits(observation.Amount(itemDefinitionId)); }
         catch (OverflowException) { return view; }
+        return view with
+        {
+            ObservedUnits = whole,
+            Room = whole is { } units ? PortRoom.FromObservation(itemDefinitionId, observation, units) : null
+        };
     }
 }
 
@@ -28,6 +72,9 @@ public sealed record ExchangeQuoteView(decimal? Total, string QuoteText, string?
     ExchangeConfirmation? Confirmation, string? Refusal)
 {
     public string? Notice { get; init; }
+
+    /// <summary>The order's mass and volume and whether it fits, or null when the port facts do not say.</summary>
+    public string? CargoText { get; init; }
 }
 
 /// <summary>Engine-free read model of one published Exchange snapshot.</summary>
@@ -104,7 +151,9 @@ public sealed record ExchangePanelView(long Tick, decimal Credits, IReadOnlyList
         var direction = buying ? "from" : "to";
         var amount = Price(quote.Total);
         var quoteText = FormattableString.Invariant($"{label} {units:N0} units {direction} {StationLabel(station.Name, station.Id)} for {amount}.");
-        ExchangeQuoteView CannotConfirm(string message) => new(quote.Total, quoteText, null, null, message);
+        var cargo = CargoLabel(buying, units, port);
+        ExchangeQuoteView CannotConfirm(string message) =>
+            new(quote.Total, quoteText, null, null, message) { CargoText = cargo };
 
         if (port is null || port.StationId != stationId || port.PortKey is not { Length: > 0 and <= StationExchange.MaxKeyLength } ||
             port.PortKey.Any(character => char.IsControl(character) || char.IsWhiteSpace(character)) ||
@@ -112,6 +161,8 @@ public sealed record ExchangePanelView(long Tick, decimal Credits, IReadOnlyList
             return CannotConfirm(ExchangeRefusalMessages.PortNotBound);
         if (port.ObservedUnits is not long observedUnits || observedUnits is < 0 or > FrontierMarket.MaxQuantity)
             return CannotConfirm(ExchangeRefusalMessages.PortUnavailable);
+        if (buying && port.Room?.Units is { } fits && units > fits)
+            return CannotConfirm(FormattableString.Invariant($"Won't fit: the port has room for {fits:N0} more units."));
         if (nonce == 0) return CannotConfirm(ExchangeRefusalMessages.ForDomain("An order ID is required."));
 
         var order = new StationOrder(StationExchange.NewOrderId(ledger.Revision, nonce), stationId, side, units,
@@ -122,7 +173,18 @@ public sealed record ExchangePanelView(long Tick, decimal Credits, IReadOnlyList
         if (settlement.Error is { } refusal) return CannotConfirm(ExchangeRefusalMessages.ForDomain(refusal));
 
         var limit = buying ? $"Pay at most {amount}." : $"Receive at least {amount}.";
-        return new(quote.Total, quoteText, $"{quoteText} {limit}", new(sessionGeneration, order), null);
+        return new(quote.Total, quoteText, $"{quoteText} {limit}", new(sessionGeneration, order), null) { CargoText = cargo };
+    }
+
+    private static string? CargoLabel(bool buying, long units, ExchangePortView? port)
+    {
+        if (port?.Room is not { } room || units is < 1 or > FrontierMarket.MaxUnitsPerTrade) return null;
+        if (!PortPreflight.Product(units, room.UnitMass, out var mass)) return null;
+        var text = FormattableString.Invariant($"Mass {mass:#,0.######} kg");
+        if (room.UnitVolume is { } unitVolume && PortPreflight.Product(units, unitVolume, out var volume))
+            text += FormattableString.Invariant($" · Volume {volume:#,0.######}");
+        if (!buying || room.Units is not { } fits) return text;
+        return text + (units <= fits ? " · Fits in the port" : " · Won't fit in the port");
     }
 
     /// <summary>

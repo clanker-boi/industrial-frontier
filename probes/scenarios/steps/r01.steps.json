@@ -69,7 +69,7 @@
     },
     {
       "id": "buy-quarry",
-      "title": "Exchange order Quarry / Buy / $units, Preview, Confirm; new Applied Buy receipt, credits -total, quarry port ore +$units, quarry stock -$units",
+      "title": "Exchange order Quarry / Buy / $units, Confirm; new Applied Buy receipt, credits -total, quarry port ore +$units, quarry stock -$units",
       "actions": [ { "type": "trade", "station": "quarry", "prefix": "Quarry", "side": "Buy", "units": "$units" } ]
     },
     {
@@ -98,7 +98,7 @@
     },
     {
       "id": "sell-foundry",
-      "title": "Exchange order Foundry / Sell / $units, Preview, Confirm; new Applied Sell receipt, credits +total, foundry port ore -$units, foundry stock +$units, foundry bid lower",
+      "title": "Exchange order Foundry / Sell / $units, Confirm; new Applied Sell receipt, credits +total, foundry port ore -$units, foundry stock +$units, foundry bid lower",
       "actions": [ { "type": "trade", "station": "foundry", "prefix": "Foundry", "side": "Sell", "units": "$units" } ]
     },
     {
