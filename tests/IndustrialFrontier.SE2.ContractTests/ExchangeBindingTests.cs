@@ -853,31 +853,40 @@ public sealed class ExchangeBindingTests
         Assert.Equal("Bound Quarry Exchange to Cargo port-quarry.", panel.Model.Status);
     }
 
-    [Fact]
-    public void ASettlingSurveySaysItIsStillCheckingConveyorsInsteadOfRefusing()
+    // Holds under either bind rule: a crate that cannot trade is either not offered, or offered with its status said.
+    [Theory]
+    [InlineData(null, true)] // inside the settle window
+    [InlineData(null, false)] // settled and still unreadable
+    [InlineData(true, false)] // linked
+    public void ACrateThatCannotTradeIsNeverCalledEligible(bool? connected, bool settling)
     {
         var panel = new Panel(Exchange());
-        panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort) with { ConveyorConnected = null }) with { Settling = true };
+        panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort) with { ConveyorConnected = connected }) with { Settling = settling };
         panel.Refresh();
-        if (panel.Model.Card is { } early) // a rule that binds unchecked crates shows the card with its status
+        if (panel.Model.Card is { } card)
         {
-            Assert.Equal(PortStatusKind.Checking, early.Status!.Kind);
+            Assert.DoesNotContain(" · eligible", card.Label);
+            Assert.Contains(PortStatusText.ForPort(card.Status!), panel.Model.CardText);
             return;
         }
-        Assert.True(panel.Model.Settling);
-        Assert.Empty(panel.Model.Hidden);
-        Assert.Equal(string.Empty, panel.Model.NoneText);
-        Assert.StartsWith("Checking connections…", panel.Model.SettlingText);
+        Assert.Null(panel.Click());
+        Assert.Equal(settling, panel.Model.Settling);
+        if (settling)
+        {
+            Assert.Empty(panel.Model.Hidden);
+            Assert.StartsWith("Checking connections…", panel.Model.SettlingText);
+        }
+        else Assert.StartsWith("No crate here can be a port", panel.Model.NoneText);
+    }
 
-        // Settled and still unknown: refused with the plain reason, not pickable.
-        panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort) with { ConveyorConnected = null });
-        panel.Refresh();
-        Assert.False(panel.Model.Settling);
-        Assert.Contains(ExchangeRefusalMessages.ForBind(PortBindRefusal.ConveyorUnknown)!, panel.Model.NoneText);
-        // Settled: the eligible one is the card.
+    [Fact]
+    public void OnceSettledTheCrateIsOfferedAsEligible()
+    {
+        var panel = new Panel(Exchange());
         panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort));
         panel.Refresh();
-        Assert.NotNull(panel.Model.Card);
+        Assert.False(panel.Model.Settling);
+        Assert.EndsWith(" · eligible", panel.Model.Card!.Label);
         Assert.Empty(panel.Model.Hidden);
         Assert.False(PortBindSurvey.SameFacts(Survey() with { Settling = true }, Survey()));
     }
