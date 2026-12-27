@@ -1,0 +1,34 @@
+{
+  "$schema": "./scenario.schema.json",
+  "schema": "if-scenario/1",
+  "name": "crate-linked-tube",
+  "description": "bound-depot with the unbound second station's crate (BP) linked by conveyor to a sorter (BS): a linked crate must read Paused and name the block it is linked to. A plain conveyor tube owns no conveyor node, so the named block is always the one at the far end of a link.",
+  "world": "SurvivalNOFTUE",
+  "prefix": "IF-SC-",
+  "settleSeconds": 65,
+  "ledger": {
+    "active": true,
+    "exchange": true,
+    "trading": true,
+    "bindings": [ { "station": "quarry", "port": "AP" } ]
+  },
+  "stations": [
+    { "name": "A", "port": "AP", "offset": { "right": -8 }, "isolated": true },
+    { "name": "B", "port": "BP", "anchor": "A", "offset": { "forward": 600 }, "lift": -0.15, "parts": [ { "name": "BS", "block": "Sorter150", "cell": [0, 0, 6] } ] }
+  ],
+  "ships": [
+    { "name": "S", "template": "atmo-hauler", "anchor": "A", "offset": { "right": 40 }, "dampeners": false, "owned": true, "dropMargin": 0.5 }
+  ],
+  "pads": [
+    { "name": "AD", "connector": "ADK", "anchor": "A", "offset": { "right": 20 }, "facing": "right", "levelWith": "S" }
+  ],
+  "character": { "seat": "SP" },
+  "inventory": [ { "block": "AP", "item": "IronOre", "units": 60 } ],
+  "gates": {
+    "distances": [
+      { "from": "AP", "to": "BP", "min": 500, "max": 700 },
+      { "from": "S", "to": "AP", "min": 30, "max": 60 }
+    ],
+    "maxDriftMeters": 0.25
+  }
+}

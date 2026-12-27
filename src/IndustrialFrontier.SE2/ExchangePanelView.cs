@@ -19,7 +19,9 @@ public sealed record ExchangePortView(string StationId, string PortKey, long? Ob
     }
 }
 
-public sealed record ExchangeBoardRow(StationView Station, string Bid, string Ask, string Port, string Distance);
+/// <param name="Status">Why the bound port is not ready (PortStatusText), or null when it is or nothing was read.</param>
+public sealed record ExchangeBoardRow(StationView Station, string Bid, string Ask, string Port, string Distance,
+    string? Status = null);
 
 /// <summary>The exact order to submit or retry. The host still verifies the binding, inventory and authority.</summary>
 public sealed record ExchangeConfirmation(Guid SessionGeneration, StationOrder Order);
@@ -42,11 +44,11 @@ public sealed record ExchangePanelView(long Tick, decimal Credits, IReadOnlyList
     /// bound port with no observation; null when ports were read.
     /// </summary>
     public static ExchangePanelView Format(WorldLedger ledger, IReadOnlyList<ExchangePortView> ports,
-        string? portsNotRead = null) =>
-        Format(ledger, ports, MarketBoard.View(ledger.State), portsNotRead);
+        string? portsNotRead = null, IReadOnlyList<ExchangePortStatus>? statuses = null) =>
+        Format(ledger, ports, MarketBoard.View(ledger.State), portsNotRead, statuses);
 
     internal static ExchangePanelView Format(WorldLedger ledger, IReadOnlyList<ExchangePortView> ports, MarketBoardView board,
-        string? portsNotRead = null)
+        string? portsNotRead = null, IReadOnlyList<ExchangePortStatus>? statuses = null)
     {
         var rows = board.Stations.Select(station =>
         {
@@ -62,7 +64,7 @@ public sealed record ExchangePanelView(long Tick, decimal Credits, IReadOnlyList
             var portLabel = observations.Length == 0 && portsNotRead is not null
                 ? portsNotRead : PortLabel(port?.ObservedUnits);
             return new ExchangeBoardRow(display, BidLabel(station), AskLabel(station), portLabel,
-                Distance(port?.DistanceMeters));
+                Distance(port?.DistanceMeters), StatusLine(statuses, binding));
         }).ToArray();
         var names = rows.ToDictionary(row => row.Station.Id, row => row.Station.Name, StringComparer.Ordinal);
         var journal = ledger.Exchange?.Receipts ?? [];
@@ -158,6 +160,12 @@ public sealed record ExchangePanelView(long Tick, decimal Credits, IReadOnlyList
 
         var preview = Preview(ledger, order.StationId, order.Side, order.Units, port, sessionGeneration, nonce);
         return preview.Refusal is null ? preview with { Notice = ExchangeRefusalMessages.PricesUpdated } : preview;
+    }
+
+    private static string? StatusLine(IReadOnlyList<ExchangePortStatus>? statuses, PortBinding binding)
+    {
+        var status = statuses?.FirstOrDefault(s => s.StationId == binding.StationId && s.PortKey == binding.PortKey)?.Status;
+        return status is null or { Kind: PortStatusKind.Ready } ? null : PortStatusText.ForPort(status);
     }
 
     private static ExchangeQuoteView Refused(string message) => new(null, string.Empty, null, null, message);

@@ -61,6 +61,10 @@ internal interface IExchangePortProvider
     /// Null when unreadable. Read-only; called only after a refusal.
     /// </summary>
     PortConveyorFacts? ConveyorFacts(Session server, string portKey) => null;
+
+    /// <summary>The bound port's status for the panel (PortStatus.cs), also for a port that cannot be observed (missing,
+    /// still loading). Display only. Null when unreadable.</summary>
+    PortStatus? StatusFor(Session server, string portKey) => null;
 }
 
 /// <summary>

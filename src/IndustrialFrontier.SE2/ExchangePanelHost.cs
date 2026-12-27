@@ -4,6 +4,8 @@ namespace IndustrialFrontier.SE2;
 
 public sealed record ExchangePortObservation(string StationId, PortObservation Observation, double? DistanceMeters);
 
+public sealed record ExchangePortStatus(string StationId, string PortKey, PortStatus Status);
+
 public sealed record ExchangeAcknowledgement(Guid SessionGeneration, long ExpectedRevision, string StationId, Guid OrderId);
 
 /// <summary>Host seam for native Exchange observations and submissions.</summary>
@@ -15,6 +17,10 @@ public interface IExchangePanelHost
     /// <summary>Return immutable port facts captured on the server scene for this world and session.
     /// The UI host calls this on the engine queue. Omit facts whose binding or session cannot be verified.</summary>
     IReadOnlyList<ExchangePortObservation> CapturePorts(WorldLedger ledger, Guid sessionGeneration);
+
+    /// <summary>The bound ports' statuses, captured with CapturePorts' facts. Includes ports with no observation (missing,
+    /// still loading). Display only.</summary>
+    IReadOnlyList<ExchangePortStatus> CapturePortStatuses(WorldLedger ledger, Guid sessionGeneration) => [];
 
     /// <summary>Enqueue the exact confirmation. Recheck maySubmit, the configuration and authoritative caller,
     /// session, port and presence on the server scene before applying it. Publish any newer observations before

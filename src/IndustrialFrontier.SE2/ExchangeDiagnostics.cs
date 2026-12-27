@@ -19,7 +19,7 @@ namespace IndustrialFrontier.SE2;
 /// block's conveyor node.
 /// </summary>
 public sealed record PortConveyorFacts(bool? HasSystem, bool? Registered, int? ConnectedSystems, bool? AnyLinkedSystem,
-    int? Reachable, bool? PhysicallyLinked);
+    int? Reachable, bool? PhysicallyLinked, PortLinkedBlocks? Linked = null);
 
 /// <summary>
 /// Why a bind or trade was refused, with the facts the decision used. Code is the refusal's own name (for example

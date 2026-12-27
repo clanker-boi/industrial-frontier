@@ -54,7 +54,8 @@ internal sealed class ExchangeHost : IExchangePanelHost, IExchangeBindHost
     internal static readonly TimeSpan PortSummaryInterval = TimeSpan.FromSeconds(30);
 
     // Epoch: the cacheEpoch its refresh started in (see cacheEpoch).
-    private sealed record PortCache(Guid Generation, PortBinding[] Bindings, IReadOnlyList<ExchangePortObservation> Ports, long Epoch);
+    private sealed record PortCache(Guid Generation, PortBinding[] Bindings, IReadOnlyList<ExchangePortObservation> Ports, long Epoch,
+        IReadOnlyList<ExchangePortStatus>? Statuses = null);
 
     // View: the bind-view epoch it was measured for, so a survey from before a close is never shown after a reopen.
     private sealed record SurveyCache(Guid Generation, PortBinding[] Bindings, PortBindSurvey? Survey, long MeasuredAt, long View,
@@ -166,6 +167,16 @@ internal sealed class ExchangeHost : IExchangePanelHost, IExchangeBindHost
             ? cached.Ports : [];
     }
 
+    // Engine queue, right after CapturePorts (which queues the refresh): the same cache under the same conditions.
+    public IReadOnlyList<ExchangePortStatus> CapturePortStatuses(WorldLedger ledger, Guid sessionGeneration)
+    {
+        if (ledger?.Exchange is not { } exchange || sessionGeneration == Guid.Empty || !ReadsAllowed()) return [];
+        var cached = Volatile.Read(ref ports);
+        return cached is not null && cached.Epoch == Volatile.Read(ref cacheEpoch) && cached.Generation == sessionGeneration &&
+            cached.Bindings.SequenceEqual(exchange.Ports)
+            ? cached.Statuses ?? [] : [];
+    }
+
     public void SetBindViewOpen(bool open)
     {
         // Only the state is recorded here (any thread). A survey measured for an earlier epoch is never shown again.
@@ -261,8 +272,11 @@ internal sealed class ExchangeHost : IExchangePanelHost, IExchangeBindHost
             return;
         }
         var observed = new List<ExchangePortObservation>(exchange.Ports.Length);
+        var statuses = new List<ExchangePortStatus>(exchange.Ports.Length);
         foreach (var binding in exchange.Ports)
         {
+            if (Read(() => provider.StatusFor(selected.Server, binding.PortKey), "port status") is { } status)
+                statuses.Add(new(binding.StationId, binding.PortKey, status));
             var read = Read(() => provider.PortFor(selected.Server, binding.PortKey)?.Observe(binding.PortKey, exchange.ItemDefinitionId),
                 "port read");
             if (read?.Observation is not { } observation || observation.PortKey != binding.PortKey) continue;
@@ -271,7 +285,7 @@ internal sealed class ExchangeHost : IExchangePanelHost, IExchangeBindHost
             if (decisions.Enabled)
                 decisions.Log(binding.PortKey, ExchangeDecisionLines.Bound(binding.StationId, binding.PortKey, observation.Writers));
         }
-        if (!Publish(ref ports, new PortCache(generation, exchange.Ports, observed.ToArray(), epoch), epoch)) return;
+        if (!Publish(ref ports, new PortCache(generation, exchange.Ports, observed.ToArray(), epoch, statuses.ToArray()), epoch)) return;
         ReportPortSummary(FormattableString.Invariant(
             $"Exchange ports read: {observed.Count} of {exchange.Ports.Length} bound; writers {(observed.Count == 0 ? "none" : string.Join(",", observed.Select(o => o.Observation.Writers)))}."),
             epoch);

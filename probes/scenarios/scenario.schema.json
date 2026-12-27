@@ -99,7 +99,19 @@
         "surface": { "type": "boolean", "description": "Drop to the planet surface (default true on SurvivalNOFTUE)." },
         "lift": { "type": "number", "minimum": -10, "maximum": 100, "default": 0 },
         "facing": { "$ref": "#/$defs/facing" },
-        "isolated": { "type": "boolean", "default": false, "description": "The check requires the port to read Isolated after the settle window." }
+        "isolated": { "type": "boolean", "default": false, "description": "The check requires the port to read Isolated after the settle window." },
+        "parts": {
+          "type": "array", "maxItems": 8,
+          "description": "Extra blocks built with the port on the same grid (for example a conveyor part linked to the crate). Not allowed on an isolated station.",
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["name", "block", "cell"],
+            "properties": {
+              "name": { "$ref": "#/$defs/name" },
+              "block": { "type": "string", "description": "A blocks.json name." },
+              "cell": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "integer", "minimum": -64, "maximum": 64 }, "description": "Grid cell (0.25 m); the port is at 0,0,0." }
+            }
+          }
+        }
       }
     },
     "ship": {

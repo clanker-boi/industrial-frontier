@@ -57,12 +57,14 @@ public sealed record PortBindSurvey(IReadOnlyList<PortBindCandidate> Candidates,
 
     /// <summary>
     /// Whether two surveys report the same facts, compared field by field (records hold lists and dictionaries, which
-    /// compare by reference). The panel keeps the previous survey when nothing changed, so it does not redraw.
+    /// compare by reference). The panel keeps the previous survey when nothing changed, so it does not redraw. While
+    /// settling, a survey with another session age is different: the countdown is computed from it and its own age.
     /// </summary>
     public static bool SameFacts(PortBindSurvey? a, PortBindSurvey? b)
     {
         if (ReferenceEquals(a, b)) return true;
         if (a is null || b is null || a.Settling != b.Settling || !SameMap(a.BoundPorts, b.BoundPorts)) return false;
+        if (a.Settling && a.SessionAgeSeconds != b.SessionAgeSeconds) return false;
         if (a.Candidates is null || b.Candidates is null) return a.Candidates is null && b.Candidates is null;
         return a.Candidates.Count == b.Candidates.Count && a.Candidates.Zip(b.Candidates).All(p => SameCandidate(p.First, p.Second));
     }

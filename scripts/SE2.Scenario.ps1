@@ -178,7 +178,7 @@ function ConvertTo-SE2Scenario($File, $Library) {
     $stations = @(Get-SE2ScenarioMember $File 'stations' @())
     Assert-SE2Scenario ($stations.Count -ge 1 -and $stations.Count -le 8) 'stations: 1 to 8'
     foreach ($s in $stations) {
-        Assert-SE2ScenarioKeys $s @('name', 'port', 'block', 'anchor', 'offset', 'surface', 'lift', 'facing', 'isolated') 'a station'
+        Assert-SE2ScenarioKeys $s @('name', 'port', 'block', 'anchor', 'offset', 'surface', 'lift', 'facing', 'isolated', 'parts') 'a station'
         $n = Get-SE2ScenarioName $s 'name' $null 'station'
         Assert-SE2Scenario ($null -ne $n) 'a station needs a name'
         $where = "station $n"
@@ -192,12 +192,28 @@ function ConvertTo-SE2Scenario($File, $Library) {
         Add-SE2ScenarioName $port 'port'
         $gridOf[$port] = $n
         $kindOf[$n] = 'port'
+        # Extra blocks built with the port, each at an explicit cell (for example a conveyor part linked to the crate).
+        $parts = @(foreach ($part in @(Get-SE2ScenarioMember $s 'parts' @())) {
+            Assert-SE2ScenarioKeys $part @('name', 'block', 'cell') "$where part"
+            $partName = Get-SE2ScenarioName $part 'name' $null "$where part"
+            Assert-SE2Scenario ($null -ne $partName) "${where}: a part needs a name"
+            $partBlock = [string](Get-SE2ScenarioMember $part 'block' '')
+            Assert-SE2Scenario ($Library.blocks.ContainsKey($partBlock)) "${where} part ${partName}: unknown block '$partBlock'"
+            $cell = @(Get-SE2ScenarioMember $part 'cell' @())
+            Assert-SE2Scenario ($cell.Count -eq 3 -and @($cell | Where-Object { $_ -isnot [int] -and $_ -isnot [long] -or [int]$_ -lt -64 -or [int]$_ -gt 64 }).Count -eq 0) "${where} part ${partName}: cell"
+            Add-SE2ScenarioName $partName 'block'
+            $gridOf[$partName] = $n
+            [ordered]@{ name = $partName; prefab = $Library.blocks[$partBlock]; role = 'block'; anchor = $null; side = 'Forward'; thrust = $null
+                cell = @($cell | ForEach-Object { [int]$_ }) }
+        })
+        Assert-SE2Scenario ($parts.Count -le 8) "${where}: at most 8 parts"
+        Assert-SE2Scenario ($parts.Count -eq 0 -or -not (Get-SE2ScenarioBool $s 'isolated' $false $where)) "${where}: a station with parts is not isolated"
         $null = $entities.Add([ordered]@{
             name = $n; kind = 'port'; anchor = $anchor; right = $offset.right; up = $offset.up; forward = $offset.forward
             surface = ($planet -and (Get-SE2ScenarioBool $s 'surface' $true $where)); lift = (Get-SE2ScenarioNumber $s 'lift' 0 -10 100 $where)
             level = $null; facing = (Get-SE2ScenarioFacing $s 'forward' $where); motion = 'static'; dampeners = $null; dropMargin = 0.0
             owned = $false; isolated = (Get-SE2ScenarioBool $s 'isolated' $false $where)
-            blocks = @([ordered]@{ name = $port; prefab = $Library.blocks[$blockName]; role = 'port'; anchor = $null; side = 'Forward'; thrust = $null; cell = $null })
+            blocks = @(@([ordered]@{ name = $port; prefab = $Library.blocks[$blockName]; role = 'port'; anchor = $null; side = 'Forward'; thrust = $null; cell = $null }) + $parts)
         })
     }
 

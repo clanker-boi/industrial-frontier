@@ -69,6 +69,7 @@ Station members (`stations[]`):
 | `lift` | 0 | -10 to 100. Off-planet offset above the site. |
 | `facing` | `forward` | `forward`, `right`, `back`, `left`. |
 | `isolated` | false | The check requires the port to read Isolated after the settle window. |
+| `parts` | none | Up to 8 extra blocks on the port's grid: `name`, `block`, `cell` (the port is at 0,0,0). Not with `isolated`. |
 
 Ship members (`ships[]`): `name` and `template` are required. `template` is a file name under `templates/` (`atmo-hauler`,
 `ion-hauler`). Also `anchor`, `offset`, `surface` (same default as stations), `lift` (off-planet only; on a planet the

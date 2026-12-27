@@ -391,7 +391,7 @@ public sealed class LedgerPanelScreen : ScreenView
         exchangeBoard.Text = board is null ? string.Empty : string.Join(Environment.NewLine,
             new[] { FormattableString.Invariant($"Tick {board.Tick} · Player credits {board.Credits:N2} cr") }.Concat(
                 board.Rows.Select(row => FormattableString.Invariant(
-                    $"{row.Station.Name} · {row.Station.Demand} · Wants {row.Station.WantedUnits:N0} units · Bid {row.Bid} · Ask {row.Ask}{Environment.NewLine}{row.Port} · {row.Distance}"))));
+                    $"{row.Station.Name} · {row.Station.Demand} · Wants {row.Station.WantedUnits:N0} units · Bid {row.Bid} · Ask {row.Ask}{Environment.NewLine}{row.Port} · {row.Distance}{(row.Status is null ? string.Empty : Environment.NewLine + row.Status)}"))));
         exchangeReceipts.Text = board?.Receipts is { Count: > 0 } receipts
             ? string.Join(Environment.NewLine, receipts) : "No station receipts.";
     }
@@ -420,7 +420,7 @@ public sealed class LedgerPanelScreen : ScreenView
             bindAccess.Text = bind.ReadOnlyReason ?? (bind.SetUpRequired ? "Set up the Frontier Exchange before binding ports." :
                 bind.SurveyPending ? "Listing nearby containers…" :
                 bind.SurveyUnavailable ? "Nearby containers could not be read. Try again in a moment." :
-                bind.Settling ? ExchangeRefusalMessages.ConveyorSettling :
+                bind.Settling ? bind.SettlingText :
                 bind.SelectedStation is not null && bindRows.Count == 0 && bind.Hidden.Count == 0
                     ? "No containers found within 50 m. Stand near a cargo container on a static grid." :
                 bind.SelectedStation is not null && bindRows.Count == 0

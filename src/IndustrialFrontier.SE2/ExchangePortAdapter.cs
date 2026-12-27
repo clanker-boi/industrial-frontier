@@ -171,6 +171,29 @@ public static class ExchangePorts
         catch (Exception ex) when (ex is not OutOfMemoryException) { return null; }
     }
 
+    /// <summary>
+    /// The player-facing status of one bound port (PortStatus.cs), read only; no decision reads it. Null off the server
+    /// scene or when the key could not be looked up at all. Never throws.
+    /// </summary>
+    public static PortStatus? StatusFor(IExchangePortWorld world, string portKey)
+    {
+        ArgumentNullException.ThrowIfNull(world);
+        try
+        {
+            if (!world.OnServerScene()) return null;
+            var resolved = Resolve(world, portKey);
+            var settling = StillSettling(world);
+            double? left = settling && Safe(() => world.SessionAge()) is { } age ? (SettleWindow - age).TotalSeconds : null;
+            if (resolved.Missing) return PortStatus.From(new(PortWriters.Unknown, Missing: true));
+            if (resolved.Slot is not { } slot)
+                return PortStatus.From(new(PortWriters.Unknown, Settling: settling, SettleSecondsLeft: left));
+            var writers = Isolation(world, slot.Handle);
+            var conveyor = writers == PortWriters.Isolated ? null : Safe(() => world.ConveyorFacts(slot.Handle));
+            return PortStatus.From(PortStatusFacts.From(writers, conveyor, settling, left));
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { return null; }
+    }
+
     /// <summary>Bounds of every native scan. The grid walk is the whole scene's grid list (W1b: 79 grids).</summary>
     public const int MaxGrids = 512;
 
