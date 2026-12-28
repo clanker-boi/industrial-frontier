@@ -71,7 +71,7 @@ runs both on the shipped files. Shipped: `r01.steps.json` (the R01 check, 15 cou
   (`units`), `teleport` (`target`, a debug name such as `IF-VR-QP`) or `move-items` (`from`, `to`, `units`); `wait`
   (`seconds`, optional `until`, `check`, `label`); `snapshot` (`as`).
 - Input actions (Driven only): `chord` (Ctrl+Shift+I, Ctrl+A, Enter, Up, Down), `click` (allowlisted controls only; a
-  committing control needs `commit` with its kind: `trading` or `untested` with `expected`, `setup`, `bind`), `tab`
+  committing control needs `commit` with its kind: `trading` or `untested` with `expected`, `bind`), `tab`
   (`header`, or a list tried in turn with `until`), `select` (`item`, `index` or `nearest`), `quantity`, `digits`, `wheel`
   (`notches`, `move`), `bind`, `trade` (Preview and Confirm; Confirm is clicked only here), `group`. Any action takes
   `unless`, `required` (default true) and `failDetail`.
@@ -165,12 +165,11 @@ The steps below are `probes/scenarios/steps/r01.steps.json`.
 | open-panel | Ctrl+Shift+I | `ui.panel` is Open |
 | allow-untested (only if commands are paused on this game build) | Settings tab, Allow on untested build | `commandsPaused` false |
 | trading-on | Settings tab, Frontier Exchange trading checkbox | checkbox checked, session setting true, `settings.json` IFExchangeTrading true |
-| setup | Exchange tab, Set up Exchange, Apply | Exchange exists, no bindings, not paused |
-| bind-quarry | bind station Quarry, the candidate row at the probe-measured distance (eligible), Bind port, Apply | quarry binding = the seeded quarry port's key |
+| bind-quarry | bind station Quarry; the crate at the probe-measured distance (from the card, else Choose another and the list); Make this my port, which also sets up the Exchange | quarry binding = the seeded quarry port's key, Exchange exists, not paused |
 | buy-quarry | order Quarry / Buy / 30, Preview, Confirm | one new Applied Buy receipt for 30, credits minus its total, quarry port ore +30, quarry stock -30 |
 | haul (Dev) | request | quarry port ore -30, foundry port ore +30 |
 | teleport-foundry (Dev) | request | character <= 10 m from the foundry port |
-| bind-foundry | Refresh list, bind station Foundry, candidate, Bind port, Apply | both bindings = the seeded keys, distinct, >= 2000 m apart |
+| bind-foundry | Refresh list, bind station Foundry, the crate as above, Make this my port | both bindings = the seeded keys, distinct, >= 2000 m apart |
 | sell-foundry | order Foundry / Sell / 30, Preview, Confirm | one new Applied Sell receipt for 30, credits plus its total, foundry port ore -30, foundry stock +30, foundry bid lower |
 | bid-recovers | none (waits up to two economy periods) | tick advanced, foundry bid above its post-sale value |
 | wheel | wheel over the tab's scroll area, 3 down then 3 up | scroll offset rises, then falls |
@@ -221,7 +220,7 @@ Enter. Controls below the fold are scrolled into view with the wheel first.
   GetLastInputInfo tick against the driver's own last-send tick and what it sent, the time since, the cursor against
   where the driver left it, whether the game was in front and the running input tools. A tick a few ms after a driver
   send points at the driver's own stamp; ticks with no driver send near them point at a person or a relay. A step is redone from fresh state only
-  if nothing committing was clicked yet; after Confirm, Apply or a settings checkbox went down the step instead waits on
+  if nothing committing was clicked yet; after Confirm, a bind button or a settings checkbox went down the step instead waits on
   that click's result, and a receipt that landed during the pause fails the trade step. Nothing is ever clicked twice.
 - Clicks only allowlisted panel controls (never Advance, Initialize, Enable, Acknowledge or the bug-report button), the tab
   headers and list items, at the boxes the panel reports. Keys: Ctrl+Shift+I, Ctrl+A, Enter, Up, Down and digits.

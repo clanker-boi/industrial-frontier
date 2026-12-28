@@ -8,7 +8,7 @@ namespace IndustrialFrontier.SE2.ContractTests;
 /// <summary>
 /// R01 N1 binding: the bind-time rules (D1 list within 50 m, D2 strict isolation, D4 rebind only when the current port
 /// is empty or missing), BindStationPort through the ledger gate, the fail-closed IExchangeBindHost default, and the
-/// Exchange tab's set-up workflow against a fake host. Every refusal publishes nothing and has a player message.
+/// port card against a fake host. Every refusal publishes nothing and has a player message.
 /// </summary>
 public sealed class ExchangeBindingTests
 {
@@ -374,10 +374,11 @@ public sealed class ExchangeBindingTests
     {
         var source = File.ReadAllText(Path.Combine(Repo(), "src", "IndustrialFrontier.SE2.Plugin", "LedgerPanel.cs"));
         Assert.Contains("bindHost ?? UnavailableExchangeBindHost.Instance", source);
-        // R01 N1d: ExchangeHost wakes the tick after an accepted set-up (ExchangeHostTests); the panel never wakes it too.
-        Assert.Contains("binder.SubmitSetUp(request, maySubmit, completed)", source);
+        // R01 N1d: ExchangeHost wakes the tick after a set-up (ExchangeHostTests); the panel never wakes it too.
+        Assert.Contains("binder.SubmitBind(request, maySubmit, completed)", source);
+        Assert.DoesNotContain("SubmitSetUp", source); // R02 slice 2: the first bind sets up
         Assert.Empty(System.Text.RegularExpressions.Regex.Matches(source, @"WakeEconomy\b"));
-        Assert.Contains("PortBindSurvey.SameFacts(previous, read.Survey)", source);
+        Assert.Contains("return read?.Reusing(previous);", source);
         // No container scan for a player who has not opted in, nor while the screen's Exchange tab is not shown.
         Assert.Contains("settings.IFExchangeTrading && BindViewOpen() ? CaptureBindCandidates(", source);
         Assert.Single(System.Text.RegularExpressions.Regex.Matches(source, @"\bCaptureBindCandidates\(snapshot"));
@@ -410,7 +411,7 @@ public sealed class ExchangeBindingTests
         return directory?.FullName ?? throw new DirectoryNotFoundException("Repository root not found.");
     }
 
-    // ---- The Exchange tab's set-up workflow against a fake host ----------------------------------------------------
+    // ---- The port card against a fake host (R02 slice 2: one click, at most one bind) ------------------------------
 
     private sealed class FakeHost : IExchangeBindHost
     {
@@ -425,32 +426,36 @@ public sealed class ExchangeBindingTests
 
         public LedgerSessionState Session { get; }
         public bool IsBindingAvailable { get; set; } = true;
-        public PortBindSurvey? Survey { get; set; }
+        public PortBindSurvey? Survey { get => survey; set { survey = value; Measurement++; } }
+        private PortBindSurvey? survey;
+        public long Measurement { get; private set; }
         /// <summary>False: no survey measured yet (pending). AgeSeconds: how old the measured one is.</summary>
         public bool Measured { get; set; } = true;
         public int AgeSeconds { get; set; }
-        public List<object> Submitted { get; } = [];
+        /// <summary>The simulation clock a first bind reads.</summary>
+        public long Elapsed { get; set; }
+        public List<PortBindRequest> Submitted { get; } = [];
+        public PortBindResult? Last { get; private set; }
 
         public void SetBindViewOpen(bool open) { }
 
         public void RequestBindSurvey() { }
 
         public PortBindSurveyRead? CaptureBindCandidates(WorldLedger ledger, Guid sessionGeneration) =>
-            Measured ? new(Survey, AgeSeconds) : null;
+            Measured ? new PortBindSurveyRead(Survey, AgeSeconds) { Measurement = Measurement } : null;
 
-        public void SubmitSetUp(ExchangeSetUpRequest request, Func<bool> maySubmit, Action<LedgerCommandResult?> completed)
-        {
-            Assert.Null(pending);
-            Submitted.Add(request);
-            pending = () => completed(maySubmit() ? ExchangeBindCommands.SetUp(Session, LedgerCaller.AuthenticatedServer, request, Item, 0) : null);
-        }
+        public void SubmitSetUp(ExchangeSetUpRequest request, Func<bool> maySubmit, Action<LedgerCommandResult?> completed) =>
+            throw new InvalidOperationException("The panel never sets up on its own.");
 
         public void SubmitBind(PortBindRequest request, Func<bool> maySubmit, Action<PortBindResult?> completed)
         {
             Assert.Null(pending);
             Submitted.Add(request);
             // The real host measures a fresh survey on the server scene; the fake uses its current one.
-            pending = () => completed(maySubmit() ? ExchangeBindCommands.Bind(Session, LedgerCaller.AuthenticatedServer, request, Survey) : null);
+            pending = () => completed(Last = maySubmit()
+                ? ExchangeBindCommands.Bind(Session, LedgerCaller.AuthenticatedServer, request, Survey,
+                    Session.Capture().Ledger!.Exchange is null ? new ExchangeSetUpFacts(Item, Elapsed) : null)
+                : null);
         }
 
         /// <summary>The completion is lost for now; invoking the returned action runs the request and delivers it late.</summary>
@@ -480,34 +485,25 @@ public sealed class ExchangeBindingTests
         }
 
         public FakeHost Host { get; }
-        public long Now { get; set; } = 1_000;
+        public long Now { get; set; } = 10_000;
         public ExchangeBindModel Model { get; }
         public bool Enabled { get; set; } = true;
         public LedgerCommandRefusal Blocked { get; set; }
+
+        public WorldExchange? Exchange => Host.Session.Capture().Ledger!.Exchange;
 
         public void Refresh()
         {
             var ledger = Host.Session.Capture().Ledger;
             Model.Apply(new ExchangeBindInput(ledger, Host.Session.SessionGeneration,
-                ledger?.Exchange is null || !Host.IsBindingAvailable ? null : Host.CaptureBindCandidates(ledger, Host.Session.SessionGeneration),
+                ledger is null || !Host.IsBindingAvailable ? null : Host.CaptureBindCandidates(ledger, Host.Session.SessionGeneration),
                 Enabled, Host.IsBindingAvailable, Blocked));
         }
 
-        public ExchangeSetUpRequest? ApplySetUp()
+        /// <summary>The card's button, wired as the screen and panel wire it.</summary>
+        public PortBindRequest? Click(long? pressedAt = null)
         {
-            var request = Model.BeginSetUp();
-            if (request is not null)
-                Host.SubmitSetUp(request, () => Enabled && Host.IsBindingAvailable, result =>
-                {
-                    Refresh();
-                    Model.CompleteSetUp(request, result);
-                });
-            return request;
-        }
-
-        public PortBindRequest? ApplyBind()
-        {
-            var request = Model.BeginBind();
+            var request = Model.Submit(pressedAt);
             if (request is not null)
                 Host.SubmitBind(request, () => Enabled && Host.IsBindingAvailable, result =>
                 {
@@ -516,15 +512,409 @@ public sealed class ExchangeBindingTests
                 });
             return request;
         }
+
+        /// <summary>Past the double-click guard.</summary>
+        public void Later() => Now += ExchangeBindModel.RepeatGuardMilliseconds;
     }
 
     [Fact]
-    public void LostSetUpTimesOutToRefreshAndALateCompletionIsIgnored()
+    public void OneClickSetsUpAndBindsAtOnce()
     {
-        const string timedOut = "No set-up outcome was received in time. Check the refreshed Exchange.";
         var panel = new Panel(null);
-        panel.Model.OfferSetUp();
-        Assert.NotNull(panel.ApplySetUp());
+        panel.Host.Elapsed = 11_480 * 60_000 + 500;
+        panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort));
+        panel.Refresh();
+        Assert.True(panel.Model.SetUpRequired);
+        Assert.Equal("quarry", panel.Model.SelectedStationId);
+        Assert.Equal(FakePort.QuarryPort, panel.Model.Card!.PortKey);
+        Assert.Equal(string.Join(Environment.NewLine, "Cargo port-quarry · 12 m · empty · eligible", "Port for Quarry Exchange."),
+            panel.Model.CardText);
+        Assert.Equal(string.Empty, panel.Model.ChooseAnotherLabel);
+        Assert.Equal(string.Empty, panel.Model.NoneText);
+
+        var request = panel.Click();
+        Assert.Equal(new PortBindRequest(panel.Host.Session.SessionGeneration, 3, "quarry", FakePort.QuarryPort, null), request);
+        Assert.StartsWith("Setting up the Exchange", panel.Model.Status);
+        panel.Host.Finish();
+
+        Assert.True(panel.Host.Last!.Accepted);
+        Assert.True(panel.Host.Last.SetUp);
+        var ledger = panel.Host.Session.Capture().Ledger!;
+        Assert.Equal(4, ledger.Revision); // one publish for both
+        Assert.Equal(Item, ledger.Exchange!.ItemDefinitionId);
+        Assert.Equal([new PortBinding("quarry", FakePort.QuarryPort, 4)], ledger.Exchange.Ports);
+        Assert.Equal("Bound Quarry Exchange to Cargo port-quarry.", panel.Model.Status);
+        Assert.Equal("foundry", panel.Model.SelectedStationId); // on to the station without a port
+    }
+
+    [Fact]
+    public void TheEconomyClockAnchorsOnceAtTheFirstBind()
+    {
+        const long period = 60_000;
+        var session = Session(Ledger(null));
+        var survey = Survey(Candidate(FakePort.QuarryPort));
+        var first = new PortBindRequest(session.SessionGeneration, 3, "quarry", FakePort.QuarryPort, null);
+        var bound = ExchangeBindCommands.Bind(session, LedgerCaller.AuthenticatedServer, first, survey, new(Item, 100 * period));
+        Assert.True(bound.Accepted && bound.SetUp);
+        Assert.Equal(100, session.Capture().Ledger!.State.Tick);
+
+        // The same request again (a repeat), with a later clock: stale, nothing moves.
+        var before = session.Capture();
+        var repeat = ExchangeBindCommands.Bind(session, LedgerCaller.AuthenticatedServer, first, survey, new(Item, 200 * period));
+        Assert.Equal(LedgerCommandRefusal.StaleRevision, repeat.Refusal);
+        Assert.False(repeat.SetUp);
+        Assert.Same(before, session.Capture());
+
+        // The second station's bind, and a set-up offered for it, leave the anchor alone.
+        var second = new PortBindRequest(session.SessionGeneration, 4, "foundry", FakePort.FoundryPort, null);
+        var other = ExchangeBindCommands.Bind(session, LedgerCaller.AuthenticatedServer, second,
+            Survey(Candidate(FakePort.FoundryPort, (FakePort.QuarryPort, 2_100))), new(Item, 300 * period));
+        Assert.True(other.Accepted);
+        Assert.False(other.SetUp);
+        Assert.Equal(100, session.Capture().Ledger!.State.Tick);
+    }
+
+    [Fact]
+    public void ARefusedFirstBindSetsNothingUp()
+    {
+        var session = Session(Ledger(null));
+        var before = session.Capture();
+        var request = new PortBindRequest(session.SessionGeneration, 3, "quarry", FakePort.QuarryPort, null);
+        var loot = Candidate(FakePort.QuarryPort) with { IsLootContainer = true };
+        var refused = ExchangeBindCommands.Bind(session, LedgerCaller.AuthenticatedServer, request, Survey(loot), new(Item, 0));
+        Assert.Equal(LedgerCommandRefusal.PortIneligible, refused.Refusal);
+        Assert.Equal(PortBindRefusal.LootContainer, refused.BindRefusal);
+        Assert.False(refused.SetUp);
+        Assert.Same(before, session.Capture());
+
+        // No set-up facts (an unreadable clock never reaches the ledger as a number): the Exchange is still required.
+        var without = ExchangeBindCommands.Bind(session, LedgerCaller.AuthenticatedServer, request, Survey(Candidate(FakePort.QuarryPort)));
+        Assert.Equal(LedgerCommandRefusal.ExchangeNotSetUp, without.Refusal);
+        var badClock = ExchangeBindCommands.Bind(session, LedgerCaller.AuthenticatedServer, request,
+            Survey(Candidate(FakePort.QuarryPort)), new(Item, -1));
+        Assert.Equal(LedgerCommandRefusal.DomainRejected, badClock.Refusal);
+        Assert.Same(before, session.Capture());
+    }
+
+    [Fact]
+    public void ADoubleClickAndARepeatSendOneRequest()
+    {
+        var panel = new Panel(null);
+        panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort));
+        panel.Refresh();
+        Assert.NotNull(panel.Click());
+        Assert.Null(panel.Click()); // in flight
+        Assert.False(panel.Model.CanBind);
+        panel.Refresh();
+        Assert.Null(panel.Click());
+        panel.Host.Finish();
+        Assert.Single(panel.Host.Submitted);
+        Assert.Single(panel.Exchange!.Ports);
+    }
+
+    [Fact]
+    public void ASecondClickRightAfterTheOutcomeDoesNotMoveThePortAgain()
+    {
+        var panel = new Panel(Exchange());
+        panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort));
+        panel.Refresh();
+        panel.Model.SelectStation("quarry"); // the player's own choice stays selected only until a bind succeeds
+        Assert.NotNull(panel.Click());
+        panel.Host.Finish();
+
+        // The card now offers to move the quarry's port to another empty crate: the second click of a double click.
+        panel.Host.Survey = Survey(new Dictionary<string, CurrentPortState> { [FakePort.QuarryPort] = CurrentPortState.Empty },
+            Candidate(NewKey));
+        panel.Refresh();
+        panel.Model.SelectStation("quarry");
+        Assert.True(panel.Model.CanRebind);
+        panel.Now += ExchangeBindModel.RepeatGuardMilliseconds - 1;
+        Assert.Null(panel.Click());
+        Assert.Single(panel.Host.Submitted);
+
+        panel.Now++;
+        Assert.NotNull(panel.Click()); // a deliberate click later does move it
+        panel.Host.Finish();
+        Assert.Equal("Moved the port of Quarry Exchange to Cargo port-quarry-2.", panel.Model.Status);
+    }
+
+    [Fact]
+    public void TheCardSuggestsReadyThenNamedThenEmptyThenNearest()
+    {
+        var panel = new Panel(Exchange());
+        var full = new PortStack[] { new(Item, 1m, false) };
+        panel.Host.Survey = Survey(
+            Candidate("near-full") with { DistanceMeters = 3, Contents = full },
+            Candidate("far-empty") with { DistanceMeters = 20 },
+            Candidate("far-named") with { DistanceMeters = 40, Contents = full, IsNamed = true },
+            Candidate("near-empty") with { DistanceMeters = 9 },
+            Candidate("linked") with { DistanceMeters = 1, ConveyorConnected = true, IsNamed = true });
+        panel.Refresh();
+        // The linked crate is listed only if the rules would bind it, and then after every Ready one.
+        var order = panel.Model.Candidates.Select(c => c.PortKey).ToList();
+        if (order.Count == 5) { Assert.Equal("linked", order[4]); order.RemoveAt(4); }
+        else Assert.Equal("linked", Assert.Single(panel.Model.Hidden).PortKey);
+        Assert.Equal(["far-named", "near-empty", "far-empty", "near-full"], order);
+        Assert.Equal("far-named", panel.Model.Card!.PortKey);
+        Assert.Equal($"Not this one? Choose another ({panel.Model.Candidates.Count - 1})", panel.Model.ChooseAnotherLabel);
+        Assert.False(panel.Model.ChooserOpen);
+        panel.Model.ToggleChooser();
+        Assert.True(panel.Model.ChooserOpen);
+
+        panel.Model.SelectCandidate("near-full");
+        Assert.False(panel.Model.ChooserOpen);
+        Assert.StartsWith("Cargo near-full · 3 m · 1 stack · eligible", panel.Model.CardText);
+        panel.Refresh();
+        Assert.Equal("near-full", panel.Model.Card!.PortKey);
+        Assert.Equal("near-full", panel.Click()!.PortKey);
+    }
+
+    [Fact]
+    public void WithNothingBindableTheNearestThreeRefusalsAreShown()
+    {
+        var panel = new Panel(null);
+        panel.Host.Survey = Survey(
+            Candidate("loot") with { DistanceMeters = 8, IsLootContainer = true },
+            Candidate("ship") with { DistanceMeters = 5, IsStatic = false },
+            Candidate("unsure") with { DistanceMeters = 9, IsLootContainer = null },
+            Candidate("farther") with { DistanceMeters = 30, IsStatic = false });
+        panel.Refresh();
+        Assert.Null(panel.Model.Card);
+        Assert.Equal(string.Empty, panel.Model.CardText);
+        var lines = panel.Model.NoneText.Split(Environment.NewLine);
+        Assert.Equal("No crate here can be a port for Quarry Exchange.", lines[0]);
+        Assert.Equal(4, lines.Length);
+        Assert.StartsWith("Cargo ship · 5 m · empty: ", lines[1]);
+        Assert.StartsWith("Cargo loot · 8 m · empty: ", lines[2]);
+        Assert.Contains("loot crate", lines[2]);
+        Assert.NotEmpty(panel.Model.CopyableDiagnostics);
+        Assert.Null(panel.Click());
+        Assert.Empty(panel.Host.Submitted);
+        Assert.Null(panel.Exchange);
+
+        panel.Host.Survey = PortBindSurvey.Empty;
+        panel.Refresh();
+        Assert.StartsWith("No containers found within 50 m.", panel.Model.NoneText);
+    }
+
+    [Fact]
+    public void AStationWhoseOnlyNearbyCrateIsItsPortSaysSo()
+    {
+        var panel = new Panel(Exchange(QuarryBound, FoundryBound));
+        panel.Host.Survey = Survey(new Dictionary<string, CurrentPortState> { [FakePort.QuarryPort] = CurrentPortState.Empty },
+            Candidate(FakePort.QuarryPort, (FakePort.FoundryPort, 3_000)));
+        panel.Refresh();
+        Assert.Equal("Quarry Exchange has its port. Stand near another cargo container to move it.", panel.Model.NoneText);
+    }
+
+    private static PortBindCandidate At(string key, double meters) => Candidate(key) with { DistanceMeters = meters };
+
+    [Fact]
+    public void TheShownCrateIsHeldWhenAnotherRanksHigher()
+    {
+        var panel = new Panel(Exchange());
+        panel.Host.Survey = Survey(At("a", 5), At("b", 9));
+        panel.Refresh();
+        Assert.Equal("a", panel.Model.Card!.PortKey);
+        panel.Host.Survey = Survey(At("a", 12), At("b", 3) with { IsNamed = true });
+        panel.Refresh();
+        Assert.Equal("b", panel.Model.Candidates[0].PortKey); // ranks first now
+        Assert.Equal("a", panel.Model.Card!.PortKey);
+        Assert.StartsWith("Cargo a · 12 m", panel.Model.CardText);
+        Assert.Equal("Not this one? Choose another (1)", panel.Model.ChooseAnotherLabel);
+        Assert.Equal("a", panel.Click()!.PortKey);
+    }
+
+    [Theory]
+    [InlineData(false)] // the suggestion
+    [InlineData(true)] // the player's own choice
+    public void ACrateSurvivesAPendingOrFailedSurveyAndOneListingWithoutIt(bool chosen)
+    {
+        var panel = new Panel(Exchange());
+        var both = Survey(At("a", 5), At("b", 9));
+        var key = chosen ? "b" : "a";
+        var other = Survey(chosen ? At("a", 5) : At("b", 9));
+        panel.Host.Survey = both;
+        panel.Refresh();
+        if (chosen) panel.Model.SelectCandidate("b");
+
+        panel.Host.Measured = false; // pending
+        panel.Refresh();
+        Assert.Equal(key, panel.Model.Card!.PortKey);
+        Assert.False(panel.Model.CanBind);
+        Assert.Null(panel.Click());
+        panel.Host.Measured = true;
+        panel.Host.Survey = null; // failed
+        panel.Refresh();
+        Assert.Equal(key, panel.Model.Card!.PortKey);
+        Assert.False(panel.Model.CanBind);
+
+        panel.Host.Survey = other; // one listing without it, shown for several refreshes
+        panel.Refresh();
+        panel.Host.AgeSeconds = 4;
+        panel.Refresh();
+        Assert.Equal(key, panel.Model.Card!.PortKey);
+        Assert.Contains("Not in the last listing.", panel.Model.CardText);
+        Assert.False(panel.Model.CanBind);
+        Assert.Equal(string.Empty, panel.Model.Status);
+
+        panel.Host.Survey = both;
+        panel.Refresh();
+        Assert.Equal(key, panel.Model.Card!.PortKey);
+        Assert.True(panel.Model.CanBind);
+        Assert.Equal(key, panel.Click()!.PortKey); // nothing changed, so no guard
+    }
+
+    [Theory]
+    [InlineData(false)] // gone from two listings
+    [InlineData(true)] // listed, and refused
+    public void AChangedCardSaysSoAndAPressBegunBeforeItDoesNotCount(bool refused)
+    {
+        var panel = new Panel(Exchange());
+        panel.Host.Survey = Survey(At("a", 5), At("b", 9));
+        panel.Refresh();
+        panel.Model.SelectCandidate("b");
+        var pressedOnB = panel.Now; // the button goes down on crate b
+
+        if (!refused)
+        {
+            panel.Host.Survey = Survey(At("a", 5));
+            panel.Refresh();
+        }
+        panel.Host.Survey = refused ? Survey(At("a", 5), At("b", 9) with { IsStatic = false }) : Survey(At("a", 5));
+        panel.Now += 200;
+        panel.Refresh();
+        Assert.Equal("a", panel.Model.Card!.PortKey);
+        Assert.Equal("Cargo b can no longer be picked. The card now shows Cargo a. Check it, then select.", panel.Model.Status);
+
+        Assert.Null(panel.Click(pressedOnB)); // released after the swap
+        panel.Now += ExchangeBindModel.RepeatGuardMilliseconds - 1;
+        Assert.Null(panel.Click());
+        var early = panel.Now;
+        panel.Now += 5_000;
+        Assert.Null(panel.Click(early)); // held through the guard
+        Assert.Empty(panel.Host.Submitted);
+
+        // The chosen crate comes back: no silent switch.
+        panel.Host.Survey = Survey(At("a", 5), At("b", 9));
+        panel.Refresh();
+        Assert.Equal("a", panel.Model.Card!.PortKey);
+        Assert.Null(panel.Model.SelectedPortKey);
+        Assert.Equal("a", panel.Click()!.PortKey);
+    }
+
+    [Fact]
+    public void AButtonThatTurnsIntoMoveIgnoresThePressAimedAtBind()
+    {
+        var panel = new Panel(Exchange(QuarryBound));
+        panel.Host.Survey = Survey(Candidate(FakePort.FoundryPort, (FakePort.QuarryPort, 2_100)));
+        panel.Refresh();
+        panel.Click();
+        panel.Host.Finish();
+
+        // The next card arrives long after the outcome: the same button now moves the foundry's port.
+        panel.Now += 5_000;
+        var pressed = panel.Now;
+        panel.Now += 100;
+        panel.Host.Survey = Survey(new Dictionary<string, CurrentPortState> { [FakePort.FoundryPort] = CurrentPortState.Empty },
+            Candidate(NewKey, (FakePort.QuarryPort, 2_100)));
+        panel.Refresh();
+        Assert.True(panel.Model.CanRebind);
+        Assert.Null(panel.Click(pressed));
+        panel.Now += ExchangeBindModel.RepeatGuardMilliseconds - 1;
+        Assert.Null(panel.Click());
+        panel.Now++;
+        Assert.NotNull(panel.Click());
+    }
+
+    [Fact]
+    public void CratesThatWouldReadTheSameAreNumbered()
+    {
+        var panel = new Panel(Exchange());
+        panel.Host.Survey = Survey(At("y", 5) with { DisplayName = "Cargo" }, At("x", 5) with { DisplayName = "Cargo" }, At("z", 9) with { DisplayName = "Cargo" });
+        panel.Refresh();
+        Assert.Equal(["Cargo (1) · 5 m · empty · eligible", "Cargo (2) · 5 m · empty · eligible", "Cargo · 9 m · empty · eligible"],
+            panel.Model.Candidates.Select(c => c.Label));
+        Assert.Equal(["x", "y", "z"], panel.Model.Candidates.Select(c => c.PortKey));
+    }
+
+    [Fact]
+    public void AfterTheLastStationIsBoundThePanelStaysOnIt()
+    {
+        var panel = new Panel(Exchange(QuarryBound));
+        panel.Host.Survey = Survey(Candidate(FakePort.FoundryPort, (FakePort.QuarryPort, 2_100)));
+        panel.Refresh();
+        Assert.Equal("foundry", panel.Model.SelectedStationId);
+        panel.Click();
+        panel.Host.Finish();
+        Assert.StartsWith("Bound Foundry", panel.Model.Status);
+        Assert.DoesNotContain("can no longer", panel.Model.Status);
+        panel.Host.Survey = Survey(new Dictionary<string, CurrentPortState> { [FakePort.FoundryPort] = CurrentPortState.Empty },
+            Candidate(FakePort.FoundryPort, (FakePort.QuarryPort, 2_100)));
+        panel.Refresh();
+        Assert.Equal("foundry", panel.Model.SelectedStationId);
+        Assert.EndsWith("has its port. Stand near another cargo container to move it.", panel.Model.NoneText);
+    }
+
+    [Fact]
+    public void TheFullFlowBindsBothStationsAndMovesAPort()
+    {
+        var panel = new Panel(null);
+        panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort));
+        panel.Refresh();
+        panel.Click();
+        panel.Host.Finish();
+
+        // The foundry: 2 km from the quarry's port. Its card is already selected.
+        panel.Host.Survey = Survey(Candidate(FakePort.FoundryPort, (FakePort.QuarryPort, 2_100)));
+        panel.Refresh();
+        panel.Later(); // a card for another station starts the guard
+        Assert.Equal("foundry", panel.Model.SelectedStationId);
+        panel.Click();
+        panel.Host.Finish();
+        Assert.StartsWith("Bound Foundry", panel.Model.Status);
+
+        // Move the quarry's port once it is empty.
+        panel.Later();
+        panel.Host.Survey = Survey(new Dictionary<string, CurrentPortState> { [FakePort.QuarryPort] = CurrentPortState.Empty },
+            Candidate(NewKey, (FakePort.FoundryPort, 2_000)));
+        panel.Refresh();
+        panel.Model.SelectStation("quarry");
+        panel.Later();
+        Assert.False(panel.Model.CanBind);
+        Assert.True(panel.Model.CanRebind);
+        Assert.Contains("Replaces the port of Quarry Exchange. The old crate must be empty first.", panel.Model.CardText);
+        var rebind = panel.Click();
+        Assert.Equal(FakePort.QuarryPort, rebind!.ReplacesPortKey);
+        Assert.True(rebind.Rebind);
+        panel.Host.Finish();
+        Assert.Equal([new PortBinding("quarry", NewKey, 6), new PortBinding("foundry", FakePort.FoundryPort, 5)], panel.Exchange!.Ports);
+    }
+
+    [Fact]
+    public void ARebindOfAnOccupiedPortIsListedAsIneligibleAndCannotBeSent()
+    {
+        var panel = new Panel(Exchange(QuarryBound, FoundryBound));
+        panel.Host.Survey = Survey(new Dictionary<string, CurrentPortState> { [FakePort.QuarryPort] = CurrentPortState.Occupied },
+            Candidate(NewKey, (FakePort.FoundryPort, 3_000)));
+        panel.Refresh();
+        Assert.Empty(panel.Model.Candidates); // refused containers are never pickable
+        var row = Assert.Single(panel.Model.Hidden);
+        Assert.False(row.Eligible);
+        Assert.StartsWith("Empty Quarry Exchange's current port", row.Refusal);
+        panel.Model.SelectCandidate(NewKey);
+        Assert.False(panel.Model.CanRebind);
+        Assert.Null(panel.Click());
+        Assert.Empty(panel.Host.Submitted);
+    }
+
+    [Fact]
+    public void LostBindTimesOutToRefreshAndALateCompletionCannotSettleANewerBind()
+    {
+        var panel = new Panel(Exchange());
+        panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort) with { DistanceMeters = 20 });
+        panel.Refresh();
+        Assert.NotNull(panel.Click());
         var late = panel.Host.Lose();
 
         panel.Now += ExchangeTabModel.CompletionTimeoutMilliseconds - 1;
@@ -533,187 +923,23 @@ public sealed class ExchangeBindingTests
         panel.Now++;
         Assert.True(panel.Model.Expire());
         Assert.Equal(ExchangeBindStage.None, panel.Model.Stage);
-        Assert.Equal(timedOut, panel.Model.Status);
+        Assert.Equal("No binding outcome was received in time. Check the station's port in the refreshed list.", panel.Model.Status);
         Assert.False(panel.Model.Expire());
         Assert.Single(panel.Host.Submitted);
 
-        late(); // applied on the server after the timeout
-        Assert.Equal(timedOut, panel.Model.Status);
-        Assert.False(panel.Model.SetUpRequired);
-        Assert.False(panel.Model.CanSetUp);
-        Assert.Single(panel.Host.Submitted);
-    }
-
-    [Fact]
-    public void LostBindTimesOutToRefreshAndALateCompletionCannotSettleANewerBind()
-    {
-        var panel = new Panel(WorldExchange.Create(Item));
-        panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort) with { DistanceMeters = 20 });
-        panel.Refresh();
-        panel.Model.SelectCandidate(FakePort.QuarryPort);
-        panel.Model.OfferBind();
-        Assert.NotNull(panel.ApplyBind());
-        var late = panel.Host.Lose();
-
-        panel.Now += ExchangeTabModel.CompletionTimeoutMilliseconds;
-        Assert.True(panel.Model.Expire());
-        Assert.Equal(ExchangeBindStage.None, panel.Model.Stage);
-        Assert.Equal("No binding outcome was received in time. Check the station's port in the refreshed list.", panel.Model.Status);
-        Assert.Single(panel.Host.Submitted);
-
         // An explicit second bind is in flight when the first one's completion arrives.
-        panel.Model.SelectCandidate(FakePort.QuarryPort);
-        panel.Model.OfferBind();
-        var second = Assert.IsType<PortBindRequest>(panel.ApplyBind());
+        panel.Later();
+        var second = Assert.IsType<PortBindRequest>(panel.Click());
         late();
         Assert.Equal(ExchangeBindStage.Submitting, panel.Model.Stage);
         Assert.Equal(FakePort.QuarryPort, panel.Model.Stations.Single(s => s.Id == "quarry").PortKey);
         panel.Host.Finish();
         // The first bind already applied, so the second one is stale and nothing is bound twice.
         Assert.Equal(ExchangeBindStage.None, panel.Model.Stage);
-        Assert.Equal("The Exchange changed. Review the port again before confirming.", panel.Model.Status);
+        Assert.Equal(ExchangeBindModel.ExchangeChanged, panel.Model.Status);
         Assert.Equal(2, panel.Host.Submitted.Count);
         Assert.Same(second, panel.Host.Submitted[1]);
-        Assert.Single(panel.Host.Session.Capture().Ledger!.Exchange!.Ports, p => p.StationId == "quarry" && p.PortKey == FakePort.QuarryPort);
-    }
-
-    [Fact]
-    public void TheFullFlowSetsUpBindsBothStationsAndRebindsWithAConfirmationEachTime()
-    {
-        var panel = new Panel(null);
-        Assert.True(panel.Model.Visible);
-        Assert.True(panel.Model.SetUpRequired);
-        Assert.True(panel.Model.CanSetUp);
-        Assert.Null(panel.ApplySetUp()); // nothing is sent before the confirmation
-        panel.Model.OfferSetUp();
-        Assert.Equal(ExchangeBindStage.ConfirmSetUp, panel.Model.Stage);
-        Assert.Contains("iron ore", panel.Model.Prompt);
-        Assert.Empty(panel.Host.Submitted);
-        var setUp = panel.ApplySetUp();
-        Assert.Equal(new ExchangeSetUpRequest(panel.Host.Session.SessionGeneration, 3), setUp);
-        Assert.Equal(ExchangeBindStage.Submitting, panel.Model.Stage);
-        panel.Host.Finish();
-        Assert.Contains("is set up", panel.Model.Status);
-        Assert.Equal(Item, panel.Host.Session.Capture().Ledger!.Exchange!.ItemDefinitionId);
-        Assert.False(panel.Model.SetUpRequired);
-
-        // The quarry: three containers, one eligible.
-        panel.Host.Survey = Survey(
-            Candidate(FakePort.QuarryPort) with { DistanceMeters = 20 },
-            Candidate("port-conveyor") with { ConveyorConnected = true, DistanceMeters = 5 },
-            Candidate("port-loot") with { IsLootContainer = null, DistanceMeters = 8 });
-        panel.Refresh();
-        Assert.Equal(["quarry", "foundry"], panel.Model.Stations.Select(s => s.Id));
-        Assert.Equal("quarry", panel.Model.SelectedStationId);
-        Assert.Equal([FakePort.QuarryPort], panel.Model.Candidates.Select(c => c.PortKey)); // only what would bind now
-        Assert.Equal(["port-conveyor", "port-loot"], panel.Model.Hidden.Select(c => c.PortKey));
-        Assert.Equal("2 nearby containers can't be ports.", panel.Model.HiddenSummary);
-        Assert.Equal(string.Empty, panel.Model.HiddenText); // collapsed until "Why?"
-        panel.Model.ToggleHidden();
-        Assert.Contains(ExchangeRefusalMessages.ForBind(PortBindRefusal.ConveyorConnected)!, panel.Model.HiddenText);
-        Assert.Contains("could not confirm it is not a loot container", panel.Model.HiddenText);
-        Assert.Contains("5 m", panel.Model.HiddenText);
-        Assert.NotEmpty(panel.Model.CopyableDiagnostics);
-        panel.Model.SelectCandidate("port-conveyor"); // not pickable
-        Assert.Null(panel.Model.SelectedPortKey);
-        Assert.False(panel.Model.CanBind);
-        panel.Model.OfferBind();
-        Assert.Equal(ExchangeBindStage.None, panel.Model.Stage);
-
-        panel.Model.SelectCandidate(FakePort.QuarryPort);
-        Assert.True(panel.Model.CanBind);
-        Assert.False(panel.Model.CanRebind);
-        panel.Model.OfferBind();
-        Assert.Contains("Bind Cargo port-quarry as the port of Quarry Exchange?", panel.Model.Prompt);
-        Assert.Empty(panel.Host.Submitted.OfType<PortBindRequest>());
-        var bind = panel.ApplyBind();
-        Assert.Equal(new PortBindRequest(panel.Host.Session.SessionGeneration, 4, "quarry", FakePort.QuarryPort, null), bind);
-        panel.Host.Finish();
-        Assert.Equal("Bound Quarry Exchange to Cargo port-quarry.", panel.Model.Status);
-        Assert.Null(panel.Model.SelectedPortKey);
-        Assert.Equal(FakePort.QuarryPort, panel.Model.Stations[0].PortKey);
-
-        // The foundry: 2 km from the quarry's port.
-        panel.Host.Survey = Survey(Candidate(FakePort.FoundryPort, (FakePort.QuarryPort, 2_100)));
-        panel.Refresh();
-        panel.Model.SelectStation("foundry");
-        panel.Model.SelectCandidate(FakePort.FoundryPort);
-        panel.Model.OfferBind();
-        panel.ApplyBind();
-        panel.Host.Finish();
-        Assert.StartsWith("Bound Foundry", panel.Model.Status);
-
-        // Rebind the quarry once its port is empty.
-        panel.Host.Survey = new PortBindSurvey([Candidate(NewKey, (FakePort.FoundryPort, 2_000))],
-            new Dictionary<string, CurrentPortState> { [FakePort.QuarryPort] = CurrentPortState.Empty });
-        panel.Refresh();
-        panel.Model.SelectStation("quarry");
-        panel.Model.SelectCandidate(NewKey);
-        Assert.False(panel.Model.CanBind);
-        Assert.True(panel.Model.CanRebind);
-        panel.Model.OfferBind();
-        Assert.StartsWith("Rebind Quarry Exchange to Cargo port-quarry-2?", panel.Model.Prompt);
-        var rebind = panel.ApplyBind();
-        Assert.Equal(FakePort.QuarryPort, rebind!.ReplacesPortKey);
-        Assert.True(rebind.Rebind);
-        panel.Host.Finish();
-        Assert.Equal("Rebound Quarry Exchange to Cargo port-quarry-2.", panel.Model.Status);
-        Assert.Equal([new PortBinding("quarry", NewKey, 7), new PortBinding("foundry", FakePort.FoundryPort, 6)],
-            panel.Host.Session.Capture().Ledger!.Exchange!.Ports);
-    }
-
-    [Fact]
-    public void ARebindOfAnOccupiedPortIsListedAsIneligibleAndCannotBeOffered()
-    {
-        var panel = new Panel(Exchange(QuarryBound));
-        panel.Host.Survey = new PortBindSurvey([Candidate(NewKey)],
-            new Dictionary<string, CurrentPortState> { [FakePort.QuarryPort] = CurrentPortState.Occupied });
-        panel.Refresh();
-        Assert.Empty(panel.Model.Candidates); // refused containers are never pickable
-        var row = Assert.Single(panel.Model.Hidden);
-        Assert.False(row.Eligible);
-        Assert.StartsWith("Empty Quarry Exchange's current port", row.Refusal);
-        panel.Model.SelectCandidate(NewKey);
-        Assert.False(panel.Model.CanRebind);
-        panel.Model.OfferBind();
-        Assert.Null(panel.ApplyBind());
-        Assert.Empty(panel.Host.Submitted);
-    }
-
-    [Fact]
-    public void AChangeWhileConfirmingCancelsTheConfirmationWithoutSending()
-    {
-        var panel = new Panel(Exchange());
-        panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort));
-        panel.Refresh();
-        panel.Model.SelectCandidate(FakePort.QuarryPort);
-        panel.Model.OfferBind();
-        Assert.Equal(ExchangeBindStage.ConfirmBind, panel.Model.Stage);
-
-        // The container became ineligible (a conveyor was connected) before the player pressed Apply.
-        panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort) with { ConveyorConnected = true });
-        panel.Refresh();
-        Assert.Equal(ExchangeBindStage.None, panel.Model.Stage);
-        Assert.Equal("The Exchange changed. Review the port again before confirming.", panel.Model.Status);
-        Assert.Null(panel.ApplyBind());
-
-        // The ledger moved on (another command published) while confirming.
-        panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort));
-        panel.Refresh();
-        panel.Model.SelectCandidate(FakePort.QuarryPort);
-        panel.Model.OfferBind();
-        Assert.True(panel.Host.Session.SetExchangePaused(Context(panel.Host.Session), true).Accepted);
-        panel.Refresh();
-        Assert.Equal(ExchangeBindStage.None, panel.Model.Stage);
-        Assert.Null(panel.ApplyBind());
-        Assert.Empty(panel.Host.Submitted);
-
-        // Cancel returns to the list.
-        panel.Model.SelectCandidate(FakePort.QuarryPort);
-        panel.Model.OfferBind();
-        panel.Model.Cancel();
-        Assert.Equal(ExchangeBindStage.None, panel.Model.Stage);
-        Assert.Null(panel.ApplyBind());
+        Assert.Single(panel.Exchange!.Ports, p => p.StationId == "quarry" && p.PortKey == FakePort.QuarryPort);
     }
 
     [Fact]
@@ -722,22 +948,20 @@ public sealed class ExchangeBindingTests
         var panel = new Panel(Exchange());
         panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort));
         panel.Refresh();
-        panel.Model.SelectCandidate(FakePort.QuarryPort);
-        panel.Model.OfferBind();
         var before = panel.Host.Session.Capture();
-        panel.ApplyBind();
+        panel.Click();
         // The host's fresh survey no longer lists it: the player sees why.
         panel.Host.Survey = Survey();
         panel.Host.Finish();
         Assert.Equal(ExchangeRefusalMessages.ForBind(PortBindRefusal.CandidateMissing), panel.Model.Status);
+        Assert.Equal("Reason: CandidateMissing", panel.Model.ReasonLine);
         Assert.Same(before, panel.Host.Session.Capture());
 
-        // The opt-in is switched off between Apply and the server scene: no outcome, nothing written.
+        // The opt-in is switched off between the click and the server scene: no outcome, nothing written.
+        panel.Later();
         panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort));
         panel.Refresh();
-        panel.Model.SelectCandidate(FakePort.QuarryPort);
-        panel.Model.OfferBind();
-        panel.ApplyBind();
+        panel.Click();
         panel.Enabled = false;
         panel.Host.Finish();
         Assert.Contains("No binding outcome", panel.Model.Status);
@@ -745,172 +969,78 @@ public sealed class ExchangeBindingTests
         Assert.False(panel.Model.Visible);
     }
 
-    [Fact]
-    public void AChangeWhileConfirmingSetUpSaysToReviewTheExchange()
-    {
-        var panel = new Panel(null);
-        panel.Model.OfferSetUp();
-        Assert.Equal(ExchangeBindStage.ConfirmSetUp, panel.Model.Stage);
-        panel.Blocked = LedgerCommandRefusal.UntestedGameBuild;
-        panel.Refresh();
-        Assert.Equal(ExchangeBindStage.None, panel.Model.Stage);
-        Assert.Equal("The Exchange changed. Review it again before setting it up.", panel.Model.Status);
-        Assert.Null(panel.ApplySetUp());
-        Assert.Empty(panel.Host.Submitted);
-    }
-
-    // v0.2.0 hands-on check: an economy tick (one revision every 60 s) landed while the player read the bind
-    // confirmation, and Apply was refused "The Exchange changed". A tick changes nothing a bind depends on.
+    // v0.2.0 hands-on check: an economy tick (one revision every 60 s) can publish at any moment.
     private static void EconomyTick(FakeHost host) =>
         Assert.True(host.Session.AdvanceEconomy(Context(host.Session), 1, 0).Accepted);
 
     [Fact]
-    public void AnEconomyTickWhileConfirmingABindKeepsTheConfirmationAtTheNewRevision()
+    public void AnEconomyTickBeforeTheClickIsCarriedByTheRequest()
     {
         var panel = new Panel(Exchange());
         panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort));
         panel.Refresh();
-        panel.Model.SelectCandidate(FakePort.QuarryPort);
-        panel.Model.OfferBind();
-        var prompt = panel.Model.Prompt;
-
-        EconomyTick(panel.Host);
         EconomyTick(panel.Host);
         panel.Refresh();
-        Assert.Equal(ExchangeBindStage.ConfirmBind, panel.Model.Stage);
-        Assert.Equal(prompt, panel.Model.Prompt);
-        Assert.Equal(string.Empty, panel.Model.Status);
-
-        var bind = Assert.IsType<PortBindRequest>(panel.ApplyBind());
-        Assert.Equal(new PortBindRequest(panel.Host.Session.SessionGeneration, 5, "quarry", FakePort.QuarryPort, null), bind);
+        Assert.Equal(4, panel.Click()!.ExpectedRevision);
         panel.Host.Finish();
         Assert.Equal("Bound Quarry Exchange to Cargo port-quarry.", panel.Model.Status);
-        Assert.Single(panel.Host.Session.Capture().Ledger!.Exchange!.Ports, p => p.StationId == "quarry");
     }
 
     [Fact]
-    public void AnEconomyTickAfterApplyOffersTheSameBindAgainWithoutResubmitting()
+    public void AnEconomyTickAfterTheClickBindsNothingAndResubmitsNothing()
     {
         var panel = new Panel(Exchange());
         panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort));
         panel.Refresh();
-        panel.Model.SelectCandidate(FakePort.QuarryPort);
-        panel.Model.OfferBind();
-        var prompt = panel.Model.Prompt;
-        var first = Assert.IsType<PortBindRequest>(panel.ApplyBind());
-
-        // The tick publishes on the server scene between Apply and the bind: the ledger refuses it as stale.
+        panel.Click();
         EconomyTick(panel.Host);
         panel.Host.Finish();
-        Assert.Equal(ExchangeBindStage.ConfirmBind, panel.Model.Stage);
         Assert.Equal(ExchangeBindModel.LedgerMovedOn, panel.Model.Status);
-        Assert.Equal(prompt, panel.Model.Prompt);
-        Assert.Single(panel.Host.Submitted); // nothing is sent again without the player's Apply
-        Assert.Empty(panel.Host.Session.Capture().Ledger!.Exchange!.Ports);
+        Assert.Single(panel.Host.Submitted);
+        Assert.Empty(panel.Exchange!.Ports);
 
-        var second = Assert.IsType<PortBindRequest>(panel.ApplyBind());
-        Assert.Equal(first with { ExpectedRevision = 4 }, second);
+        panel.Later();
+        panel.Click();
         panel.Host.Finish();
         Assert.Equal("Bound Quarry Exchange to Cargo port-quarry.", panel.Model.Status);
     }
 
-    [Fact]
-    public void ATickStillCancelsTheConfirmationWhenTheBindingsOrPauseChangedToo()
+    // Holds under either bind rule: a crate that cannot trade is either not offered, or offered with its status said.
+    [Theory]
+    [InlineData(null, true)] // inside the settle window
+    [InlineData(null, false)] // settled and still unreadable
+    [InlineData(true, false)] // linked
+    public void ACrateThatCannotTradeIsNeverCalledEligible(bool? connected, bool settling)
     {
         var panel = new Panel(Exchange());
-        panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort, (FakePort.FoundryPort, 2_100)), Candidate(FakePort.FoundryPort, (FakePort.QuarryPort, 2_100)));
+        panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort) with { ConveyorConnected = connected }) with { Settling = settling };
         panel.Refresh();
-        panel.Model.SelectCandidate(FakePort.QuarryPort);
-        panel.Model.OfferBind();
-
-        // Another bind (the foundry's) published and a tick followed: the confirmation is reviewed again.
-        var other = new PortBindRequest(panel.Host.Session.SessionGeneration, 3, "foundry", FakePort.FoundryPort, null);
-        Assert.True(ExchangeBindCommands.Bind(panel.Host.Session, LedgerCaller.AuthenticatedServer, other, panel.Host.Survey).Accepted);
-        EconomyTick(panel.Host);
-        panel.Refresh();
-        Assert.Equal(ExchangeBindStage.None, panel.Model.Stage);
-        Assert.Equal("The Exchange changed. Review the port again before confirming.", panel.Model.Status);
-
-        // Paused (then a tick would follow): still stale, pausing is not an economy tick.
-        panel.Model.SelectCandidate(FakePort.QuarryPort);
-        panel.Model.OfferBind();
-        Assert.Equal(ExchangeBindStage.ConfirmBind, panel.Model.Stage);
-        Assert.True(panel.Host.Session.SetExchangePaused(Context(panel.Host.Session), true).Accepted);
-        panel.Refresh();
-        Assert.Equal(ExchangeBindStage.None, panel.Model.Stage);
-        Assert.Null(panel.ApplyBind());
-        Assert.Empty(panel.Host.Submitted);
+        if (panel.Model.Card is { } card)
+        {
+            Assert.DoesNotContain(" · eligible", card.Label);
+            Assert.Contains(PortStatusText.ForPort(card.Status!), panel.Model.CardText);
+            return;
+        }
+        Assert.Null(panel.Click());
+        Assert.Equal(settling, panel.Model.Settling);
+        if (settling)
+        {
+            Assert.Empty(panel.Model.Hidden);
+            Assert.StartsWith("Checking connections…", panel.Model.SettlingText);
+        }
+        else Assert.StartsWith("No crate here can be a port", panel.Model.NoneText);
     }
 
     [Fact]
-    public void AStaleBindAfterABindingChangeIsNotOfferedAgain()
+    public void OnceSettledTheCrateIsOfferedAsEligible()
     {
         var panel = new Panel(Exchange());
-        panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort, (FakePort.FoundryPort, 2_100)), Candidate(FakePort.FoundryPort, (FakePort.QuarryPort, 2_100)));
-        panel.Refresh();
-        panel.Model.SelectCandidate(FakePort.QuarryPort);
-        panel.Model.OfferBind();
-        panel.ApplyBind();
-        var other = new PortBindRequest(panel.Host.Session.SessionGeneration, 3, "foundry", FakePort.FoundryPort, null);
-        Assert.True(ExchangeBindCommands.Bind(panel.Host.Session, LedgerCaller.AuthenticatedServer, other, panel.Host.Survey).Accepted);
-        panel.Host.Finish();
-        Assert.Equal(ExchangeBindStage.None, panel.Model.Stage);
-        Assert.Equal("The Exchange changed. Review the port again before confirming.", panel.Model.Status);
-        Assert.Single(panel.Host.Submitted);
-    }
-
-    [Fact]
-    public void ASettlingSurveySaysItIsStillCheckingConveyorsInsteadOfRefusing()
-    {
-        var panel = new Panel(Exchange());
-        panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort) with { ConveyorConnected = null }) with { Settling = true };
-        panel.Refresh();
-        // The settle window: nothing pickable, nothing listed as refused, and the settle message is the state.
-        Assert.True(panel.Model.Settling);
-        Assert.Empty(panel.Model.Candidates);
-        Assert.Empty(panel.Model.Hidden);
-        Assert.Equal(string.Empty, panel.Model.HiddenSummary);
-        Assert.StartsWith("Checking connections…", panel.Model.SettlingText);
-
-        // Settled and still unknown: hidden with the plain reason, not pickable.
-        panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort) with { ConveyorConnected = null });
+        panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort));
         panel.Refresh();
         Assert.False(panel.Model.Settling);
-        Assert.Empty(panel.Model.Candidates);
-        Assert.Equal(ExchangeRefusalMessages.ForBind(PortBindRefusal.ConveyorUnknown), Assert.Single(panel.Model.Hidden).PlainReason);
-        Assert.Equal(ExchangeRefusalMessages.ForBind(PortBindRefusal.ConveyorUnknown), panel.Model.Hidden[0].Refusal);
-        // Connected while settling: still the settle state (no list of refusals yet).
-        panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort) with { ConveyorConnected = true }) with { Settling = true };
-        panel.Refresh();
-        Assert.Empty(panel.Model.Hidden);
-        // Settled: the eligible one is listed, nothing hidden.
-        panel.Host.Survey = Survey(Candidate(FakePort.QuarryPort));
-        panel.Refresh();
-        Assert.Single(panel.Model.Candidates);
+        Assert.EndsWith(" · eligible", panel.Model.Card!.Label);
         Assert.Empty(panel.Model.Hidden);
         Assert.False(PortBindSurvey.SameFacts(Survey() with { Settling = true }, Survey()));
-    }
-
-    [Fact]
-    public void ARevisionWithoutAnExchangeKeepsTheSetUpConfirmationButASetUpCancelsIt()
-    {
-        var panel = new Panel(null);
-        panel.Model.OfferSetUp();
-        Assert.True(panel.Host.Session.Advance(Context(panel.Host.Session), 1).Accepted); // another publish, no Exchange yet
-        panel.Refresh();
-        Assert.Equal(ExchangeBindStage.ConfirmSetUp, panel.Model.Stage);
-        Assert.Equal(new ExchangeSetUpRequest(panel.Host.Session.SessionGeneration, 4), panel.ApplySetUp());
-        panel.Host.Finish();
-        Assert.Contains("is set up", panel.Model.Status);
-
-        // Set up elsewhere while confirming: stale (the Exchange now exists).
-        var other = new Panel(null);
-        other.Model.OfferSetUp();
-        Assert.True(ExchangeBindCommands.SetUp(other.Host.Session, LedgerCaller.AuthenticatedServer,
-            new(other.Host.Session.SessionGeneration, 3), Item, 0).Accepted);
-        other.Refresh();
-        Assert.Equal(ExchangeBindStage.None, other.Model.Stage);
-        Assert.Null(other.ApplySetUp());
     }
 
     [Fact]
@@ -922,6 +1052,7 @@ public sealed class ExchangeBindingTests
         Assert.True(panel.Model.SurveyUnavailable);
         Assert.False(panel.Model.SurveyPending);
         Assert.Empty(panel.Model.Candidates);
+        Assert.Equal(string.Empty, panel.Model.NoneText);
         panel.Host.Survey = PortBindSurvey.Empty;
         panel.Refresh();
         Assert.False(panel.Model.SurveyUnavailable);
@@ -952,7 +1083,7 @@ public sealed class ExchangeBindingTests
         Assert.Equal("Nearby containers listed 3 s ago.", panel.Model.SurveyAge);
         Assert.Single(panel.Model.Candidates);
 
-        // Not shown before set-up, nor when the section is hidden.
+        // Not shown when the section is hidden.
         panel.Enabled = false;
         panel.Refresh();
         Assert.Equal(string.Empty, panel.Model.SurveyAge);
@@ -975,19 +1106,9 @@ public sealed class ExchangeBindingTests
         panel.Refresh();
         Assert.Equal(enabled && available, panel.Model.Visible);
         if (panel.Model.Visible) Assert.Equal(ExchangeRefusalMessages.ForLedger(blocked), panel.Model.ReadOnlyReason);
-        panel.Model.SelectCandidate(FakePort.QuarryPort);
         var allowed = enabled && available && blocked == LedgerCommandRefusal.None;
         Assert.Equal(allowed, panel.Model.CanBind);
-        panel.Model.OfferBind();
-        if (allowed)
-        {
-            Assert.NotNull(panel.ApplyBind());
-            Assert.Single(panel.Host.Submitted);
-        }
-        else
-        {
-            Assert.Null(panel.ApplyBind());
-            Assert.Empty(panel.Host.Submitted);
-        }
+        Assert.Equal(allowed, panel.Click() is not null);
+        Assert.Equal(allowed ? 1 : 0, panel.Host.Submitted.Count);
     }
 }

@@ -72,23 +72,17 @@ public sealed class LedgerPanelScreen : ScreenView
     private readonly TextBlock bindAccess = Field("IfPanelExchangeBindAccess");
     private readonly ComboBox bindStation = new() { Name = "IfPanelExchangeBindStation" };
     private readonly ComboBox bindCandidate = new() { Name = "IfPanelExchangeBindCandidate" };
-    private readonly TextBlock bindDetail = Field("IfPanelExchangeBindDetail");
-    private readonly TextBlock bindPrompt = Field("IfPanelExchangeBindPrompt");
+    private readonly TextBlock bindCard = Field("IfPanelExchangeBindCard");
+    private readonly ConfirmGesture bindGesture = new();
     private readonly TextBlock bindFeedback = Field("IfPanelExchangeBindFeedback");
     private readonly TextBlock bindSurveyAge = Field("IfPanelExchangeBindSurveyAge");
-    private readonly Button setUp = ActionButton(LedgerPanelView.ExchangeSetUpName, LedgerPanelView.ExchangeSetUpLabel);
     private readonly Button bindPort = ActionButton(LedgerPanelView.ExchangeBindName, LedgerPanelView.ExchangeBindLabel);
     private readonly Button rebindPort = ActionButton(LedgerPanelView.ExchangeRebindName, LedgerPanelView.ExchangeRebindLabel);
-    private readonly Button bindApply = ActionButton(LedgerPanelView.ExchangeApplyBindName, LedgerPanelView.ExchangeApplyBindLabel);
-    private readonly Button bindCancel = ActionButton(LedgerPanelView.ExchangeCancelBindName, LedgerPanelView.EnableCancelLabel);
+    private readonly Button chooseAnother = ActionButton(LedgerPanelView.ExchangeChooseAnotherName, LedgerPanelView.ExchangeChooseAnotherLabel);
     private readonly Button bindRefresh = ActionButton(LedgerPanelView.ExchangeRefreshBindName, LedgerPanelView.ExchangeRefreshBindLabel);
     // Copies the reason code and facts of the refusal on show. A button click only: no text box, nothing takes keyboard focus.
     private readonly Button copyDiagnostics = ActionButton(LedgerPanelView.ExchangeCopyDiagnosticsName, LedgerPanelView.ExchangeCopyDiagnosticsLabel);
     private readonly TextBlock copyStatus = Field("IfPanelExchangeCopyStatus");
-    // Containers that cannot be ports are never pickable; this line and its read-only list say why.
-    private readonly TextBlock hiddenSummary = Field("IfPanelExchangeHiddenSummary");
-    private readonly Button hiddenWhy = ActionButton(LedgerPanelView.ExchangeWhyName, LedgerPanelView.ExchangeWhyLabel);
-    private readonly TextBlock hiddenList = Field("IfPanelExchangeHiddenList");
     private IReadOnlyList<ExchangeBindStation> bindStations = [];
     private IReadOnlyList<ExchangeBindRow> bindRows = [];
 
@@ -193,27 +187,32 @@ public sealed class LedgerPanelScreen : ScreenView
             var index = bindCandidate.SelectedIndex;
             if (!applying) model?.SelectBindCandidate(index >= 0 && index < bindRows.Count ? bindRows[index].PortKey : null);
         };
-        setUp.Click += (_, _) => model?.OfferSetUp();
-        bindPort.Click += (_, _) => model?.OfferBind();
-        rebindPort.Click += (_, _) => model?.OfferBind();
-        bindApply.Click += (_, _) => model?.ApplyBind();
-        bindCancel.Click += (_, _) => model?.CancelBind();
+        // The card can change under the player: a press counts from when it began (tunnelled, so before any button sees it).
+        AddHandler(InputElement.KeyDownEvent, (_, e) =>
+        {
+            if (e.Key is Key.Enter or Key.Space) bindGesture.KeyDown((int)e.Key);
+        }, RoutingStrategies.Tunnel, handledEventsToo: true);
+        AddHandler(InputElement.KeyUpEvent, (_, e) => bindGesture.KeyUp((int)e.Key),
+            RoutingStrategies.Tunnel, handledEventsToo: true);
+        AddHandler(InputElement.PointerPressedEvent, (_, _) => bindGesture.PointerDown(),
+            RoutingStrategies.Tunnel, handledEventsToo: true);
+        foreach (var button in new[] { bindPort, rebindPort })
+        {
+            button.LostFocus += (_, _) => bindGesture.FocusLost();
+            button.Click += (_, _) => model?.SubmitBind(bindGesture.StartedAt);
+        }
+        chooseAnother.Click += (_, _) => model?.ToggleBindChooser();
+        chooseAnother.Focusable = false;
         bindRefresh.Click += (_, _) => model?.RefreshBindCandidates();
         copyDiagnostics.Click += (_, _) => model?.CopyDiagnostics();
         copyDiagnostics.Focusable = false;
-        hiddenWhy.Click += (_, _) => model?.ToggleBindHidden();
-        hiddenWhy.Focusable = false;
         bindSection.Children.Add(Heading("Set up ports"));
         bindSection.Children.Add(bindAccess);
         bindSection.Children.Add(bindStation);
+        bindSection.Children.Add(bindCard);
+        bindSection.Children.Add(Buttons(bindPort, rebindPort, chooseAnother, bindRefresh));
         bindSection.Children.Add(bindCandidate);
         bindSection.Children.Add(bindSurveyAge);
-        bindSection.Children.Add(Buttons(hiddenWhy));
-        bindSection.Children.Add(hiddenSummary);
-        bindSection.Children.Add(hiddenList);
-        bindSection.Children.Add(bindDetail);
-        bindSection.Children.Add(bindPrompt);
-        bindSection.Children.Add(Buttons(setUp, bindPort, rebindPort, bindRefresh, bindApply, bindCancel));
         bindSection.Children.Add(bindFeedback);
         bindSection.Children.Add(Buttons(copyDiagnostics));
         bindSection.Children.Add(copyStatus);
@@ -413,45 +412,34 @@ public sealed class LedgerPanelScreen : ScreenView
                 bindRows = bind.Candidates;
                 bindCandidate.ItemsSource = bindRows.Select(r => r.Label).ToArray();
             }
-            bindCandidate.SelectedIndex = bindRows.Select((r, i) => (r.PortKey, i)).FirstOrDefault(r => r.PortKey == bind.SelectedPortKey, (null!, -1)).Item2;
+            bindCandidate.SelectedIndex = bindRows.Select((r, i) => (r.PortKey, i)).FirstOrDefault(r => r.PortKey == bind.Card?.PortKey, (null!, -1)).Item2;
 
             var idle = bind.Stage == ExchangeBindStage.None;
-            var confirming = bind.Stage is ExchangeBindStage.ConfirmSetUp or ExchangeBindStage.ConfirmBind;
-            bindAccess.Text = bind.ReadOnlyReason ?? (bind.SetUpRequired ? "Set up the Frontier Exchange before binding ports." :
-                bind.SurveyPending ? "Listing nearby containers…" :
+            bindAccess.Text = bind.ReadOnlyReason ?? (bind.SurveyPending ? "Listing nearby containers…" :
                 bind.SurveyUnavailable ? "Nearby containers could not be read. Try again in a moment." :
-                bind.Settling ? bind.SettlingText :
-                bind.SelectedStation is not null && bindRows.Count == 0 && bind.Hidden.Count == 0
-                    ? "No containers found within 50 m. Stand near a cargo container on a static grid." :
-                bind.SelectedStation is not null && bindRows.Count == 0
-                    ? "No nearby container can be a port right now." : string.Empty);
-            hiddenSummary.Text = bind.HiddenSummary;
-            hiddenSummary.IsVisible = hiddenWhy.IsVisible = bind.HiddenSummary.Length > 0;
-            hiddenList.Text = bind.HiddenText;
-            hiddenList.IsVisible = bind.HiddenText.Length > 0;
+                bind.Settling ? bind.SettlingText : bind.NoneText);
             bindAccess.IsVisible = bindAccess.Text.Length > 0;
-            bindStation.IsVisible = bindCandidate.IsVisible = !bind.SetUpRequired;
+            bindStation.IsVisible = bind.Stations.Count > 1;
+            bindCandidate.IsVisible = bind.ChooserOpen;
             Lock(bindStation, !idle || bind.ReadOnlyReason is not null);
             Lock(bindCandidate, !idle || bind.ReadOnlyReason is not null);
+            bindCard.Text = bind.CardText;
+            bindCard.IsVisible = bindCard.Text.Length > 0;
             bindSurveyAge.Text = bind.SurveyAge;
             bindSurveyAge.IsVisible = bindSurveyAge.Text.Length > 0;
-            bindDetail.Text = bind.SelectedCandidate?.Refusal is { } why && bind.ReasonLine.Length > 0
-                ? why + Environment.NewLine + bind.ReasonLine : bind.SelectedCandidate?.Refusal ?? string.Empty;
-            bindFeedback.Text = bind.ReasonLine.Length > 0 && bind.Status.Length > 0 && bind.SelectedCandidate is null
+            bindFeedback.Text = bind.ReasonLine.Length > 0 && bind.Status.Length > 0
                 ? bind.Status + Environment.NewLine + bind.ReasonLine : bind.Status;
             copyDiagnostics.IsVisible = canCopy;
             copyStatus.Text = copyText;
             copyStatus.IsVisible = copyText.Length > 0;
-            bindPrompt.Text = bind.Prompt;
-            setUp.IsVisible = bind.SetUpRequired && idle;
-            setUp.IsEnabled = bind.CanSetUp;
-            bindPort.IsVisible = !bind.SetUpRequired && idle && bind.SelectedStation is { PortKey: null };
+            bindPort.IsVisible = idle && bind.Card is not null && bind.SelectedStation is { PortKey: null };
             bindPort.IsEnabled = bind.CanBind;
-            rebindPort.IsVisible = !bind.SetUpRequired && idle && bind.SelectedStation is { PortKey: not null };
+            rebindPort.IsVisible = idle && bind.Card is not null && bind.SelectedStation is { PortKey: not null };
             rebindPort.IsEnabled = bind.CanRebind;
-            bindRefresh.IsVisible = !bind.SetUpRequired && idle;
+            if (bind.ChooseAnotherLabel.Length > 0) ((TextBlock)chooseAnother.Content!).Text = bind.ChooseAnotherLabel;
+            chooseAnother.IsVisible = idle && bind.ChooseAnotherLabel.Length > 0;
+            bindRefresh.IsVisible = idle;
             bindRefresh.IsEnabled = bind.ReadOnlyReason is null;
-            bindApply.IsVisible = bindCancel.IsVisible = confirming;
         }
         finally { applying = false; }
     }
@@ -901,7 +889,7 @@ internal sealed class LedgerPanelViewModel : ScreenViewModel
         if (!IsClosing) actions.RefreshBindSurvey(this);
     }
 
-    // R01 N1 binding: every write waits for the player's explicit Apply after the confirmation prompt.
+    // R01 N1 binding: nothing is bound until the player clicks the card's button.
     internal void SelectBindStation(string stationId)
     {
         if (IsClosing) return;
@@ -909,10 +897,10 @@ internal sealed class LedgerPanelViewModel : ScreenViewModel
         RenderExchange();
     }
 
-    internal void ToggleBindHidden()
+    internal void ToggleBindChooser()
     {
         if (IsClosing) return;
-        binding.ToggleHidden();
+        binding.ToggleChooser();
         RenderExchange();
     }
 
@@ -923,42 +911,13 @@ internal sealed class LedgerPanelViewModel : ScreenViewModel
         RenderExchange();
     }
 
-    internal void OfferSetUp()
+    // R02 slice 2: one click, at most one request (ExchangeBindModel.Submit refuses repeats).
+    internal void SubmitBind(long pressedAt)
     {
         if (IsClosing) return;
-        binding.OfferSetUp();
+        var request = binding.Submit(pressedAt);
         RenderExchange();
-    }
-
-    internal void OfferBind()
-    {
-        if (IsClosing) return;
-        binding.OfferBind();
-        RenderExchange();
-    }
-
-    internal void CancelBind()
-    {
-        if (IsClosing) return;
-        binding.Cancel();
-        RenderExchange();
-    }
-
-    internal void ApplyBind()
-    {
-        if (IsClosing) return;
-        if (binding.Stage == ExchangeBindStage.ConfirmSetUp)
-        {
-            var request = binding.BeginSetUp();
-            RenderExchange();
-            if (request is not null) actions.SubmitSetUp(this, request);
-        }
-        else
-        {
-            var request = binding.BeginBind();
-            RenderExchange();
-            if (request is not null) actions.SubmitBind(this, request);
-        }
+        if (request is not null) actions.SubmitBind(this, request);
     }
 
     internal static ulong NewNonce()

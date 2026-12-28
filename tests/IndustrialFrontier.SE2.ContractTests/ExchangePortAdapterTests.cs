@@ -495,6 +495,7 @@ public sealed class ExchangePortAdapterTests
         near.Stacks.Add(new PortStack(Ore, 2m, false));
         near.Reach = 2;
         far.Loot = true;
+        near.Named = true;
         far.Name = "  ";
         world.AddContainer(new PortPoint(40, 0, 0), blockAt: new PortPoint(50.5, 0, 0)); // beyond 50 m
         world.AddContainer(new PortPoint(50, 0, 0), blockAt: new PortPoint(1, 0, 0), block: NotCargo);
@@ -505,6 +506,7 @@ public sealed class ExchangePortAdapterTests
         var first = survey.Candidates[0];
         Assert.Equal(5.0, first.DistanceMeters);
         Assert.Equal("Ore drop", first.DisplayName);
+        Assert.True(first.IsNamed);
         Assert.True(first.IsStatic);
         Assert.True(first.IsCargoBlock);
         Assert.True(first.ConveyorConnected);
@@ -902,6 +904,7 @@ internal sealed class FakeContainer
     public bool? Linked { get; set; } = false;
     public bool ThrowOnLinked { get; set; }
     public bool ThrowOnName { get; set; }
+    public bool? Named { get; set; }
     public bool ThrowOnLoot { get; set; }
 
     public PortSlot ToSlot() => new(Handle, GridAt, Cell.X, Cell.Y, Cell.Z, Block, Slot, IsStatic, BlockAt);
@@ -992,6 +995,8 @@ internal sealed class FakePortWorld : IExchangePortWorld
     public bool? FitsFilter(object handle, string itemDefinitionId) => Find(handle).Fits;
 
     public string? DisplayName(object handle) => Find(handle) is { ThrowOnName: true } ? throw new InvalidOperationException("name") : Find(handle).Name;
+
+    public bool? IsNamed(object handle) => Find(handle).Named;
 
     public PortItemDefinition? ItemDefinition(string itemDefinitionId) =>
         Item is { } item && string.Equals(itemDefinitionId, ExchangePorts.IronOreDefinitionId, StringComparison.Ordinal) ? item : null;

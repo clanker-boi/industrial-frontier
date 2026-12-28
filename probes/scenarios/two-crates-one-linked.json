@@ -1,0 +1,65 @@
+{
+  "$schema": "./scenario.schema.json",
+  "schema": "if-scenario/1",
+  "name": "two-crates-one-linked",
+  "description": "R02 port card: the nearer crate (BP) is linked by conveyor to a sorter, the farther one (AP) is isolated. The card must suggest AP.",
+  "world": "SurvivalNOFTUE",
+  "prefix": "IF-SC-",
+  "settleSeconds": 65,
+  "ledger": {
+    "active": true,
+    "exchange": false,
+    "trading": true
+  },
+  "stations": [
+    {
+      "name": "A",
+      "port": "AP",
+      "offset": {
+        "right": 16
+      },
+      "isolated": true
+    },
+    {
+      "name": "B",
+      "port": "BP",
+      "anchor": "A",
+      "offset": {
+        "right": -12
+      },
+      "parts": [
+        {
+          "name": "BS",
+          "block": "Sorter150",
+          "cell": [
+            0,
+            0,
+            6
+          ]
+        }
+      ]
+    }
+  ],
+  "character": {
+    "anchor": "B",
+    "offset": {
+      "right": 4
+    }
+  },
+  "gates": {
+    "distances": [
+      {
+        "from": "AP",
+        "to": "character",
+        "min": 12,
+        "max": 30
+      },
+      {
+        "from": "BP",
+        "to": "character",
+        "max": 10
+      }
+    ],
+    "maxDriftMeters": 0.25
+  }
+}

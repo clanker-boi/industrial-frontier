@@ -21,7 +21,7 @@ $script:VCDot = [string][char]0x00B7   # the panel's list separator
 # bug-report button or the hotkey box: the check uses the shipped product flows only.
 $script:VCClickAllowlist = @(
     'IfPanelExchangeTrading', 'IfPanelAllowUntested',
-    'IfPanelExchangeSetUp', 'IfPanelExchangeApplyBind', 'IfPanelExchangeBind', 'IfPanelExchangeRefreshBind',
+    'IfPanelExchangeBind', 'IfPanelExchangeRebind', 'IfPanelExchangeChooseAnother', 'IfPanelExchangeRefreshBind',
     'IfPanelExchangeBindStation', 'IfPanelExchangeBindCandidate',
     'IfPanelExchangeStation', 'IfPanelExchangeSide', 'IfPanelExchangeQuantity',
     'IfPanelExchangePreview', 'IfPanelExchangeConfirm',
@@ -180,10 +180,10 @@ function Find-VCItemIndex([object[]]$Items, [string]$Prefix) {
     return -1
 }
 
-# The bind candidate row for a port: "<name> <dot> <N> m <dot> <contents> <dot> eligible", <dot> being U+00B7 (built from
-# its code point so the file stays ASCII for PowerShell 5.1). Matched by its distance (the probe's
-# measured character-to-port distance), so another container nearby is never bound by mistake. -1 none, -2 ambiguous,
-# -3 the matching row is not (yet) eligible.
+# The bind candidate row for a port (also the first line of the bind card): "<name> <dot> <N> m <dot> <contents> <dot>
+# <status>", <status> being eligible, checking connections or trading paused and <dot> U+00B7 (built from its code point so the file
+# stays ASCII for PowerShell 5.1). Matched by its distance (the probe's measured character-to-port distance), so another
+# container nearby is never bound by mistake. -1 none, -2 ambiguous, -3 the matching row has no status (not bindable).
 function Find-VCCandidateIndex([object[]]$Items, [double]$TargetMeters) {
     $hits = @()
     for ($i = 0; $i -lt @($Items).Count; $i++) {
@@ -194,7 +194,7 @@ function Find-VCCandidateIndex([object[]]$Items, [double]$TargetMeters) {
     }
     if ($hits.Count -gt 1) { return -2 }
     if ($hits.Count -eq 0) { return -1 }
-    if ([string]$Items[$hits[0]] -notmatch (' {0} eligible$' -f $script:VCDot)) { return -3 }
+    if ([string]$Items[$hits[0]] -cnotmatch (" {0} (eligible|checking connections|trading paused)$" -f $script:VCDot)) { return -3 }
     return $hits[0]
 }
 

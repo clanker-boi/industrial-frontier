@@ -116,7 +116,7 @@
               "type": "object",
               "required": [ "kind" ],
               "additionalProperties": false,
-              "properties": { "kind": { "enum": [ "trading", "untested", "setup", "bind" ] }, "expected": { "type": "boolean" }, "station": { "$ref": "#/$defs/station" }, "both": { "type": "boolean" } }
+              "properties": { "kind": { "enum": [ "trading", "untested", "bind" ] }, "expected": { "type": "boolean" }, "station": { "$ref": "#/$defs/station" }, "both": { "type": "boolean" } }
             }
           },
           "required": [ "control" ]

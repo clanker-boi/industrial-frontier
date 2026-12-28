@@ -65,14 +65,11 @@ internal static class LedgerPanelView
     public const string ExchangeReviewAcknowledgementName = "IfPanelExchangeReviewAcknowledgement";
     public const string ExchangeConfirmAcknowledgementName = "IfPanelExchangeConfirmAcknowledgement";
     public const string ExchangeCancelAcknowledgementName = "IfPanelExchangeCancelAcknowledgement";
-    public const string ExchangeSetUpName = "IfPanelExchangeSetUp";
     public const string ExchangeBindName = "IfPanelExchangeBind";
     public const string ExchangeRebindName = "IfPanelExchangeRebind";
-    public const string ExchangeApplyBindName = "IfPanelExchangeApplyBind";
-    public const string ExchangeCancelBindName = "IfPanelExchangeCancelBind";
+    public const string ExchangeChooseAnotherName = "IfPanelExchangeChooseAnother";
     public const string ExchangeRefreshBindName = "IfPanelExchangeRefreshBind";
     public const string ExchangeCopyDiagnosticsName = "IfPanelExchangeCopyDiagnostics";
-    public const string ExchangeWhyName = "IfPanelExchangeWhy";
 
     public const string NotEnabledText = "Industrial Frontier is not enabled for this world. Nothing is added to it " +
         "unless you enable it here.";
@@ -91,19 +88,17 @@ internal static class LedgerPanelView
     public const string ExchangeAcknowledgeLabel = "Acknowledge";
     public const string ExchangeReviewAcknowledgementLabel = "Continue";
     public const string ExchangeConfirmAcknowledgementLabel = "Confirm";
-    public const string ExchangeSetUpLabel = "Set up Exchange";
-    public const string ExchangeBindLabel = "Bind port";
-    public const string ExchangeRebindLabel = "Rebind port";
-    public const string ExchangeApplyBindLabel = "Apply";
+    public const string ExchangeBindLabel = "Make this my port";
+    public const string ExchangeRebindLabel = "Move my port here";
+    public const string ExchangeChooseAnotherLabel = "Choose another"; // the card adds how many there are
     public const string ExchangeRefreshBindLabel = "Refresh list";
     public const string ExchangeCopyDiagnosticsLabel = "Copy diagnostics";
-    public const string ExchangeWhyLabel = "Why?";
 
     public static IReadOnlyList<string> ButtonLabels { get; } =
         [InitializeLabel, AdvanceLabel, CloseLabel, EnableLabel, EnableConfirmLabel, EnableCancelLabel, SaveReportLabel,
             ExchangePreviewLabel, ExchangeConfirmLabel, ExchangeAcknowledgeLabel, ExchangeReviewAcknowledgementLabel,
-            ExchangeConfirmAcknowledgementLabel, ExchangeSetUpLabel, ExchangeBindLabel, ExchangeRebindLabel, ExchangeApplyBindLabel,
-            ExchangeRefreshBindLabel, ExchangeCopyDiagnosticsLabel, ExchangeWhyLabel];
+            ExchangeConfirmAcknowledgementLabel, ExchangeBindLabel, ExchangeRebindLabel, ExchangeChooseAnotherLabel,
+            ExchangeRefreshBindLabel, ExchangeCopyDiagnosticsLabel];
 
     /// <summary>The Diagnostics tab's headline lines: mode, revision, stored schema, payload size, world id, reason.</summary>
     public static string DiagnosticsSummary(LedgerDiagnosticsView view)

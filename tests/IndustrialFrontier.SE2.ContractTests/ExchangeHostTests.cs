@@ -489,6 +489,51 @@ public sealed class ExchangeHostTests : IDisposable
         Assert.All(provider.OnServerScene, Assert.True);
     }
 
+    [Fact]
+    public void TheFirstBindSetsUpOnTheServerSceneAndWakesTheTickOnce()
+    {
+        Load(null);
+        var host = Host();
+        var revision = State.Capture().Revision;
+        provider.Survey = ExchangeBindingTests.Survey(ExchangeBindingTests.Candidate("port-quarry-2"));
+        var request = new PortBindRequest(State.SessionGeneration, revision, "quarry", "port-quarry-2", null);
+
+        var done = new Completions<PortBindResult>(server);
+        host.SubmitBind(request, () => true, done.Add);
+        Pump();
+        Assert.True(done.Single.Accepted, done.Single.Error);
+        Assert.True(done.Single.SetUp);
+        Assert.Equal(revision + 1, State.Capture().Revision);
+        Assert.Equal(Item, State.Capture().Ledger!.Exchange!.ItemDefinitionId);
+        Assert.Equal(688_814_122 / EconomyClock.Default.PeriodMilliseconds, State.Capture().Ledger!.State.Tick);
+        Assert.Equal(1, wakes);
+        Assert.Contains("survey", provider.Calls); // surveyed before any Exchange existed
+
+        // The repeat is stale: nothing published, no second wake.
+        var again = new Completions<PortBindResult>(server);
+        host.SubmitBind(request, () => true, again.Add);
+        Pump();
+        Assert.False(again.Single.Accepted);
+        Assert.Equal(revision + 1, State.Capture().Revision);
+        Assert.Equal(1, wakes);
+    }
+
+    [Fact]
+    public void AFirstBindWithAnUnreadableClockSetsNothingUp()
+    {
+        Load(null);
+        gameTime.FrameTime = TimeSpan.FromMilliseconds(-1);
+        var host = Host();
+        var before = State.Capture();
+        var done = new Completions<PortBindResult>(server);
+        host.SubmitBind(new(State.SessionGeneration, before.Revision, "quarry", "port-quarry-2", null), () => true, done.Add);
+        Pump();
+        Assert.Equal(LedgerCommandRefusal.NotReady, done.Single.Refusal);
+        Assert.Equal("The game clock could not be read.", done.Single.Error);
+        Assert.Same(before, State.Capture());
+        Assert.Equal(0, wakes);
+    }
+
     // ---- gates ------------------------------------------------------------------------------------------------------
 
     public static TheoryData<string, string> GateCases()
@@ -839,6 +884,46 @@ public sealed class ExchangeHostTests : IDisposable
         var read = askForSurvey ? host.CaptureBindCandidates(snapshot, State.SessionGeneration) : null;
         server.Scene.Pump();
         return read;
+    }
+
+    [Fact]
+    public void ARemovedCrateLeavesTheCardAfterASecondMeasurementOfUnchangedFacts()
+    {
+        var removed = ExchangeBindingTests.Candidate("port-quarry-2") with { DistanceMeters = 5 };
+        var other = ExchangeBindingTests.Candidate("port-quarry-3") with { DistanceMeters = 9 };
+        provider.Survey = ExchangeBindingTests.Survey(removed, other);
+        Load(WorldExchange.Create(Item)); // no port yet
+        var host = Host();
+        host.SetBindViewOpen(true);
+        var model = new ExchangeBindModel(() => now);
+        PortBindSurvey? previous = null;
+        // As LedgerPanel composes: the host's read, keeping the previous survey object while the facts are unchanged.
+        void Compose()
+        {
+            var read = Tick(host)?.Reusing(previous);
+            previous = read?.Survey;
+            model.Apply(new(State.Capture().Ledger, State.SessionGeneration, read, true, true, LedgerCommandRefusal.None));
+            now += 1_000;
+        }
+
+        Compose();
+        Compose();
+        Assert.Equal("port-quarry-2", model.Card!.PortKey);
+
+        provider.Survey = ExchangeBindingTests.Survey(other);
+        host.RequestBindSurvey();
+        Compose();
+        Compose();
+        var first = previous;
+        Assert.Equal("port-quarry-2", model.Card!.PortKey); // one measurement without it
+        Assert.Contains("Waiting for the next one.", model.CardText);
+
+        host.RequestBindSurvey(); // "Refresh list", standing still: the same facts
+        Compose();
+        Compose();
+        Assert.Same(first, previous);
+        Assert.Equal("port-quarry-3", model.Card!.PortKey);
+        Assert.StartsWith("Cargo port-quarry-2 can no longer be picked.", model.Status);
     }
 
     [Fact]

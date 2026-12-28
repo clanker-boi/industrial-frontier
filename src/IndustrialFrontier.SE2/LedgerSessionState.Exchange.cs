@@ -42,12 +42,17 @@ public sealed record PortBindFacts(string PortKey, bool IsStatic, PortWriters Wr
     public const double MinPortSeparationMeters = 2_000;
 }
 
+/// <summary>What the host reads so a first bind can also set up the Exchange: the commodity's live item definition and the
+/// simulation clock, as for SetUpExchange.</summary>
+public sealed record ExchangeSetUpFacts(string ItemDefinitionId, long ElapsedSimulationMilliseconds);
+
 /// <summary>
 /// The outcome of BindStationPort. BindRefusal is set when Refusal is PortIneligible. Binding is the station's binding
 /// after an accepted command; Rebound says it replaced an earlier one.
 /// </summary>
 public sealed record PortBindResult(LedgerCommandRefusal Refusal, PortBindRefusal BindRefusal, string? Error,
-    LedgerSnapshot? Snapshot, PortBinding? Binding, bool Rebound, PortRefusalDiagnostics? Diagnostics = null)
+    LedgerSnapshot? Snapshot, PortBinding? Binding, bool Rebound, PortRefusalDiagnostics? Diagnostics = null,
+    bool SetUp = false)
 {
     public bool Accepted => Refusal == LedgerCommandRefusal.None;
 }
@@ -66,21 +71,25 @@ public sealed partial class LedgerSessionState
     /// anchor is the Tick itself.
     /// </summary>
     public LedgerCommandResult SetUpExchange(LedgerCommandContext context, string itemDefinitionId, long elapsedSimulationMilliseconds) =>
-        ExecuteLedger(context, ledger =>
-        {
-            if (ledger.Exchange is not null) return Refusal(LedgerCommandRefusal.ExchangeAlreadySetUp);
-            // Canonical lower-case "D" form only: every order and receipt must name the item with the same exact string.
-            if (!Guid.TryParseExact(itemDefinitionId, "D", out var item) || item == Guid.Empty ||
-                !string.Equals(item.ToString("D"), itemDefinitionId, StringComparison.Ordinal))
-                return Refusal(LedgerCommandRefusal.DomainRejected, "An item definition ID is required.");
-            if (elapsedSimulationMilliseconds is < 0 or > EconomyScheduler.MaxPlausibleElapsedMilliseconds)
-                return Refusal(LedgerCommandRefusal.DomainRejected, "The game clock reading is out of range.");
-            var exchange = WorldExchange.Create(itemDefinitionId);
-            var anchor = elapsedSimulationMilliseconds / exchange.Clock.PeriodMilliseconds;
-            var anchored = FrontierMarket.SkipAhead(ledger.State, Math.Max(0, anchor - ledger.State.Tick));
-            if (!anchored.Success) return Refusal(LedgerCommandRefusal.DomainRejected, anchored.Error);
-            return Next(ledger with { State = anchored.State, Exchange = exchange });
-        });
+        ExecuteLedger(context, ledger => SetUpChecks(ledger, itemDefinitionId, elapsedSimulationMilliseconds));
+
+    // SetUpExchange's checks and next ledger, shared with the first bind (ADR-010 amendment 11).
+    private static (LedgerCommandRefusal, string?, WorldLedger?) SetUpChecks(WorldLedger ledger, string itemDefinitionId,
+        long elapsedSimulationMilliseconds)
+    {
+        if (ledger.Exchange is not null) return Refusal(LedgerCommandRefusal.ExchangeAlreadySetUp);
+        // Canonical lower-case "D" form only: every order and receipt must name the item with the same exact string.
+        if (!Guid.TryParseExact(itemDefinitionId, "D", out var item) || item == Guid.Empty ||
+            !string.Equals(item.ToString("D"), itemDefinitionId, StringComparison.Ordinal))
+            return Refusal(LedgerCommandRefusal.DomainRejected, "An item definition ID is required.");
+        if (elapsedSimulationMilliseconds is < 0 or > EconomyScheduler.MaxPlausibleElapsedMilliseconds)
+            return Refusal(LedgerCommandRefusal.DomainRejected, "The game clock reading is out of range.");
+        var exchange = WorldExchange.Create(itemDefinitionId);
+        var anchor = elapsedSimulationMilliseconds / exchange.Clock.PeriodMilliseconds;
+        var anchored = FrontierMarket.SkipAhead(ledger.State, Math.Max(0, anchor - ledger.State.Tick));
+        if (!anchored.Success) return Refusal(LedgerCommandRefusal.DomainRejected, anchored.Error);
+        return Next(ledger with { State = anchored.State, Exchange = exchange });
+    }
 
     /// <summary>
     /// "Disable for new actions" (DESIGN 6.3): trades and ticks stop while Paused; the board and receipts stay
@@ -113,16 +122,27 @@ public sealed partial class LedgerSessionState
     /// <see cref="PortBindRefusal"/>), and N1a's BindPort checks again on the facts the rules produced. Accepted: the
     /// binding records the next revision as BoundAtRevision. Every refusal publishes nothing. No port I/O: the survey
     /// was measured by the host. Binding does not change the economy tick, so it does not wake it.
+    /// With no Exchange and setUp given (ADR-010 amendment 11), the same command also sets the Exchange up, anchoring the
+    /// economy clock: one publish for both, and a refused bind sets nothing up. The result's SetUp says it did.
     /// </summary>
     public PortBindResult BindStationPort(LedgerCommandContext context, string stationId, string portKey, string? replacesPortKey,
-        PortBindSurvey? survey)
+        PortBindSurvey? survey, ExchangeSetUpFacts? setUp = null)
     {
+        var settingUp = false;
         var bindRefusal = PortBindRefusal.None;
         PortRefusalDiagnostics? diagnostics = null;
         var rebound = false;
         var result = ExecuteLedger(context, ledger =>
         {
-            if (ledger.Exchange is null) return Refusal(LedgerCommandRefusal.ExchangeNotSetUp);
+            settingUp = false;
+            if (ledger.Exchange is null)
+            {
+                if (setUp is null) return Refusal(LedgerCommandRefusal.ExchangeNotSetUp);
+                var (refusal, error, next) = SetUpChecks(ledger, setUp.ItemDefinitionId, setUp.ElapsedSimulationMilliseconds);
+                if (next is null) return Refusal(refusal, error);
+                ledger = next;
+                settingUp = true;
+            }
             if (stationId is null || !ledger.State.Stations.Any(s => string.Equals(s.Id, stationId, StringComparison.Ordinal)))
                 return Refusal(LedgerCommandRefusal.DomainRejected, "Unknown station.");
             var verdict = PortBindRules.Evaluate(ledger, stationId, replacesPortKey, survey?.Find(portKey), survey);
@@ -138,7 +158,8 @@ public sealed partial class LedgerSessionState
         var binding = result.Accepted
             ? result.Snapshot?.Ledger?.Exchange?.Ports.FirstOrDefault(p => string.Equals(p.StationId, stationId, StringComparison.Ordinal))
             : null;
-        return new(result.Refusal, bindRefusal, result.Error, result.Snapshot, binding, result.Accepted && rebound, diagnostics);
+        return new(result.Refusal, bindRefusal, result.Error, result.Snapshot, binding, result.Accepted && rebound, diagnostics,
+            result.Accepted && settingUp);
     }
 
     // N1a's bind checks against the current ledger (see BindPort).

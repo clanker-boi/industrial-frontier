@@ -1,0 +1,103 @@
+{
+  "schema": "if-steps/1",
+  "name": "no-eligible",
+  "description": "With nothing bindable the panel says why, offers no bind button and sets nothing up. Driven mode (real input, needs the owner's permission). The launcher adds game-exit.",
+  "steps": [
+    {
+      "id": "load",
+      "title": "the seed loads: Active ledger, no Exchange, a character",
+      "actions": [
+        {
+          "type": "load",
+          "seconds": 420
+        }
+      ],
+      "pass": [
+        {
+          "path": "server.characterFound",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "server.ledgerMode",
+          "op": "eq",
+          "value": "Active"
+        },
+        {
+          "path": "server.exchange",
+          "op": "eq",
+          "value": false
+        }
+      ],
+      "stopOnFail": true
+    },
+    {
+      "id": "open-panel",
+      "title": "Ctrl+Shift+I opens the panel",
+      "actions": [
+        {
+          "type": "chord",
+          "keys": [
+            "Ctrl",
+            "Shift",
+            "I"
+          ],
+          "unless": [
+            {
+              "path": "ui.panel",
+              "op": "eq",
+              "value": "Open"
+            }
+          ]
+        }
+      ],
+      "pass": [
+        {
+          "verdict": "Panel",
+          "open": true
+        }
+      ],
+      "timeoutSeconds": 15,
+      "stopUnless": [
+        {
+          "path": "ui.panel",
+          "op": "eq",
+          "value": "Open"
+        }
+      ]
+    },
+    {
+      "id": "nothing-offered",
+      "title": "after the settle window: the reason text is shown, no bind button, no Exchange",
+      "actions": [
+        {
+          "type": "tab",
+          "header": "Exchange",
+          "failDetail": "Exchange tab"
+        },
+        {
+          "type": "wait",
+          "seconds": 75
+        }
+      ],
+      "pass": [
+        {
+          "path": "ui.controls[name=IfPanelExchangeBindAccess].visible",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "ui.controls[name=IfPanelExchangeBind].visible",
+          "op": "ne",
+          "value": true
+        },
+        {
+          "path": "server.exchange",
+          "op": "eq",
+          "value": false
+        }
+      ],
+      "timeoutSeconds": 20
+    }
+  ]
+}
