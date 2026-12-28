@@ -1,0 +1,9 @@
+{
+  "schema": "if-scenario-template/1",
+  "name": "cargo-barge",
+  "description": "A cargo container with a connector on its conveyor network and nothing else (the W3 probe's docked ship). It cannot fly, so it is only built docked (dockTo).",
+  "parts": [
+    { "suffix": "C", "block": "Cargo150", "role": "cargo" },
+    { "suffix": "K", "block": "Connector150", "role": "connector", "cell": [0, 0, -5] }
+  ]
+}

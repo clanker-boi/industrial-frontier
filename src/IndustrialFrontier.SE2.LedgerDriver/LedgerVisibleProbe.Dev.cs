@@ -138,6 +138,8 @@ internal sealed class LedgerVisibleProbe(LedgerDriverConfig cfg, LedgerSessionSt
     private const int MaxGrids = 512;
     private const int MaxScanBlocks = 40_000;
     private const int MaxReceiptsShown = 6;
+    // Under the driver's 20 s wait for a request, so a dock that never happens is reported as this probe's own failure.
+    private static readonly TimeSpan DockTimeout = TimeSpan.FromSeconds(10);
 
     private static readonly JsonSerializerOptions RequestJson = new() { UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow };
 
@@ -172,6 +174,9 @@ internal sealed class LedgerVisibleProbe(LedgerDriverConfig cfg, LedgerSessionSt
     private int publishing;
     private long lastRequestSeq;
     private Dictionary<string, object?>? lastRequest;
+    private long answeredSeq;
+    private DockRequest? dockRequest;
+    private LedgerIsolationSampler? isolation;
 
     private bool Survey => cfg.Spike is LedgerDriverConfig.SpikeVisibleSeed or LedgerDriverConfig.SpikeFlightSeed;
     private bool Flight => cfg.Spike == LedgerDriverConfig.SpikeFlightSeed;
@@ -578,8 +583,10 @@ internal sealed class LedgerVisibleProbe(LedgerDriverConfig cfg, LedgerSessionSt
         facts["portFacts"] = PortFacts();
         facts["portSeparationMeters"] = positions[Quarry] is { } q && positions[Foundry] is { } f ? Math.Round(Distance(q, f), 1) : null;
         facts["scanTruncated"] = scanTruncated;
-        facts["lastRequestSeq"] = lastRequestSeq;
+        // A connect or disconnect request counts as handled only once both connectors agree, or it has timed out.
+        facts["lastRequestSeq"] = answeredSeq;
         facts["lastRequest"] = lastRequest;
+        facts["isolationWatch"] = isolation?.Facts();
         return facts;
     }
 
@@ -627,8 +634,20 @@ internal sealed class LedgerVisibleProbe(LedgerDriverConfig cfg, LedgerSessionSt
         else Write(null);
     }
 
-    /// <summary>One Dev request. Target (teleport, remove-block) and From/To (move-items) are entity debug names (IF-VR-* or IF-SC-*).</summary>
+    /// <summary>One Dev request. Target (teleport, remove-block) and From/To (move-items, connect-ship, disconnect-ship) are entity debug names (IF-VR-* or IF-SC-*).</summary>
     internal sealed record VisibleRequest(long Seq, string? Op, long Units, string? Target = null, string? From = null, string? To = null);
+
+    /// <summary>A connect-ship or disconnect-ship request still waiting for both connectors to agree.</summary>
+    private sealed class DockRequest(bool connect, string from, string to, Dictionary<string, object?> detail)
+    {
+        public bool Connect => connect;
+        public string From => from;
+        public string To => to;
+        public Dictionary<string, object?> Detail => detail;
+        public Stopwatch Wall { get; } = Stopwatch.StartNew();
+        public int Agreed { get; set; }
+        public int Tries { get; set; } = 1;
+    }
 
     // ---- frame and surface ray (VisibleSeed) ------------------------------------------------------------------------
     private void TrackSettle(Entity? character)
@@ -1087,6 +1106,7 @@ internal sealed class LedgerVisibleProbe(LedgerDriverConfig cfg, LedgerSessionSt
     private void HandleRequest()
     {
         if (!Visible) return;
+        if (dockRequest is not null) { FinishDock(); return; }
         if (cfg.ReadVisibleRequest() is not { } text) return;
         VisibleRequest? request;
         try { request = JsonSerializer.Deserialize<VisibleRequest>(text, RequestJson); }
@@ -1121,12 +1141,17 @@ internal sealed class LedgerVisibleProbe(LedgerDriverConfig cfg, LedgerSessionSt
                 detail["target"] = request.Target;
                 RemoveBlock(request.Target, detail);
                 break;
+            case "connect-ship":
+            case "disconnect-ship":
+                detail["from"] = request.From;
+                detail["to"] = request.To;
+                RequestDock(request.Op == "connect-ship", request.From, request.To, detail);
+                break;
             default:
                 detail["error"] = "UnknownOp";
                 break;
         }
-        lastRequest = detail;
-        cfg.WriteEvent("visibleRequest", detail.TryGetValue("error", out var error) ? error as string : null, detail);
+        if (dockRequest is null) Answer(detail);
     }
 
     /// <summary>Moves the local (live) character beside a port, on the ground: W4's spot (3 m along the grid's -X, a little
@@ -1255,11 +1280,109 @@ internal sealed class LedgerVisibleProbe(LedgerDriverConfig cfg, LedgerSessionSt
             detail["error"] = "LastBlock";
             return;
         }
+        var watch = WatchIsolation((long)detail["seq"]!, "remove-block", grid, block, null, detail);
         LedgerSpikeNative.RemoveBlock(grid, block);
+        watch?.Acted();
         detail["stillFound"] = FindNamed(target) is not null;
     }
 
+    /// <summary>connect-ship and disconnect-ship: asks the game to lock or release two named connectors (from: the station's,
+    /// to: the ship's) through the calls its own terminal buttons make. Nothing is moved into place: a ship out of lock range
+    /// times out. FinishDock answers the request.</summary>
+    private void RequestDock(bool connect, string? from, string? to, Dictionary<string, object?> detail)
+    {
+        if (!Visible) return;
+        if (from is null || to is null || Connector(from) is not { } own || Connector(to) is not { } other ||
+            own.Block.Grid is not { } grid || other.Block.Grid is not { } otherGrid || ReferenceEquals(grid, otherGrid))
+        {
+            detail["error"] = "Prerequisite";
+            return;
+        }
+        if (connect ? own.Part.IsConnected || other.Part.IsConnected : !LedgerIsolationSampler.Holds(own.Part, other.Part))
+        {
+            detail["error"] = connect ? "AlreadyConnected" : "NotConnected";
+            return;
+        }
+        if (connect) LedgerSpikeNative.Dock(own.Part);
+        else
+        {
+            var watch = WatchIsolation((long)detail["seq"]!, "disconnect-ship", grid, own.Block, (own.Part, other.Part), detail);
+            LedgerSpikeNative.Undock(own.Part);
+            watch?.Acted();
+        }
+        dockRequest = new DockRequest(connect, from, to, detail);
+    }
+
+    /// <summary>Once a second: the request is answered when both connectors read the wanted state twice in a row, and fails when
+    /// a connector is gone or locked to something else, or after DockTimeout. Until then the game is asked again.</summary>
+    private void FinishDock()
+    {
+        if (!Visible) return;
+        var request = dockRequest!;
+        var (own, other) = (Connector(request.From), Connector(request.To));
+        string? error = null;
+        if (own is not { } a || other is not { } b) error = "BlockLost";
+        else
+        {
+            bool aHolds = LedgerIsolationSampler.Holds(a.Part, b.Part), bHolds = LedgerIsolationSampler.Holds(b.Part, a.Part);
+            request.Detail["fromConnected"] = a.Part.IsConnected;
+            request.Detail["toConnected"] = b.Part.IsConnected;
+            if (a.Part.IsConnected && !aHolds || b.Part.IsConnected && !bHolds) error = "WrongPartner";
+            else if (request.Connect ? aHolds && bHolds : !a.Part.IsConnected && !b.Part.IsConnected)
+            {
+                if (++request.Agreed < 2) return;
+            }
+            else if (request.Wall.Elapsed > DockTimeout) error = request.Connect ? "ConnectTimeout" : "DisconnectTimeout";
+            else
+            {
+                request.Agreed = 0;
+                request.Tries++;
+                if (request.Connect) LedgerSpikeNative.Dock(a.Part);
+                else LedgerSpikeNative.Undock(a.Part);
+                return;
+            }
+        }
+        if (error is not null) request.Detail["error"] = error;
+        request.Detail["tries"] = request.Tries;
+        request.Detail["elapsedMs"] = request.Wall.ElapsedMilliseconds;
+        dockRequest = null;
+        Answer(request.Detail);
+    }
+
     // ==== END VISIBLE WRITES =========================================================================================
+
+    /// <summary>Publishes a request's outcome: from here on the driver reads it as handled.</summary>
+    private void Answer(Dictionary<string, object?> detail)
+    {
+        lastRequest = detail;
+        answeredSeq = lastRequestSeq;
+        cfg.WriteEvent("visibleRequest", detail.TryGetValue("error", out var error) ? error as string : null, detail);
+    }
+
+    private (CubeBlockComponent Block, ConnectorComponent Part)? Connector(string name) =>
+        FindNamed(name) is { } block && block.Entity.TryGet<ConnectorComponent>() is { } part ? (block, part) : null;
+
+    /// <summary>Starts the per-tick isolation watch over the port crates on a grid that is about to lose a link, or null when
+    /// it has none. Reads only. A new action ends the watch of the one before.</summary>
+    private LedgerIsolationSampler? WatchIsolation(long seq, string op, CubeGridComponent grid, CubeBlockComponent link,
+        (ConnectorComponent Station, ConnectorComponent Ship)? pair, Dictionary<string, object?> detail)
+    {
+        isolation?.Stop("Superseded");
+        isolation = null;
+        var crates = new List<LedgerIsolationSampler.Crate>();
+        if (Position(grid.Entity) is { } g)
+            grid.VisitAllBlocksWithComponent<CubeBlockComponent>(block =>
+            {
+                if (!ExchangePorts.CargoBlocks.ContainsKey(block.Definition.Guid) || block.Entity.DebugName is not { } name) return;
+                var min = block.AABB.Min;
+                if (FirstInventory(block.Entity) is { } inventory && PortKey.TryFormat(g.X, g.Y, g.Z, min.X, min.Y, min.Z, block.Definition.Guid, 0) is { } key)
+                    crates.Add(new(name, key, inventory));
+            }, includeSubgrids: false);
+        detail["watchedCrates"] = crates.Select(c => c.Name).ToArray();
+        var item = Exchange?.ItemDefinitionId ?? provider.CommodityDefinitionId(server);
+        if (crates.Count == 0 || item is null) return null;
+        return isolation = new LedgerIsolationSampler(cfg, server, provider, item, seq, op, grid, link, pair, crates);
+    }
 
     /// <summary>
     /// Server scene (the planet tracker's list is DCS-thread only): the planet surface under a world point, from the
@@ -1321,6 +1444,7 @@ internal sealed class LedgerVisibleProbe(LedgerDriverConfig cfg, LedgerSessionSt
     {
         if (Interlocked.Exchange(ref disposed, 1) != 0) return;
         timer?.Dispose();
+        isolation?.Stop("Disposed");
         ui.Dispose();
         cfg.WriteEvent("visibleDisposed", null, new Dictionary<string, object?>
         {

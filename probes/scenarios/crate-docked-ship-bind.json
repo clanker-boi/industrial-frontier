@@ -1,0 +1,27 @@
+{
+  "$schema": "./scenario.schema.json",
+  "schema": "if-scenario/1",
+  "name": "crate-docked-ship-bind",
+  "description": "The quarry bound to a crate (AP) with a connector (AK) on its conveyors and a ship (S) docked there: the bind succeeds and the port is paused (ADR-010 amendment 9). 60 iron ore in the port. The connector is itself a linked block, so undocking alone must leave the port paused; the step file undocks, checks that, removes the connector and checks that the port turns Ready.",
+  "world": "SurvivalNOFTUE",
+  "prefix": "IF-SC-",
+  "settleSeconds": 65,
+  "ledger": {
+    "active": true,
+    "exchange": true,
+    "trading": true,
+    "bindings": [ { "station": "quarry", "port": "AP" } ]
+  },
+  "stations": [
+    { "name": "A", "port": "AP", "offset": { "right": -8 }, "parts": [ { "name": "AK", "block": "Connector150", "cell": [0, 0, -5] } ] }
+  ],
+  "ships": [
+    { "name": "S", "template": "cargo-barge", "dockTo": "AK", "dampeners": false, "owned": false }
+  ],
+  "character": { "anchor": "A", "offset": { "right": -3, "up": 1.5 } },
+  "inventory": [ { "block": "AP", "item": "IronOre", "units": 60 } ],
+  "gates": {
+    "distances": [ { "from": "S", "to": "A", "min": 1, "max": 10 } ],
+    "maxDriftMeters": 0.25
+  }
+}

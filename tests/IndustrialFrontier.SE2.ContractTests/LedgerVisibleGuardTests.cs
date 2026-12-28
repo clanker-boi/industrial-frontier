@@ -211,7 +211,8 @@ public sealed class LedgerVisibleGuardTests
             Assert.DoesNotMatch(new Regex(@"HarmonyLib|System\.Reflection|BindingFlags|GetField\(|GetMethod\(|Activator\.|SaveGame|Steam|HttpClient|Socket|-enableMultiplayer"), source);
         // No direct engine write: grids, blocks, inventories and transforms change only through the two Dev adapters.
         Assert.DoesNotMatch(new Regex(@"GridsNeedSupport\s*=[^=>]|SetGridMotion\(|AddBlockToGrid\(|new GridBuilder\(|(?<!LedgerSpikeNative)\.RemoveBlock\(|AddItem\w*\(|RemoveItem\w*\(|TryAdd\w*\(|TryRemove\w*\(|Transfer\w*\(|ModifyCredits|\.Data\.Teleport\(|RequestConnect|RequestDisconnect|TrySetPilot|\.OB<|\.Enabled\s*=[^=]|TryConnect\(|TryDisconnect\(|RequestDeath|RequestRespawn|RequestCharacterSpawnAsync|DoDamage"), probe);
-        Assert.Equal(["LedgerSpikeNative.Deposit(", "LedgerSpikeNative.RemoveBlock(", "LedgerSpikeNative.SpawnBlocks(", "LedgerSpikeNative.Withdraw("],
+        Assert.Equal(["LedgerSpikeNative.Deposit(", "LedgerSpikeNative.Dock(", "LedgerSpikeNative.RemoveBlock(", "LedgerSpikeNative.SpawnBlocks(", "LedgerSpikeNative.Undock(",
+                "LedgerSpikeNative.Withdraw("],
             Regex.Matches(probe, @"(?<!new )LedgerSpikeNative\.\w+\(").Select(m => m.Value).Distinct().Order(StringComparer.Ordinal).ToArray());
         Assert.Equal(["DevCharacterPlacement.Teleport("],
             Regex.Matches(probe, @"DevCharacterPlacement\.\w+\(").Select(m => m.Value).Distinct().Order(StringComparer.Ordinal).ToArray());
@@ -257,7 +258,7 @@ public sealed class LedgerVisibleGuardTests
         // HandleRequest behind the Visible mode; the spawn never runs there.
         var masked = ProbeSourceScan.Mask(probe);
         var methods = ProbeSourceScan.Methods(masked, visibleStart, visibleEnd);
-        string[] visibleWriters = ["HandleRequest", "MoveBeside", "Haul", "Teleport", "MoveItems", "RemoveBlock"];
+        string[] visibleWriters = ["HandleRequest", "MoveBeside", "Haul", "Teleport", "MoveItems", "RemoveBlock", "RequestDock", "FinishDock"];
         Assert.Equal(visibleWriters, methods.Select(m => m.Name).ToArray());
         Assert.All(methods, m => Assert.Equal("if(!Visible)return", m.FirstStatement));
         var outside = masked[..visibleStart] + masked[visibleEnd..];
@@ -276,6 +277,17 @@ public sealed class LedgerVisibleGuardTests
         Assert.True(remove.IndexOf("ExchangePorts.CargoBlocks.ContainsKey(", StringComparison.Ordinal) is > 0 and var cargo &&
             remove.IndexOf("if (blocks < 2)", StringComparison.Ordinal) is var last && last > cargo &&
             remove.IndexOf("LedgerSpikeNative.RemoveBlock(", StringComparison.Ordinal) > last);
+        // Both ways of taking a link away are watched: read before, act, read again, all in one continuation.
+        var dock = ProbeSourceScan.Method(masked, "RequestDock").Body(probe);
+        foreach (var (body, act) in new[] { (remove, "LedgerSpikeNative.RemoveBlock(grid, block);"), (dock, "LedgerSpikeNative.Undock(own.Part);") })
+            Assert.Matches(new Regex(@"var watch = WatchIsolation\([^;]*;\s*" + Regex.Escape(act) + @"\s*watch\?\.Acted\(\);"), body);
+        // A dock request is answered only from the state of both connectors, or by a timeout inside the driver's 20 s wait.
+        var finish = ProbeSourceScan.Method(masked, "FinishDock").Body(probe);
+        Assert.Contains("if (++request.Agreed < 2) return;", finish, StringComparison.Ordinal);
+        Assert.Contains("else if (request.Wall.Elapsed > DockTimeout) error = request.Connect ? \"ConnectTimeout\" : \"DisconnectTimeout\";", finish, StringComparison.Ordinal);
+        Assert.Contains("DockTimeout = TimeSpan.FromSeconds(10);", probe, StringComparison.Ordinal);
+        Assert.Contains("facts[\"lastRequestSeq\"] = answeredSeq;", probe, StringComparison.Ordinal);
+        Assert.Contains("if (dockRequest is null) Answer(detail);", ProbeSourceScan.Method(masked, "HandleRequest").Body(probe), StringComparison.Ordinal);
         // The generic move is bounded the same way: needs the units in the source, deposits only after an exact withdrawal.
         var move = ProbeSourceScan.Method(masked, "MoveItems").Body(probe);
         Assert.Contains("if (units is <= 0 or > MaxHaulUnits || ore is null || source is null || target is null || ReferenceEquals(source, target) ||", move, StringComparison.Ordinal);
@@ -292,7 +304,7 @@ public sealed class LedgerVisibleGuardTests
         var handle = ProbeSourceScan.Method(masked, "HandleRequest").Body(probe);
         Assert.Contains("if (request is null || request.Seq <= lastRequestSeq) return;", handle, StringComparison.Ordinal);
         Assert.Contains("UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow", probe, StringComparison.Ordinal);
-        Assert.Equal(["\"dump-port-facts\"", "\"haul\"", "\"move-items\"", "\"remove-block\"", "\"teleport\"", "\"teleport-foundry\"", "\"teleport-quarry\""],
+        Assert.Equal(["\"connect-ship\"", "\"disconnect-ship\"", "\"dump-port-facts\"", "\"haul\"", "\"move-items\"", "\"remove-block\"", "\"teleport\"", "\"teleport-foundry\"", "\"teleport-quarry\""],
             Regex.Matches(handle, @"case (""[\w-]+""):").Select(m => m.Groups[1].Value).Order(StringComparer.Ordinal).ToArray());
     }
 

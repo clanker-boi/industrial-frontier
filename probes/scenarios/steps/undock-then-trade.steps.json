@@ -1,0 +1,362 @@
+{
+  "schema": "if-steps/1",
+  "name": "undock-then-trade",
+  "description": "Hidden-mode check on an undock-then-trade seed: the isolation verdict read every tick from just before a link goes until 10 s after, for an undocked ship and for a removed sorter. It fails on a single tick that would allow a trade while a link is left. No trade is made here; the trade that follows is separate (probes/scenarios/README.md, Limits and gaps). The launcher adds game-exit.",
+  "steps": [
+    {
+      "id": "load",
+      "title": "the seed loads: Active ledger, a character, the port dump present",
+      "actions": [
+        {
+          "type": "load",
+          "seconds": 420
+        }
+      ],
+      "pass": [
+        {
+          "path": "server.characterFound",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "server.ledgerMode",
+          "op": "eq",
+          "value": "Active"
+        },
+        {
+          "path": "server.portFacts.schema",
+          "op": "eq",
+          "value": "if-port-facts/1"
+        }
+      ],
+      "stopOnFail": true
+    },
+    {
+      "id": "docked",
+      "title": "70 s after load: the ship is docked on the bound crate's grid and the port is Paused for the connected ship",
+      "actions": [
+        {
+          "type": "wait",
+          "seconds": 70
+        },
+        {
+          "type": "request",
+          "op": "dump-port-facts",
+          "failDetail": "dump request not handled"
+        }
+      ],
+      "pass": [
+        {
+          "path": "server.lastRequestSeq",
+          "op": "eq",
+          "value": "$requestSeq"
+        },
+        {
+          "path": "server.entities['IF-SC-AK'].connected",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "server.entities['IF-SC-SK'].connected",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "server.portFacts.containers[block='IF-SC-AP'].status",
+          "op": "eq",
+          "value": "Paused"
+        },
+        {
+          "path": "server.portFacts.containers[block='IF-SC-AP'].statusReason",
+          "op": "eq",
+          "value": "ConnectedGrid"
+        },
+        {
+          "path": "server.portFacts.containers[block='IF-SC-AP'].boundTo",
+          "op": "eq",
+          "value": "quarry"
+        },
+        {
+          "path": "server.receiptCount",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "path": "server.entities['IF-SC-AP'].ore",
+          "op": "eq",
+          "value": 60
+        }
+      ],
+      "timeoutSeconds": 20,
+      "stopOnFail": true
+    },
+    {
+      "id": "undock",
+      "title": "the ship is released: both connectors read unconnected",
+      "actions": [
+        {
+          "type": "request",
+          "op": "disconnect-ship",
+          "from": "IF-SC-AK",
+          "to": "IF-SC-SK",
+          "failDetail": "disconnect-ship request not handled"
+        }
+      ],
+      "pass": [
+        {
+          "path": "server.lastRequestSeq",
+          "op": "eq",
+          "value": "$requestSeq"
+        },
+        {
+          "path": "server.lastRequest.error",
+          "op": "eq",
+          "value": null
+        },
+        {
+          "path": "server.entities['IF-SC-AK'].connected",
+          "op": "eq",
+          "value": false
+        },
+        {
+          "path": "server.entities['IF-SC-SK'].connected",
+          "op": "eq",
+          "value": false
+        }
+      ],
+      "timeoutSeconds": 20,
+      "stopOnFail": true
+    },
+    {
+      "id": "undock-watch",
+      "title": "every tick for 10 s around the undock: no reading would have allowed a trade while a link was left",
+      "actions": [
+        {
+          "type": "wait",
+          "seconds": 70,
+          "until": [
+            {
+              "path": "server.isolationWatch.done",
+              "op": "eq",
+              "value": true
+            }
+          ],
+          "label": "the 10 s isolation watch"
+        }
+      ],
+      "pass": [
+        {
+          "path": "server.isolationWatch.op",
+          "op": "eq",
+          "value": "disconnect-ship"
+        },
+        {
+          "path": "server.isolationWatch.done",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "server.isolationWatch.verdict",
+          "op": "eq",
+          "value": "Pass"
+        },
+        {
+          "path": "server.isolationWatch.crates[block='IF-SC-AP'].linkedBefore",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "server.isolationWatch.crates[block='IF-SC-AP'].unsafeSamples",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "path": "server.isolationWatch.crates[block='IF-SC-AP'].missedTicks",
+          "op": "eq",
+          "value": 0
+        }
+      ],
+      "timeoutSeconds": 5
+    },
+    {
+      "id": "ready",
+      "title": "the port is Ready with no new settle window, still bound, nothing moved",
+      "actions": [
+        {
+          "type": "request",
+          "op": "dump-port-facts",
+          "failDetail": "dump request not handled"
+        }
+      ],
+      "pass": [
+        {
+          "path": "server.lastRequestSeq",
+          "op": "eq",
+          "value": "$requestSeq"
+        },
+        {
+          "path": "server.portFacts.containers[block='IF-SC-AP'].status",
+          "op": "eq",
+          "value": "Ready"
+        },
+        {
+          "path": "server.portFacts.containers[block='IF-SC-AP'].boundTo",
+          "op": "eq",
+          "value": "quarry"
+        },
+        {
+          "path": "server.receiptCount",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "path": "server.entities['IF-SC-AP'].ore",
+          "op": "eq",
+          "value": 60
+        }
+      ],
+      "timeoutSeconds": 20
+    },
+    {
+      "id": "linked",
+      "title": "station B's crate is Paused for its sorter",
+      "actions": [
+        {
+          "type": "request",
+          "op": "dump-port-facts",
+          "failDetail": "dump request not handled"
+        }
+      ],
+      "pass": [
+        {
+          "path": "server.lastRequestSeq",
+          "op": "eq",
+          "value": "$requestSeq"
+        },
+        {
+          "path": "server.portFacts.containers[block='IF-SC-BP'].status",
+          "op": "eq",
+          "value": "Paused"
+        },
+        {
+          "path": "server.portFacts.containers[block='IF-SC-BP'].statusReason",
+          "op": "eq",
+          "value": "Linked"
+        }
+      ],
+      "timeoutSeconds": 20,
+      "stopOnFail": true
+    },
+    {
+      "id": "remove-sorter",
+      "title": "the linked block is removed",
+      "actions": [
+        {
+          "type": "request",
+          "op": "remove-block",
+          "target": "IF-SC-BS",
+          "failDetail": "remove-block request not handled"
+        }
+      ],
+      "pass": [
+        {
+          "path": "server.lastRequestSeq",
+          "op": "eq",
+          "value": "$requestSeq"
+        },
+        {
+          "path": "server.lastRequest.error",
+          "op": "eq",
+          "value": null
+        },
+        {
+          "path": "server.lastRequest.stillFound",
+          "op": "eq",
+          "value": false
+        }
+      ],
+      "timeoutSeconds": 20,
+      "stopOnFail": true
+    },
+    {
+      "id": "sorter-watch",
+      "title": "every tick for 10 s around the sorter's removal: no reading would have allowed a trade while a link was left",
+      "actions": [
+        {
+          "type": "wait",
+          "seconds": 70,
+          "until": [
+            {
+              "path": "server.isolationWatch.done",
+              "op": "eq",
+              "value": true
+            }
+          ],
+          "label": "the 10 s isolation watch"
+        }
+      ],
+      "pass": [
+        {
+          "path": "server.isolationWatch.op",
+          "op": "eq",
+          "value": "remove-block"
+        },
+        {
+          "path": "server.isolationWatch.done",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "server.isolationWatch.verdict",
+          "op": "eq",
+          "value": "Pass"
+        },
+        {
+          "path": "server.isolationWatch.crates[block='IF-SC-BP'].linkedBefore",
+          "op": "eq",
+          "value": true
+        },
+        {
+          "path": "server.isolationWatch.crates[block='IF-SC-BP'].unsafeSamples",
+          "op": "eq",
+          "value": 0
+        },
+        {
+          "path": "server.isolationWatch.crates[block='IF-SC-BP'].missedTicks",
+          "op": "eq",
+          "value": 0
+        }
+      ],
+      "timeoutSeconds": 5
+    },
+    {
+      "id": "sorter-ready",
+      "title": "station B's crate is Ready",
+      "actions": [
+        {
+          "type": "request",
+          "op": "dump-port-facts",
+          "failDetail": "dump request not handled"
+        }
+      ],
+      "pass": [
+        {
+          "path": "server.lastRequestSeq",
+          "op": "eq",
+          "value": "$requestSeq"
+        },
+        {
+          "path": "server.portFacts.containers[block='IF-SC-BP'].status",
+          "op": "eq",
+          "value": "Ready"
+        },
+        {
+          "path": "server.portFacts.containers[block='IF-SC-BP'].conveyor.physicallyLinked",
+          "op": "eq",
+          "value": false
+        }
+      ],
+      "timeoutSeconds": 20
+    }
+  ]
+}

@@ -59,6 +59,7 @@ internal sealed record ScenarioPlan(string Schema, string Name, string World, st
         if (Entities is not { Length: >= 1 and <= MaxEntities }) return "entities";
         if (SettleSeconds is < 0 or > MaxSettleSeconds) return "settleSeconds";
         var grids = new HashSet<string>(StringComparer.Ordinal);
+        var docks = new HashSet<string>(StringComparer.Ordinal);
         var blocks = new Dictionary<string, (ScenarioEntity Entity, ScenarioBlock Block)>(StringComparer.Ordinal);
         foreach (var e in Entities)
         {
@@ -85,6 +86,14 @@ internal sealed record ScenarioPlan(string Schema, string Name, string World, st
                 if (b.Cell is not null && (b.Cell.Length != 3 || b.Cell.Any(c => c is < -64 or > 64))) return b.Name + ": cell";
                 local.Add(b.Name!);
                 blocks[b.Name!] = (e, b);
+            }
+            if (e.Dock is { } dock)
+            {
+                if (e.Kind != "ship" || e.Surface || e.Level is not null) return e.Name + ": only a ship is docked, and its dock places it";
+                if (!blocks.TryGetValue(dock, out var side) || side.Block.Role != "connector" || side.Entity.Motion != "static" || !docks.Add(dock))
+                    return e.Name + ": dock must name a free connector of an earlier static grid";
+                if (e.Blocks.Where(b => b.Role == "connector").ToArray() is not [var own] || own.Prefab != side.Block.Prefab)
+                    return e.Name + ": a docked ship has exactly one connector, of the dock's type";
             }
             if (e.Kind == "port" && e.Blocks.Count(b => b.Role == "port") != 1) return e.Name + ": a port entity has exactly one port block";
             if (e.Kind == "pad" && !e.Blocks.Any(b => b.Role == "connector")) return e.Name + ": a pad has a connector";
@@ -121,10 +130,11 @@ internal sealed record ScenarioPlan(string Schema, string Name, string World, st
 /// <summary>One grid. Its site is its anchor's site (the character at load for none) plus the offsets along the scenario
 /// frame (right, up, forward). Surface: on a SurvivalNOFTUE world the site drops to the planet's surface. Lift raises the grid
 /// origin above the site; Level copies the resting height of an earlier ship's origin (a dock pad level with that ship's
-/// connector). A dynamic grid on a surface world is dropped from DropMargin above the highest ground under its footprint.</summary>
+/// connector). A dynamic grid on a surface world is dropped from DropMargin above the highest ground under its footprint.
+/// Dock: the ship is built locked to that connector instead, and its anchor, offsets and facing are not used.</summary>
 internal sealed record ScenarioEntity(string Name, string Kind, string? Anchor, double Right, double Up, double Forward, bool Surface,
     double Lift, string? Level, string Facing, string Motion, bool? Dampeners, double DropMargin, bool Owned, bool Isolated,
-    ScenarioBlock[] Blocks);
+    ScenarioBlock[] Blocks, string? Dock = null);
 
 /// <summary>One block, laid out by DevShipLayout: flush against Anchor on Side, or at Cell, or at cell 0. Thrust: the
 /// direction a thruster pushes the grid (its orientation follows from the definition).</summary>

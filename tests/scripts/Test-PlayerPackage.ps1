@@ -352,15 +352,16 @@ try {
     }
     AssertTrue (@(Get-IFDevContentViolations (New-ScenarioDump @(New-ScenarioType 'ScenarioPlanner') @('scenario'))).Count -eq 0) 'A near-miss type and string must pass.'
     foreach ($type in @('LedgerScenarioProbe', 'LedgerScenarioProbes', 'LedgerScenarioPlan', 'ScenarioPlan', 'ScenarioEntity', 'ScenarioBlock',
-            'ScenarioCharacter', 'ScenarioBinding', 'ScenarioDeposit', 'DevShipLayout', 'LedgerPortFacts')) {
+            'ScenarioCharacter', 'ScenarioBinding', 'ScenarioDeposit', 'DevShipLayout', 'LedgerPortFacts',
+            'LedgerIsolationWatch', 'LedgerIsolationSampler', 'IsolationSample')) {
         AssertTrue (@(Get-IFDevContentViolations (New-ScenarioDump @(New-ScenarioType $type))) -ccontains "type IndustrialFrontier.SE2.LedgerDriver.$type") "The policy must refuse the Dev type $type."
         $script:rejected += 1
     }
-    foreach ($text in @('scenario-plan.json', 'scenario-report.json', 'if-scenario-plan/1', 'if-scenario/1', 'IF-SC-', 'if-port-facts/1', 'dump-port-facts')) {
+    foreach ($text in @('scenario-plan.json', 'scenario-report.json', 'if-scenario-plan/1', 'if-scenario/1', 'IF-SC-', 'if-port-facts/1', 'dump-port-facts', 'connect-ship', 'disconnect-ship', 'isolationWatch')) {
         AssertTrue (@(Get-IFDevContentViolations (New-ScenarioDump @() @($text))) -ccontains "string $text") "The policy must refuse the string '$text'."
         $script:rejected += 1
     }
-    Write-Host 'PASS: the policy refuses the scenario builder''s Dev types, plan and report file names, schemas and name prefix.'
+    Write-Host 'PASS: the policy refuses the scenario builder''s and the isolation watch''s Dev types, request names, plan and report file names, schemas and name prefix.'
     Write-Host "PASS: player package check (clean Player package passes; $($script:rejected) planted violations rejected)."
 } finally {
     if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }

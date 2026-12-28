@@ -29,7 +29,7 @@ foreach ($file in $files) {
     $plan = $json | ConvertFrom-Json
     Assert-True ($plan.schema -ceq 'if-scenario-plan/1') "$($file.Name): plan schema"
     foreach ($entity in @($plan.entities)) {
-        foreach ($member in @('name', 'kind', 'anchor', 'right', 'up', 'forward', 'surface', 'lift', 'level', 'facing', 'motion', 'dampeners', 'dropMargin', 'owned', 'isolated', 'blocks')) {
+        foreach ($member in @('name', 'kind', 'anchor', 'right', 'up', 'forward', 'surface', 'lift', 'level', 'facing', 'motion', 'dampeners', 'dropMargin', 'owned', 'isolated', 'dock', 'blocks')) {
             Assert-True ($null -ne $entity.PSObject.Properties[$member]) "$($file.Name): entity $($entity.name) carries $member"
         }
     }
@@ -68,6 +68,13 @@ Assert-True ($linkedBind.ledger.bindings[0]['block'] -ceq 'BP' -and @($linkedSta
 $rebind = $compiled['rebind-paused-port']
 Assert-True ((@($rebind.ledger.bindings | ForEach-Object { $_['station'] + '=' + $_['block'] }) -join ',') -ceq 'quarry=BP,quarry=AP') 'rebind-paused-port: the linked crate first, then the unlinked one'
 Assert-True (-not @($rebind.inventory | Where-Object { $_.block -ceq 'BP' }).Count) 'rebind-paused-port: the port it leaves is empty'
+$docked = $compiled['crate-docked-ship-bind']
+$dockA = $docked.entities[0]; $dockS = $docked.entities[1]
+Assert-True ($docked.ledger.bindings[0]['block'] -ceq 'AP' -and $dockA.blocks[1].name -ceq 'AK' -and $dockA.blocks[1].role -ceq 'connector' -and (@($dockA.blocks[1].cell) -join ',') -ceq '0,0,-5') 'crate-docked-ship-bind: the quarry on the crate, a connector at W3''s linked cell'
+Assert-True ($dockS.dock -ceq 'AK' -and $dockS.motion -ceq 'dynamic' -and -not $dockS.surface -and (@($dockS.blocks | ForEach-Object { $_.name }) -join ',') -ceq 'SC,SK') 'crate-docked-ship-bind: a barge docked there, placed by the dock and not by the ground'
+Assert-True (($docked.plan.entities[1].dock) -ceq 'AK' -and $null -eq $docked.plan.entities[0].dock) 'the plan carries the dock'
+$undock = $compiled['undock-then-trade']
+Assert-True ((@($undock.entities[0].blocks[1].cell) -join ',') -ceq '0,6,-1' -and $undock.entities[1].blocks[1].name -ceq 'BS' -and $undock.entities[2].dock -ceq 'AK') 'undock-then-trade: a connector on top of the crate, a sorter on the other one'
 Write-Host 'PASS: the VisibleSeed and FlightSeed scenario ports keep the spikes'' names, geometry and order.'
 
 # ---- refusals ----
@@ -102,6 +109,13 @@ Assert-Refused (New-Case ',"gates":{"distances":[{"from":"AP","to":"Nowhere","ma
 Assert-Refused (New-Case ',"gates":{"distances":[{"from":"AP","to":"BP"}]}') 'min or max' $library
 Assert-Refused (New-Case ',"settleSeconds":65,"ledger":{"exchange":true,"bindings":[{"station":"quarry","port":"AP"}]}') 'EmptyWorld has no voxels' $library
 Assert-Refused ($base.Replace('{"name":"A"}', '{"name":"A","isolated":true}').Replace('%EXTRA%', '')) 'EmptyWorld has no voxels' $library
+$dockBase = '{"schema":"if-scenario/1","name":"t","world":"EmptyWorld","stations":[{"name":"A","parts":[{"name":"AK","block":"Connector150","cell":[0,0,-5]},{"name":"AS","block":"Sorter150","cell":[0,0,6]}]}],"ships":[%SHIPS%]}'
+$null = ConvertTo-SE2Scenario ($dockBase.Replace('%SHIPS%', '{"name":"S","template":"cargo-barge","dockTo":"AK"}') | ConvertFrom-Json) $library
+Assert-Refused ($dockBase.Replace('%SHIPS%', '{"name":"S","template":"cargo-barge","dockTo":"AS"}')) 'dockTo must name a station''s connector part' $library
+Assert-Refused ($dockBase.Replace('%SHIPS%', '{"name":"S","template":"cargo-barge","dockTo":"AK"},{"name":"T","template":"cargo-barge","dockTo":"AK"}')) 'dockTo must name a station''s connector part' $library
+Assert-Refused ($dockBase.Replace('%SHIPS%', '{"name":"S","template":"cargo-barge","dockTo":"AK","anchor":"A"}')) 'takes no anchor' $library
+Assert-Refused ($dockBase.Replace('%SHIPS%', '{"name":"S","template":"cargo-barge","dockTo":"AK","dropMargin":0}')) 'takes no dropMargin' $library
+Assert-Refused ($dockBase.Replace('%SHIPS%', '{"name":"S","template":"cargo-barge"}')) 'has no thrusters, so it needs dockTo' $library
 $ok = ConvertTo-SE2Scenario ((New-Case ',"settleSeconds":65,"ledger":{"exchange":true,"trading":true,"bindings":[{"station":"quarry","port":"AP"}]},"ships":[{"name":"S","template":"ion-hauler","anchor":"A"}],"character":{"seat":"SP"}').Replace('"EmptyWorld"', '"SurvivalNOFTUE"') | ConvertFrom-Json) $library
 Assert-True (@($ok.plan.bindings).Count -eq 1 -and $ok.plan.bindings[0].block -ceq 'AP' -and $ok.plan.character.seat -ceq 'SP') 'a bound, seated scenario compiles'
 Write-Host 'PASS: bad scenarios are refused before anything launches, each for its own reason.'
@@ -205,6 +219,22 @@ $broken = Copy-Verify $dv; $broken.entities[0].blockFacts[0].writers = 'Shared'
 Assert-True ((Get-Failed $bound $broken) -ccontains 'port:AP:isolated') 'a shared port fails an isolated station'
 $broken = Copy-Verify $dv; $broken.ledger.tradingOptIn = $false
 Assert-True ((Get-Failed $bound $broken) -ccontains 'ledger:trading') 'trading off fails a trading scenario'
+# A docked ship: both connectors must read connected, and a barge needs neither thrust nor power.
+$kv = New-Verify $docked
+$kv.ledger.exchange = $true; $kv.ledger.tradingOptIn = $true
+$kv.ledger.bindings = @([pscustomobject]@{ station = 'quarry'; key = 'k-AP' })
+$kv.entities[0].blockFacts[0].ore = 60
+$kv.entities[0].blockFacts[1].connected = $true; $kv.entities[1].blockFacts[1].connected = $true
+$kv.entities[1].thrustDirections = @(); $kv.entities[1].supplied = 0; $kv.entities[1].ownedByLocal = $false
+$kfail = @(Get-Failed $docked $kv | Where-Object { $_ -notlike 'distance:*' })
+Assert-True ($kfail.Count -eq 0) ('a clean docked record passes (distances aside); failed: ' + ($kfail -join ', '))
+$broken = Copy-Verify $kv; $broken.entities[0].blockFacts[1].connected = $false
+Assert-True ((Get-Failed $docked $broken) -ccontains 'connector:AK:connected') 'a station connector that let go fails'
+$broken = Copy-Verify $kv; $broken.entities[1].blockFacts[1].connected = $false
+Assert-True ((Get-Failed $docked $broken) -ccontains 'connector:SK:connected') 'a ship connector that let go fails'
+Assert-True ((Get-SE2ScenarioBuildFacts $docked @())['dock:S'] -ceq 'noDockRecord') 'a dock that was never recorded is a failure'
+Assert-True ((Get-SE2ScenarioBuildFacts $docked @([pscustomobject]@{ phase = 'scenarioDock'; ship = 'S'; errorType = 'DockTimeout' }))['dock:S'] -ceq 'DockTimeout') 'a dock that timed out is a failure'
+Assert-True ($null -eq (Get-SE2ScenarioBuildFacts $docked @([pscustomobject]@{ phase = 'scenarioDock'; ship = 'S'; errorType = $null }))['dock:S']) 'a confirmed dock is clean'
 Write-Host 'PASS: the generic gates pass clean records and fail each broken fact.'
 
 # ---- build facts and the report ----
