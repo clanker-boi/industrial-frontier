@@ -69,7 +69,8 @@ runs both on the shipped files. Shipped: `r01.steps.json` (the R01 check, 15 cou
   only there.
 - Actions without input (Hidden runs these): `load`; `request` with `op` `teleport-quarry`, `teleport-foundry`, `haul`
   (`units`), `teleport` (`target`, a debug name such as `IF-VR-QP`) `move-items` (`from`, `to`, `units`),
-  `remove-block` (`target`; never a cargo container or a grid's last block) or `dump-port-facts`; `wait`
+  `remove-block` (`target`; never a cargo container or a grid's last block), `connect-ship` and `disconnect-ship`
+  (`from` the station's connector, `to` the ship's) or `dump-port-facts`; `wait`
   (`seconds`, optional `until`, `check`, `label`); `snapshot` (`as`).
 - Input actions (Driven only): `chord` (Ctrl+Shift+I, Ctrl+A, Enter, Up, Down), `click` (allowlisted controls only; a
   committing control needs `commit` with its kind: `trading` or `untested` with `expected`, `setup`, `bind`), `tab`

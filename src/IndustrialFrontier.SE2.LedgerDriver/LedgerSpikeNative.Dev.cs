@@ -23,8 +23,8 @@ namespace IndustrialFrontier.SE2.LedgerDriver;
 // SpawnBlocks adds multi-block fixture grids with set build and health ratios, also Survey only; R01 W3 adds the
 // on/off toggle and the connector lock, W3Survey only; the B1 FlightSeed adds block orientation, the grid owner and the
 // dampener state to SpawnBlocks, FlightSeed only; the generic scenario builder, LedgerScenarioProbe, reuses SpawnBlocks,
-// Deposit and adds Seat, Scenario only). No Harmony,
-// no patching, no reflection.
+// Deposit and Connect and adds Seat, Scenario only; the Visible/Snapshot probe's connect-ship and disconnect-ship requests
+// use Dock and Undock, on a copy of a fixture save that is never saved). No Harmony, no patching, no reflection.
 internal static class LedgerSpikeNative
 {
     /// <summary>S2: all-or-nothing deposit, the same engine path ADR-008 uses. Returns the engine's reported amount.</summary>
@@ -135,6 +135,15 @@ internal static class LedgerSpikeNative
     /// own RequestConnect makes once it has found its counterpart. Returns the engine's answer (false when not aligned or
     /// not ready). Dev probes only, in a disposable fixture world.</summary>
     public static bool Connect(MechanicalBlockComponent own, MechanicalBlockComponent other) => own.TryConnect(other);
+
+    /// <summary>connect-ship: ConnectorComponent.RequestConnect, the server-side call behind the terminal's Connect button. The
+    /// game picks the partner in lock range and may do nothing, so the caller reads both connectors afterwards. Dev probes
+    /// only, in a disposable fixture world.</summary>
+    public static void Dock(ConnectorComponent connector) => connector.RequestConnect();
+
+    /// <summary>disconnect-ship: ConnectorComponent.RequestDisconnect, the server-side call behind the terminal's Disconnect
+    /// button. The caller reads both connectors afterwards. Dev probes only, in a disposable fixture world.</summary>
+    public static void Undock(ConnectorComponent connector) => connector.RequestDisconnect();
 
     /// <summary>Scenario builder: seats the character in a cockpit through ISeat.TrySetPilotAsync, the call the cockpit's own
     /// use action makes. The answer is not awaited: the caller reads ISeat.Pilot on a later tick. Dev probes only, in a

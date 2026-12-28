@@ -119,7 +119,8 @@
       "type": "object", "additionalProperties": false, "required": ["name", "template"],
       "properties": {
         "name": { "$ref": "#/$defs/name" },
-        "template": { "type": "string", "description": "A templates/<name>.json ship template (atmo-hauler, ion-hauler)." },
+        "template": { "type": "string", "description": "A templates/<name>.json ship template (atmo-hauler, ion-hauler; cargo-barge only with dockTo)." },
+        "dockTo": { "$ref": "#/$defs/name", "description": "A station's connector part: the ship is built locked to it. Not with anchor, offset, surface, lift, facing or dropMargin." },
         "anchor": { "$ref": "#/$defs/name" },
         "offset": { "$ref": "#/$defs/offset" },
         "surface": { "type": "boolean" },

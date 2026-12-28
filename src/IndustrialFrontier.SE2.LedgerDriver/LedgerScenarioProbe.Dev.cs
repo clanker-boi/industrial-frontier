@@ -65,6 +65,8 @@ internal sealed class LedgerScenarioProbe(LedgerDriverConfig cfg, LedgerSessionS
     private const int MaxScanBlocks = 40_000;
     private const int MaxReach = 64;
     private const int HostWaitTicks = 60;
+    private const int DockWaitTicks = 20;
+    private const int DockStage = 7;
     private static readonly TimeSpan Interval = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan ReadyTimeout = TimeSpan.FromSeconds(90);
     private static readonly TimeSpan MinSettle = TimeSpan.FromSeconds(10);
@@ -98,6 +100,9 @@ internal sealed class LedgerScenarioProbe(LedgerDriverConfig cfg, LedgerSessionS
     private int stage;
     private int stageTick;
     private int bindIndex;
+    private int dockIndex;
+    private int dockTries;
+    private Dictionary<string, object?> dockDetail = new();
     private int recordWait = RecordAfterTicks;
     private bool scanTruncated;
     private string? pending;
@@ -105,7 +110,8 @@ internal sealed class LedgerScenarioProbe(LedgerDriverConfig cfg, LedgerSessionS
 
     private bool Build => cfg.Spike == LedgerDriverConfig.SpikeScenario;
     private bool Surface => plan?.World == ScenarioPlan.WorldSurvival;
-    private int MaxTicks => 180 + (plan is null ? 0 : plan.Bindings.Length * (plan.SettleSeconds + HostWaitTicks) + plan.SettleSeconds);
+    private int MaxTicks => 180 + (plan is null ? 0 : plan.Bindings.Length * (plan.SettleSeconds + HostWaitTicks) + plan.SettleSeconds +
+        plan.Entities.Count(e => e.Dock is not null) * (DockWaitTicks + 2));
 
     public void Start()
     {
@@ -675,7 +681,12 @@ internal sealed class LedgerScenarioProbe(LedgerDriverConfig cfg, LedgerSessionS
         {
             case 0:
                 Step("spawn", Spawn);
-                Next(1);
+                Next(DockStage);
+                break;
+            case DockStage:
+                // A tick after the stations: each docked ship in turn, then the rest as without one.
+                if (p.Entities.Where(e => e.Dock is not null).ElementAtOrDefault(dockIndex) is { } docked) Step("dock", () => DockShip(docked));
+                else Next(1);
                 break;
             case 1:
                 Step("deposit", Deposit);
@@ -735,7 +746,7 @@ internal sealed class LedgerScenarioProbe(LedgerDriverConfig cfg, LedgerSessionS
         foreach (var entity in p.Entities)
         {
             var detail = new Dictionary<string, object?>();
-            if (Layout(entity, build) is not { } parts) continue;
+            if (Layout(entity, build) is not { } parts || entity.Dock is not null) continue;
             var target = Spot(entity.Anchor, entity.Right, entity.Up, entity.Forward);
             Vector3D site;
             if (Surface && entity.Surface)
@@ -765,6 +776,61 @@ internal sealed class LedgerScenarioProbe(LedgerDriverConfig cfg, LedgerSessionS
         }
         build["ownerKnown"] = owner is not null;
         cfg.WriteEvent("scenarioSpawn", null, build);
+    }
+
+    /// <summary>One docked ship: spawned with its connector's pivot on the station connector's, facing it, and locked in the same
+    /// continuation, before it can fall (the W3 probe's proven way). Later ticks confirm that both connectors hold each other,
+    /// asking again until DockWaitTicks. Both connectors stand unturned on their grids, so the ship's pivot is the
+    /// station's moved by the difference of their cells.</summary>
+    private void DockShip(ScenarioEntity ship)
+    {
+        if (!Build) return;
+        var p = plan!;
+        var first = dockTries++ == 0;
+        if (first) dockDetail = new Dictionary<string, object?> { ["ship"] = ship.Name, ["dock"] = ship.Dock };
+        dockDetail["tries"] = dockTries;
+        var shipSpec = ship.Blocks.Single(b => b.Role == "connector");
+        var station = p.Entities.First(e => e.Blocks.Any(b => b.Name == ship.Dock));
+        var dockBlock = FindBlock(p.Prefix + ship.Dock);
+        var dock = dockBlock?.Entity.TryGet<ConnectorComponent>();
+        var prefabs = server.TryGet<IGridPrefabProvider>();
+        string? error = null;
+        if (dock is null || dockBlock?.Grid?.Entity is not { } dockGrid || Transform(dockGrid) is not { } pose || prefabs?.GridPrefab is null ||
+            !layouts.TryGetValue(ship.Name, out var parts) || !layouts.TryGetValue(station.Name, out var stationParts))
+            error = "Prerequisite";
+        else
+        {
+            if (first)
+            {
+                var up = pose.Orientation.GetUp();
+                var ahead = pose.Orientation.GetForward();
+                var forward = new Vector3(-ahead.X, -ahead.Y, -ahead.Z);
+                var shift = parts.First(x => x.Name == p.BlockName(shipSpec)).Cell - stationParts.First(x => x.Name == p.Prefix + ship.Dock).Cell;
+                var local = dock.GridSpacePivot.Translation + new Vector3(shift.X, shift.Y, shift.Z) * (float)CellMeters;
+                var turned = Quaternion.CreateFromForwardUp(forward, up) * local;
+                var pivot = dock.WorldSpacePivotTransform.Position;
+                var origin = new Vector3D(pivot.X - turned.X, pivot.Y - turned.Y, pivot.Z - turned.Z);
+                var blocks = parts.Select(part => new LedgerSpikeNative.SpawnBlock(part.Cell, part.Prefab, part.Name, Orientation: part.Orientation)).ToList();
+                var grid = LedgerSpikeNative.SpawnBlocks(server, prefabs.GridPrefab, origin, forward, up, p.GridName(ship), BodyArgs.Motion.Dynamic, blocks,
+                    ship.Owned ? LocalIdentity() : null, ship.Dampeners);
+                dockDetail["inScene"] = server.IsEntityInScene(grid);
+                sites[ship.Name] = origin;
+            }
+            var own = FindBlock(p.BlockName(shipSpec))?.Entity.TryGet<ConnectorComponent>();
+            dockDetail["shipConnector"] = own is not null;
+            if (own is not null) dockDetail["pivotGapMeters"] = Math.Round(Distance(own.WorldSpacePivotTransform.Position, dock.WorldSpacePivotTransform.Position), 4);
+            var locked = own is not null && LedgerIsolationSampler.Holds(own, dock) && LedgerIsolationSampler.Holds(dock, own);
+            if (!first && locked) dockDetail["connected"] = true;
+            else
+            {
+                if (own is { IsConnected: false } && !dock.IsConnected) dockDetail["accepted"] = LedgerSpikeNative.Connect(dock, own);
+                if (dockTries <= DockWaitTicks) return;
+                error = "DockTimeout";
+            }
+        }
+        cfg.WriteEvent("scenarioDock", error, dockDetail);
+        dockIndex++;
+        dockTries = 0;
     }
 
     /// <summary>The plan's inventory seeds: each an all-or-nothing deposit into the named block's first inventory.</summary>

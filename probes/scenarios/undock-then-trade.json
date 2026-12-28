@@ -1,0 +1,31 @@
+{
+  "$schema": "./scenario.schema.json",
+  "schema": "if-scenario/1",
+  "name": "undock-then-trade",
+  "description": "The two ways a paused port turns Ready, each watched every tick. Station A: the quarry is bound to a crate whose grid carries a connector on its top, off the crate's conveyors, with a ship docked: undocking turns the port Ready at once. Station B: a crate with a conveyor sorter on its conveyors: removing the sorter does. 60 iron ore in A's port for the trade that follows.",
+  "world": "SurvivalNOFTUE",
+  "prefix": "IF-SC-",
+  "settleSeconds": 65,
+  "ledger": {
+    "active": true,
+    "exchange": true,
+    "trading": true,
+    "bindings": [ { "station": "quarry", "port": "AP" } ]
+  },
+  "stations": [
+    { "name": "A", "port": "AP", "offset": { "right": -8 }, "parts": [ { "name": "AK", "block": "Connector150", "cell": [0, 6, -1] } ] },
+    { "name": "B", "port": "BP", "anchor": "A", "offset": { "forward": 600 }, "lift": -0.15, "parts": [ { "name": "BS", "block": "Sorter150", "cell": [0, 0, 6] } ] }
+  ],
+  "ships": [
+    { "name": "S", "template": "cargo-barge", "dockTo": "AK", "dampeners": false, "owned": false }
+  ],
+  "character": { "anchor": "A", "offset": { "right": -3, "up": 1.5 } },
+  "inventory": [ { "block": "AP", "item": "IronOre", "units": 60 } ],
+  "gates": {
+    "distances": [
+      { "from": "AP", "to": "BP", "min": 500, "max": 700 },
+      { "from": "S", "to": "A", "min": 1, "max": 10 }
+    ],
+    "maxDriftMeters": 0.25
+  }
+}

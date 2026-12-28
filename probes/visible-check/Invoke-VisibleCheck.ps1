@@ -966,7 +966,7 @@ function Get-R01SettingsTrading {
     [bool]$v
 }
 
-# A Dev request (visible-request.json, strict JSON): Seq, Op, Units, plus Target (teleport, remove-block) or From and To (move-items)
+# A Dev request (visible-request.json, strict JSON): Seq, Op, Units, plus Target (teleport, remove-block) or From and To (move-items, connect-ship, disconnect-ship)
 # only when given, so the R01 requests stay byte for byte as before. The probe answers in server.lastRequestSeq.
 function Send-R01Request([string]$Op, [long]$Units = 0, [string]$Target = '', [string]$From = '', [string]$To = '') {
     $script:R.requestSeq++

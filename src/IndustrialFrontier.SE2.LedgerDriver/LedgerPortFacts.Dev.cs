@@ -181,6 +181,13 @@ internal static class LedgerPortFacts
         catch (Exception ex) when (ex is not OutOfMemoryException) { return new Dictionary<string, object?> { ["error"] = ex.GetType().Name }; }
     }
 
+    /// <summary>Whether the engine's graph shows any link from this container's nodes, or from its conveyor system to another
+    /// grid. Null when it cannot be read in full.</summary>
+    internal static bool? AnyLink(InventoryComponent inventory) =>
+        Graph(inventory) is { } graph && graph.TryGetValue("capped", out var capped) && capped is false
+            ? graph["otherOwnerEdges"] is > 0 || graph["linkedNodes"] is > 0 || graph["graphLinks"] is > 0
+            : null;
+
     private static PortPoint? Position(Entity entity)
     {
         foreach (var component in entity.Components)

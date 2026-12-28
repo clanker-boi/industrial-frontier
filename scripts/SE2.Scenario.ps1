@@ -15,6 +15,8 @@ $script:SE2ScenarioRoles = @('cargo', 'connector', 'cockpit', 'battery', 'gyrosc
 $script:SE2ScenarioSides = @('Forward', 'Backward', 'Left', 'Right', 'Up', 'Down')
 $script:SE2ScenarioFacings = @('forward', 'right', 'back', 'left')
 $script:SE2ScenarioShipRoles = @('cockpit', 'battery', 'gyroscope', 'connector', 'cargo')
+# A ship with no thruster (cargo-barge) cannot fly: it is only ever built docked, and needs no more than these.
+$script:SE2ScenarioBargeRoles = @('connector', 'cargo')
 
 function Get-SE2ScenarioDir { [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../probes/scenarios')) }
 
@@ -167,6 +169,7 @@ function ConvertTo-SE2Scenario($File, $Library) {
     $names = @{}          # every grid and block name -> 'grid' | role
     $gridOf = @{}         # block name -> entity name
     $kindOf = @{}         # entity name -> kind
+    $freeDocks = @{}      # station connector part name -> prefab, until a ship docks there
     function Add-SE2ScenarioName([string]$N, [string]$What) {
         Assert-SE2Scenario (-not $names.ContainsKey($N)) "the name '$N' is used twice (grid and block names are one namespace)"
         $names[$N] = $What
@@ -201,9 +204,11 @@ function ConvertTo-SE2Scenario($File, $Library) {
             Assert-SE2Scenario ($Library.blocks.ContainsKey($partBlock)) "${where} part ${partName}: unknown block '$partBlock'"
             $cell = @(Get-SE2ScenarioMember $part 'cell' @())
             Assert-SE2Scenario ($cell.Count -eq 3 -and @($cell | Where-Object { $_ -isnot [int] -and $_ -isnot [long] -or [int]$_ -lt -64 -or [int]$_ -gt 64 }).Count -eq 0) "${where} part ${partName}: cell"
-            Add-SE2ScenarioName $partName 'block'
+            $partRole = $(if ($partBlock -clike 'Connector*') { 'connector' } else { 'block' })
+            Add-SE2ScenarioName $partName $partRole
             $gridOf[$partName] = $n
-            [ordered]@{ name = $partName; prefab = $Library.blocks[$partBlock]; role = 'block'; anchor = $null; side = 'Forward'; thrust = $null
+            if ($partRole -ceq 'connector') { $freeDocks[$partName] = $Library.blocks[$partBlock] }
+            [ordered]@{ name = $partName; prefab = $Library.blocks[$partBlock]; role = $partRole; anchor = $null; side = 'Forward'; thrust = $null
                 cell = @($cell | ForEach-Object { [int]$_ }) }
         })
         Assert-SE2Scenario ($parts.Count -le 8) "${where}: at most 8 parts"
@@ -221,7 +226,7 @@ function ConvertTo-SE2Scenario($File, $Library) {
     Assert-SE2Scenario ($ships.Count -le 4) 'ships: at most 4'
     $shipParts = @{}
     foreach ($s in $ships) {
-        Assert-SE2ScenarioKeys $s @('name', 'template', 'anchor', 'offset', 'surface', 'lift', 'facing', 'dampeners', 'owned', 'dropMargin') 'a ship'
+        Assert-SE2ScenarioKeys $s @('name', 'template', 'anchor', 'offset', 'surface', 'lift', 'facing', 'dampeners', 'owned', 'dropMargin', 'dockTo') 'a ship'
         $n = Get-SE2ScenarioName $s 'name' $null 'ship'
         Assert-SE2Scenario ($null -ne $n) 'a ship needs a name'
         $where = "ship $n"
@@ -230,6 +235,18 @@ function ConvertTo-SE2Scenario($File, $Library) {
         $anchor = Get-SE2ScenarioName $s 'anchor' $null $where
         Assert-SE2ScenarioAnchor $anchor $where
         $offset = Get-SE2ScenarioOffset $s $where
+        # dockTo: the ship is built locked to a station's connector part, so that connector alone says where it is.
+        $dock = Get-SE2ScenarioName $s 'dockTo' $null $where
+        if ($null -ne $dock) {
+            foreach ($m in 'anchor', 'offset', 'surface', 'lift', 'facing', 'dropMargin') { Assert-SE2Scenario ($null -eq (Get-SE2ScenarioMember $s $m $null)) "${where}: dockTo places the ship, so it takes no $m" }
+            Assert-SE2Scenario ($freeDocks.ContainsKey($dock)) "${where}.dockTo must name a station's connector part that no other ship uses"
+            $own = @($Library.templates[$templateName].parts | Where-Object { [string]$_.role -ceq 'connector' })
+            Assert-SE2Scenario ($own.Count -eq 1 -and $Library.blocks[[string]$own[0].block] -ceq $freeDocks[$dock]) "${where}: a docked ship has exactly one connector, of the dock's type"
+            $freeDocks.Remove($dock)
+            $anchor = $gridOf[$dock]
+        }
+        $flies = @($Library.templates[$templateName].parts | Where-Object { [string]$_.role -ceq 'thruster' }).Count -gt 0
+        Assert-SE2Scenario ($flies -or $null -ne $dock) "${where}: template '$templateName' has no thrusters, so it needs dockTo"
         Add-SE2ScenarioName $n 'grid'
         $kindOf[$n] = 'ship'
         $blocks = @(foreach ($part in @($Library.templates[$templateName].parts)) {
@@ -247,10 +264,10 @@ function ConvertTo-SE2Scenario($File, $Library) {
         $shipParts[$n] = $blocks
         $null = $entities.Add([ordered]@{
             name = $n; kind = 'ship'; anchor = $anchor; right = $offset.right; up = $offset.up; forward = $offset.forward
-            surface = ($planet -and (Get-SE2ScenarioBool $s 'surface' $true $where)); lift = (Get-SE2ScenarioNumber $s 'lift' 0 -10 100 $where)
+            surface = ($planet -and $null -eq $dock -and (Get-SE2ScenarioBool $s 'surface' $true $where)); lift = (Get-SE2ScenarioNumber $s 'lift' 0 -10 100 $where)
             level = $null; facing = (Get-SE2ScenarioFacing $s 'forward' $where); motion = 'dynamic'
             dampeners = (Get-SE2ScenarioBool $s 'dampeners' $true $where); dropMargin = (Get-SE2ScenarioNumber $s 'dropMargin' 0.5 0 5 $where)
-            owned = (Get-SE2ScenarioBool $s 'owned' $true $where); isolated = $false; blocks = $blocks; template = $templateName
+            owned = (Get-SE2ScenarioBool $s 'owned' $true $where); isolated = $false; blocks = $blocks; template = $templateName; dock = $dock; flies = $flies
         })
     }
 
@@ -361,7 +378,7 @@ function New-SE2ScenarioPlan($Scenario) {
     $entities = @(foreach ($e in $Scenario.entities) {
         [ordered]@{ name = $e.name; kind = $e.kind; anchor = $e.anchor; right = $e.right; up = $e.up; forward = $e.forward; surface = $e.surface
             lift = $e.lift; level = $e.level; facing = $e.facing; motion = $e.motion; dampeners = $e.dampeners; dropMargin = $e.dropMargin
-            owned = $e.owned; isolated = $e.isolated
+            owned = $e.owned; isolated = $e.isolated; dock = $e['dock']
             blocks = @(foreach ($b in $e.blocks) { [ordered]@{ name = $b.name; prefab = $b.prefab; role = $b.role; anchor = $b.anchor; side = $b.side; thrust = $b.thrust; cell = $b.cell } }) }
     })
     return [ordered]@{
@@ -430,6 +447,8 @@ function Get-SE2ScenarioGates($Scenario, $Verify, $Build = $null) {
     foreach ($entity in @(Get-SE2ScenarioMember $Verify 'entities' @())) { $records[[string](Get-SE2ScenarioMember $entity 'entity' $null)] = $entity }
     $seeded = @{}
     foreach ($seed in $Scenario.inventory) { $seeded[$seed.block] = $seed }
+    # Both ends of every declared dock: these connectors must read connected, every other one unconnected.
+    $docked = @(foreach ($e in $Scenario.entities) { if ($e['dock']) { $e['dock']; @($e.blocks | Where-Object { $_.role -ceq 'connector' })[0].name } })
     foreach ($e in $Scenario.entities) {
         $r = $records[$e.name]
         $id = $e.kind + ':' + $e.name
@@ -444,7 +463,8 @@ function Get-SE2ScenarioGates($Scenario, $Verify, $Build = $null) {
         foreach ($b in $e.blocks) {
             $f = $facts[$Scenario.prefix + $b.name]
             if ($null -eq $f -or (Get-SE2ScenarioMember $f 'found' $null) -ne $true) { continue }
-            if ($b.role -ceq 'connector') { & $add ('connector:' + $b.name + ':unconnected') ((Get-SE2ScenarioMember $f 'connected' $null) -eq $false) (Get-SE2ScenarioMember $f 'connected' $null) }
+            if ($b.role -ceq 'connector' -and $docked -ccontains $b.name) { & $add ('connector:' + $b.name + ':connected') ((Get-SE2ScenarioMember $f 'connected' $null) -eq $true) (Get-SE2ScenarioMember $f 'connected' $null) }
+            elseif ($b.role -ceq 'connector') { & $add ('connector:' + $b.name + ':unconnected') ((Get-SE2ScenarioMember $f 'connected' $null) -eq $false) (Get-SE2ScenarioMember $f 'connected' $null) }
             if ($b.role -ceq 'port') {
                 & $add ('port:' + $b.name + ':keyed') ([bool](Get-SE2ScenarioMember $f 'key' $null)) (Get-SE2ScenarioMember $f 'key' $null)
                 if ($e.isolated) { & $add ('port:' + $b.name + ':isolated') ([string](Get-SE2ScenarioMember $f 'writers' '') -ceq 'Isolated') ([ordered]@{ writers = (Get-SE2ScenarioMember $f 'writers' $null); failure = (Get-SE2ScenarioMember $f 'failure' $null) }) }
@@ -460,13 +480,13 @@ function Get-SE2ScenarioGates($Scenario, $Verify, $Build = $null) {
         }
         if ($e.kind -ceq 'ship') {
             $roles = @($e.blocks | ForEach-Object { $_.role } | Sort-Object -Unique)
-            $absent = @($script:SE2ScenarioShipRoles | Where-Object { $roles -cnotcontains $_ })
+            $absent = @($(if ($e.flies) { $script:SE2ScenarioShipRoles } else { $script:SE2ScenarioBargeRoles }) | Where-Object { $roles -cnotcontains $_ })
             $thrust = @(Get-SE2ScenarioMember $r 'thrustDirections' @())
-            & $add ($id + ':roles') ($absent.Count -eq 0 -and $thrust.Count -eq 6) ([ordered]@{ missingRoles = $absent; thrustDirections = $thrust })
+            & $add ($id + ':roles') ($absent.Count -eq 0 -and ($thrust.Count -eq 6 -or -not $e.flies)) ([ordered]@{ missingRoles = $absent; thrustDirections = $thrust })
             & $add ($id + ':cargoReachesConnector') ((Get-SE2ScenarioMember $r 'cargoReachesConnector' $null) -eq $true) ([ordered]@{ reaches = (Get-SE2ScenarioMember $r 'cargoReachesConnector' $null); error = (Get-SE2ScenarioMember $r 'reachError' $null) })
             $powerable = [int](Get-SE2ScenarioMember $r 'powerable' 0)
             $supplied = [int](Get-SE2ScenarioMember $r 'supplied' 0)
-            & $add ($id + ':powered') ($powerable -gt 0 -and $supplied -eq $powerable) ([ordered]@{ powerable = $powerable; supplied = $supplied })
+            if ($e.flies) { & $add ($id + ':powered') ($powerable -gt 0 -and $supplied -eq $powerable) ([ordered]@{ powerable = $powerable; supplied = $supplied }) }
             if ($e.owned) { & $add ($id + ':owned') ((Get-SE2ScenarioMember $r 'ownedByLocal' $null) -eq $true) (Get-SE2ScenarioMember $r 'ownedByLocal' $null) }
             $drift = Get-SE2ScenarioMember $r 'driftMeters' $null
             & $add ($id + ':settled') ($null -ne $drift -and [double]$drift -le [double]$Scenario.gates.maxDriftMeters) $drift
@@ -526,6 +546,10 @@ function Get-SE2ScenarioBuildFacts($Scenario, [object[]]$Events) {
             if ($p.Name -like '*:prefabMissing') { $failures += ($p.Name + '=' + $p.Value) }
         }
         if ($failures.Count) { $facts['layout'] = ($failures -join '; ') } else { $facts['layout'] = $null }
+    }
+    foreach ($ship in @($Scenario.entities | Where-Object { $_['dock'] })) {
+        $dock = @(& $byPhase 'scenarioDock' | Where-Object { [string](Get-SE2ScenarioMember $_ 'ship' $null) -ceq $ship.name })
+        $facts['dock:' + $ship.name] = $(if ($dock.Count -eq 0) { 'noDockRecord' } else { Get-SE2ScenarioMember $dock[-1] 'errorType' $null })
     }
     $deposits = @(& $byPhase 'scenarioDeposit')
     $facts['deposits'] = $(if ($deposits.Count -ne @($Scenario.inventory).Count) { "deposits $($deposits.Count) of $(@($Scenario.inventory).Count)" }

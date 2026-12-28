@@ -69,12 +69,16 @@ Station members (`stations[]`):
 | `lift` | 0 | -10 to 100. Off-planet offset above the site. |
 | `facing` | `forward` | `forward`, `right`, `back`, `left`. |
 | `isolated` | false | The check requires the port to read Isolated after the settle window. |
-| `parts` | none | Up to 8 extra blocks on the port's grid: `name`, `block`, `cell` (the port is at 0,0,0). Not with `isolated`. |
+| `parts` | none | Up to 8 extra blocks on the port's grid: `name`, `block`, `cell` (the port is at 0,0,0). Not with `isolated`. A connector part can take a docked ship (`dockTo`). |
 
 Ship members (`ships[]`): `name` and `template` are required. `template` is a file name under `templates/` (`atmo-hauler`,
 `ion-hauler`). Also `anchor`, `offset`, `surface` (same default as stations), `lift` (off-planet only; on a planet the
 ship drops from `dropMargin` above the ground), `facing`, `dampeners` (default true), `owned` (default true; owned by the
 local identity), `dropMargin` (0 to 5, default 0.5).
+
+A ship with `dockTo` is built docked. `dockTo` names a connector part of a station (one ship per connector, same connector
+type). That connector places the ship, so `anchor`, `offset`, `surface`, `lift`, `facing` and `dropMargin` are refused. The
+builder spawns the ship nose to nose with the connector and locks the two in the same step.
 
 Pad members (`pads[]`): `name` is required. `connector` (default pad name + `K`), `block` (default `Connector150`),
 `anchor`, `offset`, `surface`, `lift`, `facing`, and `levelWith`. `levelWith` names a ship; the pad sits level with that
@@ -128,6 +132,8 @@ out where it mounts, so the layout does not depend on hand-tuned coordinates.
 
 - `atmo-hauler` is known good. It is the B1 FlightSeed ship: a cargo container with a connector on its conveyor network,
   a cockpit, two batteries, a gyroscope, and atmospheric thrusters on all six axes. Use it on `SurvivalNOFTUE`.
+- `cargo-barge` is a cargo container with a connector and nothing else (the W3 probe's docked ship). It cannot fly, so it is
+  accepted only with `dockTo`.
 - `ion-hauler` is the same layout with ion thrusters, for `EmptyWorld`. It is laid out by the same planner. It is proven
   only by the scenario case's gates, not by a flight.
 
@@ -145,6 +151,7 @@ Build-phase gates (from the build launch's phase facts; each passes when the pha
 - `build:spawn`: the spawn phase has a record and no error type.
 - `build:layout`: the spawn phase's layout facts are clean. Layout failures, missing prefabs, grids not in the scene and
   grids off the surface fail here, and the detail names them.
+- `build:dock:<ship>`: a `dockTo` ship was locked, and both connectors said so on a later tick (`DockTimeout` otherwise).
 - `build:deposits`: every inventory seed was deposited without error.
 - `build:setUp`: the Exchange set-up phase is clean (only when `ledger.exchange`).
 - `build:bind:<station>`: each declared binding (and rebind) was made without error.
@@ -158,11 +165,13 @@ Check-launch gates from the loaded save (the `scenarioVerify` record):
 - `<kind>:<name>:found`: the grid was found in the loaded world.
 - `<kind>:<name>:blocks`: every declared block is present, and the planned block count matches the declared count.
 - `connector:<block>:unconnected`: a declared connector reads as not connected in the loaded world.
+- `connector:<block>:connected`: instead, for both connectors of a `dockTo` ship.
 - `port:<block>:keyed`: a declared port has an Exchange key.
 - `port:<block>:isolated`: an `isolated` station's port reads Isolated after the settle window.
 - `inventory:<block>`: the seeded IronOre count reads back exactly.
 - `cargo:<block>:empty`: a cargo block with no seed has no stacks.
-- `ship:<name>:roles`: a ship has every role it needs (cockpit, battery, gyroscope, connector, cargo) and six thrust directions.
+- `ship:<name>:roles`: a ship has every role it needs (cockpit, battery, gyroscope, connector, cargo) and six thrust directions. A ship
+  without thrusters needs only the connector and cargo, and has no `powered` gate.
 - `ship:<name>:cargoReachesConnector`: cargo can reach the connector on the conveyor network.
 - `ship:<name>:powered`: every powerable block of the ship has power.
 - `ship:<name>:owned`: an `owned` ship is owned by the local identity.
@@ -221,9 +230,20 @@ example `r01.steps.json`). A new scenario that needs a visible step adds a step 
   has no voxels, so the compiler refuses both there; `space-depot` keeps its ports unbound and `bound-depot` shows a bind.
 - A crate with conveyor links binds as a paused port (ADR-010 amendment 9). `crate-linked-tube-bind` binds one, and its
   step file removes the linked block (`remove-block`); `rebind-paused-port` rebinds away from one. Neither has been run.
-- No scenario can dock a ship, so `crate-docked-ship-bind` has no file yet. It needs a ship placed with its connector in
-  lock range of a connector on the port's grid (the W3 probe does this for its own fixture), and connect and disconnect
-  requests.
+- `crate-docked-ship-bind` binds a crate with a docked ship; `undock-then-trade` reads the isolation verdict every tick
+  while a ship undocks and while a sorter is removed (`server.isolationWatch`). Neither has been run in the game. Not yet
+  proven there: that the save keeps the ship docked, that the `connect-ship` and `disconnect-ship` requests work, that the
+  connector mounts on top of the crate, and how many ticks the conveyor network lags behind an undock.
+- A connector on the crate's conveyors is itself a linked block. Undocking a ship from it leaves the port paused; only
+  removing the connector turns it Ready. `crate-docked-ship-bind` checks both. A port that turns Ready on the undock itself
+  needs the connector on the same grid but off the crate's conveyors, which is what `undock-then-trade` builds.
+- `disconnect-ship` and `remove-block` always start the watch when the grid has a port crate. It fails on one tick that would
+  allow a trade while a link is left, on a missed tick, and on a link it could not read.
+- `connect-ship` moves nothing: the game docks only connectors already in lock range, and an undocked barge falls out of it.
+  No step file uses the request yet.
+- The step files here make no trade, because the driver has no server-side trade request. Still to do, with the hidden panel
+  requests (`panel-open`, `panel-tab`, `panel-set`, `panel-click`): while docked, a buy and a sell are refused with the crate,
+  credits, stock and receipts unchanged; straight after the port turns Ready, one buy moves exactly its units.
 - `ion-hauler` is unproven in flight. The scenario case's gates cover its build (space-depot).
 - `bound-depot` binds: its hidden run is accepted (v0.2.2 work). It was once refused `ConveyorUnknown` (a refusal
   that no longer exists, ADR-010 amendment 9) because the host's

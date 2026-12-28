@@ -113,6 +113,35 @@ public sealed class LedgerScenarioGuardTests
     }
 
     [Fact]
+    public void ADockedShipNamesAFreeStaticConnectorOfItsOwnType()
+    {
+        static string Connector(string name, string prefab = "c5d67afb-8335-4699-a14f-f40d1a2fe557") =>
+            "{\"name\":\"" + name + "\",\"prefab\":\"" + prefab + "\",\"role\":\"connector\",\"anchor\":null,\"side\":\"Forward\",\"thrust\":null,\"cell\":[0,0,-5]}";
+        var station = Port("A", "AP").Replace("}]}", "}," + Connector("AK") + "]}", StringComparison.Ordinal);
+        string Ship(string name, string dock, string blocks) =>
+            Port(name, name + "C").Replace("\"kind\":\"port\"", "\"kind\":\"ship\"", StringComparison.Ordinal).Replace("\"static\"", "\"dynamic\"", StringComparison.Ordinal)
+                .Replace("\"role\":\"port\"", "\"role\":\"cargo\"", StringComparison.Ordinal).Replace("}]}", "}" + blocks + "],\"dock\":\"" + dock + "\"}", StringComparison.Ordinal);
+        var ship = Ship("S", "AK", "," + Connector("SK"));
+        var plan = ScenarioPlan.Parse(Plan(station + "," + ship), out var why);
+        Assert.True(plan is not null, why);
+        Assert.Equal("AK", plan!.Entities[1].Dock);
+
+        void Refused(string entities, string reason)
+        {
+            Assert.Null(ScenarioPlan.Parse(Plan(entities), out var problem));
+            Assert.Contains(reason, problem, StringComparison.Ordinal);
+        }
+        Refused(station + "," + Ship("S", "AP", "," + Connector("SK")), "dock must name a free connector");
+        Refused(ship + "," + station, "dock must name a free connector");
+        Refused(station + "," + ship + "," + Ship("T", "AK", "," + Connector("TK")), "dock must name a free connector");
+        Refused(station + "," + ship + "," + Ship("T", "SK", "," + Connector("TK")), "dock must name a free connector");
+        Refused(station + "," + Ship("S", "AK", ""), "exactly one connector");
+        Refused(station + "," + Ship("S", "AK", "," + Connector("SK", Cargo.ToString())), "exactly one connector");
+        Refused(station + "," + ship.Replace("\"surface\":false", "\"surface\":true", StringComparison.Ordinal), "only a ship is docked");
+        Refused(Port("A", "AP")[..^1] + ",\"dock\":\"AP\"}", "only a ship is docked");
+    }
+
+    [Fact]
     public void TheScenarioProbeWritesOnlyInItsRegionBehindTheBuildGuardAndNeverTrades()
     {
         var probe = Probe();
@@ -132,7 +161,7 @@ public sealed class LedgerScenarioGuardTests
         Assert.True(start > 0 && end > start);
         var masked = ProbeSourceScan.Mask(probe);
         var methods = ProbeSourceScan.Methods(masked, start, end);
-        string[] writers = ["BuildTimeline", "Spawn", "Deposit", "MoveCharacter", "MoveBesidePort", "SeatCharacter"];
+        string[] writers = ["BuildTimeline", "Spawn", "DockShip", "Deposit", "MoveCharacter", "MoveBesidePort", "SeatCharacter"];
         Assert.Equal(writers, methods.Select(m => m.Name).ToArray());
         Assert.All(methods, m => Assert.Equal("if(!Build)return", m.FirstStatement));
         var outside = masked[..start] + masked[end..];
@@ -141,9 +170,11 @@ public sealed class LedgerScenarioGuardTests
         foreach (var name in writers.Skip(1))
             Assert.DoesNotMatch(new Regex(@"(?<![\w.])" + name + @"\s*\("), outside);
         // Every world write goes through the two Dev adapters, and only inside the region.
-        Assert.DoesNotMatch(new Regex(@"LedgerSpikeNative\.(SpawnBlocks|Deposit|Withdraw|Seat)\(|DevCharacterPlacement\."), outside);
+        Assert.DoesNotMatch(new Regex(@"LedgerSpikeNative\.(SpawnBlocks|Connect|Deposit|Withdraw|Seat)\(|DevCharacterPlacement\."), outside);
         var region = probe[start..end];
-        Assert.Single(Regex.Matches(region, @"LedgerSpikeNative\.SpawnBlocks\("));
+        Assert.Equal(2, Regex.Matches(region, @"LedgerSpikeNative\.SpawnBlocks\(").Count);
+        Assert.Single(Regex.Matches(region, @"LedgerSpikeNative\.Connect\("));
+        Assert.Contains("error = \"DockTimeout\";", region, StringComparison.Ordinal);
         Assert.Single(Regex.Matches(region, @"LedgerSpikeNative\.Deposit\("));
         Assert.Single(Regex.Matches(region, @"LedgerSpikeNative\.Seat\("));
         Assert.DoesNotMatch(new Regex(@"LedgerSpikeNative\.Withdraw\("), probe);
