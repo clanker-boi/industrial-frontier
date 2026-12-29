@@ -21,7 +21,7 @@ internal sealed class LabPromotionException : IOException
 
 internal static class LabFilePromotion
 {
-    internal const int MaxAttempts = 4;
+    internal const int MaxAttempts = 7;
     private const long MaxBytes = 8_388_608;
 
     // Windows ReplaceFile documents 1175 as retaining both original names. 1176/1177
@@ -60,10 +60,33 @@ internal static class LabFilePromotion
                     throw new LabPromotionException("UnclassifiedPublicationFailure", attempt, error);
                 if (attempt == MaxAttempts)
                     throw new LabPromotionException("RetryBudgetExhausted", attempt, error);
-                delay(25 * attempt); // Bounded: 25 + 50 + 75 ms; no endless lock loop.
+                delay(25 * attempt); // Bounded: 25 + 50 + ... + 150 = 525 ms; no endless lock loop.
             }
         }
         throw new InvalidOperationException("Unreachable publication state.");
+    }
+
+    // First publication of a file: there is no destination to replace yet. A scanner that has just seen the
+    // staged file refuses the move with a sharing violation; the same move is tried within the same budget.
+    internal static void Create(string staged, string destination, LabPromotionHooks? hooks = null)
+    {
+        var move = hooks?.Replace ?? ((string source, string target) => File.Move(source, target));
+        var delay = hooks?.Delay ?? ((int milliseconds) => Thread.Sleep(milliseconds));
+        var windows = hooks?.Windows ?? OperatingSystem.IsWindows();
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                move(staged, destination);
+                return;
+            }
+            catch (IOException error) when (Retryable(error, windows))
+            {
+                if (attempt == MaxAttempts)
+                    throw new LabPromotionException("RetryBudgetExhausted", attempt, error);
+                delay(25 * attempt);
+            }
+        }
     }
 
     private static (long Length, string Hash) Fingerprint(string path)

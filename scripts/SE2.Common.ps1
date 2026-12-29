@@ -2,6 +2,38 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+# Windows refuses a replace or move for a moment while an antivirus scanner or indexer has a file open, or
+# (1175, both names kept) has just seen it. Nothing changed, so the same call is tried again for about 0.6 s,
+# then the last error is thrown. Never used to delete or copy over a destination.
+function Invoke-SE2SharingRetry {
+    param([Parameter(Mandatory)][scriptblock]$Action,
+        [scriptblock]$Wait = { param($milliseconds) Start-Sleep -Milliseconds $milliseconds })
+    $delays = @(10, 20, 40, 80, 160, 320)
+    for ($attempt = 0; ; $attempt++) {
+        try { & $Action; return }
+        catch {
+            $cause = $_.Exception
+            while ($cause.InnerException) { $cause = $cause.InnerException }
+            # Win32 5, 32, 33 and 1175 as HRESULTs.
+            if ($attempt -ge $delays.Count -or
+                -not ($cause -is [IO.IOException] -or $cause -is [UnauthorizedAccessException]) -or
+                @(-2147024891, -2147024864, -2147024863, -2147023721) -notcontains $cause.HResult) { throw }
+            & $Wait $delays[$attempt]
+        }
+    }
+}
+
+# Atomically puts a fully written file in place of $Destination, which may not exist yet.
+function Publish-SE2File {
+    param([Parameter(Mandatory)][string]$Source, [Parameter(Mandatory)][string]$Destination,
+        [scriptblock]$Wait = { param($milliseconds) Start-Sleep -Milliseconds $milliseconds })
+    Invoke-SE2SharingRetry -Wait $Wait -Action {
+        # PowerShell passes $null to a .NET string parameter as '', which File.Replace rejects.
+        if (Test-Path -LiteralPath $Destination) { [IO.File]::Replace($Source, $Destination, [NullString]::Value) }
+        else { [IO.File]::Move($Source, $Destination) }
+    }
+}
+
 function Get-SE2SteamRoots {
     param([string]$SteamDir)
     if ($SteamDir) { return $SteamDir }

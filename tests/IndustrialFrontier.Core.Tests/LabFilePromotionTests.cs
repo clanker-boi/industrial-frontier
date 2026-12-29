@@ -67,8 +67,8 @@ public sealed class LabFilePromotionTests
         using var f = new Files(); var calls = 0; var waits = new List<int>();
         var error = Assert.Throws<LabPromotionException>(() => LabFilePromotion.Replace(f.Source, f.Target,
             new((_, _) => { calls++; throw Win32(1175); }, waits.Add, true)));
-        Assert.Equal(LabFilePromotion.MaxAttempts, calls); Assert.Equal(4, error.Attempts);
-        Assert.Equal("RetryBudgetExhausted", error.Reason); Assert.Equal(new[] { 25, 50, 75 }, waits);
+        Assert.Equal(LabFilePromotion.MaxAttempts, calls); Assert.Equal(7, error.Attempts);
+        Assert.Equal("RetryBudgetExhausted", error.Reason); Assert.Equal(new[] { 25, 50, 75, 100, 125, 150 }, waits);
         Assert.Equal("old", File.ReadAllText(f.Target)); Assert.Equal("new", File.ReadAllText(f.Source));
     }
 
@@ -126,6 +126,43 @@ public sealed class LabFilePromotionTests
         Assert.Equal(unchecked((int)0x80070020), refusals[0].HResult);
         Assert.All(refusals, error => Assert.True(LabFilePromotion.Retryable(error, true), $"0x{error.HResult:X8}"));
         Assert.Equal("new", File.ReadAllText(f.Target)); Assert.False(File.Exists(f.Source));
+    }
+
+    [Fact]
+    public void ADestinationHeldPastTheBudgetFailsAndKeepsBothFiles()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var f = new Files(); var waits = new List<int>();
+        LabPromotionException error;
+        using (new FileStream(f.Target, FileMode.Open, FileAccess.Read, FileShare.Read))
+            error = Assert.Throws<LabPromotionException>(() =>
+                LabFilePromotion.Replace(f.Source, f.Target, new(Delay: waits.Add)));
+        Assert.Equal("RetryBudgetExhausted", error.Reason);
+        Assert.Equal(LabFilePromotion.MaxAttempts - 1, waits.Count);
+        Assert.Equal("old", File.ReadAllText(f.Target)); Assert.Equal("new", File.ReadAllText(f.Source));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void FirstPublicationWaitsForABriefHolderAndGivesUpOnALastingOne(bool released)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var f = new Files(); File.Delete(f.Target); var waits = 0;
+        using var holder = new FileStream(f.Source, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var hooks = new LabPromotionHooks(Delay: _ => { waits++; if (released) holder.Dispose(); });
+        if (released)
+        {
+            LabFilePromotion.Create(f.Source, f.Target, hooks);
+            Assert.True(waits >= 1); Assert.Equal("new", File.ReadAllText(f.Target));
+        }
+        else
+        {
+            var error = Assert.Throws<LabPromotionException>(() => LabFilePromotion.Create(f.Source, f.Target, hooks));
+            Assert.Equal("RetryBudgetExhausted", error.Reason);
+            Assert.Equal(LabFilePromotion.MaxAttempts - 1, waits);
+            Assert.False(File.Exists(f.Target)); Assert.True(File.Exists(f.Source));
+        }
     }
 
     [Fact]

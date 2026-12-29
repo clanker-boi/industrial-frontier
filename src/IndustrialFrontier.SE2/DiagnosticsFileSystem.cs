@@ -28,6 +28,10 @@ public sealed class PhysicalDiagnosticsFileSystem : IDiagnosticsFileSystem
 {
     public static PhysicalDiagnosticsFileSystem Instance { get; } = new();
 
+    private readonly Action<int> wait;
+    public PhysicalDiagnosticsFileSystem() : this(Thread.Sleep) { }
+    internal PhysicalDiagnosticsFileSystem(Action<int> wait) => this.wait = wait;
+
     public bool FileExists(string path) => File.Exists(path);
     public bool DirectoryExists(string path) => Directory.Exists(path);
 
@@ -48,7 +52,37 @@ public sealed class PhysicalDiagnosticsFileSystem : IDiagnosticsFileSystem
 
     public void CreateDirectory(string path) => Directory.CreateDirectory(path);
     public void DeleteFile(string path) => File.Delete(path);
-    public void MoveFile(string source, string destination, bool overwrite) => File.Move(source, destination, overwrite);
+    public void MoveFile(string source, string destination, bool overwrite) =>
+        SharingRetry.Run(() => File.Move(source, destination, overwrite), wait);
+}
+
+/// <summary>
+/// Windows refuses a replacing move for a moment while another program (antivirus, the search indexer, an editor)
+/// has either file open. Such a refusal changes nothing, so the same move is tried again for about 0.6 s. The
+/// last refusal is then thrown unchanged. The destination is never deleted or copied over.
+/// </summary>
+internal static class SharingRetry
+{
+    internal static readonly IReadOnlyList<int> DelaysMs = [10, 20, 40, 80, 160, 320];
+
+    public static void Run(Action move, Action<int> wait)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                move();
+                return;
+            }
+            // Access denied, sharing violation and lock violation, as Windows reports them.
+            catch (Exception ex) when (attempt < DelaysMs.Count && OperatingSystem.IsWindows() &&
+                ex is IOException or UnauthorizedAccessException &&
+                (uint)ex.HResult is 0x80070005 or 0x80070020 or 0x80070021)
+            {
+                wait(DelaysMs[attempt]);
+            }
+        }
+    }
 }
 
 /// <summary>
